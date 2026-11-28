@@ -1,0 +1,112 @@
+# Minimal System Design
+
+상태: Owner 확정 경계 반영. PoC 전 설계 후보이며 언어, SDK, 메모리 세션 구현 방식, 정확한 transport, tool 명칭은 미확정.
+
+## 1. 논리 구조
+
+```mermaid
+flowchart LR
+  U[사용자] --> L[신뢰된 로그인 및 확인 UI]
+  A[AI MCP Client] --> M[MCP Server]
+  M --> C[Tool Registry / API Catalog]
+  M --> G[Security Guardrails]
+  L --> S[Authentication / Session Manager]
+  G --> D[공통 API Adapter]
+  C --> D
+  S --> D
+  D --> P[단일 Stellar Cyber DP]
+  P --> D
+  D --> O[응답 검증 및 비밀 제거]
+  O --> M
+  G --> J[Audit Log]
+  D --> J
+```
+
+DP는 Native Authentication/Authorization을 최종 집행한다. Gateway는 사용자 계정 권한을 독립적으로 부여하지 않는다. 단, 제품 측 권한 결함을 발견한 API는 검증 통과로 표시하거나 우회하여 제공하지 않는다. AI는 DP 인증정보·내부 세션 저장소·OS/DB에 접근하지 않는다.
+
+## 2. 컴포넌트 계약
+
+| 구성 | 책임 | 하지 않는 일 |
+|---|---|---|
+| MCP Server | transport, 연결 바인딩, tool schema, 요청 수신/결과 제공 | 제품 비즈니스 로직 구현 |
+| Authentication / Session Manager | 정상 로그인, 쿠키/CSRF 등 필요한 세션 상태, 만료 및 폐기, 대상/사용자 바인딩 | MFA 우회, 세션 탈취, DB 직접 세션 생성 |
+| API Adapter | 검증된 operation의 HTTP 구성, TLS, 타임아웃, 응답 처리 | 임의 URL, 요청 헤더/쿠키 주입, 임의 shell/DB 호출 |
+| Tool Registry / Catalog | 기능 탐색, 계약/버전/위험/검증 상태 | 사용자 권한 추정·별도 RBAC |
+| Security Guardrails | 입력/목적지/범위/위험 검사, 확인, 출력 비밀 제거 | AI 의도 추측, 정상 권한의 중복 차단 |
+| Audit Log | 최소 작업 증적, 결과/정책 결정 추적 | 원문 토큰·로그·고객 데이터 무제한 저장 |
+
+출력 검증, 확인 UI 등은 위 모듈의 일부이며 별도 서비스나 업무 엔진을 의미하지 않는다.
+
+## 3. Tool 계약 후보
+
+소수의 공통 도구를 기본안으로 삼는다. MCP Client가 동적 도구 등록 없이 사용할 수 있도록 고정된 발견/호출 인터페이스를 우선 검증한다. 사용성이 떨어질 때만 일부 대표 도구의 직접 노출을 검토한다.
+
+| 제안 도구명 | 입력 | 출력 |
+|---|---|---|
+| `authenticate` | 연결된 대상에 대한 로그인 시작 요청 | 신뢰된 사용자용 로그인 안내; 비밀 없음 |
+| `auth_status` | 없음 | 인증 상태, 대상 표시, 제품 버전, 재인증 필요 여부 |
+| `logout` | 없음 | 세션 제거/제품 로그아웃 결과 |
+| `search_operations` | 검색어, 기능 영역, 페이지 | 검증된 operation의 목록과 위험·버전 |
+| `describe_operation` | operation_id | 입력 schema, 결과 schema, 제약·위험·검증 상태 |
+| `execute_operation` | operation_id, parameters | 구조화된 결과 또는 오류/사용자 확인 필요 |
+
+호출 인자에 사용자 쿠키, 임의 URL/HTTP method, Authorization 헤더, 임의 tenant impersonation, shell 명령, 승인 우회 플래그를 포함하지 않는다. 고위험 확인은 신뢰된 사용자 인터페이스와 서버측 상태로 처리한다. 필요 시 확인 상태 조회 인터페이스를 추가하되 모델 자체가 승인할 수 있는 도구는 만들지 않는다.
+
+결과 계약 후보: `request_id`, `operation_id`, `status`, `data`, `pagination`, `warnings`, `error`(정규화 분류 및 비밀 제거된 제품 메시지). 오류 분류 후보: `AUTH_REQUIRED`, `SESSION_EXPIRED`, `FORBIDDEN`, `UNSUPPORTED_VERSION`, `UNVERIFIED_OPERATION`, `INVALID_INPUT`, `APPROVAL_REQUIRED`, `POLICY_DENIED`, `UPSTREAM_ERROR`, `OUTCOME_UNKNOWN`, `LIMIT_EXCEEDED`. 로그인 만료 및 제품 권한 거절 매핑은 실제 응답 검증 후 결정한다.
+
+## 4. Catalog 메타데이터
+
+아래는 내부 저장 형식에 대한 예시(가상 operation)이며 실제 제품 API 정보는 아니다.
+
+```yaml
+operation_id: example.status.read
+summary: Example status query
+area: system
+http_method: GET
+endpoint_template: <verified internal endpoint>
+request_schema: <typed schema>
+response_schema: <validated schema>
+product_versions: []
+auth_mode: user_session
+risk_class: ordinary_read
+risk_conditions: []
+effect: read
+verified_status: discovered
+verification_evidence: []
+response_redaction: <reviewed rules>
+limits_profile: standard
+```
+
+상태: `discovered` → `verified` → 필요 시 `disabled`/`stale`. 호출 가능 조건은 신뢰된 Catalog에 등록, 해당 실제 버전에서 검증, 명확한 입력·효과·위험 분류, 정상 인증 필요 여부 및 검증 증거 존재이다. 경로 템플릿 치환 후에도 고정 DP origin과 등록된 route 제약을 재검사한다. UI에서 관찰되지 않은 API나 단순 route 등록 수는 verified로 승격하지 않는다. 버전별 차이는 최소 metadata/adapter 변형으로 처리한다. 제품의 실제 비공개 경로·스키마·증적은 승인된 접근 제한 저장소에만 보관한다.
+
+검증 증거는 제품 버전/빌드, 역할, 관찰된 상태 코드/의미, 변경 전후 상태, 시간, 검증 방법, 비밀 제거된 증적 참조를 기록한다. 권한표는 테스트 증거이지 Gateway의 별도 인가표가 아니다.
+
+## 5. 세션·요청 흐름
+
+세션 상태 제안: `UNAUTHENTICATED` → `AUTHENTICATING` → `ACTIVE` → `EXPIRED`/`LOGGED_OUT`. 필요 시 `MFA_REQUIRED`/`SSO_REQUIRED`를 로그인 진행 상태로 제공한다. 실제 제품의 리다이렉트·CSRF·MFA·SSO 지원 방식에 맞춰 확정한다. Gateway 로그인 UI는 실제 제품의 정상 흐름만 사용하며 비밀번호/OTP는 모델로 전달되지 않는다. 세션 갱신은 제품이 지원하는 정상 흐름에 한정한다.
+
+1. 요청 연결에 바인딩된 사용자와 DP 확인.
+2. Catalog 버전 및 operation 검증 상태 확인.
+3. 입력 schema, 경로, 부작용 및 조건부 위험 검사.
+4. 필요 시 사용자 확인을 받고 실행 직전 동일 범위 재검증.
+5. 사용자 세션으로 DP 호출(제품 인가 결과가 최종).
+6. 크기/형식/비밀 제거, 부분 결과 및 불확실한 변경 여부 표시.
+7. 결과 감사.
+
+세션 만료/권한 거절/네트워크 문제는 별도 분류한다. 세션을 다른 연결, 사용자 또는 DP로 전용하지 않는다. 변경 재시도는 실제 중복 방지 계약이 검증된 경우만 허용한다.
+
+## 6. 배포 및 상태
+
+개인형: 단일 사용자, 최소 설정과 로그인 UI, Linux 서버 우선 설치. 다른 OS는 초기 필수 지원 범위에서 제외. 로컬 전용 경계와 실제 원격 AI Client에서 접근 가능한 MCP transport는 구별한다. stdio 가능 여부와 HTTPS 원격 transport를 PoC에서 실제 Client별로 검증한다. 인터넷 공개 포트를 인증 없이 열지 않는다.
+
+중앙형: 동일 Core + 사용자별 연결 인증·세션 격리 + 제한된 상태 보관. 중앙형 사용자 ID는 제품 계정 권한을 대체하지 않는다. 각 연결의 대상 DP 및 제품 세션을 분리하며 다른 사용자의 식별자 지정으로 접근하지 못한다. 중앙 서비스에서 여러 사용자가 동시에 일하더라도 개별 작업 세션은 단일 DP이다.
+
+상태 최소화: D05에 따라 개인형·중앙형 모두 DP 로그인 세션과 그 인증 비밀은 메모리에만 보관한다. 프로세스 재시작 후 정상 재로그인이 필수이며 디스크/DB/백업에 세션 원본을 남기지 않는다. 영속 세션은 초기 범위에서 제외한다. 메모리 상태와 별개로 비밀이 없는 설정·Catalog·감사 기록은 필요에 따라 영속 보관할 수 있다. Audit은 비밀 제거된 제한된 메타데이터만 보관. 사용자 데이터 DB, 별도 관리자 Dashboard 및 복잡한 정책 엔진은 도입하지 않는다. 업그레이드 시 Catalog 호환성 및 설정 마이그레이션 검증. Gateway의 배포 복구와 제품 설정의 자동 Rollback Engine은 별개이다.
+
+## 7. 구현 선택 및 재사용
+
+현재 기존 문서용 MCP의 README에서 Rust 기반 HTTP 서비스, connection별 웹 세션, private login link 및 OAuth 동의 경계를 확인했다. Rust와 해당 코드의 선택적 재사용을 우선 평가 후보로 삼되 제품 DP의 Local/MFA/SSO, API 호출 계약 및 보안 요구에 적합한지 먼저 검증한다. 기존 문서 MCP를 수정하거나 의존 서비스로 강제하지 않는다. 기술 스택, SDK/프로토콜 버전, transport와 비밀 없는 영속 상태의 구현 방식은 PoC 결과로 확정하고 변경 비용이 큰 선택만 ADR로 남긴다.
+
+## 8. 설계 검증
+
+PRODUCT_SPEC FR-01~15 및 SECURITY의 정책은 TEST_PLAN에 연결된다. PoC 성공 후 최소 설계 게이트(목표, 비목표, 공개 계약, 상태/마이그레이션, 보안/운영, 아키텍처 경계, 인수 기준)를 재검토하고 확정되지 않은 항목을 Owner 결정 없이 정식 계약으로 만들지 않는다.
