@@ -1,0 +1,23 @@
+# Surface Reconciliation — release user-gate contract
+
+Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
+
+## Execution and identity
+Before any scenario, wrapper, source/test or CI inspection, read this entire committed contract and bind exact clean candidate HEAD/build, committed contract digest, run ID, actual client/runtime and browser version, authorized lab DP/version, role and run-owned resources. Default AI_DIRECT: execution-profile runtime directly acts as the applicable persona and final auditor on the actual supported public surface; real Chrome/Chromium for browser UI. Scripts, API-only tests, CI and alternate AI runtimes are supplemental, never substitutes or PASS authority. HUMAN_OWNER_WITH_CHATGPT_AUDIT only with explicit live authenticated owner opt-in for the exact candidate/gate under canonical USER_ACCEPTANCE.md; independently verified provenance and ChatGPT audit required, otherwise BLOCKED. Discover through public UX without source/test answer keys; freeze observations before post-hoc auditor comparison. No production, actual destructive operation, credentials in evidence, authorization bypass or unapproved traffic. Only run-owned state may be modified/cleaned. Missing required capabilities are findings, not N/A.
+
+## Feature-first inventory
+Reconcile each capability and every exposed tool/control, installation/configuration path, error and documentation against discovery path, role/context, goal, lifecycle, error/empty/recovery, status and evidence. Prefer non-destructive observation; where intrinsically necessary use isolated reversible lab state with readback and cleanup.
+
+| ID | Mandatory capability |
+|---|---|
+| S01 | Linux install/start/target configuration; real ChatGPT and Claude connection, health/version/discovery |
+| S02 | Native login, supported MFA/SSO, status, expiry/relogin/logout, no AI-visible credentials |
+| S03 | Search/describe/execute registered operations, schema, pagination/limits, unknown operations and invalid inputs |
+| S04 | Supported system/sensor/connector/data/detection/events/cases/parser/IDS capabilities, roles/scopes and clear results |
+| S05 | Normal changes without repeat approval; high-risk confirmation/cancel/expiry, forbidden actions rejected |
+| S06 | Central identity, independent user/DP sessions and audit access/isolation |
+| S07 | Failure/timeout/stale references/version mismatch/recovery, no hidden/legacy controls or misleading success |
+
+## Evidence and convergence
+Maintain private candidate-bound machine-readable scenario/finding ledgers, timestamps, role, screenshots/readback, actual outcomes and run-owned session/process/resource registry. Continue every safe independent scenario, freeze complete findings before remediation, final report/readback/offboarding, then bounded batched fixes. Rebind changed candidate/contract and rerun affected scenarios until all frozen findings are targeted-clean; then one brand-new complete confirmation with new run identity. New findings return to targeted convergence; no fixed pass ceiling. Zero mandatory FAIL/PARTIAL/BLOCKED or unresolved blocking findings; prove cleanup/orphan truth. Evidence JSON follows canonical schema; structural validation is not execution PASS. Both gates must PASS at same exact HEAD before candidate freeze; release authority remains separate.
+PASS additionally requires capability_coverage_pct=100 and public_surface_coverage_pct=100, with independently verified direct execution.
