@@ -31,11 +31,11 @@ scenarios:
 
   - id: POC-AUTH-001
     cost: cheap
-    estimated_seconds: 2
-    timeout_seconds: 30
+    estimated_seconds: 5
+    timeout_seconds: 60
     agent_default: true
     scope: unit
-    name: DP read-only authentication probe
+    name: DP authentication feasibility probes
     level: unit
     domains:
       - "core"
@@ -48,5 +48,5 @@ scenarios:
     command: "python3 -B -m unittest discover -s tests -v"
     invariants:
       - "approved origin and fixed path, strict TLS or explicit verified SPKI pin"
-      - "unauthenticated baseline only; reject unexpected responses and redact payloads"
+      - "unauthenticated baseline and operator-only Local session lifecycle; reject unexpected responses and redact payloads"
     release_gate: true
