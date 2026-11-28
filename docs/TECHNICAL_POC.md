@@ -29,7 +29,7 @@ Owner 차터에 보고된 AT Secu AIO 7.0.0 조사: Node.js/Express/TypeScript, 
 | P06 | 제한된 User/Tenant/Org Scope 검증 | 자신의 범위 성공, 타 범위 비노출/거절; 실제 계정 구조 확인 |
 | P07 | 실제 지원 MFA/SSO 인증 경로 | 정상 challenge/redirect 및 사용자 완료, 우회 없음; 환경에 없는 방식은 NOT_RUN |
 | P08 | 로그인 만료·로그아웃·재인증 | 만료 감지, 기존 세션 무효화 범위 확인, 재로그인 정상; Gateway 프로세스 재시작 후 DP 세션 미복구 및 정상 재로그인 |
-| P09 | TLS/대상 제한·비밀 제거·미검증 operation 차단 | 통제된 fixture 및 필요 시 안전한 Lab 검증으로 요청 미실행 확인 |
+| P09 | TLS/대상 제한·비밀 제거·미검증 operation 차단 | 기본 검증 및 D06 DP별 예외, 올바른 공개키 연결 성공/다른 공개키 차단, 기타 통제 fixture 및 안전한 Lab 검증. |
 | P10 | Linux 서버 기반 개인 설치형의 실제 Client 연결 가능성 및 기존 코드 재사용 검토 | ChatGPT/Claude 지원 transport, 신뢰된 로그인 경로, 운영 환경 요구 기록 |
 
 실행 순서: P01~03 성공 후 P04~06 진행; P07~10으로 인증/보안/연결 리스크를 확인한다. 사용자의 정상 인증이 불가능하면 해당 방식에 대해 실패 원인을 기록하고 정식 지원으로 표시하지 않는다. 제품 Native Authorization 결함이 발견되면 해당 operation 등록 중단 및 보안 보고; 더 높은 권한/SSH/DB로 대체하지 않는다.
