@@ -1,0 +1,34 @@
+engineering_system:
+  version: "1.7.0"
+  policy_epoch: 26
+  governance_epoch: 14
+  mode: adopted
+  baseline: "58c2aef219f30a3da8ab75a2f14b2578507d81f9"
+  ci_mode: "shared"
+  native_ci_workflows: []
+  merge_gate_status: "unknown"
+
+project:
+  name: "stellar-cyber-isoc-mcp"
+  type: "generic"
+  maturity: "development"
+  user_facing: true
+  primary_user_surface: "mixed"
+
+domains:
+  - "core"
+
+platforms:
+  - "linux"
+
+operations:
+  production_oriented: false
+  runbook_required: false
+  incident_response_required: false
+  persistent_state: false
+  runbook_paths: []
+  health_command: ""
+  backup_command: ""
+  restore_test_command: ""
+  upgrade_command: ""
+  rollback_command: ""
