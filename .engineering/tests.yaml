@@ -28,3 +28,25 @@ scenarios:
     invariants:
       - "committed candidate/base diff has no whitespace errors"
     release_gate: true
+
+  - id: POC-AUTH-001
+    cost: cheap
+    estimated_seconds: 2
+    timeout_seconds: 30
+    agent_default: true
+    scope: unit
+    name: DP read-only authentication probe
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+      - release
+    platforms:
+      - "linux"
+    command: "python3 -B -m unittest discover -s tests -v"
+    invariants:
+      - "approved origin and fixed path, strict TLS or explicit verified SPKI pin"
+      - "unauthenticated baseline only; reject unexpected responses and redact payloads"
+    release_gate: true

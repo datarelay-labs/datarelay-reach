@@ -1,11 +1,11 @@
 # Development Roadmap
 
-Phase 0 진행 중: 문서 기준선 및 Owner 결정 확정. Phase 1~5는 NOT_STARTED. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
+Phase 0 완료: Private 저장소, 문서, Engineering System, ACTIVE Work Packet 검증 완료. Phase 1 IN_PROGRESS; Phase 2~5 NOT_STARTED. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
 |---|---|---|---|
-| 0. Bootstrap | 확정된 문서 반영, 지정 Private 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | IN_PROGRESS (D01~D05 확정, Git/채택 미수행) |
-| 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | NOT_STARTED |
+| 0. Bootstrap | 확정된 문서 반영, 지정 Private 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (PR #1, D01~D06 확정, Git/채택 및 Work Packet 검증) |
+| 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P01/P09 PARTIAL) |
 | 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | NOT_STARTED |
 | 3. Product Capability Expansion | 9개 영역의 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | NOT_STARTED |
 | 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | NOT_STARTED |
