@@ -18,7 +18,7 @@ class SessionTests(unittest.TestCase):
         ]
         s = self.new()
         self.assertTrue(s.login("name", "fixture", "synthetic"))
-        self.assertTrue(s.current_user_read())
+        self.assertTrue(s.current_user_read("name", "fixture"))
         self.assertEqual(req.call_args_list[2].args,
             ("login", {"name": "fixture", "password": "synthetic", "buildHash": "build"}))
         with self.assertRaises(ProbeError):
@@ -35,7 +35,7 @@ class SessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ProbeError, "full login not established"):
             s.login("email", "fixture@example.test", "synthetic")
         with self.assertRaisesRegex(ProbeError, "full native login required"):
-            s.current_user_read()
+            s.current_user_read("name", "fixture")
         self.assertEqual(req.call_count, 4)
 
     @patch.object(Session, "_request")
@@ -65,7 +65,7 @@ class SessionTests(unittest.TestCase):
         s.authenticated = True
         req.return_value = {"isAuthenticated": False}
         with self.assertRaises(ProbeError):
-            s.current_user_read()
+            s.current_user_read("name", "fixture")
         req.assert_called_once_with("status")
 
     @patch.object(Session, "_request")
@@ -92,6 +92,15 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(req.call_args_list[0].args,
                 ("logout", {"Module": "User", "Activity": "Logout", "Data": None}))
         self.assertNotIn("?", ROUTES["logout"][1])
+
+    @patch.object(Session, "_request")
+    def test_identity_mismatch_denies_success(self, req):
+        s = self.new()
+        s.authenticated = True
+        for payload in ({"data": {"email": "other@example.test"}}, {"data": {"name": "fixture"}}):
+            req.side_effect = [{"isAuthenticated": True}, payload]
+            with self.assertRaisesRegex(ProbeError, "identity not verified"):
+                s.current_user_read("email", "fixture@example.test")
 
     def test_sessions_independent(self):
         a, b = self.new(), self.new()

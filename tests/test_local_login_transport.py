@@ -3,12 +3,14 @@ import base64
 import hashlib
 import http.server
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from poc.dp_probe import ProbeError
 from poc.local_login import Session, certificate_pin
@@ -43,7 +45,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             else:
                 self.send_json(200, {"data": "fixture-build"})
         elif self.path == "/auth/getcurrentuser" and authed:
-            self.send_json(200, {"data": {"name": "synthetic", "secret": "never-return"}})
+            self.send_json(200, {"data": {"email": "fixture@example.test", "secret": "never-return"}})
         else:
             self.send_json(401, {})
 
@@ -106,13 +108,20 @@ class TransportTests(unittest.TestCase):
         b = Session(self.url, self.pin)
         self.assertTrue(a.login("email", "fixture@example.test", "fixture-only"))
         self.assertFalse(b.status())
-        self.assertTrue(a.current_user_read())
+        self.assertTrue(a.current_user_read("email", "fixture@example.test"))
         self.assertTrue(a.close())
         self.assertFalse(self.server.active)
         self.assertEqual(len(a.jar), 0)
         self.assertFalse(b.status())
         self.assertEqual(self.server.paths.count("/local/login/callback"), 1)
         self.assertEqual(self.server.paths.count("/api/auth/logout"), 1)
+
+    def test_keylog_environment_does_not_write_tls_secrets(self):
+        with tempfile.TemporaryDirectory() as d:
+            logfile = Path(d) / "tls-keys.log"
+            with patch.dict(os.environ, {"SSLKEYLOGFILE": str(logfile)}):
+                self.assertFalse(Session(self.url, self.pin).status())
+            self.assertFalse(logfile.exists())
 
     def test_pin_mismatch_sends_no_http(self):
         wrong = "sha256//" + base64.b64encode(hashlib.sha256(b"wrong").digest()).decode()

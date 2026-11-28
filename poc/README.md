@@ -19,7 +19,8 @@ selects the identifier type used by their DP's native Local login (`name` or
 `email`); do not guess or retry automatically. MFA-required, SSO, and unexpected
 responses are not supported by this CLI and do not qualify as successful login.
 Use a designated authorized lab account. The only authenticated read is the
-native current-user query, whose raw data is suppressed. The tool attempts
+native current-user query, whose raw data is suppressed and whose returned
+identifier must match the entered identifier exactly. The tool attempts
 current-session-only logout and clears the in-memory cookie jar even on failure.
 A successful status after login must include native MFA completion.
 
@@ -38,4 +39,5 @@ administrative UI, without clearing unrelated sessions.
 
 Only a successful real run with all three summary booleans true is evidence
 for the local login/current-user/logout slice. It does not demonstrate full
-MFA/SSO support, same-user UI data equivalence, or product release readiness.
+MFA/SSO support, same-user UI data equivalence beyond the returned identity,
+server-side session revocation beyond the same client status, or product release readiness.

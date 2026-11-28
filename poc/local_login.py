@@ -68,7 +68,8 @@ class Session:
         method, path = ROUTES[operation]
         if (method == "POST") != (payload is not None):
             raise ProbeError("invalid operation body")
-        ctx = ssl.create_default_context()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_default_certs()
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         if self.pin:
             ctx.check_hostname = False
@@ -140,12 +141,15 @@ class Session:
             raise ProbeError("full login not established (MFA or other native challenge)")
         return True
 
-    def current_user_read(self):
+    def current_user_read(self, identifier_field, identifier):
         if not self.authenticated or not self.status():
             raise ProbeError("full native login required")
         value = self._request("current").get("data")
-        if not isinstance(value, dict) or not value:
+        if not isinstance(value, dict) or identifier_field not in ("name", "email"):
             raise ProbeError("unexpected current-user response")
+        actual = value.get(identifier_field)
+        if not isinstance(actual, str) or actual != identifier:
+            raise ProbeError("current-user identity not verified")
         # Never expose user details, credentials, cookies or raw response.
         return True
 
@@ -202,7 +206,7 @@ def main():
             result["login_verified"] = session.login(args.identifier_field, identifier, password)
         finally:
             del password
-        result["current_user_read"] = session.current_user_read()
+        result["current_user_read"] = session.current_user_read(args.identifier_field, identifier)
     except (ProbeError, KeyboardInterrupt, EOFError, getpass.GetPassWarning) as exc:
         error = str(exc) if isinstance(exc, ProbeError) else "operator input cancelled or unavailable"
     finally:
