@@ -44,3 +44,15 @@ are the intended user experience; exact architecture remains E02/E03.
 The reusable SDK OAuth, native TLS verifier, API/session components and
 historical evidence remain. Synthetic consent is a test fixture only.
 No production approval or general public enrollment.
+
+## D07 — Owner-directed Rust performance boundary (2026-11-29)
+
+Rust is the default implementation language for performance-sensitive server
+core: MCP transport/concurrency, bounded request/response processing, large
+JSON filtering, catalog/schema processing and session resource lifecycle.
+Existing JavaScript SDK/browser PoC remains the behavioral reference, and
+JavaScript/TypeScript remains appropriate for native browser integration and
+web UI. Python/shell remain development and verification tooling. No blanket
+rewrite, additional service, credential/session export, or policy relaxation.
+Exact Rust SDK, async runtime, interface and toolchain are still evidence-led
+choices; this decision supersedes only the earlier language deferral in E01.

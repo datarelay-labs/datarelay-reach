@@ -149,20 +149,20 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  return Object.freeze({url:bound.href,revokeOwner:async owner=>{
    const flight=allocations.get(owner);flight?.cancel("revoked");
    const targets=[...entries.values()].filter(e=>e.owner===owner);
-   for(const e of targets){
-     e.gateway.close();
-     await e.server.close().catch(()=>{});
-     await e.dispose();
-   }
-   if(flight)await waitCleanup([flight.done]);
+   // Invalidate synchronously, before waiting on any adapter or transport.
+   // The reservation remains held by dispose() until actual cleanup settles.
+   const tasks=targets.flatMap(e=>[e.dispose(),Promise.resolve().then(()=>e.server.close())]);
+   if(flight)tasks.push(flight.done);
+   await waitCleanup(tasks);
  },close:()=>{
    if(!closePromise){closing=true;closePromise=(async()=>{
      const flights=[...allocations.values()];for(const f of flights)f.cancel("shutdown");
      const all=[...entries.values()];
-     for(const e of all){await e.server.close().catch(()=>{});await e.dispose().catch(()=>{});}
+     const tasks=all.flatMap(e=>[e.dispose(),Promise.resolve().then(()=>e.server.close())]);
+     const cleanup=waitCleanup([...new Set([...tasks,...disposing,...flights.map(f=>f.done)])]);
      for(const s of sockets)s.destroy();
      await new Promise(resolve=>listener.close(resolve));
-     await waitCleanup([...disposing,...flights.map(f=>f.done)]);
+     await cleanup;
    })();}
    return closePromise;
  }});

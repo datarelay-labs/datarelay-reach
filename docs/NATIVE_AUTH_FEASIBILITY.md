@@ -273,3 +273,15 @@ active adapter shutdown under hung disposal is not fully proven.
 Trusted factories receive an AbortSignal, not AI input. MCP 39/39 PASS,
 including SDK search and cancellation/late disposal. No actual authenticated
 product operation, public deployment or real client acceptance.
+
+
+### Active cleanup follow-up
+
+Reproduced active adapter cleanup exceeding its configured deadline on PR #39
+main using an actual SDK client and a synthetic stalled adapter (30ms limit,
+still pending at 150ms). Start all active invalidations synchronously and wait
+for transport/adapter cleanup concurrently under the existing bounded wait.
+Revoked session disappears immediately; its capacity stays held until disposal
+settles. Two affected regression fixtures verify stalled shutdown, independent
+cleanup, revocation and eventual capacity release. No forced termination or
+claim that a non-cooperative native adapter actually released its resources.

@@ -1,6 +1,6 @@
 # Minimal System Design
 
-상태: Owner 확정 경계 반영. PoC 전 설계 후보이며 언어, SDK, 메모리 세션 구현 방식, 정확한 transport, tool 명칭은 미확정.
+상태: Owner 확정 경계 반영. D07에 따라 성능 민감 서버 Core는 Rust를 우선 적용하며 SDK, 메모리 세션 구현 방식, 정확한 transport, tool 명칭은 미확정.
 
 ## 1. 논리 구조
 
@@ -112,3 +112,19 @@ limits_profile: standard
 ## 8. 설계 검증
 
 PRODUCT_SPEC FR-01~15 및 SECURITY의 정책은 TEST_PLAN에 연결된다. PoC 성공 후 최소 설계 게이트(목표, 비목표, 공개 계약, 상태/마이그레이션, 보안/운영, 아키텍처 경계, 인수 기준)를 재검토하고 확정되지 않은 항목을 Owner 결정 없이 정식 계약으로 만들지 않는다.
+
+## Performance-oriented implementation boundary (D07)
+
+Rust core owns bounded transport/concurrency, request/response projection,
+large JSON processing, catalog validation and resource accounting where
+measured or expected load warrants it. Native browser integration remains
+in the existing browser runtime; no cookie, password or OTP export into
+Rust or MCP tools. Prefer one core shared by personal and central deployment;
+choose an interface after PoC, not a new network service by default.
+
+Measure on the same host with equivalent synthetic fixtures and limits:
+small and large payloads, 1/4/16 concurrent requests, throughput, p50/p95/p99
+latency, CPU time and peak RSS; report browser/DP wait separately. Preserve
+all identity, scope, timeout, resource caps, failure and redaction contracts.
+Rust adoption cannot replace actual DP and AI client acceptance. No speedup
+claim without measurements. Retain the JavaScript PoC as parity reference.
