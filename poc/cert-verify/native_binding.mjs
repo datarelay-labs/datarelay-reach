@@ -8,6 +8,7 @@ import {requestCurrentSessionLogout,browserLogout} from "../browser/native_logou
 import {verifyNativeLogout} from "../browser/logout_proof.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {settings} from "../browser/target_settings.mjs";
+import {createNativeLifecycle} from "./native_lifecycle.mjs";
 
 export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,onClosed=()=>{}}){
  const cfg=settings(origin,pin);
@@ -16,8 +17,44 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
  origin=cfg.origin;
  const policy=createVerifier(origin,pin);
  const ses=session.fromPartition("isoc-native-"+randomUUID(),{cache:false});
- let closed=false,disposing,logoutResult,w,raw;
+ let closed=false,logoutResult,w,raw;
  const counts={verified:0,denied:0,blocked:0};
+ const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
+   try{await logoutOnce();}finally{
+     closed=true;
+     // Attempt all cleanup steps even if one fails; do not attest disposal
+     // unless every step completed.
+     let failed=false;
+     for(const step of [()=>{if(w&&!w.isDestroyed())w.destroy();},()=>ses.closeAllConnections(),()=>ses.clearStorageData(),()=>ses.clearCache()]){
+       try{await step();}catch{failed=true;}
+     }
+     if(failed)throw Error("Native cleanup incomplete");
+   }
+ }});
+ function dispose(){return lifecycle.dispose();}
+ function logoutOnce(){
+   if(!logoutResult)logoutResult=(async()=>{
+     if(closed||readOnly||!raw)return {native_logout_verified:false,post_logout_read_denied:false};
+     const unknown={native_logout_verified:false,post_logout_read_denied:false};let timer;
+     try{return await Promise.race([(async()=>{
+       await requestCurrentSessionLogout(page,origin,raw);
+       return await verifyNativeLogout(raw,{attempts:1});
+     })(),new Promise(resolve=>{timer=setTimeout(()=>resolve(unknown),60000);})]);}
+     catch{return unknown;}finally{clearTimeout(timer);}
+   })();
+   return logoutResult;
+ }
+ const page={
+   url:()=>w&&!w.isDestroyed()?w.webContents.getURL():"",
+   evaluate:async(fn,args)=>{
+     if(closed||!w||w.isDestroyed()||new URL(page.url()).origin!==origin||
+       ![browserRead,browserLogout].includes(fn)||(readOnly&&fn===browserLogout))throw Error("Fixed native evaluator required");
+     // Only repository-owned functions and JSON arguments; never model code.
+     const code="("+fn.toString()+")("+JSON.stringify(args)+")";
+     return w.webContents.executeJavaScriptInIsolatedWorld(1001,[{code}]);
+   }
+ };
+ try{
  ses.setCertificateVerifyProc((r,cb)=>{
    const decision=policy.decision(r);
    if(decision===-2)counts.denied++;else counts.verified++;
@@ -32,48 +69,14 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
  ses.setPermissionCheckHandler(()=>false);
  ses.on("will-download",e=>e.preventDefault());
  await ses.setProxy({mode:"direct"});
- function logoutOnce(){
-   if(!logoutResult)logoutResult=(async()=>{
-     if(closed||readOnly||!raw)return {native_logout_verified:false,post_logout_read_denied:false};
-     const unknown={native_logout_verified:false,post_logout_read_denied:false};let timer;
-     try{return await Promise.race([(async()=>{
-       await requestCurrentSessionLogout(page,origin,raw);
-       return await verifyNativeLogout(raw,{attempts:1});
-     })(),new Promise(resolve=>{timer=setTimeout(()=>resolve(unknown),60000);})]);}
-     catch{return unknown;}finally{clearTimeout(timer);}
-   })();
-   return logoutResult;
- }
- function dispose(){
-   if(!disposing)disposing=(async()=>{
-     await logoutOnce();
-     closed=true;
-     if(w&&!w.isDestroyed())w.destroy();
-     await ses.closeAllConnections();
-     await ses.clearStorageData();
-     await ses.clearCache();
-   })();
-   return disposing;
- }
- const page={
-   url:()=>w&&!w.isDestroyed()?w.webContents.getURL():"",
-   evaluate:async(fn,args)=>{
-     if(closed||!w||w.isDestroyed()||new URL(page.url()).origin!==origin||
-       ![browserRead,browserLogout].includes(fn)||(readOnly&&fn===browserLogout))throw Error("Fixed native evaluator required");
-     // Only repository-owned functions and JSON arguments; never model code.
-     const code="("+fn.toString()+")("+JSON.stringify(args)+")";
-     return w.webContents.executeJavaScriptInIsolatedWorld(1001,[{code}]);
-   }
- };
- try{
-   w=new BrowserWindow({show:visible,width:1280,height:850,title:"Stellar Cyber native login",
+   w=new BrowserWindow({show:false,width:1280,height:850,title:"Stellar Cyber native login",
      webPreferences:{session:ses,sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,webSecurity:true,devTools:false,webviewTag:false}});
    w.webContents.setWindowOpenHandler(()=>({action:"deny"}));
    w.webContents.on("will-navigate",(e,url)=>{if(!policy.allows(url))e.preventDefault();});
    w.webContents.on("will-redirect",(e,url)=>{if(!policy.allows(url))e.preventDefault();});
    w.webContents.on("will-attach-webview",e=>e.preventDefault());
-   w.on("close",e=>{if(!closed){e.preventDefault();void dispose().finally(onClosed).catch(()=>{});}});
-   w.webContents.on("render-process-gone",()=>{void dispose().finally(onClosed).catch(()=>{});});
+   w.on("close",e=>{if(!closed){e.preventDefault();void lifecycle.nativeClosed().catch(()=>{});}});
+   w.webContents.on("render-process-gone",()=>{void lifecycle.nativeClosed().catch(()=>{});});
    await w.loadURL(origin+"/");
    raw=createReadProof(page,origin);
    // Anonymous initial state must be proven before any operator login.
@@ -81,8 +84,9 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    for(let i=0;i<3;i++){
      try{initial=await raw.status();break;}catch{if(i<2)await new Promise(r=>setTimeout(r,500));}
    }
-   if(initial?.authenticated!==false||counts.verified<1)throw Error("Native anonymous preflight not verified");
-   return Object.freeze({proof:bindNativeIdentity(raw,account),logoutCurrent:logoutOnce,dispose,
+   if(lifecycle.closing()||initial?.authenticated!==false||counts.verified<1)throw Error("Native anonymous preflight not verified");
+   if(visible)w.show();
+   return Object.freeze({proof:lifecycle.wrapProof(bindNativeIdentity(raw,account)),logoutCurrent:logoutOnce,dispose,
      anonymousDenial:()=>raw.verifyLoggedOutDenial(),stats:()=>({...counts})});
- }catch(e){await dispose().catch(()=>{});throw e;}
+ }catch(e){try{await dispose();}catch{const failure=Error("Native allocation cleanup incomplete");failure.code="NATIVE_CLEANUP_INCOMPLETE";throw failure;}throw e;}
 }

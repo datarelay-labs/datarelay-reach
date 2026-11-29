@@ -4,6 +4,7 @@ import {createVerifier} from "./verifier.mjs";
 import {openNativeBinding} from "./native_binding.mjs";
 import {verifyGatewayFixture} from "./gateway_fixture.mjs";
 import {verifyRustProofFixture} from "./rust_proof_fixture.mjs";
+import {verifyNativePregrant} from "./native_pregrant_fixture.mjs";
 import {createServer} from "node:https";
 import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
@@ -50,6 +51,10 @@ function generate(n){
 async function main(){
 try{
  await app.whenReady();
+ if(process.env.ISOC_NATIVE_PREGRANT_FIXTURE==="1"){
+   const report=await verifyNativePregrant(onClosed=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed}));
+   console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;return;
+ }
  if(process.env.ISOC_RUST_PROOF_FIXTURE==="1"){
    const b=await openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true});
    try{

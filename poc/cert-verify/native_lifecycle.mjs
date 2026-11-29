@@ -1,0 +1,25 @@
+// Trusted lifecycle wrapper. The native adapter owns the actual browser;
+// this gate only suppresses proofs once cleanup starts and never stores data.
+export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
+ if(typeof cleanup!=="function"||typeof onClosed!=="function")throw Error("Trusted native cleanup required");
+ let closing=false,notified=false,disposal;
+ function dispose(){
+  if(!disposal){closing=true;disposal=Promise.resolve().then(cleanup);}
+  return disposal;
+ }
+ function nativeClosed(){
+  const result=dispose();
+  if(!notified){notified=true;try{onClosed();}catch{}}
+  return result;
+ }
+ const denied=()=>({authenticated:false,binding_invalid:true});
+ function wrapProof(proof){
+  if(typeof proof?.status!=="function"||typeof proof?.compareVisibleIdentifier!=="function")throw Error("Trusted native proof required");
+  const guard=fn=>async(...args)=>{
+   if(closing)return denied();
+   try{const result=await fn(...args);return closing?denied():result;}catch(e){if(closing)return denied();throw e;}
+  };
+  return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier)});
+ }
+ return Object.freeze({dispose,nativeClosed,wrapProof,closing:()=>closing});
+}
