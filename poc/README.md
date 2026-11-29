@@ -60,7 +60,7 @@ proof of production memory-only browser storage. The routine policy tests
 do not require Chromium; the fixture is registered as a separate nightly
 integration scenario with explicit browser setup.
 
-## Human-operated native GUI proof (experimental; actual login pending)
+## Optional human-operated native GUI proof (experimental; actual login pending)
 
 DEV DR Atlas effective sshd settings report X11Forwarding yes, X11UseLocalhost
 yes and /usr/bin/xauth. A graphical SSH client is needed (Linux X server or
@@ -90,3 +90,47 @@ This limited PoC is not an MCP gateway, SSO proof, same-user UI-equivalence
 proof, or production login service. The operator must verify the browser is on
 the approved DP and stop on unexpected redirects or certificate warnings.
 Do not disable Chromium sandboxing or change SSH policy to make it work.
+
+## Control-style server browser testing (default automation path)
+
+Reference: datarelay-labs/datarelay-control main-v2 at
+d909b32ae61360bf7a34490cfab0d2803cc2b193, e2e/playwright.config.ts,
+e2e/package.json and e2e/README.md. Reuse its Playwright Test CLI pattern:
+one worker, explicit projects, no automatic product retries and separate
+local/live checks. Do not copy its broad certificate-ignore or trace settings.
+No noVNC deployment was verified in that reference; do not claim it exists.
+
+The locked @playwright/test and Playwright versions are both 1.63.0.
+The default browser automation is headless on DEV DR Atlas, no X11/desktop
+required. Existing Node policy and browser lifecycle tests remain separate.
+
+```sh
+cd poc/browser
+npm ci --ignore-scripts
+npm run test:cli:fixture
+```
+
+Explicitly authorized real lab test (operator/engineering executor only):
+
+```sh
+ISOC_TEST_ORIGIN=https://YOUR_APPROVED_DP \
+ISOC_TEST_SPKI='sha256//YOUR_VERIFIED_SPKI' \
+ISOC_TEST_IDENTIFIER=YOUR_DESIGNATED_LAB_IDENTIFIER \
+npm run test:cli:dp
+```
+
+The identifier is used only for the Next stage, not to authenticate. No
+password or OTP input is accepted; all non-GET/HEAD browser requests are
+blocked. The live tests check root-to-login navigation, the native
+unauthenticated status, protected current-user API denial, Next-to-Sign-In
+transition, and an empty password field/disabled Sign In. The test asserts
+zero attempted native Local credential submissions; other blocked non-read
+requests are counted separately. Trace, screenshot, and video are disabled;
+failure output is local, not a published artifact. Live authentication,
+role-based operation tests and MCP session delegation are still NOT_RUN.
+
+Actual login needs a trusted operator-controlled native UI; headless
+Playwright alone cannot create a valid session without authentication.
+The earlier graphical SSH proof remains optional, not a prerequisite for
+ordinary CLI tests. A temporary private remote browser handoff is a candidate,
+not deployed. A new remote login surface requires a separate security decision.
