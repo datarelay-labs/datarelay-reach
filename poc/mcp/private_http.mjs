@@ -1,0 +1,113 @@
+// Private HTTP transport boundary. No built-in token issuer or public listener.
+// Trusted caller must supply a per-request authorization validator and a new
+// isolated adapter for each approved connection. Never accept MCP session ID
+// as authentication. No token/authorization header logging or persistence.
+import http from "node:http";
+import {randomUUID} from "node:crypto";
+import {createReadMcpServer} from "./native_read_batch.mjs";
+import {StreamableHTTPServerTransport} from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const MAX_BODY=65536;
+function canonicalHttpsOrigin(value){
+ try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
+ catch{return false;}
+}
+export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[]}={}){
+ if(typeof authorize!=="function"||typeof createBinding!=="function"||
+ !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||
+ !Array.isArray(allowedOrigins)||allowedOrigins.some(x=>typeof x!=="string"||!canonicalHttpsOrigin(x)))throw Error("Trusted HTTP configuration required");
+ const origins=new Set(allowedOrigins);
+ const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set();
+ let bound,closing=false,closePromise;
+ const reject=(res,status)=>{if(res.headersSent){res.end();return;}
+   res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close"});
+   res.end(JSON.stringify({error:"MCP request rejected"}));};
+ const tokenPattern=/^Bearer [A-Za-z0-9._~+\/-]+=*$/;
+ const identity=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+ async function body(req){
+   if(req.method!=="POST")return undefined;
+   if(!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]??""))throw Error("CONTENT");
+   const n=req.headers["content-length"];
+   if(n!==undefined&&(!/^\d+$/.test(n)||Number(n)>MAX_BODY))throw Error("SIZE");
+   const chunks=[];let size=0;
+   // Read bounded body without passing an unbounded request to the SDK.
+   for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY)throw Error("SIZE");chunks.push(chunk);}
+   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+ }
+ const listener=http.createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
+   let fresh=null,binding=null;
+   res.setHeader("Cache-Control","no-store");
+   try{
+     if(closing||!bound||req.headers.host!==bound.host||
+       (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403);
+     if(req.url!=="/mcp")return reject(res,404);
+     if(!["POST","GET","DELETE"].includes(req.method))return reject(res,405);
+     const auth=req.headers.authorization;
+     if(typeof auth!=="string"||auth.length>4096||!tokenPattern.test(auth))return reject(res,401);
+     let owner;
+     try{owner=await authorize(auth.slice(7));}catch{return reject(res,401);}
+     if(!identity(owner))return reject(res,401);
+     if(closing)return reject(res,503);
+     const sid=req.headers["mcp-session-id"];
+     let entry=sid?entries.get(sid):undefined;
+     if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404);
+     let parsed;
+     try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
+     if(closing)return reject(res,503);
+     if(entry){
+       try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
+       if(closing||entries.get(sid)!==entry)return reject(res,404);
+       await entry.transport.handleRequest(req,res,parsed);return;}
+     if(req.method!=="POST"||parsed?.method!=="initialize")return reject(res,400);
+     if(owners.has(owner)||pending.has(owner))return reject(res,409);
+     if(new Set([...owners,...pending]).size>=maxSessions)return reject(res,429);
+     pending.add(owner);
+     try{
+       binding=await createBinding(owner);
+       if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
+       // Do not bind a newly allocated DP context after authorization expired
+       // while the trusted factory was opening it.
+       let stillAuthorized=false;
+       try{stillAuthorized=await authorize(auth.slice(7))===owner;}catch{}
+       if(!stillAuthorized){await binding?.dispose?.();binding=null;return reject(res,401);}
+       if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
+       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent});
+       const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
+         onsessioninitialized:id=>{entries.set(id,fresh);owners.add(owner);}});
+       let disposePromise;
+       fresh={owner,server,gateway,transport,dispose:()=>{
+         if(!disposePromise){
+           gateway.close();
+           if(transport.sessionId)entries.delete(transport.sessionId);
+           disposePromise=Promise.resolve().then(()=>binding.dispose?.()).finally(()=>{
+             owners.delete(owner);disposing.delete(disposePromise);
+           });
+           disposing.add(disposePromise);
+         }
+         return disposePromise;
+       }};
+       server.onclose=()=>{void fresh.dispose().catch(()=>{});};
+       await server.connect(transport);
+       await transport.handleRequest(req,res,parsed);
+     }finally{
+       try{
+         if(fresh&&!fresh.transport.sessionId){await fresh.server.close();await fresh.dispose();}
+         else if(!fresh&&binding){await binding.dispose?.();}
+       }finally{pending.delete(owner);}
+     }
+   }catch{if(fresh){await fresh.server.close().catch(()=>{});await fresh.dispose().catch(()=>{});}reject(res,500);}
+ });
+ listener.on("connection",s=>{sockets.add(s);s.once("close",()=>sockets.delete(s));if(sockets.size>32)s.destroy();});
+ listener.on("clientError",(_,s)=>s.destroy());
+ await new Promise((resolve,reject)=>{listener.once("error",reject);listener.listen(0,"127.0.0.1",resolve);});
+ bound=new URL("http://127.0.0.1:"+listener.address().port+"/mcp");
+ return Object.freeze({url:bound.href,close:()=>{
+   if(!closePromise){closing=true;closePromise=(async()=>{
+     const all=[...entries.values()];
+     for(const e of all){await e.server.close().catch(()=>{});await e.dispose().catch(()=>{});}
+     for(const s of sockets)s.destroy();
+     await new Promise(resolve=>listener.close(resolve));
+     await Promise.allSettled([...disposing]);
+   })();}
+   return closePromise;
+ }});
+}

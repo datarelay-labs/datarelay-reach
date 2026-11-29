@@ -499,3 +499,16 @@ noVNC transport/TTY self-test PASS. Real SSH client, authenticated
 native Gateway through this path, D06 support, ChatGPT/Claude app
 connection, and remote HTTP/OAuth remain NOT_RUN. This is a PoC
 transport, not a deployed service or completed personal product.
+
+### Private Streamable HTTP transport boundary
+
+`private_http.mjs` separates the loopback SDK transport from its
+caller-provided authorization validator and isolated DP binding factory.
+No real OAuth implementation, real DP browser factory, login handoff
+service or public URL is included. The validator must enforce issuer,
+audience/resource, expiration, scope and connection ownership and must
+not log raw credentials. Trusted factory/validator/disposal lifecycle
+deadlines and revocation-driven session disposal remain integration work.
+Use `node --test private_http.test.mjs` to test the synthetic SDK path.
+The existing documentation MCP deployment is a reference for remote
+OAuth/HTTPS only; do not reuse its live state or persist DP sessions.
