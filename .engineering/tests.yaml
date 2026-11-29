@@ -141,8 +141,8 @@ scenarios:
 
   - id: POC-RUST-PROJECTION-001
     cost: cheap
-    estimated_seconds: 20
-    timeout_seconds: 180
+    estimated_seconds: 60
+    timeout_seconds: 300
     agent_default: true
     scope: unit
     name: Rust candidate bounded response projection
@@ -160,5 +160,7 @@ scenarios:
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
       - "shared fixtures exercise actual JavaScript evaluator and Rust, explicit stricter malformed Unicode/depth policy"
       - "actual Rust MCP SDK in-memory initialize/list/call; synthetic binding isolation, invalid input and unverified operation denial, revocation"
-      - "no execution, authentication, network or live DP integration"
+      - "actual SDK HTTP service stateful SSE initialize/list/call/delete and stateless JSON; host/origin/body cap denial"
+      - "pure session reservation ledger: bounded capacity, generation isolation, pending expiry, revoke/shutdown and cleanup acknowledgement"
+      - "no public listener, actual authentication or live DP integration"
     release_gate: false
