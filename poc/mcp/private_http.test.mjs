@@ -157,3 +157,41 @@ test("active revocation removes session immediately but reserves stalled cleanup
    assert.equal(disposed,2);
  }finally{release?.();await h.close();await c.close().catch(()=>{});}
 });
+
+
+test("failed active disposal permanently reserves capacity",{timeout:5000},async()=>{
+ let attempts=0,created=0;
+ const h=await openPrivateHttp({maxSessions:1,cleanupTimeoutMs:30,authorize:async t=>t,
+  createBinding:async()=>{created++;return {proof:{status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>null},dispose:async()=>{attempts++;throw Error("fixture disposal failure");}};}});
+ const c=new Client({name:"fixture-a",version:"1"}),t=new StreamableHTTPClientTransport(new URL(h.url),{requestInit:{headers:{Authorization:"Bearer fixture-a"}}});
+ const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+ const req=async owner=>{const r=await fetch(h.url,{method:"POST",headers:{Authorization:"Bearer "+owner,Accept:"application/json, text/event-stream","Content-Type":"application/json"},body:JSON.stringify(init)});const n=r.status;await r.body.cancel();return n;};
+ try{await c.connect(t);await h.revokeOwner("fixture-a");assert.equal(attempts,1);assert.equal(await req("fixture-a"),409);assert.equal(await req("fixture-b"),429);assert.equal(created,1);}
+ finally{await h.close();await c.close().catch(()=>{});}
+});
+
+test("late failed allocation cleanup and missing disposal retain reservations",{timeout:5000},async()=>{
+ for(const missing of [false,true]){
+  let release,created=0,attempts=0;
+  const h=await openPrivateHttp({maxSessions:1,allocationTimeoutMs:30,cleanupTimeoutMs:30,authorize:async t=>t,
+    createBinding:async()=>{created++;if(!missing)await new Promise(r=>release=r);return {proof:{status:async()=>({authenticated:false}),compareVisibleIdentifier:async()=>null},...(!missing?{dispose:async()=>{attempts++;throw Error("fixture disposal failure");}}:{})};}});
+  const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+  const req=async owner=>{const r=await fetch(h.url,{method:"POST",headers:{Authorization:"Bearer "+owner,Accept:"application/json, text/event-stream","Content-Type":"application/json"},body:JSON.stringify(init)});const n=r.status;await r.body.cancel();return n;};
+  try{assert.equal(await req("fixture-a"),missing?500:504);if(!missing){release();await new Promise(r=>setImmediate(r));assert.equal(attempts,1);}assert.equal(await req("fixture-a"),409);assert.equal(await req("fixture-b"),429);assert.equal(created,1);}
+  finally{release?.();await h.close();}
+ }
+});
+
+test("revocation during post-factory and SDK initialization reauthorization cannot publish a session",{timeout:5000},async()=>{
+ for(const pauseAt of [2,3]){
+  let checks=0,release,started,disposals=0,created=0;
+  const ready=new Promise(r=>started=r);
+  const h=await openPrivateHttp({maxSessions:1,allocationTimeoutMs:1000,cleanupTimeoutMs:50,
+   authorize:async token=>{if(++checks===pauseAt){await new Promise(r=>{release=r;started();});}return token;},
+   createBinding:async()=>{created++;return {proof:{status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>null},dispose:async()=>{disposals++;}};}});
+  const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+  const pending=fetch(h.url,{method:"POST",headers:{Authorization:"Bearer fixture-a",Accept:"application/json, text/event-stream","Content-Type":"application/json"},body:JSON.stringify(init)});
+  try{await ready;await h.revokeOwner("fixture-a");const r=await pending;assert.equal(r.headers.has("mcp-session-id"),false);assert.ok(r.status>=400);await r.body.cancel();assert.equal(disposals,1);release();await new Promise(r=>setImmediate(r));assert.equal(created,1);assert.equal(disposals,1);}
+  finally{release?.();await h.close();}
+ }
+});

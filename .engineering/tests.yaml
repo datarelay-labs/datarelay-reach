@@ -132,6 +132,7 @@ scenarios:
       - "restricted SDK OAuth enrollment and synthetic consent fixture, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
       - "pre-grant native final authentication and identity binding; recheck before token exchange; expired/abandoned and late binding cleanup"
       - "bounded optional native readiness wait, abort and terminal identity denial, failed native disposal retains capacity"
+      - "allocation flight spans post-factory and SDK initialization reauthorization; failed/missing private HTTP disposal quarantines capacity"
       - "connection-level native expiry/read timeout/logout invalidate access and refresh; MCP reconnect cannot revive terminal connection; bounded audit survives transport reconnect"
       - "trusted single-use confirmation store: normalized input/identity/DP/build/operation/effect binding, expiry, cancel, capacity, no model approval endpoint"
       - "bounded catalog query/area/page, risk and success schemas; discovered-only operations remain invisible"

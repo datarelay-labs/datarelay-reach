@@ -322,3 +322,18 @@ credential-free. Normal user-operated product login, a user-visible trusted
 controller and real authenticated role/scope/write/client evidence are still
 open. The current development shell has no user-visible display, and the
 retired SSH/VNC/terminal workflow is not an accepted product surface.
+
+
+### Private HTTP allocation and cleanup race follow-up
+
+The JavaScript SDK private HTTP allocation now retains the pending flight
+through post-factory authorization and the SDK initialization callback.
+Revocation, disconnect and allocation deadline abort admission; a delayed
+authorization result cannot publish a session. A binding with missing or
+failed disposal quarantines its owner reservation until runtime shutdown;
+late and active cleanup failure cannot admit additional native contexts.
+A rejected factory remains responsible for its own partial cleanup. Tests
+cover both reauthorization boundaries, active/late/missing disposal and
+prior timeout, isolation and teardown contracts. Targeted 10/10 and full
+MCP 48/48 PASS on the candidate. No actual authenticated DP or public
+listener qualification.
