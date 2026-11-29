@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test transport.test.mjs"
+    "test": "node --test transport.test.mjs native_read_batch.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2"

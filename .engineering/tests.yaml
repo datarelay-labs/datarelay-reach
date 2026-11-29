@@ -88,12 +88,13 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture && npm run test:cli:fixture"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture && npm run test:cli:fixture"
     invariants:
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
       - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
+      - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
     release_gate: false
 
   - id: POC-NOVNC-TRANSPORT-001

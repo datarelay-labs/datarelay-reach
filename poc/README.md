@@ -268,3 +268,34 @@ No credential, API key, target, arbitrary path or header input is accepted.
 This is not a product MCP server, remote transport, real role proof, or
 a demonstration that ChatGPT/Claude is connected. The SDK low-level API
 is a protocol experiment, not a final architecture choice.
+
+## Owner-minimized one-login SDK batch
+
+Use the existing authorized SSH local-forwarding noVNC procedure and the
+same approved DP origin/pin, adding `--batch`:
+
+```sh
+./private_novnc.sh --batch https://YOUR_APPROVED_DP 'sha256//YOUR_VERIFIED_SPKI'
+```
+
+Prerequisite: npm ci --ignore-scripts has been completed in both poc/browser
+and poc/mcp. Set a separate temporary VNC password and use the native UI to
+sign in. Press Enter once in the existing SSH terminal after login.
+No username/email, timezone, language or further logout input is needed.
+The runner uses an in-process MCP SDK client/server pair with the same
+native browser context, executes fixed read-only tools, rejects unknown
+operations and invalid arguments, then attempts the fixed native current
+session logout once (no clear-all option). It observes native status and
+protected read denial, and tests subsequent MCP read denial. The logout
+request uses the previously identified native route and body; its actual
+execution is not yet verified. A failed or uncertain logout is not replayed
+or deemed successful merely because the browser closes. Report only final
+sanitized JSON. No network MCP listener, browser remote debug endpoint or
+cookie export is introduced. Actual ChatGPT/Claude client connection is
+not established. The old manual proof remains available.
+
+This batch is a P08/P10 feasibility slice, not P04-P06 write/role/scope
+acceptance. Actual lab writes need an identified disposable object and
+an exact reversible contract; read-only and scoped users must be
+designated with existing native permissions, no new accounts or ACL changes
+unless separately approved. Do not provide credentials to AI.

@@ -60,3 +60,13 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
 - P09: 실제 자체 서명 DP에 다른 SPKI를 지정한 Chromium preflight 실패(예상된 거절), 정상 pin 성공 증거는 이전 실행에 존재. Chromium의 SPKI 예외 옵션은 일반적인 유효 인증서에 대한 강제 pinning 계약과 같지 않다. 최종 transport의 모든 연결에 대한 pin 강제, egress 및 메모리 저장 통제는 아직 검증되지 않았다.
 - P10: 고정 @modelcontextprotocol/sdk 1.32.2로 Linux stdio 프로토콜 실험 구현. 실제 SDK Client가 별도 자식 Server 프로세스를 시작하여 initialize/listTools/callTool 및 입력 거절을 검증했다. 합성 세션 전용이며 실제 DP 세션·ChatGPT/Claude Client 연결 또는 최종 transport 결정은 아니다.
 - Owner는 반복 테스트를 직접 수행하지 않고 AI가 남은 구현/검증을 맡도록 요청했다. 이미 확보한 실제 증거는 재사용하고, 자체 수행 가능한 작업을 먼저 진행한다. 마지막 인증 브라우저가 종료되었으므로 현재 이용할 수 있는 승인된 실제 DP 세션은 없다. 새로운 비밀 조회/세션 탈취/권한 변경 없이 실제 P04~P08 검증을 수행하려면 정상 인증이 가능한 지정 계정과 테스트 대상이 필요하다. 합성 결과를 실제 성공으로 승격하지 않는다. 새로운 사용자 테스트 요청은 불가피한 실제 환경 조건을 제외하고 하지 않는다.
+
+- Owner-minimized batch: a separate `--batch` launcher uses the approved
+  noVNC surface for human native login, then automatically runs the actual
+  in-process SDK client against fixed read-only operations in that browser,
+  tests invalid/unregistered operation rejection, attempts native
+  current-session logout once and verifies native and MCP read denial.
+  No network listener or secret export. SDK tests 4/4, browser policy 19/19,
+  synthetic Chromium CLI 3/3 PASS. Real batch and logout POST NOT_RUN.
+  P04–P06 are not part of the batch: actual disposable lab object and
+  existing role/scope accounts have not been designated.
