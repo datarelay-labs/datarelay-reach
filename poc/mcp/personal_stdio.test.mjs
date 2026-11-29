@@ -11,3 +11,8 @@ test("personal entrypoint never accepts a pin argument or credentials",()=>{
  const r=spawnSync("bash",[launch,"https://fixture.invalid","admin","extra"],{encoding:"utf8",env:{PATH:process.env.PATH||"/usr/bin:/bin",DISPLAY:":99"}});
  assert.equal(r.status,2);assert.equal(r.stdout,"");
 });
+
+test("private socket launch requires trusted interactive terminal",()=>{
+ const r=spawnSync("bash",[launch,"--socket","https://fixture.invalid","admin"],{encoding:"utf8",env:{PATH:process.env.PATH||"/usr/bin:/bin",DISPLAY:":99"}});
+ assert.equal(r.status,2);assert.equal(r.stdout,"");assert.match(r.stderr,/trusted non-root graphical Linux/);
+});

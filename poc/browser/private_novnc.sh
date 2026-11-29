@@ -68,7 +68,11 @@ if [[ "${1:-}" == "--worker" ]]; then
     printf 'Use the displayed native DP page for login; never enter DP credentials in the terminal.\n'
     printf 'Session closes after proof completion or the 20-minute limit; SSH disconnect triggers best-effort cleanup.\n\n'
     unset ISOC_POC_BATCH ISOC_POC_ROLES ISOC_POC_CHART
-    if [[ "$mode" == roles-chart ]]; then
+    if [[ "$mode" == gateway ]]; then
+        printf '%s\n' 'Private personal Gateway trial: normal certificate trust only; D06 pin mode is not yet supported.'
+        run_bounded bash "$base/../mcp/launch-personal.sh" --socket "$@"
+        exit
+    elif [[ "$mode" == roles-chart ]]; then
         export ISOC_POC_CHART=1
     elif [[ "$mode" == roles ]]; then
         export ISOC_POC_ROLES=1
@@ -90,9 +94,14 @@ elif [[ "${1:-}" == "--self-test-tty" && "$#" == 1 ]]; then
 else
     if [[ "${1:-}" == "--batch" ]]; then mode=batch; shift;
     elif [[ "${1:-}" == "--roles" ]]; then mode=roles; shift;
-    elif [[ "${1:-}" == "--roles-chart" ]]; then mode=roles-chart; shift; fi
+    elif [[ "${1:-}" == "--roles-chart" ]]; then mode=roles-chart; shift;
+    elif [[ "${1:-}" == "--gateway" ]]; then mode=gateway; shift; fi
     [[ -t 0 && -t 1 && -t 2 ]] || fail "Trusted interactive SSH terminal required."
-    [[ "$#" == 1 || "$#" == 2 ]] || fail "Usage: $0 [--batch|--roles|--roles-chart] HTTPS_ORIGIN [sha256//PUBLIC_SPKI]"
+    if [[ "$mode" == gateway ]]; then
+        [[ "$#" == 2 ]] || fail "Usage: $0 --gateway HTTPS_ORIGIN USERNAME"
+    else
+        [[ "$#" == 1 || "$#" == 2 ]] || fail "Usage: $0 [--batch|--roles|--roles-chart] HTTPS_ORIGIN [sha256//PUBLIC_SPKI]"
+    fi
 fi
 [[ "$(findmnt -n -o FSTYPE /dev/shm)" == tmpfs ]] || fail "Memory-backed workspace required."
 for cmd in Xvfb xauth xvfb-run x11vnc websockify timeout curl ss node dbus-run-session; do

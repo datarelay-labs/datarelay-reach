@@ -224,3 +224,19 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   MCP 25/25 and browser unit 20/20 before final affected cleanup;
   affected synthetic Chromium 1/1 and final changed-test subset 10/10 PASS.
   No actual DP login or external client acceptance; no final stack decision.
+
+- P10 independent remote/headless transport candidate: add one-shot
+  same-UID private Unix socket in owned mode-0700 tmpfs and a fixed
+  stdio attach process, use actual MCP SDK across separate processes.
+  No TCP listener, arbitrary relay or credentials. Integrate optional
+  --socket personal launch and trusted --gateway noVNC wrapper mode;
+  browser normal TLS remains mandatory in this mode, no D06 exception.
+  Verify exact owned socket/ancestor paths, mode-0600 socket, reject
+  untrusted path/permissions and concurrent/second/reconnect attempts,
+  disconnect closes binding and cleans socket. Personal cleanup now
+  bounds once-only native logout; no remote revocation guarantee.
+  MCP 29/29, browser unit 21/21, actual synthetic noVNC transport/TTY
+  PASS. Actual SDK child is synthetic DP adapter, not a live SSH or AI
+  client. New wrapper positive authenticated mode, D06, actual
+  ChatGPT/Claude and remote HTTP/OAuth still NOT_RUN. No public
+  exposure, real DP login/write, or system auth/config change.

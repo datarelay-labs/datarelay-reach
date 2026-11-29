@@ -467,3 +467,35 @@ The lifecycle logout tool returns OUTCOME_UNKNOWN after its trusted 60-second
 deadline; it cannot guarantee remote logout or cancel an already dispatched
 request. Duplicate calls reuse the outcome rather than issue another logout.
 The bounded audit contains sanitized UTC time and duration.
+
+### SSH-only personal Gateway transport candidate
+
+For a trusted operator on a graphical Linux desktop, the previous stdio
+launch is unchanged. The new `poc/browser/private_novnc.sh --gateway
+HTTPS_ORIGIN USERNAME` mode uses the existing temporary SSH-only noVNC
+transport, launches the personal Gateway with `--socket`, and prints the
+private Unix socket path to the operator's terminal. It does not accept
+a pin argument yet: the browser still requires normal certificate trust.
+**Do not run this mode on the self-signed AIO until D06 is implemented.**
+
+A trusted local stdio MCP client under the same Linux UID can execute
+`node /absolute/repo/poc/mcp/attach_private.mjs /dev/shm/.../mcp.sock`;
+a remote stdio client may run that exact command through an existing
+authorized SSH account. The bridge accepts only an exact owned socket
+inside its private tmpfs workspace, not arbitrary sockets or TCP
+destinations. No DP password, cookie, session ID, new TCP listener or
+public MCP URL is exposed. The socket permits one client, denies a
+second connection and never reattaches after disconnect. The existing
+operator terminal and private display remain required; closing the
+client triggers binding closure and best-effort current-session logout.
+The local OS account is the trust boundary, not isolation from another
+process with the same UID or root. The wrapper's 20-minute limit still
+applies; forced termination can prevent native logout. Local cleanup
+does not prove remote revocation.
+
+Verified a real MCP SDK child through the socket with a synthetic
+anonymous adapter, second-peer denial, disconnect and removal; actual
+noVNC transport/TTY self-test PASS. Real SSH client, authenticated
+native Gateway through this path, D06 support, ChatGPT/Claude app
+connection, and remote HTTP/OAuth remain NOT_RUN. This is a PoC
+transport, not a deployed service or completed personal product.
