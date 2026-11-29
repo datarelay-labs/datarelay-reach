@@ -33,6 +33,13 @@ export function createReadProof(page,target) {
         throw new Error("Exact UI account identifier required");
       return read("user.current",field,expected);
     },
+    // Trusted process only; never expose the fingerprint as MCP output.
+    identityBinding:async(expected,binding=null)=>{
+      if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
+         (binding!==null&&!/^[a-f0-9]{64}$/.test(binding)))throw new Error("Invalid trusted identity binding");
+      if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:operation("user.current"),field:"trusted_binding",expected,denial:false,buildDigest,binding});
+    },
     compareVisibleIdentifier:(expected)=>{
       if(expected!==null && (typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)))
         throw new Error("One exact UI username or email required");
@@ -52,7 +59,7 @@ export function createReadProof(page,target) {
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
         op?.id==="candidate.user.preferences"?"/api/user-settings":null;
@@ -109,6 +116,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest})
       const r=await read(path,262144);
       const data=r.body?.data;
       const recognized=!!data&&typeof data==="object"&&["name","email","user_id"].some(k=>typeof data[k]==="string"&&data[k].length>0);
+      if(field==="trusted_binding"){
+        if(r.status!==200||!recognized)return {authenticated:true,current_user_read:false};
+        // Require stable product account identifier and exact operator-selected name.
+        if(data.name!==expected||typeof data.user_id!=="string"||!data.user_id||data.user_id.length>256||
+           !["root","partner","tenant"].includes(data.user_role))return {authenticated:true,identity_match:false};
+        const optionalScope=[data.org_id,data.cust_id];
+        if(optionalScope.some(v=>v!==undefined&&v!==null&&(typeof v!=="string"||v.length>256)))
+          return {authenticated:true,identity_match:false};
+        const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+          new TextEncoder().encode(JSON.stringify([data.user_id,data.name,data.user_role,...optionalScope.map(v=>v??null)])))))
+          .map(x=>x.toString(16).padStart(2,"0")).join("");
+        return {authenticated:true,current_user_read:true,identity_match:binding===null||binding===fingerprint,
+          ...(binding===null?{binding:fingerprint}:{})};
+      }
       const identity_match=recognized&&typeof expected==="string"&&expected.length>0&&expected.length<=256&&
         (field==="name_or_email"?(data.name===expected||data.email===expected):
           ["name","email","user_id"].includes(field)&&data[field]===expected);

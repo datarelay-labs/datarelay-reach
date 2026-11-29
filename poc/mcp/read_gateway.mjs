@@ -44,7 +44,7 @@ export function createReadGateway(proof){
            if(closed||generation!==epoch)result=fail("AUTH_REQUIRED");
            else if(typeof v?.authenticated!=="boolean")result=fail("UPSTREAM_ERROR");
            else if(!v.authenticated){
-             if(state==="ACTIVE")state="EXPIRED";
+             if(state==="ACTIVE"||v.binding_invalid===true)state="EXPIRED";
              result=tool==="auth_status"||op==="auth.status"?ok({authenticated:false}):fail("AUTH_REQUIRED");
            }else{
              state="ACTIVE";

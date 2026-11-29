@@ -404,3 +404,31 @@ unproven, and external client authentication, trusted login initiation,
 actual natural expiry/restart, full TLS enforcement and live write
 authorization remain incomplete. No new operator login is required for
 this change.
+
+### Personal graphical Linux stdio candidate (not release-ready)
+
+Run `poc/mcp/setup-personal.sh` as a non-root development user on
+Linux with Node 22+ and existing Chromium system dependencies.
+The script installs locked Node packages and the pinned Playwright browser;
+it does not configure a service, certificate trust, OS permissions or firewall.
+For a trusted local stdio client on a graphical Linux desktop, its
+operator-selected command is `poc/mcp/launch-personal.sh HTTPS_ORIGIN USERNAME`.
+Only a normal-trust HTTPS DP is accepted. No password, pin exception,
+arbitrary URL, target switching or browser remote-debugging port is exposed.
+Use the visible native DP login browser. `authenticate` gives instructions
+only; `logout` closes the local binding and attempts current-session
+native logout once, with a sanitized verification result. Closing the
+client/browser also attempts cleanup; forced termination or closed browser
+can prevent native logout. A new process requires a new native login.
+The fixed account name, user ID and scope fingerprint are checked
+inside the trusted adapter and not exposed to MCP. Observed expiry or
+identity change invalidates the binding; an unobserved same-account
+re-login between requests is not proven distinguishable.
+Normal TLS trust was tested against the approved AIO and rejected its
+self-signed certificate; the entrypoint failed closed and removed its
+tmpfs directory. Do not disable certificate verification. The approved
+D06 strict per-origin exception is not yet implemented in this entrypoint.
+No successful authenticated graphical launch or real ChatGPT/Claude
+connection yet. The stdio SDK child tests use synthetic adapters.
+The remote/headless Linux server and private tunnel deployment remain
+open; this local graphical candidate does not replace them.

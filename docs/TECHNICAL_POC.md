@@ -142,3 +142,21 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   connection, new DP mutation or login. No deployable service, no
   new public port, no final stack or Phase 2 gate decision. The previous
   combined --roles-chart trial is deferred until combined acceptance.
+
+- P08/P10 continuation: graphical Linux personal stdio entrypoint and
+  non-root locked dependency setup script, successfully executed setup
+  on DEV DR Atlas. Shared native/HTTP/stdio MCP core; stdio adds fixed
+  authenticate guidance and once-only logout, no credentials or session
+  IDs in tools. Trusted identity checks exact operator-selected name,
+  stable user ID, user role and optional org/tenant IDs; memory-only
+  fingerprint, scope/account changes rejected, no raw identifier in MCP.
+  21/21 MCP, 19/19 browser unit, 11/11 synthetic Chromium before final
+  affected fix, affected Chromium 2/2 afterward. npm production
+  dependency audits 0 reported vulnerabilities in both packages.
+  Actual anonymous strict TLS curl against approved AIO exit 60
+  (self-signed), personal entrypoint exit 1 and no tmpfs residue.
+  No credential submission; positive authenticated personal launch and
+  real external AI client not verified. D06 strict SPKI exception,
+  remote/headless Linux transport, full browser egress, same-account
+  unobserved session replacement, natural expiry/restart remain open.
+  No production/configuration/permission changes or external listener.

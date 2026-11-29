@@ -15,12 +15,42 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc"}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null}={}){
  const gateway=createReadGateway(proof);
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
- server.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
+ const lifecycle=typeof logoutCurrent==="function";
+ let logoutResult;
+ const listed=lifecycle?[...tools,
+  {name:"authenticate",description:"Guide the operator to the already opened native login browser; never accepts credentials",inputSchema:empty},
+  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]:tools;
+ const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
+ async function lifecycleCall(name,args){
+   if(!emptyArgs(args))return {status:"INVALID_INPUT"};
+   if(name==="authenticate"){
+     if(["CLOSED","EXPIRED"].includes(gateway.state()))return {status:"AUTH_REQUIRED",action:"RELAUNCH_TRUSTED_CLIENT"};
+     const r=await gateway.invoke("auth_status");
+     if(r.status!=="OK")return r;
+     if(gateway.state()==="EXPIRED")return {status:"AUTH_REQUIRED",action:"RELAUNCH_TRUSTED_CLIENT"};
+     return {status:"OK",authenticated:r.authenticated,action:r.authenticated?"NONE":"SIGN_IN_IN_TRUSTED_BROWSER"};
+   }
+   if(!logoutResult){
+     gateway.close();
+     logoutResult=(async()=>{
+       try{
+         const r=await logoutCurrent();
+         return r?.native_logout_verified===true&&r?.post_logout_read_denied===true?
+           {status:"OK",native_logout_verified:true,post_logout_read_denied:true}:
+           {status:"OUTCOME_UNKNOWN"};
+       }catch{return {status:"OUTCOME_UNKNOWN"};}
+     })();
+   }
+   return logoutResult;
+ }
+ server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:listed}));
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
-   const body=await gateway.invoke(params.name,params.arguments??{});
+   const args=params.arguments??{};
+   const body=lifecycle&&["authenticate","logout"].includes(params.name)?
+     await lifecycleCall(params.name,args):await gateway.invoke(params.name,args);
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  });
  server.onclose=()=>gateway.close();
