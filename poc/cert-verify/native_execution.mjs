@@ -3,6 +3,8 @@
 // process protocol is not an HTTP endpoint or a user login interface.
 import {spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
+import {access,lstat} from "node:fs/promises";
+import {constants} from "node:fs";
 import {createProofCommands} from "./proof_commands.mjs";
 const binary=fileURLToPath(new URL("../rust-core/target/debug/native_execution",import.meta.url));
 const MAX_FRAME=65536;
@@ -11,6 +13,10 @@ const tools=new Set(["auth_status","authenticate","logout","search_operations","
 const statuses=new Set(["OK","INVALID_INPUT","UNVERIFIED_OPERATION","AUTH_REQUIRED","UPSTREAM_ERROR","UPSTREAM_TIMEOUT","LIMIT_EXCEEDED","OUTCOME_UNKNOWN"]);
 const fail=status=>({status});
 const decoder=new TextDecoder("utf-8",{fatal:true});
+// Startup check of the fixed repository binary only, not a login check.
+export async function checkRustExecution(){
+ try{const st=await lstat(binary);if(!st.isFile()||st.isSymbolicLink())return false;await access(binary,constants.X_OK);return true;}catch{return false;}
+}
 export async function openRustExecution(binding,{initiallyAuthenticated=true,onInvalidated=()=>{},callTimeoutMs=100000}={}){
  if(typeof initiallyAuthenticated!=="boolean"||typeof onInvalidated!=="function"||!Number.isSafeInteger(callTimeoutMs)||callTimeoutMs<1||callTimeoutMs>120000)throw Error("Invalid trusted execution configuration");
  const commands=createProofCommands(binding);
