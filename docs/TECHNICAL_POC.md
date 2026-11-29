@@ -240,3 +240,29 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   client. New wrapper positive authenticated mode, D06, actual
   ChatGPT/Claude and remote HTTP/OAuth still NOT_RUN. No public
   exposure, real DP login/write, or system auth/config change.
+
+- P10 remote HTTPS preparation: extracted a private loopback Streamable HTTP
+  boundary with injected trusted authorize and isolated binding factory.
+  Real SDK clients exercised two synthetic connections, cross-owner session
+  rejection, absent/revoked token denial, duplicate connection, bounded
+  capacity and request size, recheck during allocation, termination and
+  disposal. This is not an OAuth issuer or deployed service. Trusted
+  callback lifetime/deadline, revocation disposal, actual native per-user
+  browser factory and remote TLS/OAuth remain integration gates.
+  MCP 31/31 PASS, final affected HTTP 2/2 PASS.
+- Existing isoc-authenticated-web-mcp README/OPERATIONS/PRODUCT_SPEC
+  confirm actual ChatGPT and Claude development acceptance via separate
+  HTTPS endpoint, loopback backend, accountless OAuth consent and private
+  login links. Reuse its protocol and ingress pattern selectively, not
+  its persisted profiles or HTTP-only site login. Do not modify or share
+  its live service/state. DP gateway requires separately approved
+  development endpoint and restricted enrollment/connection authentication,
+  explicit DP target and memory-only product sessions.
+- D06 remains unresolved: read-only host inventory confirms x86_64
+  Xeon E5-2620 VMware development host, no installed system Electron;
+  no visible matching coredump metadata for previous install failure.
+  Exact exit132 cause remains unknown. Do not ask owner to bypass a
+  runtime security restriction. A supported, designated lab runtime
+  with native certificate verification needs positive and negative
+  credential-free tests before actual login. No new DP mutation,
+  authentication changes or public deployment in this turn.

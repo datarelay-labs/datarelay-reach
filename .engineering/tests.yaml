@@ -150,4 +150,5 @@ scenarios:
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
       - "same-UID private tmpfs Unix socket, real SDK child attach, one connection, no reconnect, cleanup"
+      - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
     release_gate: false
