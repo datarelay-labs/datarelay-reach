@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 pub mod adapter;
 pub mod audit;
 pub mod catalog;
+pub mod confirmation;
 pub mod gateway;
 pub mod http_gateway;
 pub mod native_channel;

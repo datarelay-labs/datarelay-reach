@@ -252,3 +252,19 @@ describe after terminal native expiry. The Rust authenticate result now
 returns the reconnect action after invalidation. Tests do not silently
 regenerate expected fixtures (`node tool-contract.mjs --generate` is
 explicit only). This is not real authenticated DP or external client proof.
+
+
+## Trusted-only confirmation contract
+
+The Rust `ConfirmationStore` binds a one-time in-memory confirmation to
+connection/account/DP/operation/build/effect and a bounded canonical parameter
+SHA-256 digest. It stores no normalized parameter values. Its trusted caller
+must validate native identity and authorization and obtain approval via an
+independent human UI; it never grants product permissions or dispatches a
+write. Approval expires, is canceled on connection closure, or is consumed
+atomically once; denial/restart invalidate it. Four deterministic tests
+include 16-way competing consumption. This candidate accepts only safe
+integral numeric parameters (stricter than JS for nonintegral floats); a
+verified operation-specific numeric contract is required before extending
+that domain. IDs/digests are internal and are not interoperable across the
+JS/Rust stores. No actual product change or confirmation UI is included.

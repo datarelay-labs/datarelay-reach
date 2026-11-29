@@ -171,5 +171,6 @@ scenarios:
       - "fixed bounded proof IPC to trusted native runtime; cancelled/invalid replies poison channel; actual Rust SDK child exercised by Node synthetic parent; optional explicit anonymous AIO fixture"
       - "bounded secret-free per-binding audit trail, cancellation and actual disposal outcome, trusted snapshot retained across reconnect and isolated across owners"
       - "shared six-tool JS SDK/Rust lifecycle contract: 42 calls, two explicit stricter Rust terminal metadata denials"
+      - "trusted-only confirmation scope and bounded digest, one-use approval, expiry/deny/restart/cancel and concurrent consume; no actual write dispatch"
       - "no public listener or actual authenticated DP integration"
     release_gate: false
