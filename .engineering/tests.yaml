@@ -71,6 +71,7 @@ scenarios:
     command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npm test"
     invariants:
       - "canonical HTTPS origin, verified pin format, read-only request allowlist"
+      - "offline native certificate policy: exact origin, SPKI and restricted exception classes (not live browser verification)"
       - "no credential input or submission in the surface probe"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
     release_gate: true
@@ -147,4 +148,5 @@ scenarios:
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
       - "trusted account binding and fixed lifecycle tools; personal launch rejects untrusted/headless or extra arguments"
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
+      - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
     release_gate: false

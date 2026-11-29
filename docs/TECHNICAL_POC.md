@@ -193,3 +193,34 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   Mandatory acceptance: approved self-signed positive connection,
   mismatched key rejection (including otherwise trusted certificates),
   origin isolation and actual native client/session proof.
+
+- D06 native verifier alternative investigated using the official
+  Electron session certificate callback API
+  (https://www.electronjs.org/docs/latest/api/session#setcertificateverifyprocproc).
+  It can receive certificate/error metadata without a TLS-terminating
+  proxy; its hostname-only callback and cached results require separate
+  exact-origin request enforcement and runtime verification. Offline
+  candidate policy checks leaf SPKI, date validity, exact hostname,
+  permits only known authority/name error codes, preserves default
+  Chromium verification for normally trusted matching certificates,
+  and denies all other keys/origins. Tested using generated synthetic
+  X.509 certificates, including otherwise-trusted mismatch as simulated
+  callback input. No Electron runtime test: pinned 45.5.0 npm package
+  installed in isolated scratch directory, official binary installer
+  exited 132 (Illegal instruction); exact cause not established. Installer
+  source mentions possible OS policy restriction of its native extractor;
+  do not bypass or infer this was the cause. Removed experimental
+  dependency and local node_modules. No browser/OS trust configuration
+  change or AIO session. This offline code is not connected to production
+  or personal stdio, not an accepted D06 implementation. The previous
+  blocked opaque TLS experiment was discarded and not rerun via another
+  path. D06 remains mandatory and incomplete.
+- Independent Gateway fix: overall read deadline (default 30 seconds)
+  permanently closes the local binding and suppresses late results;
+  logout deadline (default 60 seconds) reports OUTCOME_UNKNOWN and never
+  replays native logout. Neither implies cancellation of already-dispatched
+  upstream work or successful native revocation. Add UTC timestamp and
+  elapsed time to bounded sanitized audit, including lifecycle tools.
+  MCP 25/25 and browser unit 20/20 before final affected cleanup;
+  affected synthetic Chromium 1/1 and final changed-test subset 10/10 PASS.
+  No actual DP login or external client acceptance; no final stack decision.

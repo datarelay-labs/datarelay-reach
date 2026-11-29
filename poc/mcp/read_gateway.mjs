@@ -8,18 +8,20 @@ const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&
  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const ok=data=>({status:"OK",...data});
 const fail=status=>({status});
-export function createReadGateway(proof){
+export function createReadGateway(proof,{timeoutMs=30000}={}){
+ if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("Invalid trusted deadline");
  if(typeof proof?.status!=="function"||typeof proof?.compareVisibleIdentifier!=="function")throw Error("Trusted native adapter required");
  let adapter=proof,state="UNAUTHENTICATED",busy=false,closed=false,epoch=0;
  const audit=[];
- function record(tool,operation,status){
-   audit.push(Object.freeze({request_id:randomUUID(),tool,operation,status}));
+ function record(tool,operation,status,started){
+   audit.push(Object.freeze({request_id:randomUUID(),timestamp:new Date().toISOString(),tool,operation,status,elapsed_ms:Math.max(0,Date.now()-started)}));
    if(audit.length>64)audit.shift();
  }
  function close(){
    closed=true;epoch++;state="CLOSED";adapter=null;
  }
  async function invoke(tool,args={}){
+   const started=Date.now();
    const knownTool=["auth_status","search_operations","describe_operation","execute_operation"].includes(tool)?tool:"unknown";
    const op=typeof args?.operation_id==="string"&&Object.hasOwn(entries,args.operation_id)?args.operation_id:null;
    let result;
@@ -35,32 +37,40 @@ export function createReadGateway(proof){
      else if(busy)result=fail("LIMIT_EXCEEDED");
      else{
        busy=true;const generation=epoch;const bound=adapter;
-       try{
-         if(state==="EXPIRED")result=fail("AUTH_REQUIRED");
-         else{
-           const v=await bound.status();
-           if(closed||generation!==epoch)result=fail("AUTH_REQUIRED");
-           else if(typeof v?.authenticated!=="boolean")result=fail("UPSTREAM_ERROR");
-           else if(!v.authenticated){
-             if(state==="ACTIVE"||v.binding_invalid===true)state="EXPIRED";
-             result=tool==="auth_status"||op==="auth.status"?ok({authenticated:false}):fail("AUTH_REQUIRED");
-           }else{
-             state="ACTIVE";
-             if(tool==="auth_status"||op==="auth.status")result=ok({authenticated:true});
-             else{
-               const read=await bound.compareVisibleIdentifier(null);
-               if(closed||generation!==epoch)result=fail("AUTH_REQUIRED");
-               else if(read?.authenticated===false){state="EXPIRED";result=fail("AUTH_REQUIRED");}
-               else if(read?.authenticated===true&&read.current_user_read===true)result=ok({current_user_read:true});
-               else result=fail("UPSTREAM_ERROR");
-             }
-           }
+       let timer;
+       async function nativeCall(){
+         if(state==="EXPIRED")return fail("AUTH_REQUIRED");
+         const v=await bound.status();
+         if(closed||generation!==epoch)return fail("AUTH_REQUIRED");
+         if(typeof v?.authenticated!=="boolean")return fail("UPSTREAM_ERROR");
+         if(!v.authenticated){
+           if(state==="ACTIVE"||v.binding_invalid===true)state="EXPIRED";
+           return tool==="auth_status"||op==="auth.status"?ok({authenticated:false}):fail("AUTH_REQUIRED");
          }
-       }finally{busy=false;}
+         state="ACTIVE";
+         if(tool==="auth_status"||op==="auth.status")return ok({authenticated:true});
+         const read=await bound.compareVisibleIdentifier(null);
+         if(closed||generation!==epoch)return fail("AUTH_REQUIRED");
+         if(read?.authenticated===false){state="EXPIRED";return fail("AUTH_REQUIRED");}
+         if(read?.authenticated===true&&read.current_user_read===true)return ok({current_user_read:true});
+         return fail("UPSTREAM_ERROR");
+       }
+       try{
+         // A hung adapter must never hold the connection indefinitely. On a
+         // deadline, permanently close the binding. A late adapter result
+         // is discarded and cannot initiate another native operation.
+         result=await Promise.race([nativeCall(),new Promise(resolve=>{
+           timer=setTimeout(()=>{close();resolve(fail("UPSTREAM_TIMEOUT"));},timeoutMs);
+         })]);
+       }finally{clearTimeout(timer);busy=false;}
      }
    }catch{result=fail("UPSTREAM_ERROR");}
-   record(knownTool,op,result.status);
+   record(knownTool,op,result.status,started);
    return result;
  }
- return Object.freeze({invoke,close,state:()=>state,audit:()=>audit.map(e=>({...e}))});
+ return Object.freeze({invoke,close,state:()=>state,audit:()=>audit.map(e=>({...e})),
+   recordLifecycle:(tool,status,started)=>{
+     if(!["authenticate","logout"].includes(tool)||!["OK","INVALID_INPUT","AUTH_REQUIRED","UPSTREAM_ERROR","UPSTREAM_TIMEOUT","LIMIT_EXCEEDED","OUTCOME_UNKNOWN"].includes(status))return;
+     record(tool,null,status,started);
+   }});
 }
