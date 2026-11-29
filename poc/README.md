@@ -445,3 +445,5 @@ same list. Discovery entries cannot be described or executed through
 MCP, even when guessed by ID. Promotion requires actual native
 contract/role/scope and safety evidence and reviewed adapter changes.
 No raw product source or customer data is included.
+
+Self-signed certificate support is mandatory under D06, not a future optional feature. The existing noVNC proof supports the approved SPKI exception, but is not full strict pin enforcement. The personal stdio candidate must not be treated as complete until D06's positive and negative runtime tests pass. Do not use global certificate verification bypass or install trust anchors silently.

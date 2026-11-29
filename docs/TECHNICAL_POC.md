@@ -175,3 +175,21 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   invalid routes, duplicate identifiers, unsupported promotion, and
   build mismatch. 23/23 MCP/fixture and affected Chromium 1/1 PASS.
   No actual business API call, data export or mutation. Phase 1 open.
+
+- Owner reaffirmed D06: self-signed DP certificates are a required
+  deployment scenario, not an optional future enhancement.
+  Existing private noVNC native browser PoC previously succeeded
+  with the approved DP SPKI exception; this is not full pin
+  enforcement for otherwise trusted but mismatched certificates.
+  Actual approved AIO TLS 1.2 handshake support confirmed without
+  credentials. Experimental opaque CONNECT handshake gate failed
+  closed with no verified tunnel: Chromium negotiated an unsupported
+  TLS version despite the requested maximum. The follow-up browser
+  experiment was blocked by execution safety controls; not retried
+  through a different path. Experimental implementation not retained
+  as runtime code. No trust-store changes, TLS downgrade policy,
+  generic certificate bypass or authenticated traffic interception.
+  Normal CA-only personal entrypoint remains incomplete for D06.
+  Mandatory acceptance: approved self-signed positive connection,
+  mismatched key rejection (including otherwise trusted certificates),
+  origin isolation and actual native client/session proof.
