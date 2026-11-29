@@ -53,3 +53,25 @@ session. Browser preflight does not establish identity or authority.
 If a normal UI integration is unavailable or blocked by the platform, record
 that limitation; no alternative executor or transport may be used to evade a
 denial. Do not begin the MVP until the actual PoC gate is satisfied.
+
+## Follow-up evidence
+
+The corrected read-only probe executed successfully on main 803cd12:
+root/login navigation, username and Next present, password field present but
+hidden, credentials not submitted. Previous surface execution denial no
+longer prevents this specific diagnostic. It does not establish login.
+
+A loopback-only synthetic Chromium integration test passed with three
+independent contexts and a fresh context. Admin write/restore, reader denial
+with unchanged state, both cross-tenant denials, current-session logout,
+synthetic expiry and fresh-context denial passed. This validates browser
+session mechanics with fictional fixtures, not actual DP permissions or
+server-side session expiry. No real session or cookie was accessed.
+
+DEV DR Atlas has Xvfb/xauth and Chromium but no DISPLAY or WAYLAND_DISPLAY;
+DRLink exposes shell/file operations, not a human-operated graphical
+surface. SSH forwarding was not confirmed. Do not expose a remote desktop,
+change SSH access, or deploy a public login service without a separately
+authorized security boundary. A trusted interactive Linux browser
+environment is required for the next real native-session PoC; no credentials
+should be provided to AI. No final architecture selected.

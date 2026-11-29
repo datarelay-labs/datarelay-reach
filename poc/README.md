@@ -45,3 +45,17 @@ browser-backed gateway must use a trusted interactive browser surface without
 collecting credentials or exporting cookies. DEV DR Atlas currently has no
 graphical DISPLAY. No remote login UI has been deployed. Actual authenticated
 API access and logout remain unverified.
+
+## Synthetic browser session lifecycle
+
+Run on a development Linux host with the locked Playwright dependency and
+matching installed Chromium, using `cd poc/browser && npm run test:fixture`.
+A random-port loopback-only synthetic HTTP server supplies fictional role and
+tenant profiles. Independent nonpersistent Chromium contexts exercise native
+cookie delivery, admin change/readback/restore, reader and cross-tenant
+denials, logout, synthetic expiry, and fresh-context unauthenticated state.
+No real DP, credentials, cookie export or production policy is involved.
+This is browser feasibility evidence, not P02–P08 real DP acceptance or
+proof of production memory-only browser storage. The routine policy tests
+do not require Chromium; the fixture is registered as a separate nightly
+integration scenario with explicit browser setup.
