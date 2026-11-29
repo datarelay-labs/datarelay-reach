@@ -142,7 +142,7 @@ scenarios:
 
   - id: POC-RUST-PROJECTION-001
     cost: cheap
-    estimated_seconds: 60
+    estimated_seconds: 100
     timeout_seconds: 300
     agent_default: true
     scope: unit
@@ -166,5 +166,6 @@ scenarios:
       - "Rust and JS catalog 53 shared search/describe cases; verified-only metadata and discovered candidate denial"
       - "Rust read dispatch binds ledger generation, fixed catalog, one native read per binding, cancelled/late result rejection; direct SDK HTTP owner-isolated synthetic integration"
       - "trusted asynchronous typed adapter, unique gateway claim, six-tool SDK lifecycle, one-shot logout, automatic expiry and cancellation; successful cleanup alone releases capacity"
+      - "actual ephemeral TCP HTTP router: trusted exact lease admission, per-owner SDK transport isolation/reconnect, revocation and logout reply drain, 1/4/16 concurrent synthetic owners"
       - "no public listener, actual authentication or live DP integration"
     release_gate: false

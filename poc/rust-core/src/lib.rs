@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 pub mod adapter;
 pub mod catalog;
 pub mod gateway;
+pub mod http_gateway;
 pub mod session_ledger;
 
 pub const MAX_RESPONSE_BYTES: usize = 262_144;
