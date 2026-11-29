@@ -249,3 +249,5 @@ OTP, 원본 사용자 데이터는 입력하거나 출력하지 않는다.
 계속한다. 비교 실패 및 미실행은 성공으로 계산하지 않는다.
 원본 식별자는 출력하지 않는다. 조회 오류가 발생해도 정상 로그아웃
 단계로 진행한다.
+
+로그아웃 검증은 특정 로그인 입력창 표시 여부 대신 Native 인증 상태와 보호 API의 401/403 응답을 사용한다. 최대 3회 읽기 관찰만 수행하며 로그인·로그아웃 요청을 재실행하지 않는다. `logout_check`에 PASS, STILL_AUTHENTICATED, STATUS_UNAVAILABLE, DENIAL_CHECK_UNAVAILABLE 또는 PROTECTED_READ_NOT_DENIED를 표시한다. 실제 인증 해제와 보호 API 거절을 별도 판정한다. 시간대/언어 불일치는 조회 실패가 아니며 정확한 UI 값의 비교는 미완료로 남긴다.
