@@ -147,6 +147,11 @@ impl BoundSession {
     pub(crate) fn begin_revoke(&self) {
         self.end(End::Revoked);
     }
+    /// Trusted process controller: wake on expiry, logout, or invalidation.
+    pub async fn wait_terminal(&self) {
+        let mut stopped = self.0.cancel.subscribe();
+        let _ = stopped.wait_for(|v| *v).await;
+    }
     pub fn active(&self) -> bool {
         self.0.gateway.active() && Instant::now() < self.0.expires
     }

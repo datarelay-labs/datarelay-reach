@@ -5,6 +5,7 @@ import {openNativeBinding} from "./native_binding.mjs";
 import {verifyGatewayFixture} from "./gateway_fixture.mjs";
 import {verifyRustProofFixture} from "./rust_proof_fixture.mjs";
 import {verifyNativePregrant} from "./native_pregrant_fixture.mjs";
+import {openRustExecution} from "./native_execution.mjs";
 import {createServer} from "node:https";
 import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
@@ -51,6 +52,22 @@ function generate(n){
 async function main(){
 try{
  await app.whenReady();
+ if(process.env.ISOC_NATIVE_EXECUTION_FIXTURE==="1"){
+   const b=await openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true});
+   let backend;
+   try{
+     const certificate_verified=b.stats().verified>0,native_protected_denied=(await b.anonymousDenial()).denied===true;
+     backend=await openRustExecution(b,{initiallyAuthenticated:false});
+     const status=await backend.invoke("auth_status");
+     const read=await backend.invoke("execute_operation",{operation_id:"user.current",parameters:{}});
+     const search=await backend.invoke("search_operations",{page_size:1});
+     const unknown=await backend.invoke("execute_operation",{operation_id:"system.info",parameters:{}});
+     await backend.close();
+     const report={certificate_verified,native_protected_denied,anonymous_status:status.status==="OK"&&status.authenticated===false,protected_tool_denied:read.status==="AUTH_REQUIRED",catalog_verified:search.status==="OK"&&search.pagination.total===2,unverified_denied:unknown.status==="UNVERIFIED_OPERATION",closed:!backend.active()&&(await backend.invoke("auth_status")).status==="AUTH_REQUIRED"&&(await b.proof.status()).binding_invalid===true};
+     report.pass=Object.values(report).every(Boolean);report.credentials_submitted=false;console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;
+   }finally{try{await backend?.close();}finally{await b.dispose();}}
+   return;
+ }
  if(process.env.ISOC_NATIVE_PREGRANT_FIXTURE==="1"){
    const report=await verifyNativePregrant(onClosed=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed}));
    console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;return;

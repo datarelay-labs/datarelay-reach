@@ -290,3 +290,37 @@ A legacy client is independent. OAuth consent/native proof denial, proof
 loss before token exchange, cross-owner session rejection, access rotation,
 revocation, transport DELETE/reconnect and teardown all pass. No real
 user-operated login, remote client or public service is qualified.
+
+
+## Native execution runtime candidate
+
+`native_execution` and `cert-verify/native_execution.mjs` provide a reusable
+private per-binding Rust execution backend, not merely the previous test
+child. The existing JS OAuth provider and private MCP SDK HTTP transport
+retain transport authentication, admission, and session ID ownership. The
+optional trusted `createExecutionBackend` configuration requires native
+pre-grant verification; it creates one child per approved native connection
+on first MCP use and preserves it across MCP transport reconnect. The child
+owns the Rust BoundSession, catalog, lifecycle and audit processing. No new
+network listener, native credential, cookie, identity fingerprint, OAuth
+bearer or upstream response crosses the inherited stream. Bounded control
+frames carry MCP operation inputs and sanitized fixed results, and native
+proof frames permit only the existing status/current-user/logout/dispose
+commands. The host retains disposal authority. One in-flight call per child;
+concurrent calls return LIMIT_EXCEEDED, deadlines invalidate and terminate,
+late results are discarded. Terminal logout/cleanup invalidates the OAuth
+connection before waiting for native cleanup; a verified result may drain.
+Failed cleanup retains reservation. This candidate uses the established JS
+SDK HTTP transport; direct Rust HTTP transport remains a separate candidate,
+not a final deployment choice.
+
+Build with `cargo build --locked --bin native_execution --example
+native_channel_probe`; run `node --test ../cert-verify/native_execution.test.mjs`
+from `poc/rust-core`. Three tests pass: actual child lifecycle, actual SDK
+OAuth/HTTP two-owner synthetic integration with reconnect and logout/revoke,
+and stalled proof deadline. Explicit real AIO GET/HEAD-only fixture from
+repository root: `bash poc/cert-verify/run-runtime-fixture.sh --native-execution`.
+All seven checks pass: TLS, native protected denial, anonymous status,
+protected tool denial, catalog, unregistered operation denial, and close.
+No credentials submitted or authenticated DP business call; no user-facing
+login controller, public deployment, or actual ChatGPT/Claude acceptance.
