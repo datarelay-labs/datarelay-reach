@@ -12,7 +12,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from poc.dp_probe import ProbeError
+from poc.dp_probe import ProbeError, run as curl_probe
 from poc.local_login import Session, certificate_pin
 
 
@@ -78,8 +78,10 @@ class TransportTests(unittest.TestCase):
         cert, key = p / "cert.pem", p / "key.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
                         "-nodes", "-keyout", str(key), "-out", str(cert),
-                        "-subj", "/CN=synthetic.invalid", "-days", "1"],
+                        "-subj", "/CN=synthetic.invalid", "-addext",
+                        "subjectAltName=IP:127.0.0.1", "-days", "1"],
                        check=True, capture_output=True, timeout=10)
+        cls.cert = cert
         der = ssl.PEM_cert_to_DER_cert(cert.read_text())
         cls.pin = certificate_pin(der)
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
@@ -134,6 +136,25 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ProbeError):
             Session(self.url).status()
         self.assertEqual(self.server.paths, [])
+
+    def test_curl_trusted_certificate_wrong_pin_never_sends_http(self):
+        wrong = "sha256//" + base64.b64encode(hashlib.sha256(b"wrong").digest()).decode()
+        with patch.dict(os.environ, {"CURL_CA_BUNDLE": str(self.cert)}):
+            self.assertFalse(curl_probe(self.url)["authenticated"])
+            self.assertEqual(self.server.paths, ["/auth/is_authenticated"])
+            self.server.paths.clear()
+            with self.assertRaisesRegex(ProbeError, "curl 90"):
+                curl_probe(self.url, wrong)
+            self.assertEqual(self.server.paths, [])
+            self.assertFalse(curl_probe(self.url, self.pin)["authenticated"])
+            self.assertEqual(self.server.paths, ["/auth/is_authenticated"])
+
+    def test_curl_probe_does_not_write_tls_keylog(self):
+        with tempfile.TemporaryDirectory() as d:
+            logfile = Path(d) / "tls-keys.log"
+            with patch.dict(os.environ, {"SSLKEYLOGFILE": str(logfile)}):
+                self.assertFalse(curl_probe(self.url, self.pin)["authenticated"])
+            self.assertFalse(logfile.exists())
 
     def test_redirect_rejected_before_login(self):
         self.server.redirect = True

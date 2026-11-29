@@ -3,6 +3,7 @@ import argparse
 import base64
 import binascii
 import json
+import os
 import re
 import subprocess
 from urllib.parse import urlsplit
@@ -48,8 +49,10 @@ def command(target, pin=None):
 
 def run(target, pin=None):
     try:
+        env = dict(os.environ)
+        env.pop("SSLKEYLOGFILE", None)
         p = subprocess.run(command(target, pin), capture_output=True,
-                           timeout=12, check=False)
+                           timeout=12, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError("transport unavailable or timed out") from exc
     if p.returncode:

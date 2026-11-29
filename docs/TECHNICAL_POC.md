@@ -80,3 +80,13 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   tests. This is a test-local HTTP fixture, not a deployable OAuth
   service or actual external ChatGPT/Claude connection. It does not
   validate DP role/tenant permissions or DP expiry.
+
+- P09: credential-free curl transport tested against a local trusted
+  TLS fixture with valid IP SAN. Correct normal trust and correct pin
+  succeed; a different SPKI fails with curl 90 before any HTTP request,
+  even when the fixture certificate is otherwise trusted. Remove
+  inherited SSLKEYLOGFILE from the probe child environment; regression
+  confirms no TLS key-log file. Python 23/23 PASS. This is the bounded
+  anonymous curl probe, not a complete pin-enforcing authenticated
+  Chromium transport. The previously observed browser SPKI exception
+  limitation remains open; do not claim D06 full runtime enforcement.

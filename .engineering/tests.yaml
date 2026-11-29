@@ -48,6 +48,7 @@ scenarios:
     command: "python3 -B -m unittest discover -s tests -v"
     invariants:
       - "approved origin and fixed path, strict TLS or explicit verified SPKI pin"
+      - "trusted synthetic TLS peer with wrong SPKI receives no HTTP; curl key logging disabled"
       - "unauthenticated baseline and synthetic retired Local session lifecycle; reject live direct login"
     release_gate: true
 
