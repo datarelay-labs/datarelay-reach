@@ -72,3 +72,23 @@ scenarios:
       - "canonical HTTPS origin, verified pin format, read-only request allowlist"
       - "no credential input or submission in the surface probe"
     release_gate: true
+
+  - id: POC-BROWSER-FIXTURE-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Synthetic isolated Chromium session lifecycle
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture"
+    invariants:
+      - "synthetic loopback-only sessions preserve role and tenant restrictions"
+      - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
+    release_gate: false

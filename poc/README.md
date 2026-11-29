@@ -45,3 +45,48 @@ browser-backed gateway must use a trusted interactive browser surface without
 collecting credentials or exporting cookies. DEV DR Atlas currently has no
 graphical DISPLAY. No remote login UI has been deployed. Actual authenticated
 API access and logout remain unverified.
+
+## Synthetic browser session lifecycle
+
+Run on a development Linux host with the locked Playwright dependency and
+matching installed Chromium, using `cd poc/browser && npm run test:fixture`.
+A random-port loopback-only synthetic HTTP server supplies fictional role and
+tenant profiles. Independent nonpersistent Chromium contexts exercise native
+cookie delivery, admin change/readback/restore, reader and cross-tenant
+denials, logout, synthetic expiry, and fresh-context unauthenticated state.
+No real DP, credentials, cookie export or production policy is involved.
+This is browser feasibility evidence, not P02–P08 real DP acceptance or
+proof of production memory-only browser storage. The routine policy tests
+do not require Chromium; the fixture is registered as a separate nightly
+integration scenario with explicit browser setup.
+
+## Human-operated native GUI proof (experimental; actual login pending)
+
+DEV DR Atlas effective sshd settings report X11Forwarding yes, X11UseLocalhost
+yes and /usr/bin/xauth. A graphical SSH client is needed (Linux X server or
+macOS XQuartz). A terminal-only mobile SSH client is insufficient. No new
+listener, remote desktop service or SSH settings were installed or changed.
+X11 forwarding from an actual operator client and headed browser launch remain
+unverified.
+
+In a trusted graphical SSH terminal (not an AI tool or recorded terminal),
+confirm `test -n "$DISPLAY" && echo "DISPLAY available"`, then run:
+
+```sh
+cd /home/aella/stellar-cyber-isoc-mcp/poc/browser
+node operator_ui_proof.mjs https://YOUR_APPROVED_DP 'sha256//YOUR_VERIFIED_SPKI'
+```
+
+The tool opens the actual DP root in a new graphical Chromium context. Use its
+visible native login UI; no login field is filled, read or submitted by the
+tool. After normal login press Enter in the terminal. Only full-auth status
+and a fixed current-user read are checked. Then use the product's normal
+current-session Logout and press Enter again. The tool prints only three
+booleans and a generic error if needed, then closes its own browser and removes
+its temporary workspace. No password/OTP is accepted, no cookie or raw user
+record is exported. The browser temporary workspace is created in tmpfs;
+D05 complete runtime storage isolation and egress behavior remain unverified.
+This limited PoC is not an MCP gateway, SSO proof, same-user UI-equivalence
+proof, or production login service. The operator must verify the browser is on
+the approved DP and stop on unexpected redirects or certificate warnings.
+Do not disable Chromium sandboxing or change SSH policy to make it work.

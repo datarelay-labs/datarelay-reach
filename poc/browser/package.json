@@ -1,1 +1,1 @@
-{"name":"isoc-native-surface-preflight","version":"0.0.1","private":true,"type":"module","scripts":{"test":"node --test surface_probe.test.mjs"},"dependencies":{"playwright":"1.63.0"}}
+{"name":"isoc-native-surface-preflight","version":"0.0.1","private":true,"type":"module","scripts":{"test":"node --test surface_probe.test.mjs operator_ui_proof.test.mjs","test:fixture":"node --test fixture_session.test.mjs"},"dependencies":{"playwright":"1.63.0"}}
