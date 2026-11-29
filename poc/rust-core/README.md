@@ -224,3 +224,18 @@ Rust lib 23/23, JS proof/IPC 3/3, Clippy/fmt PASS. The real target is
 restricted to the existing approved anonymous GET/HEAD adapter. No login,
 interactive controller, actual authenticated API/read/write, actual remote
 client or public backend. This is not P04–P08/P10 acceptance.
+
+
+## Bounded audit metadata
+
+Each BoundSession owns a 64-event in-memory AuditTrail. Trusted code can
+retain its handle across SDK transport reconnect and cleanup; the trail is
+not exposed as an MCP tool. Events contain a binding-local sequence, UTC
+Unix milliseconds, elapsed milliseconds, fixed tool/operation labels and
+fixed outcome labels. Invalid arbitrary strings/arguments, native data,
+credentials and identity fingerprints are not retained. Cancellation and
+actual cleanup success/failure have separate events; eviction is explicit.
+Trusted callers remain responsible for authorized access, correlating the
+binding with their own identifiers and limiting retained handles. This is
+not persistent enterprise audit storage or a user-facing audit UI.
+Unit 26/26 and actual HTTP router 3/3 PASS, including reconnect and isolation.

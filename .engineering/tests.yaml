@@ -168,5 +168,6 @@ scenarios:
       - "trusted asynchronous typed adapter, unique gateway claim, six-tool SDK lifecycle, one-shot logout, automatic expiry and cancellation; successful cleanup alone releases capacity"
       - "actual ephemeral TCP HTTP router: trusted exact lease admission, per-owner SDK transport isolation/reconnect, revocation and logout reply drain, 1/4/16 concurrent synthetic owners"
       - "fixed bounded proof IPC to trusted native runtime; cancelled/invalid replies poison channel; actual Rust SDK child exercised by Node synthetic parent; optional explicit anonymous AIO fixture"
+      - "bounded secret-free per-binding audit trail, cancellation and actual disposal outcome, trusted snapshot retained across reconnect and isolated across owners"
       - "no public listener or actual authenticated DP integration"
     release_gate: false

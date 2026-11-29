@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 use serde_json::{json, Value};
 pub mod adapter;
+pub mod audit;
 pub mod catalog;
 pub mod gateway;
 pub mod http_gateway;
