@@ -199,3 +199,28 @@ Whole test process (all three scenarios): user CPU 2.53 s, system CPU 0.32 s,
 peak RSS 19,072 KiB. Not a production SLA, JS comparison, or actual DP
 throughput. Test command `cargo test --locked --test http_owner_router --
 --nocapture`.
+
+
+## Native proof channel and actual anonymous DP smoke
+
+The existing trusted Electron binding owns the browser and its identity
+verification. `ProofChannel` uses only fixed bounded ASCII commands and
+outcomes over inherited streams, never a URL, credential, cookie, token,
+identity fingerprint or upstream response. A cancelled/malformed reply
+permanently poisons the channel; unsuccessful disposal retains capacity.
+The fixture parent owns child termination and native disposal. The Rust
+example exercises the actual rmcp HTTP OwnerRouter with a trusted test lease:
+initialize, six tools, auth_status, protected user.current denial,
+unregistered operation denial, revocation and acknowledged disposal.
+The synthetic Node parent test exercises the actual Rust child process.
+
+Actual AT Secu AIO 7.0.0 credential-free check on dev-dratlas via DataRelay:
+`cargo build --locked --example native_channel_probe` and
+`bash poc/cert-verify/run-runtime-fixture.sh --rust-proof` (repository root,
+existing installed Electron runtime, non-root account). Result:
+`rust_native_gateway=true`, `native_protected_denied=true`,
+`certificate_verified=true`, `credentials_submitted=false`, `pass=true`.
+Rust lib 23/23, JS proof/IPC 3/3, Clippy/fmt PASS. The real target is
+restricted to the existing approved anonymous GET/HEAD adapter. No login,
+interactive controller, actual authenticated API/read/write, actual remote
+client or public backend. This is not P04–P08/P10 acceptance.

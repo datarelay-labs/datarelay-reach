@@ -155,7 +155,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && cargo build --locked --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -167,5 +167,6 @@ scenarios:
       - "Rust read dispatch binds ledger generation, fixed catalog, one native read per binding, cancelled/late result rejection; direct SDK HTTP owner-isolated synthetic integration"
       - "trusted asynchronous typed adapter, unique gateway claim, six-tool SDK lifecycle, one-shot logout, automatic expiry and cancellation; successful cleanup alone releases capacity"
       - "actual ephemeral TCP HTTP router: trusted exact lease admission, per-owner SDK transport isolation/reconnect, revocation and logout reply drain, 1/4/16 concurrent synthetic owners"
-      - "no public listener, actual authentication or live DP integration"
+      - "fixed bounded proof IPC to trusted native runtime; cancelled/invalid replies poison channel; actual Rust SDK child exercised by Node synthetic parent; optional explicit anonymous AIO fixture"
+      - "no public listener or actual authenticated DP integration"
     release_gate: false
