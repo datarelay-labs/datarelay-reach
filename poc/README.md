@@ -388,3 +388,19 @@ No product writes have been performed by this development turn.
 Actual test execution requires the owner-designated chart and native
 logins. P06 business-data scope, MFA/SSO, expiry/restart, full TLS
 enforcement and external AI client remain separate gates.
+
+### Shared read Gateway candidate
+
+The native in-process MCP proof and the loopback HTTP SDK fixture share
+`read_gateway.mjs` and `createReadMcpServer`. The four tools are
+auth_status, search_operations, describe_operation and execute_operation;
+only auth.status and user.current are discoverable, with poc-only
+verification labels. Each core is constructed with a trusted adapter
+and closes independently. It keeps a bounded sanitized audit ring,
+rejects concurrent calls and rejects reuse after observed expiry or
+closure. This is a PoC, not a deployable Gateway: the HTTP adapter is
+synthetic, identity continuity across an unobserved account switch is
+unproven, and external client authentication, trusted login initiation,
+actual natural expiry/restart, full TLS enforcement and live write
+authorization remain incomplete. No new operator login is required for
+this change.
