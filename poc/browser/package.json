@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test surface_probe.test.mjs operator_ui_proof.test.mjs private_novnc.test.mjs read_catalog.test.mjs",
+    "test": "node --test surface_probe.test.mjs operator_ui_proof.test.mjs private_novnc.test.mjs read_catalog.test.mjs operator_input.test.mjs",
     "test:fixture": "node --test fixture_session.test.mjs",
     "test:cli:fixture": "playwright test --project=fixture",
     "test:cli:dp": "playwright test --project=dp",
