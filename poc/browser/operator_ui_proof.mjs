@@ -8,6 +8,8 @@ import { settings } from "./surface_probe.mjs";
 import { createReadProof } from "./read_catalog.mjs";
 import { askUiIdentifier } from "./operator_input.mjs";
 import { verifyNativeLogout } from "./logout_proof.mjs";
+import { requestCurrentSessionLogout } from "./native_logout.mjs";
+const batch=process.env.ISOC_POC_BATCH==="1";
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -19,6 +21,7 @@ async function main() {
   if ((await statfs("/dev/shm")).type !== TMPFS_MAGIC)
     throw new Error("Memory-backed workspace is required.");
   const cfg=settings(process.argv[2],process.argv[3]||"");
+  const batchRunner=batch?(await import("../mcp/native_read_batch.mjs")).runNativeReadBatch:null;
   if(process.argv.length>4) throw new Error("Only approved origin and optional public pin accepted.");
   // If launched by private_novnc, nest browser files in the wrapper's owned
   // memory workspace so outer cleanup also removes them after a signal.
@@ -68,6 +71,12 @@ async function main() {
   await ui.question("When the normal UI is fully logged in, press Enter here (no other input): ");
   result.native_login_verified=(await proof.status()).authenticated===true;
   if(!result.native_login_verified) throw new Error("Native authentication not established.");
+  if(batchRunner){
+    Object.assign(result,await batchRunner(proof,
+      ()=>requestCurrentSessionLogout(page,cfg.origin,proof),verifyNativeLogout));
+    result.current_user_read=result.mcp_native_read===true;
+    return;
+  }
   result.ui_identity_match=false;
   result.identity_comparison="NOT_RUN";
   result.preferences_candidate="NOT_RUN";
@@ -111,5 +120,7 @@ try {
 }
 console.log(JSON.stringify(result));
 if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified||
-   !result.ui_identity_match||!result.post_logout_read_denied)
+   !result.post_logout_read_denied||
+   (batch?!(result.mcp_sdk_connected&&result.mcp_tools_verified&&result.mcp_native_read&&
+      result.mcp_invalid_input_denied&&result.mcp_unknown_operation_denied&&result.mcp_post_logout_denied):!result.ui_identity_match))
   process.exitCode=1;
