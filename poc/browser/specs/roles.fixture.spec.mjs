@@ -4,8 +4,8 @@ import {browserRoleRead,summarizeRoles} from "../tenant_role_proof.mjs";
 test("designated synthetic accounts, projected tenant list and explicit own/foreign metadata",async({page,context})=>{
  const origin="https://fixture.invalid",build="fixture-build",digest=createHash("sha256").update(build).digest("hex");
  const A={cust_name:"MCP-Test-A",cust_id:"fixture-A"},B={cust_name:"MCP-Test-B",cust_id:"fixture-B"};
- let who="admin",calls=0,active=true,actualBuild=build,leak=false;
- const profiles={admin:{user_role:"root",priv_profile_name:"Super Admin"},"mcp-reader":{user_role:"root",priv_profile_name:"User"},"mcp-tenant":{user_role:"tenant",priv_profile_name:"User"}};
+ let who="admin",calls=0,active=true,actualBuild=build,leak=false,profileOverride,denyList=false;
+ const profiles={admin:{user_role:"root",profile_info:{name:"super_admin"}},"mcp-reader":{user_role:"root",profile_info:{name:"user"}},"mcp-tenant":{user_role:"tenant",profile_info:{name:"user"}}};
  await context.route("**/*",async r=>{
    const u=new URL(r.request().url());
    if(u.origin!==origin||r.request().method()!=="GET")return r.abort();
@@ -13,10 +13,11 @@ test("designated synthetic accounts, projected tenant list and explicit own/fore
    if(u.pathname==="/")return r.fulfill({contentType:"text/html",body:"<title>Fixture only</title>"});
    if(u.pathname==="/auth/build_hash")return respond(200,{data:actualBuild});
    if(u.pathname==="/auth/is_authenticated")return respond(200,{isAuthenticated:active});
-   if(u.pathname==="/auth/getcurrentuser")return respond(200,{data:{name:who,...profiles[who],extra:"not returned"}});
+   if(u.pathname==="/auth/getcurrentuser")return respond(200,{data:{name:who,...profiles[who],...(profileOverride===undefined?{}:{profile_info:profileOverride}),extra:"not returned"}});
    calls++;
    if(u.pathname==="/api/tenants"){
       expect(u.searchParams.get("fields")).toBe("cust_name,cust_id");
+      if(denyList)return respond(403,{});
       return respond(200,{data:who==="mcp-tenant"&&!leak?[A]:[A,B]});
    }
    if(u.pathname==="/api/tenants/fixture-A")return respond(200,{data:A});
@@ -36,6 +37,28 @@ test("designated synthetic accounts, projected tenant list and explicit own/fore
    admin_reference:true,root_user_read:true,tenant_identity_scope:true,tenant_own_metadata_read:true,
    tenant_other_metadata_not_listed:true,tenant_other_metadata_denied:true,write_test:"NOT_RUN",business_data_scope:"NOT_RUN"});
  expect(tenant.report.tenant_b_http).toBe(403);
+ expect(tenant.report.privilege_check).toBe("MATCH");
+ expect(tenant.report.observed_profile).toBe("user");
+ expect(tenant.report.metadata_check).toBe("OBSERVED");
+ profileOverride=null;
+ const missing=await run(who,admin.targets);
+ expect(missing.report.privilege_check).toBe("PROFILE_UNAVAILABLE");
+ expect(missing.report.observed_profile).toBe("UNAVAILABLE");
+ expect(missing.report.privilege_match).toBe(false);
+ expect(missing.report.tenant_b_http).toBe(403);
+ expect(summarizeRoles({admin:admin.report,"mcp-reader":reader.report,"mcp-tenant":missing.report}).tenant_other_metadata_denied).toBe(false);
+ profileOverride={name:"security_admin"};
+ const unexpected=await run(who,admin.targets);
+ expect(unexpected.report.privilege_check).toBe("PROFILE_UNEXPECTED");
+ expect(unexpected.report.observed_profile).toBe("security_admin");
+ expect(unexpected.report.privilege_match).toBe(false);
+ profileOverride=undefined;
+ denyList=true;
+ const deniedList=await run(who,admin.targets);
+ expect(deniedList.report.list_http).toBe(403);
+ expect(deniedList.report.tenant_a_http).toBe(200);
+ expect(deniedList.report.tenant_b_http).toBe(403);
+ denyList=false;
  expect(JSON.stringify(tenant.report)).not.toContain("fixture-B");
  const before=calls;
  const mismatch=await run("admin");

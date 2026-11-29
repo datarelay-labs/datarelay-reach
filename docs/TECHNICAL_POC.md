@@ -103,3 +103,5 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   Chromium CLI 4/4 PASS. Actual role metadata and tenant detail tests
   NOT_RUN. No write operation or actual P04/P05 denial proof; no
   inference of all business-data scope from tenant metadata alone.
+
+- Actual role batch at 63ce959: three native login/identity/scope and logout/read denial PASS; privilege comparison false (incorrect assumed field/display naming); tenant tests NOT_RUN. Source-grounded correction uses Local profile_info.name and built-in internal identifiers, with explicit profile outcome and independent read-only tenant observations under matching identity/scope. Synthetic regression PASS; actual corrected privilege and tenant metadata NOT_RUN. No authorization expansion or writes.

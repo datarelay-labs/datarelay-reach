@@ -343,3 +343,7 @@ actual results rather than claiming all scope enforcement. P04/P05
 write/restore/denial and P06 business-data scope are explicitly NOT_RUN.
 The candidate is not a callable MCP catalog entry. Actual lab role
 batch remains unexecuted until the designated accounts sign in.
+
+### Native Local privilege profile correction
+
+The real owner run confirmed all three native identities/scopes and logout/denial, but the prior assumed top-level profile field/display label failed for all three. Actual deployed Local login/controller/rank source identifies `profile_info.name` and internal built-in names `super_admin` / `user`. Compare the exact native field; only enumerated built-in names or OTHER/UNAVAILABLE are reported. A mismatched profile remains a failed privilege check, not a grant. The read-only candidate independently observes designated tenant metadata when identity and scope match; a profile mismatch or denied list no longer suppresses known-target read evidence, and summary PASS still requires matching privileges. No writes. Real corrected role/tenant proof remains NOT_RUN.

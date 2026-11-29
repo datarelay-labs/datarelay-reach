@@ -2,18 +2,18 @@
 import {settings} from "./surface_probe.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 export const rolePlan=Object.freeze([
-  Object.freeze({name:"admin",scope:"root",profile:"Super Admin"}),
-  Object.freeze({name:"mcp-reader",scope:"root",profile:"User"}),
-  Object.freeze({name:"mcp-tenant",scope:"tenant",profile:"User"})
+  Object.freeze({name:"admin",scope:"root",profile:"super_admin"}),
+  Object.freeze({name:"mcp-reader",scope:"root",profile:"user"}),
+  Object.freeze({name:"mcp-tenant",scope:"tenant",profile:"user"})
 ]);
 export const tenantNames=Object.freeze(["MCP-Test-A","MCP-Test-B"]);
 
 export async function browserRoleRead({origin,digest,role,targets}){
   if(location.origin!==origin)throw Error("Wrong origin");
   const allowed=[
-    {name:"admin",scope:"root",profile:"Super Admin"},
-    {name:"mcp-reader",scope:"root",profile:"User"},
-    {name:"mcp-tenant",scope:"tenant",profile:"User"}
+    {name:"admin",scope:"root",profile:"super_admin"},
+    {name:"mcp-reader",scope:"root",profile:"user"},
+    {name:"mcp-tenant",scope:"tenant",profile:"user"}
   ];
   const expected=allowed.find(x=>x.name===role);
   if(!expected)throw Error("Unknown test role");
@@ -48,23 +48,35 @@ export async function browserRoleRead({origin,digest,role,targets}){
   if(a.status!==200||a.body?.isAuthenticated!==true)return {report:{authenticated:false},targets:null};
   const u=await read("/auth/getcurrentuser");
   const user=u.body?.data;
+  // Native Local login attaches the profile object; getCurrentUser returns
+  // a sanitized copy of req.user. Compare exact internal built-in names.
+  const profile=user?.profile_info?.name;
   const report={authenticated:true,identity_match:u.status===200&&user?.name===expected.name,
     scope_match:user?.user_role===expected.scope,
-    privilege_match:typeof user?.priv_profile_name==="string"&&user.priv_profile_name.toLowerCase()===expected.profile.toLowerCase()};
-  if(!report.identity_match||!report.scope_match||!report.privilege_match)return {report,targets:null};
+    privilege_match:profile===expected.profile,
+    privilege_check:profile===expected.profile?"MATCH":typeof profile==="string"?"PROFILE_UNEXPECTED":"PROFILE_UNAVAILABLE",
+    observed_profile:["super_admin","platform_admin","security_admin","user"].includes(profile)?profile:typeof profile==="string"?"OTHER":"UNAVAILABLE",
+    metadata_check:"NOT_RUN"};
+  // Identity and scope must match. A missing profile is not a role PASS,
+  // but must not hide the native read-only outcome for designated lab targets.
+  // This is evidence collection only; no writes or privilege grants.
+  if(!report.identity_match||!report.scope_match)return {report,targets:null};
   const list=await read("/api/tenants?fields=cust_name,cust_id");
   report.list_http=list.status;
-  if(list.status!==200||!Array.isArray(list.body?.data))return {report,targets:null};
-  const hits=names.map(n=>list.body.data.filter(x=>x?.cust_name===n));
-  report.tenant_a_listed=hits[0].length===1;
-  report.tenant_b_listed=hits[1].length===1;
-  report.list_unambiguous=hits.every(x=>x.length<=1);
+  const validList=list.status===200&&Array.isArray(list.body?.data);
+  const hits=validList?names.map(n=>list.body.data.filter(x=>x?.cust_name===n)):null;
+  if(hits){
+    report.tenant_a_listed=hits[0].length===1;
+    report.tenant_b_listed=hits[1].length===1;
+    report.list_unambiguous=hits.every(x=>x.length<=1);
+  }
   let selected=targets;
   if(role==="admin"){
-    if(!report.list_unambiguous||!hits.every(x=>x.length===1&&validId(x[0].cust_id)))return {report,targets:null};
+    if(!report.list_unambiguous||!hits?.every(x=>x.length===1&&validId(x[0].cust_id)))return {report,targets:null};
     selected=hits.map(x=>x[0].cust_id);
   }
   if(!Array.isArray(selected)||selected.length!==2||!selected.every(validId)||selected[0]===selected[1])return {report,targets:null};
+  report.metadata_check="OBSERVED";
   // Only exact identifiers from the admin's two designated lab tenants.
   for(let i=0;i<2;i++){
     const result=await read("/api/tenants/"+encodeURIComponent(selected[i]));
