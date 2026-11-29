@@ -1,0 +1,351 @@
+[
+  {
+    "name": "version-0",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.0.0\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "software_version": "7.0.0"
+      }
+    }
+  },
+  {
+    "name": "version-1",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.0.0-rc1\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "software_version": "7.0.0-rc1"
+      }
+    }
+  },
+  {
+    "name": "version-2",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"1_A.b-9\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "software_version": "1_A.b-9"
+      }
+    }
+  },
+  {
+    "name": "version-3",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "software_version": "777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777"
+      }
+    }
+  },
+  {
+    "name": "version-4",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-5",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-6",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"x7\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-7",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7/3\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-8",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.0\\n\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-9",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.0\\r\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-10",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.0\\u2028\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-11",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": \"7.\\u00e9\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-12",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": 7, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-13",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": null, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "version-14",
+    "op": "system.version",
+    "raw": "{\"data\": {\"software_version\": true, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-15",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 0, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": false
+      }
+    }
+  },
+  {
+    "name": "dark-16",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 1, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": true
+      }
+    }
+  },
+  {
+    "name": "dark-17",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 0.0, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": false
+      }
+    }
+  },
+  {
+    "name": "dark-18",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 1.0, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": true
+      }
+    }
+  },
+  {
+    "name": "dark-19",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": -0.0, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": false
+      }
+    }
+  },
+  {
+    "name": "dark-20",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 2, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-21",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": -1, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-22",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": 0.5, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-23",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": true, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-24",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": false, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-25",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": \"1\", \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-26",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": null, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-27",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": [], \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "dark-28",
+    "op": "system.info",
+    "raw": "{\"data\": {\"is_dark_site\": {}, \"extra\": \"synthetic\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-29",
+    "op": "system.version",
+    "raw": "null",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-30",
+    "op": "system.version",
+    "raw": "{}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-31",
+    "op": "system.version",
+    "raw": "{",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-32",
+    "op": "system.version",
+    "raw": "{\"data\":[]}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-33",
+    "op": "system.version",
+    "raw": "{\"data\":null}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    }
+  },
+  {
+    "name": "shape-34",
+    "op": "system.version",
+    "raw": "{\"data\":{\"software_version\":\"7\",\"software_version\":\"8\"}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "software_version": "8"
+      }
+    }
+  },
+  {
+    "name": "numeric-exponent",
+    "op": "system.info",
+    "raw": "{\"data\":{\"is_dark_site\":1e0}}",
+    "expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": true
+      }
+    }
+  },
+  {
+    "name": "deep-extra",
+    "op": "system.info",
+    "raw": "{\"data\":{\"is_dark_site\":1,\"extra\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    },
+    "browser_expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": true
+      }
+    }
+  },
+  {
+    "name": "unpaired-surrogate-extra",
+    "op": "system.info",
+    "raw": "{\"data\":{\"is_dark_site\":1,\"extra\":\"\\ud800\"}}",
+    "expected": {
+      "status": "UPSTREAM_ERROR"
+    },
+    "browser_expected": {
+      "status": "OK",
+      "data": {
+        "is_dark_site": true
+      }
+    }
+  }
+]
