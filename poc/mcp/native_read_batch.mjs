@@ -15,27 +15,28 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false}={}){
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
- const gateway=createReadGateway(proof);
+ const gateway=createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
  const lifecycle=typeof logoutCurrent==="function";
  let logoutResult;
  const listed=lifecycle?[...tools,
-  {name:"authenticate",description:"Guide the operator to the already opened native login browser; never accepts credentials",inputSchema:empty},
+  {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]:tools;
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
  async function lifecycleCall(name,args){
    if(!emptyArgs(args))return {status:"INVALID_INPUT"};
    if(name==="authenticate"){
-     if(["CLOSED","EXPIRED"].includes(gateway.state()))return {status:"AUTH_REQUIRED",action:"RELAUNCH_TRUSTED_CLIENT"};
+     if(["CLOSED","EXPIRED"].includes(gateway.state()))return {status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"};
      const r=await gateway.invoke("auth_status");
      if(r.status!=="OK")return r;
-     if(gateway.state()==="EXPIRED")return {status:"AUTH_REQUIRED",action:"RELAUNCH_TRUSTED_CLIENT"};
-     return {status:"OK",authenticated:r.authenticated,action:r.authenticated?"NONE":"SIGN_IN_IN_TRUSTED_BROWSER"};
+     if(gateway.state()==="EXPIRED")return {status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"};
+     return {status:"OK",authenticated:r.authenticated,action:r.authenticated?"NONE":"SIGN_IN_VIA_TRUSTED_WEB"};
    }
    if(!logoutResult){
      gateway.close();
+     try{onInvalidated("LOGOUT");}catch{}
      logoutResult=(async()=>{
        let timer;
        try{

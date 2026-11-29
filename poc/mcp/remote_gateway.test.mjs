@@ -54,12 +54,59 @@ test("one private HTTP service exposes OAuth and MCP, and native binding is allo
    assert.equal(JSON.parse((await client.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,false);
    await transport.terminateSession();await client.close();client=null;
    assert.equal(disposed,0);
+   assert.equal(g.audit().length,1);
    client=new Client({name:"test-reconnect",version:"1"});
    const reconnect=new StreamableHTTPClientTransport(new URL(g.url),{requestInit:{headers:{Authorization:"Bearer "+t.access_token}}});
    await client.connect(reconnect);assert.equal(created,1);
    assert.equal(JSON.parse((await client.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,false);
+   const audit=g.audit();assert.equal(audit.length,2);
+   assert.equal(audit[0].connection_id,audit[1].connection_id);
+   assert.notEqual(audit[0].request_id,audit[1].request_id);
+   assert.ok(audit.every(e=>e.tool==="auth_status"&&e.status==="OK"));
+   assert.ok(!JSON.stringify(audit).includes(t.access_token));
+   assert.ok(!JSON.stringify(audit).includes(t.refresh_token));
    await post("/revoke",{client_id:c.client_id,token:t.refresh_token});assert.equal(disposed,1);
    const again=await fetch(g.url,{headers:{Authorization:"Bearer "+t.access_token}});assert.equal(again.status,401);await again.body.cancel();
  }finally{await client?.close().catch(()=>{});await g.close();}
  assert.equal(disposed,1);
+});
+test("OAuth connection terminal state survives MCP transport reconnect after expiry, timeout or logout",{timeout:15000},async()=>{
+ for(const cause of ["expiry","expiry-before-first-call","timeout","logout"]){
+   let active=true,hang=false,release,created=0,disposed=0,reads=0,logoutCalls=0,client;
+   const resource="https://fixture.invalid/mcp",redirect="https://client.invalid/callback";
+   const g=await openRemoteGateway({resource,redirects:[redirect],approve:async()=>true,readTimeoutMs:30,
+     prepareNativeBinding:async()=>{created++;return {
+       proof:{status:async()=>hang?new Promise(r=>{release=r;}):{authenticated:active,current_user_read:active},
+         compareVisibleIdentifier:async()=>{reads++;return {authenticated:active,current_user_read:active};}},
+       logoutCurrent:async()=>{logoutCalls++;return {native_logout_verified:false,post_logout_read_denied:false};},
+       dispose:async()=>{disposed++;}};}});
+   const base=new URL(g.url).origin;
+   const post=(path,p,json=false)=>fetch(base+path,{method:"POST",redirect:"manual",
+     headers:{"Content-Type":json?"application/json":"application/x-www-form-urlencoded"},
+     body:json?JSON.stringify(p):new URLSearchParams(p)});
+   try{
+     const reg=await post("/register",{redirect_uris:[redirect],token_endpoint_auth_method:"none"},true);assert.equal(reg.status,201);const c=await reg.json();
+     const verifier=randomBytes(32).toString("base64url"),challenge=createHash("sha256").update(verifier).digest("base64url");
+     const p={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource};
+     const a=await fetch(base+"/authorize?"+new URLSearchParams(p),{redirect:"manual"}),code=new URL(a.headers.get("location")).searchParams.get("code");
+     const tr=await post("/token",{grant_type:"authorization_code",client_id:c.client_id,code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tr.status,200);const t=await tr.json();
+     client=new Client({name:"terminal-fixture",version:"1"});
+     const transport=new StreamableHTTPClientTransport(new URL(g.url),{requestInit:{headers:{Authorization:"Bearer "+t.access_token}}});
+     await client.connect(transport);
+     const call=async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+     if(cause==="expiry-before-first-call"){active=false;assert.equal((await call("auth_status")).authenticated,false);}
+     else assert.equal((await call("auth_status")).authenticated,true);
+     if(cause==="expiry"){active=false;assert.equal((await call("auth_status")).authenticated,false);}
+     if(cause==="timeout"){hang=true;assert.equal((await call("execute_operation",{operation_id:"user.current",parameters:{}})).status,"UPSTREAM_TIMEOUT");release({authenticated:true,current_user_read:true});}
+     if(cause==="logout"){assert.equal((await call("logout")).status,"OUTCOME_UNKNOWN");assert.equal(logoutCalls,1);}
+     active=true;hang=false;
+     await client.close();client=null;
+     const rejected=await fetch(g.url,{method:"POST",headers:{Authorization:"Bearer "+t.access_token,"Content-Type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-03-26",capabilities:{},clientInfo:{name:"reconnect",version:"1"}}})});
+     assert.equal(rejected.status,401);await rejected.body.cancel();
+     const refreshed=await post("/token",{grant_type:"refresh_token",client_id:c.client_id,refresh_token:t.refresh_token,resource});
+     assert.equal(refreshed.status,400);await refreshed.body.cancel();
+     assert.equal(created,1);assert.equal(reads,0);assert.equal(disposed,1);
+     await post("/revoke",{client_id:c.client_id,token:t.refresh_token});assert.equal(disposed,1);
+   }finally{release?.({authenticated:true});await client?.close().catch(()=>{});await g.close();}
+ }
 });

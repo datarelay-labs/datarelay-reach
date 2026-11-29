@@ -83,12 +83,23 @@
       "route": "/report-configs",
       "source": "generated",
       "verification": "discovered"
+    },
+    {
+      "id": "ids.custom.exists",
+      "area": "ids",
+      "method": "GET",
+      "route": "/custom-rules/exists",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "ids.custom.upload",
+      "area": "ids",
+      "method": "POST",
+      "route": "/custom-rules",
+      "source": "generated",
+      "verification": "discovered"
     }
   ],
-  "unresolved": [
-    {
-      "area": "ids",
-      "reason": "Custom IDS rule management route not established by bounded inspection"
-    }
-  ]
+  "unresolved": []
 }

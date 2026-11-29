@@ -8,14 +8,20 @@ const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&
  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const ok=data=>({status:"OK",...data});
 const fail=status=>({status});
-export function createReadGateway(proof,{timeoutMs=30000}={}){
- if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("Invalid trusted deadline");
+export function createReadGateway(proof,{timeoutMs=30000,onInvalidated=()=>{},onAudit=()=>{},initiallyAuthenticated=false}={}){
+ if(typeof onAudit!=="function"||typeof initiallyAuthenticated!=="boolean"||typeof onInvalidated!=="function"||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw Error("Invalid trusted deadline");
  if(typeof proof?.status!=="function"||typeof proof?.compareVisibleIdentifier!=="function")throw Error("Trusted native adapter required");
- let adapter=proof,state="UNAUTHENTICATED",busy=false,closed=false,epoch=0;
+ let adapter=proof,state=initiallyAuthenticated?"ACTIVE":"UNAUTHENTICATED",busy=false,closed=false,epoch=0;
  const audit=[];
  function record(tool,operation,status,started){
-   audit.push(Object.freeze({request_id:randomUUID(),timestamp:new Date().toISOString(),tool,operation,status,elapsed_ms:Math.max(0,Date.now()-started)}));
+   const event=Object.freeze({request_id:randomUUID(),timestamp:new Date().toISOString(),tool,operation,status,
+     elapsed_ms:Math.max(0,Date.now()-started)});
+   audit.push(event);try{onAudit(event);}catch{}
    if(audit.length>64)audit.shift();
+ }
+ let invalidated=false;
+ function invalidate(reason){
+   if(!invalidated){invalidated=true;try{onInvalidated(reason);}catch{}}
  }
  function close(){
    closed=true;epoch++;state="CLOSED";adapter=null;
@@ -44,14 +50,14 @@ export function createReadGateway(proof,{timeoutMs=30000}={}){
          if(closed||generation!==epoch)return fail("AUTH_REQUIRED");
          if(typeof v?.authenticated!=="boolean")return fail("UPSTREAM_ERROR");
          if(!v.authenticated){
-           if(state==="ACTIVE"||v.binding_invalid===true)state="EXPIRED";
+           if(state==="ACTIVE"||v.binding_invalid===true){state="EXPIRED";invalidate("EXPIRED");}
            return tool==="auth_status"||op==="auth.status"?ok({authenticated:false}):fail("AUTH_REQUIRED");
          }
          state="ACTIVE";
          if(tool==="auth_status"||op==="auth.status")return ok({authenticated:true});
          const read=await bound.compareVisibleIdentifier(null);
          if(closed||generation!==epoch)return fail("AUTH_REQUIRED");
-         if(read?.authenticated===false){state="EXPIRED";return fail("AUTH_REQUIRED");}
+         if(read?.authenticated===false){state="EXPIRED";invalidate("EXPIRED");return fail("AUTH_REQUIRED");}
          if(read?.authenticated===true&&read.current_user_read===true)return ok({current_user_read:true});
          return fail("UPSTREAM_ERROR");
        }
@@ -60,7 +66,7 @@ export function createReadGateway(proof,{timeoutMs=30000}={}){
          // deadline, permanently close the binding. A late adapter result
          // is discarded and cannot initiate another native operation.
          result=await Promise.race([nativeCall(),new Promise(resolve=>{
-           timer=setTimeout(()=>{close();resolve(fail("UPSTREAM_TIMEOUT"));},timeoutMs);
+           timer=setTimeout(()=>{close();invalidate("UPSTREAM_TIMEOUT");resolve(fail("UPSTREAM_TIMEOUT"));},timeoutMs);
          })]);
        }finally{clearTimeout(timer);busy=false;}
      }
