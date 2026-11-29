@@ -2,10 +2,8 @@
 // One instance is bound by its trusted caller to one approved browser context.
 // No login inputs, arbitrary endpoints, session export, or persistence.
 import {randomUUID} from "node:crypto";
-const entries=Object.freeze({
- "auth.status":Object.freeze({operation_id:"auth.status",summary:"Native authentication state",area:"authentication",effect:"read",native_auth_required:false,verification:"poc-only"}),
- "user.current":Object.freeze({operation_id:"user.current",summary:"Check current native user read",area:"authentication",effect:"read",native_auth_required:true,verification:"poc-only"})
-});
+import {executableCatalog} from "./catalog_registry.mjs";
+const entries=Object.freeze(Object.fromEntries(executableCatalog.map(e=>[e.operation_id,e])));
 const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&
  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const ok=data=>({status:"OK",...data});

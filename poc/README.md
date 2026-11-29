@@ -432,3 +432,16 @@ No successful authenticated graphical launch or real ChatGPT/Claude
 connection yet. The stdio SDK child tests use synthetic adapters.
 The remote/headless Linux server and private tunnel deployment remain
 open; this local graphical candidate does not replace them.
+
+### Catalog discovery and activation boundary
+
+`poc/mcp/discovered_catalog.json` records only private development
+route metadata from the approved 7.0.0 build. It is not a supported
+API list or executable registry. Custom IDS management remains
+unresolved. `catalog_registry.mjs` validates discovery metadata and
+derives the two fixed PoC-only executable entries from the existing
+version-bound read catalog. The SDK schema and read core consume the
+same list. Discovery entries cannot be described or executed through
+MCP, even when guessed by ID. Promotion requires actual native
+contract/role/scope and safety evidence and reviewed adapter changes.
+No raw product source or customer data is included.
