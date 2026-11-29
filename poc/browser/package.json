@@ -1,0 +1,1 @@
+{"name":"isoc-native-surface-preflight","version":"0.0.1","private":true,"type":"module","scripts":{"test":"node --test surface_probe.test.mjs"},"dependencies":{"playwright":"1.63.0"}}

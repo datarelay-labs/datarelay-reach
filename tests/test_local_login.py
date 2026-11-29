@@ -102,6 +102,15 @@ class SessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ProbeError, "identity not verified"):
                 s.current_user_read("email", "fixture@example.test")
 
+    @patch("sys.stdin.isatty", return_value=True)
+    @patch("sys.argv", ["local_login", "--origin", "https://dp.example", "--identifier-field", "email"])
+    @patch.object(Session, "login")
+    def test_interactive_direct_login_retired(self, login, tty):
+        with self.assertRaises(SystemExit) as exc:
+            main()
+        self.assertEqual(exc.exception.code, 2)
+        login.assert_not_called()
+
     def test_sessions_independent(self):
         a, b = self.new(), self.new()
         self.assertIsNot(a.jar, b.jar)

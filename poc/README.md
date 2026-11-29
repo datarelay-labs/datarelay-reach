@@ -10,34 +10,36 @@ python3 -B -m unittest discover -s tests -v
 
 D06 mode is only for an explicitly configured DP origin with independently verified public key. Do not reuse a pin from an untrusted network probe. HTTP 200 with authenticated=false is an unauthenticated baseline, not successful login. Normal login and session lifecycle remain unverified; no cookie import, password capture, authentication bypass, or generic API access is supported.
 
-## Operator-only Local login feasibility (experimental)
+## Direct Local login experiment — retired
 
-The native Local login proof is a **single attempt** from an actual trusted,
-non-recorded human-operated Linux terminal. This is not an AI-accessible tool or
-a credential-import mechanism. Python 3 and OpenSSL are required. The operator
-selects the identifier type used by their DP's native Local login (`name` or
-`email`); do not guess or retry automatically. MFA-required, SSO, and unexpected
-responses are not supported by this CLI and do not qualify as successful login.
-Use a designated authorized lab account. The only authenticated read is the
-native current-user query, whose raw data is suppressed and whose returned
-identifier must match the entered identifier exactly. The tool attempts
-current-session-only logout and clears the in-memory cookie jar even on failure.
-A successful status after login must include native MFA completion.
+The actual AT Secu AIO attempt returned HTTP 401. Native root URL login
+succeeds according to the operator, while a direct /home entry failed.
+The product UI uses a client-side password transformation not implemented
+by the direct HTTP experiment. Do not retry this tool with real credentials.
+The historical Session class remains only for synthetic transport regression;
+the CLI accepts only --preflight. No product key extraction or authentication
+protocol emulation is planned for this PoC.
 
-First run the no-credential preflight:
+## Native browser surface preflight (credential-free)
+
+Linux, Node.js, locked Playwright 1.63.0 and matching Chromium are required.
+In poc/browser install the locked dependency with npm ci --ignore-scripts,
+then use the matching Chromium installation. The probe starts a fresh headless
+browser and inspects the native root-to-login surface, without filling fields
+or submitting forms. It blocks cross-origin requests, non-GET/HEAD requests
+and WebSockets. Only an independently verified SPKI pin may enable D06.
+This is not a login service, an authenticated browser integration or a user
+acceptance test.
+
 ```sh
-python3 -B -m poc.local_login --origin https://YOUR_APPROVED_DP --identifier-field email --preflight
+cd poc/browser
+npm ci --ignore-scripts
+npm test
+node surface_probe.mjs https://YOUR_APPROVED_DP 'sha256//YOUR_VERIFIED_SPKI'
 ```
-For D06, append `--pin 'sha256//YOUR_INDEPENDENTLY_VERIFIED_SPKI'`.
-To run the actual Local login proof, remove `--preflight` and enter credentials
-only in the trusted interactive terminal. Do not pass credentials in shell
-arguments, environment variables, files, pipes, ChatGPT, or tool calls. Do not
-run in a recorded terminal or an AI executor. If MFA or an error occurs, stop
-and check the native UI; the tool never retries credentials. If native logout
-cannot be verified, inspect the lab account's session state through normal
-administrative UI, without clearing unrelated sessions.
 
-Only a successful real run with all three summary booleans true is evidence
-for the local login/current-user/logout slice. It does not demonstrate full
-MFA/SSO support, same-user UI data equivalence beyond the returned identity,
-server-side session revocation beyond the same client status, or product release readiness.
+Actual login must remain human-controlled in the normal product UI. A future
+browser-backed gateway must use a trusted interactive browser surface without
+collecting credentials or exporting cookies. DEV DR Atlas currently has no
+graphical DISPLAY. No remote login UI has been deployed. Actual authenticated
+API access and logout remain unverified.

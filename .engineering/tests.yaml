@@ -48,5 +48,27 @@ scenarios:
     command: "python3 -B -m unittest discover -s tests -v"
     invariants:
       - "approved origin and fixed path, strict TLS or explicit verified SPKI pin"
-      - "unauthenticated baseline and operator-only Local session lifecycle; reject unexpected responses and redact payloads"
+      - "unauthenticated baseline and synthetic retired Local session lifecycle; reject live direct login"
+    release_gate: true
+
+  - id: POC-BROWSER-SURFACE-001
+    cost: cheap
+    estimated_seconds: 10
+    timeout_seconds: 120
+    agent_default: true
+    scope: unit
+    name: Native browser credential-free surface policy
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+      - release
+    platforms:
+      - "linux"
+    command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npm test"
+    invariants:
+      - "canonical HTTPS origin, verified pin format, read-only request allowlist"
+      - "no credential input or submission in the surface probe"
     release_gate: true
