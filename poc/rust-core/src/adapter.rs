@@ -43,7 +43,7 @@ impl Limits {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     Revoked,
     Logout,
 }
@@ -67,6 +67,7 @@ struct Shared {
     native_gate: AsyncMutex<()>,
     stopped: Arc<Notify>,
     cancel: watch::Sender<bool>,
+    transport_end: watch::Sender<Option<End>>,
     runtime: Handle,
 }
 #[derive(Clone)]
@@ -107,6 +108,7 @@ impl BoundSession {
             native_gate: AsyncMutex::new(()),
             stopped: Arc::new(Notify::new()),
             cancel: watch::channel(false).0,
+            transport_end: watch::channel(None).0,
             runtime: runtime.clone(),
         }));
         let keep = session.clone();
@@ -121,6 +123,22 @@ impl BoundSession {
             }
         });
         Ok(session)
+    }
+    pub(crate) fn lease(&self) -> Lease {
+        self.0.lease
+    }
+    pub(crate) fn belongs_to(&self, l: &Arc<Mutex<SessionLedger>>) -> bool {
+        Arc::ptr_eq(&self.0.ledger, l)
+    }
+    pub(crate) fn stop_receiver(&self) -> watch::Receiver<Option<End>> {
+        self.0.transport_end.subscribe()
+    }
+    // Only the terminal logout response may drain; new requests are already denied.
+    pub(crate) fn logout_drain(&self) -> Duration {
+        self.0.limits.cleanup + Duration::from_secs(2)
+    }
+    pub(crate) fn begin_revoke(&self) {
+        self.end(End::Revoked);
     }
     pub fn active(&self) -> bool {
         self.0.gateway.active() && Instant::now() < self.0.expires
@@ -143,6 +161,7 @@ impl BoundSession {
             kind
         };
         self.0.cancel.send_replace(true);
+        self.0.transport_end.send_replace(Some(requested));
         self.0.stopped.notify_one();
         let (tx, rx) = watch::channel(None);
         *ending = Some(Ending {

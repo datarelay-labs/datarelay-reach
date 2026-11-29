@@ -3,13 +3,20 @@
 //! Callers must serialize access and independently authenticate every request.
 use std::{
     collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lease {
+    instance: u64,
     owner: u64,
     generation: u64,
+}
+impl Lease {
+    pub(crate) fn owner(self) -> u64 {
+        self.owner
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -29,7 +36,9 @@ pub enum LedgerError {
     Exhausted,
 }
 
+static NEXT_LEDGER: AtomicU64 = AtomicU64::new(1);
 pub struct SessionLedger {
+    instance: u64,
     limit: usize,
     generation: u64,
     closing: bool,
@@ -40,7 +49,21 @@ impl SessionLedger {
         if !(1..=20).contains(&limit) {
             return Err(LedgerError::InvalidLimit);
         }
+        let mut candidate = NEXT_LEDGER.load(Ordering::Relaxed);
+        let instance = loop {
+            let next = candidate.checked_add(1).ok_or(LedgerError::Exhausted)?;
+            match NEXT_LEDGER.compare_exchange_weak(
+                candidate,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(v) => break v,
+                Err(v) => candidate = v,
+            }
+        };
         Ok(Self {
+            instance,
             limit,
             generation: 0,
             closing: false,
@@ -73,6 +96,7 @@ impl SessionLedger {
             .checked_add(1)
             .ok_or(LedgerError::Exhausted)?;
         let lease = Lease {
+            instance: self.instance,
             owner,
             generation: self.generation,
         };
@@ -248,5 +272,19 @@ mod tests {
         assert_eq!(l.reserve(2, now, ttl()), Err(LedgerError::Capacity));
         l.finish_cleanup(a).unwrap();
         assert_eq!(l.reserved(), 0);
+    }
+    #[test]
+    fn lease_cannot_cross_ledger_instances() {
+        let now = Instant::now();
+        let mut a = SessionLedger::new(1).unwrap();
+        let mut b = SessionLedger::new(1).unwrap();
+        let la = a.reserve(1, now, ttl()).unwrap();
+        let lb = b.reserve(1, now, ttl()).unwrap();
+        assert_ne!(la, lb);
+        a.activate(la, now).unwrap();
+        b.activate(lb, now).unwrap();
+        assert!(!b.active(la));
+        assert_eq!(b.invalidate(la), Err(LedgerError::Stale));
+        assert!(b.active(lb));
     }
 }

@@ -164,3 +164,38 @@ before cleanup is not evidence of successful disposal. Six existing tools
 (including authenticate/logout) are exercised through actual in-memory rmcp.
 Unit 19/19 and SDK 5/5 PASS. No network listener, OAuth owner router or
 actual native DP adapter. No production runtime selection or deployment.
+
+
+## Private HTTP owner router and loopback load
+
+`http_gateway.rs` is a library-level private routing candidate. Every request
+requires the exact trusted current `Lease` from an outer authenticator;
+MCP session ID is not authentication. Leases include the ledger instance
+and generation, the router accepts one shared ledger, and each owner has
+one isolated SDK transport. DELETE retires only that MCP transport, not the
+native binding; reconnect gets a new session ID. Revocation/expiry blocks
+new requests and cancels active transport; explicit logout permits only
+bounded response drain so the verified result can reach the caller. Fixed
+loopback host, no Origin, exact `/mcp`, 64 KiB body cap; outer listener must
+bound streaming body and authenticate each request. Tested legacy protocol
+2025-06-18 only; actual client negotiation and OAuth middleware are not
+qualified. No public service or real native adapter.
+
+Actual ephemeral TCP HTTP via Axum and reqwest (test-only dependencies),
+rmcp server and synthetic owner mapping; two-owner isolation, stale lease,
+wrong protocol/Host/Origin, reconnect and revocation, logout response, and
+1/4/16-owner concurrency. Three router tests PASS; unit 20/20, Clippy clean.
+DEV DR Atlas 8 logical CPUs; debug build, Tokio 4 workers; 32 mixed status/
+catalog calls per owner after one warmup, 672 calls total, zero failures.
+One isolated run (includes loopback client/server and fixture, no DP wait):
+
+| Owners | Calls | Ops/s | p50 ms | p95 ms | p99 ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 32 | 40.51 | 42.260 | 44.097 | 44.514 |
+| 4 | 128 | 115.93 | 42.793 | 43.997 | 44.184 |
+| 16 | 512 | 377.51 | 42.969 | 44.338 | 46.387 |
+
+Whole test process (all three scenarios): user CPU 2.53 s, system CPU 0.32 s,
+peak RSS 19,072 KiB. Not a production SLA, JS comparison, or actual DP
+throughput. Test command `cargo test --locked --test http_owner_router --
+--nocapture`.
