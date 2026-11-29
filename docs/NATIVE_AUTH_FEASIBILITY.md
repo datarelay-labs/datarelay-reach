@@ -75,3 +75,13 @@ change SSH access, or deploy a public login service without a separately
 authorized security boundary. A trusted interactive Linux browser
 environment is required for the next real native-session PoC; no credentials
 should be provided to AI. No final architecture selected.
+
+A later effective sshd read confirmed X11 forwarding enabled and bound to
+localhost. A distinct human-operated graphical proof CLI was added; it
+does not collect, fill or submit credentials, or export browser session data.
+It requires a real graphical SSH client, opens the native DP UI, waits for
+the human to finish normal login and logout, and checks fixed status/current
+user operations only. No remote desktop or SSH configuration changes.
+Noninteractive rejection is tested; actual X11 display forwarding and
+authenticated DP execution are NOT_RUN. No claim of supported MFA/SSO or
+complete memory-only storage verification.
