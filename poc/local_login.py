@@ -1,11 +1,6 @@
-"""Operator-only, single-attempt Local authentication feasibility tool.
-
-This is not an MCP tool or a production login service. Never invoke through AI
-shell sessions or supply credentials through arguments, environment or pipes.
-"""
+"""Retired direct Local experiment; CLI is credential-free preflight only."""
 import argparse
 import base64
-import getpass
 import hashlib
 import hmac
 import http.client
@@ -16,7 +11,6 @@ import ssl
 import subprocess
 import sys
 import urllib.request
-import warnings
 from urllib.parse import urlsplit
 
 from .dp_probe import ProbeError, origin, validate_pin
@@ -178,48 +172,27 @@ def main():
     parser.add_argument("--preflight", action="store_true",
                         help="only verify unauthenticated status and build response")
     args = parser.parse_args()
-    # No credential prompts outside a human-controlled TTY, even on redirected stdin.
-    if not args.preflight and not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
-        parser.exit(2, "Interactive operator terminal required; do not pipe credentials.\n")
+    # The direct Local contract failed on the real DP; do not accept actual credentials.
+    if not args.preflight:
+        parser.exit(2, "Direct login retired: use the native DP browser UI. No credentials accepted.\n")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     session = None
-    result = {"login_verified": False, "current_user_read": False, "logout_verified": False}
-    error = None
     try:
         session = Session(args.origin, args.pin)
-        if args.preflight:
-            if session.status():
-                raise ProbeError("unexpected existing authenticated session")
-            build = session._request("build").get("data")
-            if not isinstance(build, str) or not build or len(build) > 4096:
-                raise ProbeError("unexpected build identifier")
-            print(json.dumps({"authenticated": False, "build_response_valid": True,
-                              "preflight": True}))
-            return 0
-        print("Approved target:", session.origin)
-        print("One Local login attempt only. Use a designated lab account.")
-        identifier = input("Local account identifier: ").strip()
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            password = getpass.getpass("DP password (hidden): ")
-        try:
-            result["login_verified"] = session.login(args.identifier_field, identifier, password)
-        finally:
-            del password
-        result["current_user_read"] = session.current_user_read(args.identifier_field, identifier)
-    except (ProbeError, KeyboardInterrupt, EOFError, getpass.GetPassWarning) as exc:
-        error = str(exc) if isinstance(exc, ProbeError) else "operator input cancelled or unavailable"
+        if session.status():
+            raise ProbeError("unexpected existing authenticated session")
+        build = session._request("build").get("data")
+        if not isinstance(build, str) or not build or len(build) > 4096:
+            raise ProbeError("unexpected build identifier")
+        print(json.dumps({"authenticated": False, "build_response_valid": True,
+                          "preflight": True}))
+        return 0
+    except (ProbeError, KeyboardInterrupt):
+        print(json.dumps({"preflight": False, "error": "DP preflight failed"}))
+        return 1
     finally:
         if session:
-            try:
-                result["logout_verified"] = session.close()
-            except (ProbeError, KeyboardInterrupt):
-                error = error or "native logout could not be verified; local session discarded"
-    if error:
-        result["error"] = error
-    print(json.dumps(result, sort_keys=True))
-    return 0 if all(result.get(k) is True for k in
-                    ("login_verified", "current_user_read", "logout_verified")) and not error else 1
+            session.close()
 
 
 if __name__ == "__main__":
