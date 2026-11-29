@@ -1,7 +1,7 @@
 // Actual SDK/consent path with a caller-supplied anonymous native browser.
 // The only approval here is a synthetic test code; no DP credentials.
 import {randomBytes,createHash} from "node:crypto";
-import {createOperatorConsent} from "../mcp/operator_consent.mjs";
+import {createOperatorConsent} from "../mcp/fixtures/operator_consent.mjs";
 import {openRemoteGateway} from "../mcp/remote_gateway.mjs";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {StreamableHTTPClientTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js";

@@ -37,11 +37,10 @@ production, and configured its DNS. Separate public HTTPS certificate and
 development ingress are approved; existing MCP endpoints remain separate.
 D06 and D05 remain unchanged. Electron 45.5.0 native verification is the
 current proven runtime candidate, not a final production stack decision.
-For the single-operator development trial, use SDK OAuth authorization code
-+ S256, an operator-issued one-time enrollment code in the HTTPS consent
-page, exact ChatGPT/Claude callback allowlist and RFC 9207 issuer
-identification. No separate DP account or product RBAC, and no DP password
-or OTP in the Gateway consent page. Native login remains in the actual
-product UI through the previously approved SSH-only display. No production
-approval or general public enrollment; centralized enrollment/IdP policy
-and final release architecture remain open.
+The former SSH/noVNC single-operator development trial is retired by
+Owner direction. No product user SSH/VNC/terminal commands or terminal
+enrollment code. Browser-based trusted login/OTP and connection approval
+are the intended user experience; exact architecture remains E02/E03.
+The reusable SDK OAuth, native TLS verifier, API/session components and
+historical evidence remain. Synthetic consent is a test fixture only.
+No production approval or general public enrollment.

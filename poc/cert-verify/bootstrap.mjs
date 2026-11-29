@@ -1,8 +1,7 @@
-// Electron directory entrypoint. No top-level await before app ready.
+// Credential-free runtime fixture only. No interactive product launcher.
 import {app} from "electron";
-const fixture=process.env.ISOC_CERT_FIXTURE_WORK!==undefined;
-const operator=process.env.ISOC_REMOTE_LAUNCH==="1";
-if(fixture===operator){console.error("Explicit trusted launch mode required.");app.exit(2);}
-else void import(fixture?"./runtime_fixture.mjs":"./operator_gateway.mjs").catch(()=>{
- console.error("Native runtime startup rejected.");app.exit(1);
+if(!process.env.ISOC_CERT_FIXTURE_WORK||process.env.ISOC_REMOTE_LAUNCH==="1"){
+ console.error("Explicit credential-free fixture required.");app.exit(2);
+}else void import("./runtime_fixture.mjs").catch(()=>{
+ console.error("Native runtime fixture startup rejected.");app.exit(1);
 });

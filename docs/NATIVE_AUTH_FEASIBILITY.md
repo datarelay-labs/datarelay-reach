@@ -1,5 +1,7 @@
 # Native authentication feasibility — current decision record
 
+**Current disposition:** historical PoC evidence below; interactive SSH/VNC, terminal-code enrollment and private socket launchers are retired. Do not execute historical instructions. Continue with trusted web authentication under DESIGN/PRODUCT_SPEC. Historical passes do not constitute current product acceptance.
+
 Status: investigation, not a production architecture or release decision.
 
 ## Actual observations

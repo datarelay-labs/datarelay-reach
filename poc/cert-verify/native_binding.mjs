@@ -1,5 +1,5 @@
 // Trusted Electron main-process native browser adapter. No generic eval or
-// credential inputs. The operator uses the real DP UI in its own window.
+// credential inputs. Currently used only by credential-free runtime fixtures.
 import {BrowserWindow,session} from "electron";
 import {randomUUID} from "node:crypto";
 import {createVerifier} from "./verifier.mjs";
