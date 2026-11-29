@@ -38,3 +38,10 @@ native authorization, approved target isolation and no secrets in AI.
 Only enable external access after the new authentication boundary has
 been reviewed and verified. P04–P08 actual role/write/tenant/auth/lifecycle
 and P10 actual ChatGPT/Claude remain open.
+
+For the next native-authentication integration, use the shared remote
+Gateway's `prepareNativeBinding` mode with a trusted web login controller.
+The controller must complete normal product authentication and produce
+an identity-bound native adapter before an OAuth grant is issued. A
+synthetic approval alone is not real DP authentication. The controller
+itself has not been implemented or deployed; no user action yet.

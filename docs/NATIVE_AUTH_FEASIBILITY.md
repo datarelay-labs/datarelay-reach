@@ -174,3 +174,34 @@ real shared dashboards merely to make the test pass. Verify the specific
 object's mutation schema and restore preconditions first. P04 must compare
 pre/change/restore state; P05 the actual denied same operation and unchanged
 state; P06 actual own vs other authorized test scope. No actual change yet.
+
+## Current roadmap disposition — Native web authentication
+
+Owner explicitly reaffirmed that built-in MCP, API keys and Public API
+are outside scope. Read-only deployed AIO source inspection confirms the
+built-in MCP uses the Public API and is feature-gated. Do not enable it
+or substitute its tokens for the normal Web UI session. No native product
+configuration changed.
+
+The new pre-grant native-binding mode of the shared remote Gateway is
+a prerequisite for trusted web authentication. A trusted login controller
+must return a dedicated native adapter, not merely a successful gateway
+consent flag. Check final native authentication and the identity-bound
+current-user proof before issuing an OAuth authorization code and again
+before token exchange. Authorization code is consumed before asynchronous
+verification. Abandoned/expired codes release their native binding.
+Bounded approval/validation and cancellation; late prepared contexts are
+disposed, not exposed, and an unsettled context reserves capacity.
+The verified binding is reused rather than allocating a new browser at
+MCP initialization. Revocation disposes it. Existing post-grant anonymous
+mode is historical fixture support only, not the user-facing flow.
+
+Tests exercise SDK transport and synthetic native auth/identity failures,
+auth lost before token exchange, one-use code, same binding on MCP reads,
+code expiry and late context cleanup. The native browser adapter has no
+credential collection or remote display interface. The actual trusted
+web login controller is still missing. The earlier credential-handling
+implementation was safety-blocked and retired; do not recreate it through
+another tool or transport. A supported normal native login integration
+within the approved trust boundary is required for real acceptance.
+No deployment, no actual credentials, no user login request, no Public API.
