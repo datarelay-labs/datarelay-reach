@@ -142,4 +142,5 @@ scenarios:
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
       - "fresh child has no prior synthetic identity"
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"
+      - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
     release_gate: false
