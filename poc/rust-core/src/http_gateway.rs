@@ -36,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const MAX_BODY: usize = 65536;
 pub type HttpReply = Response<BoxBody<Bytes, Infallible>>;
-const LEGACY_VERSION: &str = "2025-06-18";
+const LEGACY_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
 fn reject(code: StatusCode) -> HttpReply {
     Response::builder()
         .status(code)
@@ -67,7 +67,7 @@ impl ServerHandler for Handler {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(&[ProtocolVersion::V_2025_06_18])
+        Cow::Borrowed(&[ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25])
     }
     async fn list_tools(
         &self,
@@ -106,6 +106,7 @@ struct Transport {
     sdk: Sdk,
     ct: CancellationToken,
     sid: String,
+    version: String,
 }
 impl Drop for Transport {
     fn drop(&mut self) {
@@ -281,10 +282,11 @@ impl OwnerRouter {
             Ok(None) => None,
             _ => return reject(StatusCode::BAD_REQUEST),
         };
-        match single_header(&r, "mcp-protocol-version") {
-            Ok(None | Some(LEGACY_VERSION)) => {}
+        let version = match single_header(&r, "mcp-protocol-version") {
+            Ok(None) => None,
+            Ok(Some(v)) if LEGACY_VERSIONS.contains(&v) => Some(v.to_owned()),
             _ => return reject(StatusCode::BAD_REQUEST),
-        }
+        };
         let response = if let Some(sid) = sid {
             let mut slot = binding.transport.lock().await;
             if !binding.active() {
@@ -293,6 +295,9 @@ impl OwnerRouter {
             let Some(t) = slot.as_ref().filter(|t| t.sid == sid).cloned() else {
                 return reject(StatusCode::NOT_FOUND);
             };
+            if version.as_ref().is_some_and(|v| v != &t.version) {
+                return reject(StatusCode::BAD_REQUEST);
+            }
             if r.method() == Method::DELETE {
                 // Retire old transport before a reconnect; no native logout here.
                 slot.take();
@@ -330,13 +335,24 @@ impl OwnerRouter {
             if r.method() != Method::POST {
                 return reject(StatusCode::BAD_REQUEST);
             }
-            let valid = serde_json::from_slice::<Value>(r.body()).is_ok_and(|v| {
-                v["jsonrpc"] == "2.0"
-                    && v["method"] == "initialize"
-                    && v["params"]["protocolVersion"] == LEGACY_VERSION
-                    && (v["id"].is_number() || v["id"].is_string())
-            });
-            if !valid {
+            let requested = serde_json::from_slice::<Value>(r.body())
+                .ok()
+                .and_then(|v| {
+                    if v["jsonrpc"] != "2.0"
+                        || v["method"] != "initialize"
+                        || !(v["id"].is_number() || v["id"].is_string())
+                    {
+                        return None;
+                    }
+                    v["params"]["protocolVersion"]
+                        .as_str()
+                        .filter(|x| LEGACY_VERSIONS.contains(x))
+                        .map(str::to_owned)
+                });
+            let Some(requested) = requested else {
+                return reject(StatusCode::BAD_REQUEST);
+            };
+            if version.as_ref().is_some_and(|v| v != &requested) {
                 return reject(StatusCode::BAD_REQUEST);
             }
             let mut slot = binding.transport.lock().await;
@@ -377,7 +393,12 @@ impl OwnerRouter {
                 else {
                     return reject(StatusCode::BAD_REQUEST);
                 };
-                *slot = Some(Arc::new(Transport { sdk, ct, sid }));
+                *slot = Some(Arc::new(Transport {
+                    sdk,
+                    ct,
+                    sid,
+                    version: requested,
+                }));
                 guard.0 = None;
             }
             response
