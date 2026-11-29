@@ -4,8 +4,10 @@ import express from "express";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
-export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256}){
+import {waitNativeReady} from "./native_login_ready.mjs";
+export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
+ if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
  let http,closed=false;
  const native=new Map();
  const preparing=new Set(),invalidOwners=new Set();
@@ -19,8 +21,14 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  async function disposeNative(owner){
    const entry=native.get(owner);if(!entry)return;
    if(!entry.disposal)entry.disposal=(async()=>{
-     try{const b=await entry.binding;await b.dispose?.();}
-     finally{if(native.get(owner)===entry)native.delete(owner);}
+     let b;
+     try{b=await entry.binding;}catch{
+       // A rejecting factory is responsible for its own partial allocation.
+       if(native.get(owner)===entry)native.delete(owner);return;
+     }
+     // Do not release capacity if disposal is missing or failed.
+     try{if(typeof b?.dispose!=="function")return;await b.dispose();}catch{return;}
+     if(native.get(owner)===entry)native.delete(owner);
    })();
    // Return within the configured deadline even if the trusted factory has
    // not settled. The reserved entry remains until disposal really finishes.
@@ -29,13 +37,19 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    try{return await Promise.race([entry.disposal,new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
    finally{clearTimeout(timer);}
  }
- async function verifyPrepared(owner){
+ async function verifyPrepared(owner,signal=null){
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
    try{
      const binding=await entry.binding;
+     const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted;
+     if(!current())return false;
+     if(signal&&nativeLoginWaitMs>0){
+       const ready=await waitNativeReady(()=>current()?binding.proof.status():null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
+       return ready&&current();
+     }
      const status=await binding.proof.status();
-     return !closed&&!entry.disposal&&native.get(owner)===entry&&status?.authenticated===true&&status.current_user_read===true;
+     return current()&&status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
    }catch{return false;}
  }
  async function approveNative(request){
@@ -45,7 +59,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
    native.set(owner,entry);preparing.add(owner);
    try{
-     const verified=await verifyPrepared(owner);
+     const verified=await verifyPrepared(owner,request.signal);
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }
