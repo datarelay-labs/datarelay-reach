@@ -122,3 +122,27 @@ candidates, negative inputs, pagination, UTF-16 and whitespace cases.
 Both 53/53 PASS; full Rust library 10/10 and Clippy warnings-as-errors PASS.
 MCP tool integration, live product access, and exhaustive Unicode parity
 remain unverified.
+
+
+## Bound read Gateway integration
+
+`gateway.rs` combines the four existing read tools, exact input checks,
+verified catalog metadata, a trusted ledger lease, per-binding single native
+read admission, typed sanitized outcomes and a final lease check. Dropped
+flights fail closed; identity loss or timeout invalidates the reservation,
+which is held until trusted cleanup acknowledgement. This is an internal
+candidate, not an authenticator, adapter, OAuth issuer or public service.
+The caller must independently authenticate each transport request, uniquely
+bind the gateway instance to one native adapter, and prove native identity
+before and after actual reads; Rust accepts only typed proof outcomes.
+
+Actual rmcp HTTP service integration with two isolated synthetic owner
+contexts: all four read tools advertised, catalog and result schema verified,
+unknown operation denied, cross-manager session ID rejected, concurrent read
+on same binding limited, other binding unaffected, revoke during in-flight
+read drops late successful result, capacity retained until cleanup, DELETE.
+Unit tests 14/14 and SDK integration 4/4 PASS; Clippy clean. Test harness
+owns all state and constructs separate SDK managers; this is not proof of
+real OAuth request routing or native browser authentication. Lifecycle
+`authenticate`/`logout` tools, automatic adapter cleanup, live HTTP listener,
+actual client and DP remain integration gates.
