@@ -145,4 +145,5 @@ scenarios:
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"
       - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
+      - "trusted account binding and fixed lifecycle tools; personal launch rejects untrusted/headless or extra arguments"
     release_gate: false

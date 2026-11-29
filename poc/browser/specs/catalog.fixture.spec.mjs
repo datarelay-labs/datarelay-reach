@@ -4,7 +4,7 @@ import {browserRead,operation} from "../read_catalog.mjs";
 
 test("read catalog evaluator gates build, session and exact identity; returns only booleans",async({page,context})=>{
   const origin="https://fixture.invalid";
-  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal";
+  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal",userId="fixture-id",scope="root",custId="fixture-A";
   const digest=createHash("sha256").update(build).digest("hex");
   await context.route("**/*",async r=>{
     const u=new URL(r.request().url());
@@ -22,7 +22,7 @@ test("read catalog evaluator gates build, session and exact identity; returns on
       userCalls++;
       if(!authenticated)return respond(401,{});
       if(mode==="oversize")return respond(200,{data:{name:"fixture",extra:"x".repeat(270000)}});
-      return respond(200,{data:{name:"fixture",email:"fixture@example.invalid",unrelated:"not returned"}});
+      return respond(200,{data:{name:"fixture",email:"fixture@example.invalid",user_id:userId,user_role:scope,cust_id:custId,unrelated:"not returned"}});
     }
     return respond(404,{});
   });
@@ -48,6 +48,19 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   expect(await run("user.current",{field:"name_or_email",expected:"fixture@example.invalid"})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
   expect(await run("user.current",{field:"name_or_email",expected:null})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
   expect(await run("user.current",{field:"name_or_email",expected:"fixture/fixture@example.invalid/fixture"})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
+  const bound=await run("user.current",{field:"trusted_binding"});
+  expect(bound.identity_match).toBe(true);
+  expect(bound.binding).toMatch(/^[a-f0-9]{64}$/);
+  expect(await run("user.current",{field:"trusted_binding",binding:bound.binding})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
+  userId="other-id";
+  expect((await run("user.current",{field:"trusted_binding",binding:bound.binding})).identity_match).toBe(false);
+  userId="fixture-id";custId="fixture-B";
+  expect((await run("user.current",{field:"trusted_binding",binding:bound.binding})).identity_match).toBe(false);
+  custId="fixture-A";scope="tenant";
+  expect((await run("user.current",{field:"trusted_binding",binding:bound.binding})).identity_match).toBe(false);
+  scope="root";userId="";
+  expect((await run("user.current",{field:"trusted_binding"})).identity_match).toBe(false);
+  userId="fixture-id";
   await expect(run("user.current",{denial:true})).rejects.toThrow("Expected unauthenticated");
   mode="oversize";
   await expect(run("user.current")).rejects.toThrow("Response too large");
