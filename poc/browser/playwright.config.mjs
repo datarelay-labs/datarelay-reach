@@ -25,7 +25,7 @@ export default defineConfig({
     video:"off",
   },
   projects: [
-    {name:"fixture",testMatch:["fixture.spec.mjs","catalog.fixture.spec.mjs","batch.fixture.spec.mjs"]},
+    {name:"fixture",testMatch:["fixture.spec.mjs","catalog.fixture.spec.mjs","batch.fixture.spec.mjs","roles.fixture.spec.mjs"]},
     {name:"dp",testMatch:"dp.spec.mjs",metadata:{origin:live?.origin||null}},
   ],
 });

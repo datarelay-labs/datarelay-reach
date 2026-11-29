@@ -90,3 +90,16 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   anonymous curl probe, not a complete pin-enforcing authenticated
   Chromium transport. The previously observed browser SPKI exception
   limitation remains open; do not claim D06 full runtime enforcement.
+
+- Owner confirmed creation of previously requested test accounts and
+  tenants; exact names/profile assignments assumed from earlier
+  request pending native observation. Actual route/model metadata
+  confirms tenant list fields projection, cust_name/cust_id, detail
+  GET, native user_role and priv_profile_name fields; scope root/tenant.
+  Added separate --roles read-only candidate, three independent native
+  browser contexts, fixed account expectations and admin-confirmed
+  A/B identifiers, sanitized per-role observations and automatic
+  current-session logout/denial. Browser policy 19/19, synthetic
+  Chromium CLI 4/4 PASS. Actual role metadata and tenant detail tests
+  NOT_RUN. No write operation or actual P04/P05 denial proof; no
+  inference of all business-data scope from tenant metadata alone.
