@@ -154,7 +154,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -162,5 +162,6 @@ scenarios:
       - "actual Rust MCP SDK in-memory initialize/list/call; synthetic binding isolation, invalid input and unverified operation denial, revocation"
       - "actual SDK HTTP service stateful SSE initialize/list/call/delete and stateless JSON; host/origin/body cap denial"
       - "pure session reservation ledger: bounded capacity, generation isolation, pending expiry, revoke/shutdown and cleanup acknowledgement"
+      - "Rust and JS catalog 53 shared search/describe cases; verified-only metadata and discovered candidate denial"
       - "no public listener, actual authentication or live DP integration"
     release_gate: false
