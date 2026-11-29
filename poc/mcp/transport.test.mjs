@@ -26,6 +26,8 @@ test("actual SDK initialize, tool discovery, and fail-closed unauthenticated cal
    assert.deepEqual(list.tools.map(t=>t.name),["auth_status","search_operations","describe_operation","execute_operation","authenticate","logout"]);
    assert.deepEqual(await call("auth_status"),{error:false,status:"OK",authenticated:false});
    assert.equal((await call("search_operations")).operations.length,2);
+   assert.deepEqual((await call("search_operations",{query:"current",page_size:1})).operations.map(x=>x.operation_id),["user.current"]);
+   assert.equal((await call("search_operations",{include_unverified:true})).status,"INVALID_INPUT");
    assert.equal((await call("describe_operation",{operation_id:"user.current"})).operation.verification,"poc-only");
    assert.deepEqual(await call("authenticate"),{error:false,status:"OK",authenticated:false,action:"SIGN_IN_VIA_TRUSTED_WEB"});
    assert.equal((await call("authenticate",{password:"fixture"})).status,"INVALID_INPUT");

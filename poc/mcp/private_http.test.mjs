@@ -52,3 +52,67 @@ test("authorization is rechecked before initializing newly allocated binding",as
    assert.equal(r.status,401);await r.body.cancel();assert.equal(disposed,1);
  }finally{await h.close();}
 });
+
+test("allocation timeout holds capacity until late adapter disposal, never initializes a late context",{timeout:10000},async()=>{
+ let release,created=0,disposed=0,signal;
+ const h=await openPrivateHttp({maxSessions:1,allocationTimeoutMs:40,cleanupTimeoutMs:30,
+   authorize:async t=>t==="fixture-a"?"owner-a":t==="fixture-b"?"owner-b":null,
+   createBinding:async(_owner,ctx)=>{
+     created++;signal=ctx.signal;
+     if(created===1)await new Promise(r=>{release=r;});
+     return {proof:{status:async()=>({authenticated:false}),compareVisibleIdentifier:async()=>null},dispose:async()=>{disposed++;}};
+   }});
+ const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+ const request=async token=>{
+   const r=await fetch(h.url,{method:"POST",headers:{Authorization:"Bearer "+token,Accept:"application/json, text/event-stream","Content-Type":"application/json"},body:JSON.stringify(init)});
+   const status=r.status;await r.body.cancel();return status;
+ };
+ try{
+   assert.equal(await request("fixture-a"),504);assert.equal(signal.aborted,true);
+   assert.equal(await request("fixture-a"),409);assert.equal(await request("fixture-b"),429);
+   assert.equal(created,1);assert.equal(disposed,0);
+   release();await new Promise(r=>setImmediate(r));assert.equal(disposed,1);
+   const c=new Client({name:"after-timeout",version:"1"});
+   const t=new StreamableHTTPClientTransport(new URL(h.url),{requestInit:{headers:{Authorization:"Bearer fixture-b"}}});
+   try{await c.connect(t);assert.equal(created,2);await t.terminateSession();}finally{await c.close();}
+ }finally{release?.();await h.close();}
+ assert.equal(disposed,2);
+});
+test("shutdown cancels pending allocation and disposes a late context without waiting indefinitely",{timeout:10000},async()=>{
+ let release,started,disposed=0,signal;
+ const ready=new Promise(r=>{started=r;});
+ const h=await openPrivateHttp({maxSessions:1,allocationTimeoutMs:10000,cleanupTimeoutMs:30,authorize:async()=>"owner-a",
+   createBinding:async(_owner,ctx)=>{
+     signal=ctx.signal;
+     await new Promise(r=>{release=r;started();});
+     return {proof:{status:async()=>({authenticated:false}),compareVisibleIdentifier:async()=>null},dispose:async()=>{disposed++;}};
+   }});
+ const pending=fetch(h.url,{method:"POST",headers:{Authorization:"Bearer fixture",Accept:"application/json, text/event-stream","Content-Type":"application/json"},
+   body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}})})
+   .then(async r=>{await r.body.cancel();return r.status;},()=>null);
+ try{
+   await ready;await h.close();assert.equal(signal.aborted,true);
+   assert.ok([503,null].includes(await pending));
+   release();await new Promise(r=>setImmediate(r));assert.equal(disposed,1);
+ }finally{release?.();await h.close();}
+});
+
+test("owner revocation cancels an in-flight factory and discards its eventual result",{timeout:10000},async()=>{
+ let active=true,release,started,disposed=0,signal;
+ const ready=new Promise(r=>{started=r;});
+ const h=await openPrivateHttp({maxSessions:1,allocationTimeoutMs:10000,cleanupTimeoutMs:30,
+   authorize:async()=>active?"owner-a":null,
+   createBinding:async(_owner,ctx)=>{
+     signal=ctx.signal;await new Promise(r=>{release=r;started();});
+     return {proof:{status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>null},dispose:async()=>{disposed++;}};
+   }});
+ const req=()=>fetch(h.url,{method:"POST",headers:{Authorization:"Bearer fixture",Accept:"application/json, text/event-stream","Content-Type":"application/json"},
+   body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}})});
+ const pending=req();
+ try{
+   await ready;active=false;await h.revokeOwner("owner-a");assert.equal(signal.aborted,true);
+   const denied=await pending;assert.equal(denied.status,401);await denied.body.cancel();
+   release();await new Promise(r=>setImmediate(r));assert.equal(disposed,1);
+   const stale=await req();assert.equal(stale.status,401);await stale.body.cancel();
+ }finally{release?.();await h.close();}
+});

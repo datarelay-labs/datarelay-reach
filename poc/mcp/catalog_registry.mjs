@@ -21,7 +21,7 @@ export function validateCatalog(raw,discovered){
       typeof op.evidence!=="string"||!op.evidence.trim())throw Error("Invalid executable entry");
    ids.add(op.id);
    out.push(Object.freeze({operation_id:op.id,summary:known[op.id].summary,area:"authentication",
-     effect:"read",native_auth_required:op.native_auth_required,verification:"poc-only",product_version:raw.version}));
+     effect:"read",risk_class:"ordinary_read",native_auth_required:op.native_auth_required,verification:"poc-only",product_version:raw.version}));
  }
  if(discovered?.status!=="discovered-only"||discovered.product!==raw.product||discovered.version!==raw.version||
     discovered.build_sha256!==raw.build_sha256||!Array.isArray(discovered.entries)||!Array.isArray(discovered.unresolved))
@@ -47,3 +47,34 @@ const raw=load(new URL("../browser/operation_catalog.json",import.meta.url));
 const discovered=load(new URL("./discovered_catalog.json",import.meta.url));
 export const executableCatalog=validateCatalog(raw,discovered);
 export const executableIds=Object.freeze(executableCatalog.map(x=>x.operation_id));
+
+// Bounded discovery over verified PoC operations only. No raw routes, evidence,
+// unpublished candidates, or user/tenant impersonation in the public result.
+const freezeTree=v=>{if(v&&typeof v==="object"){for(const x of Object.values(v))freezeTree(x);Object.freeze(v);}return v;};
+export const searchSchema=freezeTree({type:"object",properties:{
+ query:{type:"string",maxLength:128},
+ area:{type:"string",enum:["authentication",...areas]},
+ page:{type:"integer",minimum:1,maximum:10000},
+ page_size:{type:"integer",minimum:1,maximum:50}
+},additionalProperties:false});
+export function searchOperations(input={}){
+ if(!input||Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).some(k=>!Object.hasOwn(searchSchema.properties,k)))throw Error("Invalid search input");
+ const {query="",area,page=1,page_size=20}=input;
+ if(typeof query!=="string"||query.length>128||/[\x00-\x1f\x7f]/u.test(query)||
+    (area!==undefined&&!searchSchema.properties.area.enum.includes(area))||
+    !Number.isSafeInteger(page)||page<1||page>10000||!Number.isSafeInteger(page_size)||page_size<1||page_size>50)
+   throw Error("Invalid search input");
+ const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ const found=executableCatalog.filter(e=>(area===undefined||e.area===area)&&
+   terms.every(t=>(e.operation_id+" "+e.summary+" "+e.area).toLowerCase().includes(t)));
+ const offset=(page-1)*page_size;
+ return {operations:found.slice(offset,offset+page_size).map(e=>({...e})),
+   pagination:{page,page_size,total:found.length,has_more:offset+page_size<found.length}};
+}
+export function describeOperation(id){
+ const op=executableCatalog.find(e=>e.operation_id===id);
+ if(!op)return null;
+ const fields=id==="auth.status"?{authenticated:{type:"boolean"}}:{current_user_read:{type:"boolean",const:true}};
+ return {operation:{...op},parameters:{type:"object",properties:{},additionalProperties:false},
+   result_schema:{type:"object",properties:{status:{const:"OK"},...fields},required:["status",...Object.keys(fields)],additionalProperties:false}};
+}

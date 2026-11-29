@@ -11,17 +11,17 @@ function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
 }
-export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null}={}){
+export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null,allocationTimeoutMs=10000,cleanupTimeoutMs=5000}={}){
  if(resourceMetadataUrl!==null){const u=new URL(resourceMetadataUrl);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==resourceMetadataUrl)throw Error("Invalid trusted resource metadata URL");}
- if(!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
+ if(![allocationTimeoutMs,cleanupTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
  if(typeof authorize!=="function"||typeof createBinding!=="function"||
  !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||
  !Array.isArray(allowedOrigins)||allowedOrigins.some(x=>typeof x!=="string"||!canonicalHttpsOrigin(x)))throw Error("Trusted HTTP configuration required");
  const origins=new Set(allowedOrigins);
- const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set();
+ const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set(),allocations=new Map();
  let bound,closing=false,closePromise;
  const reject=(res,status,reason="request_rejected")=>{
-   if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.headersSent){res.end();return;}
+   if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
      ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'", scope="mcp:tools"'}:{})});
    res.end(JSON.stringify({error:status===401?"authentication_required":"MCP request rejected"}));};
@@ -38,7 +38,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
  }
  const listener=http.createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
-   let fresh=null,binding=null;
+   let fresh=null,binding=null,detached=false;
    res.setHeader("Cache-Control","no-store");
    try{
      if(closing||!bound||req.headers.host!==bound.host||
@@ -73,7 +73,33 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      if(new Set([...owners,...pending]).size>=maxSessions)return reject(res,429);
      pending.add(owner);
      try{
-       binding=await createBinding(owner);
+       const controller=new AbortController();
+       let abort,done;
+       const stopped=new Promise(resolve=>{abort=()=>resolve({aborted:true});});
+       const flight={reason:null,done:new Promise(resolve=>{done=resolve;}),cancel:reason=>{
+         if(flight.reason===null){flight.reason=reason;controller.abort();abort();}
+       }};
+       allocations.set(owner,flight);
+       const settled=Promise.resolve().then(()=>createBinding(owner,{signal:controller.signal}))
+         .then(binding=>({binding}),()=>({error:true}));
+       const cancelOnDisconnect=()=>{if(!res.writableFinished)flight.cancel("disconnected");};
+       res.once("close",cancelOnDisconnect);
+       const deadline=setTimeout(()=>flight.cancel("deadline"),allocationTimeoutMs);
+       let result;
+       try{result=await Promise.race([settled,stopped]);}
+       finally{clearTimeout(deadline);res.off("close",cancelOnDisconnect);}
+       if(result.aborted||controller.signal.aborted||closing){
+         // Preserve the capacity reservation until a late allocation has
+         // actually disposed. Never publish its session after the deadline.
+         detached=true;flight.cancel(closing?"shutdown":"deadline");
+         void settled.then(async r=>{await r.binding?.dispose?.();}).catch(()=>{}).finally(()=>{
+           pending.delete(owner);allocations.delete(owner);done();
+         });
+         return reject(res,closing||flight.reason==="shutdown"?503:flight.reason==="revoked"?401:504,"allocation_"+flight.reason);
+       }
+       allocations.delete(owner);done();
+       if(result.error||!result.binding)throw Error("Native binding allocation failed");
+       binding=result.binding;
        if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
        // Do not bind a newly allocated DP context after authorization expired
        // while the trusted factory was opening it.
@@ -106,7 +132,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        try{
          if(fresh&&entries.get(fresh.transport.sessionId)!==fresh){await fresh.server.close();await fresh.dispose();}
          else if(!fresh&&binding){await binding.dispose?.();}
-       }finally{pending.delete(owner);}
+       }finally{if(!detached)pending.delete(owner);}
      }
    }catch{if(fresh){await fresh.server.close().catch(()=>{});await fresh.dispose().catch(()=>{});}reject(res,500);}
  });
@@ -114,20 +140,29 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  listener.on("clientError",(_,s)=>s.destroy());
  await new Promise((resolve,reject)=>{listener.once("error",reject);listener.listen(port,"127.0.0.1",resolve);});
  bound=new URL("http://127.0.0.1:"+listener.address().port+"/mcp");
+ async function waitCleanup(tasks){
+   if(!tasks.length)return;
+   let timer;
+   try{await Promise.race([Promise.allSettled(tasks),new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
+   finally{clearTimeout(timer);}
+ }
  return Object.freeze({url:bound.href,revokeOwner:async owner=>{
+   const flight=allocations.get(owner);flight?.cancel("revoked");
    const targets=[...entries.values()].filter(e=>e.owner===owner);
    for(const e of targets){
      e.gateway.close();
      await e.server.close().catch(()=>{});
      await e.dispose();
    }
+   if(flight)await waitCleanup([flight.done]);
  },close:()=>{
    if(!closePromise){closing=true;closePromise=(async()=>{
+     const flights=[...allocations.values()];for(const f of flights)f.cancel("shutdown");
      const all=[...entries.values()];
      for(const e of all){await e.server.close().catch(()=>{});await e.dispose().catch(()=>{});}
      for(const s of sockets)s.destroy();
      await new Promise(resolve=>listener.close(resolve));
-     await Promise.allSettled([...disposing]);
+     await waitCleanup([...disposing,...flights.map(f=>f.done)]);
    })();}
    return closePromise;
  }});

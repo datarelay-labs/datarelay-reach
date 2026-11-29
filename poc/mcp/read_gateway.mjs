@@ -2,7 +2,7 @@
 // One instance is bound by its trusted caller to one approved browser context.
 // No login inputs, arbitrary endpoints, session export, or persistence.
 import {randomUUID} from "node:crypto";
-import {executableCatalog} from "./catalog_registry.mjs";
+import {executableCatalog,searchOperations,describeOperation} from "./catalog_registry.mjs";
 const entries=Object.freeze(Object.fromEntries(executableCatalog.map(e=>[e.operation_id,e])));
 const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&
  Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -33,13 +33,13 @@ export function createReadGateway(proof,{timeoutMs=30000,onInvalidated=()=>{},on
    let result;
    try{
      if(knownTool==="unknown")result=fail("UNVERIFIED_OPERATION");
-     else if(["auth_status","search_operations"].includes(tool)&&!exact(args,[]))result=fail("INVALID_INPUT");
+     else if(tool==="auth_status"&&!exact(args,[]))result=fail("INVALID_INPUT");
      else if(tool==="describe_operation"&&!exact(args,["operation_id"]))result=fail("INVALID_INPUT");
      else if(tool==="execute_operation"&&(!exact(args,["operation_id","parameters"])||!exact(args.parameters,[])))result=fail("INVALID_INPUT");
      else if(["describe_operation","execute_operation"].includes(tool)&&!op)result=fail("UNVERIFIED_OPERATION");
      else if(closed)result=fail("AUTH_REQUIRED");
-     else if(tool==="search_operations")result=ok({operations:Object.values(entries).map(e=>({...e}))});
-     else if(tool==="describe_operation")result=ok({operation:{...entries[op]},parameters:{type:"object",properties:{},additionalProperties:false}});
+     else if(tool==="search_operations"){try{result=ok(searchOperations(args));}catch{result=fail("INVALID_INPUT");}}
+     else if(tool==="describe_operation")result=ok(describeOperation(op));
      else if(busy)result=fail("LIMIT_EXCEEDED");
      else{
        busy=true;const generation=epoch;const bound=adapter;
