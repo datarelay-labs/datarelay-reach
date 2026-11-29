@@ -7,7 +7,7 @@ import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/cli
 import {StreamableHTTPClientTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js";
 export async function verifyGatewayFixture(createNativeBinding){
  const resource="https://dp.isoc.ooo/mcp",redirect="https://fixture.invalid/callback";
- const consent=createOperatorConsent(),code=consent.takeCode();
+ const consent=createOperatorConsent({callbackOrigins:[new URL(redirect).origin]}),code=consent.takeCode();
  let created=0,disposed=0,client,original;
  const g=await openRemoteGateway({resource,redirects:[redirect],approve:consent.approve,consentRouter:consent.router,
    createNativeBinding:async(owner,onClose)=>{created++;original=await createNativeBinding(owner,onClose);

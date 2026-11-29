@@ -357,3 +357,27 @@ differences; the exact cause of the user's registration failure remains
 unconfirmed until an actual client retry. No downgrade of authentication.
 The operator must terminate the old process and launch the new candidate
 after merge; no automatic restart of the human session.
+
+### Browser consent regression (actual owner retry)
+
+Owner reached the enrollment page, but submitting the one-time code returned
+the generic MCP rejection and no native DP window. Reproduced with actual
+Chromium on a private synthetic Gateway: Referrer-Policy no-referrer caused
+Origin:null on native form POST; shared origin gate returned 403.
+After changing to same-origin (no cross-origin referrer), Chromium exposed
+a second failure: form-action 'self' blocked the validated OAuth callback
+redirect after HTTP302. Both were real browser-only bugs missed by earlier
+HTTP-only consent tests. Preserve null/foreign-origin rejection; configure
+CSP form-action only for self and trusted HTTPS callback origins, preserve
+exact per-client registered callback validation. The form POST remains
+same-origin; callback navigation is GET and does not carry the consent code.
+New actual Chromium regression verifies valid POST Origin, 302, callback
+navigation request with no referrer, token exchange, SDK initialization,
+native binding allocation after OAuth, replay/foreign-origin denial and
+revocation. Fixture callback uses reserved .invalid, not real ChatGPT.
+Operator terminal reports native window ready/failure; noVNC is a temporary
+private test display, blank until the OAuth connection initializes.
+Owner-shared one-time code treated as exposed, never used or copied to repo.
+Existing operator process not restarted automatically. Owner should end
+that process, relaunch once and retry only OAuth before opening noVNC.
+Actual ChatGPT/native authenticated acceptance still NOT_RUN.
