@@ -1,0 +1,1 @@
+{"name":"isoc-certificate-verifier-poc","version":"0.0.1","private":true,"type":"module","scripts":{"test":"node --test verifier.test.mjs"}}

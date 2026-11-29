@@ -447,3 +447,23 @@ contract/role/scope and safety evidence and reviewed adapter changes.
 No raw product source or customer data is included.
 
 Self-signed certificate support is mandatory under D06, not a future optional feature. The existing noVNC proof supports the approved SPKI exception, but is not full strict pin enforcement. The personal stdio candidate must not be treated as complete until D06's positive and negative runtime tests pass. Do not use global certificate verification bypass or install trust anchors silently.
+
+### D06 certificate policy candidate and lifecycle deadlines
+
+`poc/cert-verify/verifier.mjs` is a dependency-free offline evaluation of
+a possible browser-native certificate verification callback, not a live
+certificate adapter. Tests use locally generated certificates and simulated
+verification callback arguments. Exact origin and port enforcement must be
+integrated separately, and real browser verification, caching, all relevant
+certificate errors and both positive/negative TLS cases must be verified.
+The optional Electron binary installer failed with Illegal instruction
+on DEV DR Atlas; Electron is not a project dependency. No credential or
+real AIO request was involved. Do not silently replace the existing browser
+runtime, lower TLS verification, or claim D06 PASS.
+
+Read Gateway calls have a trusted 30-second overall deadline; the deadline
+closes the binding, discards late results and requires a new trusted session.
+The lifecycle logout tool returns OUTCOME_UNKNOWN after its trusted 60-second
+deadline; it cannot guarantee remote logout or cancel an already dispatched
+request. Duplicate calls reuse the outcome rather than issue another logout.
+The bounded audit contains sanitized UTC time and duration.

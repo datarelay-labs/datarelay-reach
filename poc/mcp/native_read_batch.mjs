@@ -15,7 +15,8 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000}={}){
+ if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
  const gateway=createReadGateway(proof);
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
  const lifecycle=typeof logoutCurrent==="function";
@@ -36,12 +37,16 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    if(!logoutResult){
      gateway.close();
      logoutResult=(async()=>{
+       let timer;
        try{
-         const r=await logoutCurrent();
+         const r=await Promise.race([Promise.resolve().then(logoutCurrent),new Promise(resolve=>{
+           timer=setTimeout(()=>resolve(null),logoutTimeoutMs);
+         })]);
          return r?.native_logout_verified===true&&r?.post_logout_read_denied===true?
            {status:"OK",native_logout_verified:true,post_logout_read_denied:true}:
            {status:"OUTCOME_UNKNOWN"};
        }catch{return {status:"OUTCOME_UNKNOWN"};}
+       finally{clearTimeout(timer);}
      })();
    }
    return logoutResult;
@@ -49,8 +54,10 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:listed}));
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    const args=params.arguments??{};
+   const started=Date.now();
    const body=lifecycle&&["authenticate","logout"].includes(params.name)?
      await lifecycleCall(params.name,args):await gateway.invoke(params.name,args);
+   if(lifecycle&&["authenticate","logout"].includes(params.name))gateway.recordLifecycle(params.name,body.status,started);
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  });
  server.onclose=()=>gateway.close();

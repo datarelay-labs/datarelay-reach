@@ -57,3 +57,19 @@ test("adapter exceptions and unrecognized response are sanitized",async()=>{
  assert.equal(g.audit().length,64);
  assert.ok(!JSON.stringify(g.audit()).includes("fixture-secret"));
 });
+
+test("hung native status reaches deadline and late completion cannot trigger a read",async()=>{
+ let release,reads=0;
+ const g=createReadGateway({status:()=>new Promise(r=>{release=r;}),
+   compareVisibleIdentifier:async()=>{reads++;return {authenticated:true,current_user_read:true};}},{timeoutMs:15});
+ const r=await g.invoke("execute_operation",readArgs);
+ assert.deepEqual(r,{status:"UPSTREAM_TIMEOUT"});
+ assert.equal(g.state(),"CLOSED");
+ release({authenticated:true});await new Promise(r=>setImmediate(r));
+ assert.equal(reads,0);
+ assert.equal((await g.invoke("execute_operation",readArgs)).status,"AUTH_REQUIRED");
+ const audit=g.audit();
+ assert.equal(audit[0].status,"UPSTREAM_TIMEOUT");
+ assert.ok(Number.isFinite(Date.parse(audit[0].timestamp)));
+ assert.ok(audit[0].elapsed_ms>=0);
+});
