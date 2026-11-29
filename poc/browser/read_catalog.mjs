@@ -1,6 +1,6 @@
 // Fixed read-only PoC catalog; no arbitrary URL, method, headers, or body.
 import {readFileSync} from "node:fs";
-import {settings} from "./surface_probe.mjs";
+import {settings} from "./target_settings.mjs";
 
 const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
 const fixed=Object.freeze({"auth.status":"/auth/is_authenticated","user.current":"/auth/getcurrentuser"});

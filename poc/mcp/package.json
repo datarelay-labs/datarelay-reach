@@ -4,9 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test transport.test.mjs native_read_batch.test.mjs http_transport.test.mjs reversible_fixture.test.mjs read_gateway.test.mjs bound_identity.test.mjs personal_stdio.test.mjs catalog_registry.test.mjs private_socket.test.mjs private_http.test.mjs"
+    "test": "node --test transport.test.mjs native_read_batch.test.mjs http_transport.test.mjs reversible_fixture.test.mjs read_gateway.test.mjs bound_identity.test.mjs personal_stdio.test.mjs catalog_registry.test.mjs private_socket.test.mjs private_http.test.mjs enrollment_provider.test.mjs remote_gateway.test.mjs operator_consent.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "express": "5.3.0"
   }
 }

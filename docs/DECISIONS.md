@@ -29,3 +29,19 @@ Owner가 D01~D05를 확정하고 D06을 추가 승인하였다. 2026-11-29 Owner
 | E08 | 중앙형 배포 호스트/주소/접속 인증 | Phase 4 전 사용자 수, 네트워크, 승인 범위 및 배포 보안 경계 확인. 기존 Web MCP 서비스 변경은 자동으로 포함하지 않음 |
 
 초기 범위 추가 및 정책 완화는 Owner 결정 없이 실시하지 않는다. 기술 선택은 실제 결과로 확정하되 제품 의도와 보안/운영 경계가 달라지는 경우 Owner에게 필요한 최소 결정을 요청한다.
+
+## Development deployment clarification (2026-11-29)
+
+Owner selected `dp.isoc.ooo` and DEV DR Atlas for development before
+production, and configured its DNS. Separate public HTTPS certificate and
+development ingress are approved; existing MCP endpoints remain separate.
+D06 and D05 remain unchanged. Electron 45.5.0 native verification is the
+current proven runtime candidate, not a final production stack decision.
+For the single-operator development trial, use SDK OAuth authorization code
++ S256, an operator-issued one-time enrollment code in the HTTPS consent
+page, exact ChatGPT/Claude callback allowlist and RFC 9207 issuer
+identification. No separate DP account or product RBAC, and no DP password
+or OTP in the Gateway consent page. Native login remains in the actual
+product UI through the previously approved SSH-only display. No production
+approval or general public enrollment; centralized enrollment/IdP policy
+and final release architecture remain open.

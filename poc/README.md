@@ -512,3 +512,57 @@ deadlines and revocation-driven session disposal remain integration work.
 Use `node --test private_http.test.mjs` to test the synthetic SDK path.
 The existing documentation MCP deployment is a reference for remote
 OAuth/HTTPS only; do not reuse its live state or persist DP sessions.
+
+## Single-operator remote development Gateway
+
+Development resource: `https://dp.isoc.ooo/mcp` on DEV DR Atlas.
+This is a bounded PoC (not release-ready) for one authorized AI
+connection and one DP. Install the official pinned Electron runtime
+with `poc/cert-verify/setup-runtime.sh` (optional verified local release
+archive argument); setup and actual certificate/native SDK fixture
+were verified on DEV DR Atlas. Existing locked Node dependencies are
+installed with `poc/mcp/setup-personal.sh`. The runtime fixture script
+`poc/cert-verify/run-runtime-fixture.sh` defaults to local generated
+certificates; `--real-targets` explicitly checks only the approved
+AIO and public dev ingress without credentials.
+
+For the real operator trial, use the existing trusted Termius SSH
+local tunnel (127.0.0.1:16080 -> DEV DR Atlas 127.0.0.1:16080),
+open an interactive SSH terminal as the regular development user,
+and run:
+
+```bash
+cd /home/aella/stellar-cyber-isoc-mcp/poc/browser
+./private_novnc.sh --remote-gateway \
+  https://remote.isoc.ooo:6002 \
+  'sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=' admin
+```
+
+Set the separate temporary VNC password as prompted. The Gateway
+binds only 127.0.0.1:18545, not a public port; the dedicated HTTPS
+vhost must route only the MCP and OAuth paths to it. The Gateway
+prints its short-lived one-time enrollment code **only in the trusted
+operator terminal**. Add a new custom MCP connection in ChatGPT using
+the resource URL and OAuth (DCR, public client). Enter the enrollment
+code only on the HTTPS consent page, never in AI chat. Then open
+`http://127.0.0.1:16080/vnc.html` via the existing tunnel and sign
+into the displayed native DP UI as the configured account. Password
+and any OTP remain entirely in that native UI. Ask the connected
+client to run auth_status and execute_operation user.current. Do not
+send credentials, authorization codes, bearer tokens or raw user
+data in evidence. Return only the sanitized status. Ctrl+C ends the
+trial; the wrapper enforces 20 minutes. Closing the product window
+revokes the connection. DP session cleanup is best-effort; forced
+termination can prevent upstream logout. No reconnect across process
+restart. Register one client at a time: do not try ChatGPT and Claude
+simultaneously in the single-operator candidate. Claude callback is
+allowlisted but actual client behavior has not been verified.
+
+Current evidence: actual local SDK + OAuth/consent + strict-pinned
+Electron + real anonymous AIO PASS. No actual remote client or
+authenticated user read in this new path yet; the interactive
+operator launcher was not executed by AI or automated with a fake TTY.
+Only auth.status/user.current are callable PoC reads; all business
+candidates remain unavailable until verified. D06 now has actual
+native runtime positive/negative proof; full production security,
+permission and release gates remain incomplete.

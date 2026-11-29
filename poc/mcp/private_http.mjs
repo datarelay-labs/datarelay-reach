@@ -11,7 +11,9 @@ function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
 }
-export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[]}={}){
+export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0}={}){
+ if(resourceMetadataUrl!==null){const u=new URL(resourceMetadataUrl);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==resourceMetadataUrl)throw Error("Invalid trusted resource metadata URL");}
+ if(!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
  if(typeof authorize!=="function"||typeof createBinding!=="function"||
  !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||
  !Array.isArray(allowedOrigins)||allowedOrigins.some(x=>typeof x!=="string"||!canonicalHttpsOrigin(x)))throw Error("Trusted HTTP configuration required");
@@ -19,7 +21,8 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set();
  let bound,closing=false,closePromise;
  const reject=(res,status)=>{if(res.headersSent){res.end();return;}
-   res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close"});
+   res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
+     ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'"'}:{})});
    res.end(JSON.stringify({error:"MCP request rejected"}));};
  const tokenPattern=/^Bearer [A-Za-z0-9._~+\/-]+=*$/;
  const identity=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
@@ -39,7 +42,14 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    try{
      if(closing||!bound||req.headers.host!==bound.host||
        (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403);
-     if(req.url!=="/mcp")return reject(res,404);
+     if(req.url!=="/mcp"){
+       // The same private listener may mount only the trusted OAuth router.
+       const path=req.url?.split("?")[0];
+       if(authRouter&&["/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-authorization-server","/authorize","/register","/token","/revoke"].includes(path)){
+         authRouter(req,res);return;
+       }
+       return reject(res,404);
+     }
      if(!["POST","GET","DELETE"].includes(req.method))return reject(res,405);
      const auth=req.headers.authorization;
      if(typeof auth!=="string"||auth.length>4096||!tokenPattern.test(auth))return reject(res,401);
@@ -70,9 +80,12 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        try{stillAuthorized=await authorize(auth.slice(7))===owner;}catch{}
        if(!stillAuthorized){await binding?.dispose?.();binding=null;return reject(res,401);}
        if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
-       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent});
+       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
-         onsessioninitialized:id=>{entries.set(id,fresh);owners.add(owner);}});
+         onsessioninitialized:async id=>{
+           if(closing||await authorize(auth.slice(7))!==owner)throw Error("Authorization no longer valid");
+           entries.set(id,fresh);owners.add(owner);
+         }});
        let disposePromise;
        fresh={owner,server,gateway,transport,dispose:()=>{
          if(!disposePromise){
@@ -90,7 +103,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        await transport.handleRequest(req,res,parsed);
      }finally{
        try{
-         if(fresh&&!fresh.transport.sessionId){await fresh.server.close();await fresh.dispose();}
+         if(fresh&&entries.get(fresh.transport.sessionId)!==fresh){await fresh.server.close();await fresh.dispose();}
          else if(!fresh&&binding){await binding.dispose?.();}
        }finally{pending.delete(owner);}
      }
@@ -98,9 +111,16 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  });
  listener.on("connection",s=>{sockets.add(s);s.once("close",()=>sockets.delete(s));if(sockets.size>32)s.destroy();});
  listener.on("clientError",(_,s)=>s.destroy());
- await new Promise((resolve,reject)=>{listener.once("error",reject);listener.listen(0,"127.0.0.1",resolve);});
+ await new Promise((resolve,reject)=>{listener.once("error",reject);listener.listen(port,"127.0.0.1",resolve);});
  bound=new URL("http://127.0.0.1:"+listener.address().port+"/mcp");
- return Object.freeze({url:bound.href,close:()=>{
+ return Object.freeze({url:bound.href,revokeOwner:async owner=>{
+   const targets=[...entries.values()].filter(e=>e.owner===owner);
+   for(const e of targets){
+     e.gateway.close();
+     await e.server.close().catch(()=>{});
+     await e.dispose();
+   }
+ },close:()=>{
    if(!closePromise){closing=true;closePromise=(async()=>{
      const all=[...entries.values()];
      for(const e of all){await e.server.close().catch(()=>{});await e.dispose().catch(()=>{});}
