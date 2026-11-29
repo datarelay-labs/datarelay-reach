@@ -159,5 +159,6 @@ scenarios:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
       - "shared fixtures exercise actual JavaScript evaluator and Rust, explicit stricter malformed Unicode/depth policy"
+      - "actual Rust MCP SDK in-memory initialize/list/call; synthetic binding isolation, invalid input and unverified operation denial, revocation"
       - "no execution, authentication, network or live DP integration"
     release_gate: false
