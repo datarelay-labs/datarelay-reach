@@ -22,3 +22,10 @@ test("interactive timeout preserves foreground terminal input",()=>{
   assert.equal(r.status,0,r.stdout+r.stderr);
   assert.match(r.stdout,/FOREGROUND_PASS/);
 });
+
+test("gateway wrapper rejects noninteractive launch before starting noVNC",()=>{
+  const r=spawnSync("bash",[script,"--gateway","https://fixture.invalid","admin"],{encoding:"utf8",timeout:10000});
+  assert.equal(r.status,1);
+  assert.match(r.stderr,process.getuid()===0?/not root/:/Trusted interactive SSH terminal required/);
+  assert.equal(r.stdout,"");
+});
