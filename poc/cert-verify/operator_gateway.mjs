@@ -40,14 +40,21 @@ async function start(){
  session.defaultSession.setPermissionRequestHandler((_wc,_p,cb)=>cb(false));
  session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.on("will-download",e=>e.preventDefault());
- const consent=createOperatorConsent();
+ const consent=createOperatorConsent({callbackOrigins:REDIRECTS.map(r=>new URL(r).origin)});
  gateway=await openRemoteGateway({resource:RESOURCE,redirects:REDIRECTS,approve:consent.approve,consentRouter:consent.router,port:PORT,maxSessions:1,onDiagnostic:event=>log("Gateway diagnostic: "+JSON.stringify(event)),
-   createNativeBinding:(_owner,revoke)=>openNativeBinding({origin:cfg.origin,pin,account,visible:true,
-     onClosed:async()=>{try{await revoke();}finally{await stop();}}})});
+   createNativeBinding:async(_owner,revoke)=>{
+     log("OAuth connection approved. Opening native DP login window.");
+     try{
+       const binding=await openNativeBinding({origin:cfg.origin,pin,account,visible:true,
+         onClosed:async()=>{try{await revoke();}finally{await stop();}}});
+       log("Native DP login window ready. Open the private noVNC display now.");
+       return binding;
+     }catch(e){log("Native DP login window failed to open.");throw e;}
+   }});
  log("Development Gateway ready (one enrollment; private DP display).");
  log("Connect: "+RESOURCE);
  log("One-time enrollment code (enter only in the HTTPS consent page, never in AI chat): "+consent.takeCode());
- log("After OAuth approval, open the private noVNC display and sign in normally to the real DP. OTP stays in the native product UI.");
+ log("Wait for Native DP login window ready before opening noVNC. Until then the private display may be blank. OTP stays in the native product UI.");
  log("Use this single connection; Ctrl+C ends the trial. The wrapper has a 20-minute limit.");
 }
 for(const sig of ["SIGINT","SIGTERM","SIGHUP"])process.once(sig,()=>{void stop();});

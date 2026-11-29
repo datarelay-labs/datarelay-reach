@@ -595,3 +595,5 @@ Actual one-operator launch, real ChatGPT/Claude registration,
 native authenticated read and logout remain operator acceptance work.
 The 20-minute on-demand development trial is not an always-on
 centralized service; restart requires fresh OAuth registration.
+
+Operator trial clarification: noVNC is only the private native DP display, not the MCP consent page. Do not open it until the terminal prints 'Native DP login window ready'. First finish ChatGPT OAuth enrollment with the freshly issued code. If a code was exposed, terminate the trial and start a new one. Browser consent regression covers actual form submission and callback request with a synthetic client. The SSH/noVNC launcher is a development-only trial, not the target customer onboarding experience.

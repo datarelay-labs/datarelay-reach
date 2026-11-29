@@ -6,13 +6,21 @@ import express from "express";
 const fields=["client_id","redirect_uri","response_type","code_challenge","code_challenge_method","resource","scope","state"];
 const digest=s=>createHash("sha256").update(s).digest();
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-export function createOperatorConsent({clock=()=>Date.now(),ttlMs=600000}={}){
+export function createOperatorConsent({clock=()=>Date.now(),ttlMs=600000,callbackOrigins=[]}={}){
  if(typeof clock!=="function"||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>600000)throw Error("Invalid consent lifetime");
+ if(!Array.isArray(callbackOrigins)||callbackOrigins.length>16)throw Error("Invalid callback origins");
+ const trustedOrigins=[...new Set(callbackOrigins.map(s=>{
+   const u=new URL(s);
+   if(u.protocol!=="https:"||u.origin!==s||u.username||u.password)throw Error("Exact HTTPS callback origin required");
+   return u.origin;
+ }))];
  const secret=randomBytes(24).toString("base64url"),expected=digest(secret),until=clock()+ttlMs;
  const local=new AsyncLocalStorage();let spent=false,attempts=0,issued=false;
+ // no-referrer makes Chromium send Origin:null on the native form POST.
+ // same-origin retains the valid origin while suppressing cross-origin referrers.
  const headers=res=>{
-   res.set({"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-     "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"});
+   res.set({"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; form-action 'self'"+(trustedOrigins.length?" "+trustedOrigins.join(" "):"")+"; frame-ancestors 'none'; base-uri 'none'",
+     "Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff"});
  };
  const router=express.Router();
  router.get("/",(req,res)=>{

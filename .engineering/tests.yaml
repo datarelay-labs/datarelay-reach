@@ -95,6 +95,7 @@ scenarios:
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
       - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
+      - "actual Chromium OAuth consent form submits same-origin POST, no cross-origin referrer, token exchange and SDK initialization; reject null/foreign origin"
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
