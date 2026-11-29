@@ -120,3 +120,28 @@ cache location solved actual headed launch issues. Actual synthetic
 transport smoke PASS including successful noVNC authentication and canvas.
 Transport does not establish DP identity; actual operator tunnel/native
 login/read/logout still NOT_RUN. No release claim or production design.
+
+## Actual native login and versioned read proof
+
+Owner-operated real AIO proof on 22a5961 returned three true values:
+native_login_verified, current_user_read, native_logout_verified. Server
+listener and temporary workspace cleanup independently confirmed. No API
+key used; no session export. P02 core feasibility PASS; P03/P08 partial.
+
+Version-specific PoC read catalog binds two previously observed operations
+to the live build hash response SHA-256. Browser-side evaluator gates
+current-user read on full native authentication, uses fixed paths, strict
+response shapes, bounded body/time, exact operator-observed UI account
+identifier, and returns booleans only. Synthetic Chromium evaluator tests
+passed, including mismatched build and oversize response. Actual AIO
+anonymous catalog check passed after waiting for the native login surface
+to settle; the previous context-destroyed navigation race is recorded.
+Actual authenticated comparison and post-logout denial remain NOT_RUN.
+
+The generated route registration and controller annotations expose
+user-settings GET/PUT and scoped PATCH, with model locale/timezone/language
+and namespaced settings. These are unvalidated candidates, not executable
+catalog entries. A personal preference is not necessarily admin-only;
+do not infer P05 denial from a read-only label. Need exact operation effect,
+role, original-value readback/restore contract and real authorized session.
+No real product setting was changed.

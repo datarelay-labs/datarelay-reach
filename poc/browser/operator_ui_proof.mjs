@@ -5,6 +5,7 @@ import { mkdtemp, rm, statfs, stat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { settings } from "./surface_probe.mjs";
+import { createReadProof } from "./read_catalog.mjs";
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -56,37 +57,28 @@ async function main() {
   });
   const page=await ctx.newPage();
   await page.goto(cfg.origin+"/",{waitUntil:"domcontentloaded",timeout:20000});
-  async function authenticationStatus(){
-    if(new URL(page.url()).origin!==cfg.origin) return null;
-    return page.evaluate(async(expected)=>{
-      if(location.origin!==expected) return null;
-      const r=await fetch("/auth/is_authenticated",{credentials:"same-origin",redirect:"error",cache:"no-store"});
-      if(!r.ok) return null;
-      const v=await r.json();
-      return typeof v.isAuthenticated==="boolean"?v.isAuthenticated:null;
-    },cfg.origin);
-  }
-  if(await authenticationStatus()!==false) throw new Error("Unexpected initial session state.");
+  await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
+  const proof=createReadProof(page,cfg.origin);
+  if((await proof.status()).authenticated!==false) throw new Error("Unexpected initial session state.");
   ui=createInterface({input:process.stdin,output:process.stdout});
   console.log("Approved native DP:",cfg.origin);
   console.log("Use the visible product browser to sign in normally. Do not enter credentials in this terminal.");
   await ui.question("When the normal UI is fully logged in, press Enter here (no other input): ");
-  result.native_login_verified=await authenticationStatus()===true;
+  result.native_login_verified=(await proof.status()).authenticated===true;
   if(!result.native_login_verified) throw new Error("Native authentication not established.");
-  {
-    // Only a fixed read. Never return raw account metadata or session material.
-    result.current_user_read=await page.evaluate(async(expected)=>{
-      if(location.origin!==expected) return false;
-      const r=await fetch("/auth/getcurrentuser",{credentials:"same-origin",redirect:"error",cache:"no-store"});
-      if(!r.ok) return false;
-      const v=await r.json();
-      return !!v.data && typeof v.data==="object" &&
-             ["name","email","user_id"].some(k=>typeof v.data[k]==="string" && v.data[k].length>0);
-    },cfg.origin);
-  }
+  result.ui_identity_match=false;
+  console.log("Open the native account/profile view and locate the exact username or email (not a display alias).");
+  const field=(await ui.question("Which identifier is visible (name/email/user_id)? ")).trim();
+  if(!["name","email","user_id"].includes(field)) throw new Error("Unknown identity field.");
+  const identifier=(await ui.question("Enter only that visible non-secret account identifier, NOT a password or OTP: ")).trim();
+  const compared=await proof.compare(field,identifier);
+  result.current_user_read=compared.current_user_read===true;
+  result.ui_identity_match=compared.identity_match===true;
   console.log("Use the product's normal current-session Logout button. Do not clear all sessions.");
   await ui.question("After native logout, press Enter here: ");
-  result.native_logout_verified=await authenticationStatus()===false;
+  await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
+  result.native_logout_verified=(await proof.status()).authenticated===false;
+  result.post_logout_read_denied=result.native_logout_verified && (await proof.verifyLoggedOutDenial()).denied===true;
 }
 try {
   await main();
@@ -99,5 +91,6 @@ try {
   if(dir) await rm(dir,{recursive:true,force:true});
 }
 console.log(JSON.stringify(result));
-if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified)
+if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified||
+   !result.ui_identity_match||!result.post_logout_read_denied)
   process.exitCode=1;

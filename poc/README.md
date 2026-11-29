@@ -205,3 +205,27 @@ Synthetic regression with a real pseudo-terminal, no DP access:
 ```sh
 printf 'fixture-ready\n' | script -q -e -c './private_novnc.sh --self-test-tty' /dev/null
 ```
+
+## 버전별 조회 Catalog 및 UI/API 일치 PoC
+
+기존 사용자 로그인/조회/로그아웃 증거는 보존한다. 새 PoC는
+`operation_catalog.json`에 등록된 두 GET operation만 실행한다.
+실제 AIO의 `/auth/build_hash` 응답 값의 SHA-256 지문을 비교하고,
+잘못된 빌드 또는 대상은 거절한다. 조회는 브라우저 내부에서 수행하며
+응답 크기와 요청 제한시간을 적용하고, 원본 계정 데이터나 쿠키는
+출력하지 않는다. 이는 PoC 전용 Catalog이며 일반 MCP tool은 아니다.
+
+기존 noVNC 실행 명령은 동일하다. 정상 로그인 뒤 계정/프로필 화면에서
+실제 표시되는 정확한 username 또는 email을 확인한다. 터미널의 질문에는
+`name` 또는 `email`과 그 비밀이 아닌 식별자만 입력한다.
+표시용 별칭을 실제 계정 ID라고 가정하지 않는다. 비밀번호, OTP, 세션
+값은 입력하지 않는다. API 결과와의 정확한 일치 여부만 출력한다.
+이후 정상 로그아웃 후 Enter를 누르면 인증 해제 및 보호 API 거절을
+함께 검증한다. 실제 UI에서 정확한 계정 ID를 확인할 수 없으면 중단하고
+그 사실을 보고한다. 역할/테넌트/업무 데이터의 동일성은 별도 검증이다.
+
+새 출력은 기존 로그인·조회·로그아웃 booleans 외에
+`ui_identity_match`와 `post_logout_read_denied`를 포함한다.
+실제 AIO에서 새 Catalog의 빌드 확인 및 비인증 거절은 PASS.
+인증 후 비교 및 로그아웃 후 거절은 아직 실행되지 않았다.
+개인 환경설정 API는 조사 후보일 뿐이고 Catalog에 등록하지 않았다.
