@@ -33,6 +33,11 @@ export function createReadProof(page,target) {
         throw new Error("Exact UI account identifier required");
       return read("user.current",field,expected);
     },
+    compareVisibleIdentifier:(expected)=>{
+      if(expected!==null && (typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)))
+        throw new Error("One exact UI username or email required");
+      return read("user.current","name_or_email",expected);
+    },
     verifyLoggedOutDenial:()=>read("user.current",null,null,true),
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
@@ -104,7 +109,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest})
       const r=await read(path,262144);
       const data=r.body?.data;
       const recognized=!!data&&typeof data==="object"&&["name","email","user_id"].some(k=>typeof data[k]==="string"&&data[k].length>0);
-      const identity_match=recognized&&["name","email","user_id"].includes(field)&&typeof expected==="string"&&
-        expected.length>0&&expected.length<=256&&data[field]===expected;
+      const identity_match=recognized&&typeof expected==="string"&&expected.length>0&&expected.length<=256&&
+        (field==="name_or_email"?(data.name===expected||data.email===expected):
+          ["name","email","user_id"].includes(field)&&data[field]===expected);
       return {authenticated:true,current_user_read:r.status===200&&recognized,identity_match};
 }

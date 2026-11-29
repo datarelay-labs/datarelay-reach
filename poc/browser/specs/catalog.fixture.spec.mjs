@@ -44,6 +44,10 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   expect(await run("user.current")).toEqual({authenticated:true,current_user_read:true,identity_match:true});
   expect(await run("user.current",{expected:"Fixture"})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
   expect(await run("user.current",{field:"email",expected:"fixture@example.invalid"})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
+  expect(await run("user.current",{field:"name_or_email",expected:"fixture"})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
+  expect(await run("user.current",{field:"name_or_email",expected:"fixture@example.invalid"})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
+  expect(await run("user.current",{field:"name_or_email",expected:null})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
+  expect(await run("user.current",{field:"name_or_email",expected:"fixture/fixture@example.invalid/fixture"})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
   await expect(run("user.current",{denial:true})).rejects.toThrow("Expected unauthenticated");
   mode="oversize";
   await expect(run("user.current")).rejects.toThrow("Response too large");

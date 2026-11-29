@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { settings } from "./surface_probe.mjs";
 import { createReadProof } from "./read_catalog.mjs";
+import { askUiIdentifier } from "./operator_input.mjs";
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -67,26 +68,32 @@ async function main() {
   result.native_login_verified=(await proof.status()).authenticated===true;
   if(!result.native_login_verified) throw new Error("Native authentication not established.");
   result.ui_identity_match=false;
-  console.log("Open the native account/profile view and locate the exact username or email (not a display alias).");
-  const field=(await ui.question("Which identifier is visible (name/email/user_id)? ")).trim();
-  if(!["name","email","user_id"].includes(field)) throw new Error("Unknown identity field.");
-  const identifier=(await ui.question("Enter only that visible non-secret account identifier, NOT a password or OTP: ")).trim();
-  const compared=await proof.compare(field,identifier);
-  result.current_user_read=compared.current_user_read===true;
-  result.ui_identity_match=compared.identity_match===true;
-  // Separate optional discovery candidate; never register it as a verified operation.
-  if(result.ui_identity_match) {
-    console.log("Optional read-only preferences check: open your own UI preferences.");
-    console.log("Use exact IANA time zone and language code if both are identifiable; otherwise press Enter to skip.");
-    const timezone=(await ui.question("UI timezone (e.g. UTC / Asia/Seoul, Enter to skip): ")).trim();
-    if(timezone) {
-      const language=(await ui.question("UI language code (e.g. en / ko): ")).trim();
-      try {
-        const prefs=await proof.inspectPreferences(timezone,language);
-        result.preferences_candidate=prefs;
-      } catch { result.preferences_candidate={preferences_read:false,timezone_match:false,language_match:false}; }
+  result.identity_comparison="NOT_RUN";
+  result.preferences_candidate="NOT_RUN";
+  try {
+    console.log("Open the native account/profile view. Only ONE visible username or email is needed; no user_id.");
+    const identifier=await askUiIdentifier(ui);
+    const compared=await proof.compareVisibleIdentifier(identifier);
+    result.current_user_read=compared.current_user_read===true;
+    result.ui_identity_match=compared.identity_match===true;
+    result.identity_comparison=identifier===null?"SKIPPED":result.ui_identity_match?"MATCH":"MISMATCH";
+    // Separate optional discovery candidate; never register it as a verified operation.
+    if(result.ui_identity_match) {
+      console.log("Optional read-only preferences check: open your own UI preferences.");
+      console.log("Use exact IANA time zone and language code if both are identifiable; otherwise press Enter to skip.");
+      const timezone=(await ui.question("UI timezone (e.g. UTC / Asia/Seoul, Enter to skip): ")).trim();
+      if(timezone) {
+        const language=(await ui.question("UI language code (e.g. en / ko): ")).trim();
+        try {
+          const prefs=await proof.inspectPreferences(timezone,language);
+          result.preferences_candidate=prefs;
+        } catch { result.preferences_candidate={preferences_read:false,timezone_match:false,language_match:false}; }
+      } else result.preferences_candidate="NOT_RUN";
     } else result.preferences_candidate="NOT_RUN";
-  } else result.preferences_candidate="NOT_RUN";
+  } catch {
+    result.read_check_error="Read or comparison incomplete; continue to native logout.";
+    console.log(result.read_check_error);
+  }
   console.log("Use the product's normal current-session Logout button. Do not clear all sessions.");
   await ui.question("After native logout, press Enter here: ");
   await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
