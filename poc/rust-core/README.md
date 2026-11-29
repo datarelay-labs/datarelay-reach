@@ -82,3 +82,26 @@ Tested on Rust 1.100.0; the SDK declares a minimum of 1.88, but the entire
 locked dependency tree's minimum compiler has not been independently tested.
 Streamable HTTP, real native session lifecycle, complete catalog parity and
 AI client interoperability remain separate integration gates.
+
+
+## Streamable HTTP and session reservation feasibility
+
+The SDK integration test now invokes the actual rmcp HTTP Tower service directly
+with HTTP requests (no TCP listener or external client). Legacy protocol
+2025-06-18: SSE initialize, initialized notification, list/call, DELETE and
+stale session rejection. Stateless mode: JSON initialize, foreign Host and
+Origin rejection, 65,536-byte POST body bound. Legacy session mode ignores the
+SDK's JSON-response preference; SSE is expected. SDK 3.12.0 also supports the
+newer stateless protocol, but actual client compatibility is not proven here.
+
+`session_ledger` is a pure, bounded reservation state machine for a single
+trusted manager instance, not an authenticator or externally visible session
+ID generator. Pending, active and draining states; one reservation per owner,
+1–20 total slots, monotonic allocation deadline and generation, immediate
+logical invalidation and explicit successful cleanup acknowledgement. Failed or
+hung disposal retains capacity. Callers must serialize ledger access, retain
+leases only in the trusted manager, and independently authenticate every
+request. It is not yet wired to rmcp or any native adapter; cancellation,
+cleanup execution, active session expiry, and request-to-owner binding are
+integration requirements, not provided by this ledger. No live DP, credentials,
+public service or actual AI-client acceptance. HTTP SDK 3/3, ledger 4/4 PASS.

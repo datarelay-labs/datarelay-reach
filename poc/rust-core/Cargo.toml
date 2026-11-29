@@ -9,5 +9,10 @@ publish = false
 serde_json = "=1.0.154"
 
 [dev-dependencies]
-rmcp = { version = "=3.12.0", default-features = false, features = ["server", "client"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "client", "transport-streamable-http-server"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "io-util", "time"] }
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+bytes = "=1.12.2"
+tower = { version = "=0.5.3", features = ["util"] }
+tokio-util = "=0.7.20"

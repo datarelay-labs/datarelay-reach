@@ -10,7 +10,11 @@ fn main() {
     let workers: usize = args[1].parse().unwrap();
     let size: usize = args[2].parse().unwrap();
     let count: usize = args[3].parse().unwrap();
-    assert!([1, 4, 16].contains(&workers) && [128, 65536].contains(&size) && count % workers == 0);
+    assert!(
+        [1, 4, 16].contains(&workers)
+            && [128, 65536].contains(&size)
+            && count.is_multiple_of(workers)
+    );
     let input = Arc::new(format!(
         r#"{{"data":{{"is_dark_site":1,"extra":"{}"}}}}"#,
         "x".repeat(size)
