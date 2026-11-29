@@ -314,3 +314,32 @@ requires the correct connection binding on each request, checks
 Host/Origin/path, and denies a terminated session. No real DP session,
 external endpoint, OAuth provider or permanent service is involved.
 Do not deploy or expose this test fixture.
+
+## Designated lab role/tenant metadata batch
+
+The owner reported the requested test accounts and tenants were created.
+The proof assumes exactly the earlier requested names:
+admin (root/Super Admin), mcp-reader (root/User), mcp-tenant
+(tenant/User), MCP-Test-A and MCP-Test-B. If names or profiles differ,
+do not substitute another account silently; report the mismatch.
+
+Use the approved SSH-only noVNC launcher with `--roles` and the existing
+approved DP origin and SPKI. One launcher, three independent browser
+contexts; sign in normally to each named account as prompted, press
+Enter once after each login. The script automatically checks the
+account and actual native scope/profile metadata, projected tenant
+list and exact admin-confirmed tenant A/B metadata GET, then logs out
+the current session and checks denial before closing its context.
+No password/OTP or tenant identifier is requested in the terminal.
+Return the final JSON only. The admin-confirmed tenant IDs stay in
+process memory, never appear in the report. No other tenant detail
+requests, no setting writes except current-session logout.
+
+This is a candidate read-only native metadata proof. List omission
+alone is not denial; actual detail 403/404 is counted separately, with
+admin existence and own tenant success required. Native products may
+allow tenant metadata even if event/case data is restricted; record
+actual results rather than claiming all scope enforcement. P04/P05
+write/restore/denial and P06 business-data scope are explicitly NOT_RUN.
+The candidate is not a callable MCP catalog entry. Actual lab role
+batch remains unexecuted until the designated accounts sign in.

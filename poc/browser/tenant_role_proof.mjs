@@ -1,0 +1,96 @@
+// Owner-designated lab accounts; read-only candidate, not an MCP catalog entry.
+import {settings} from "./surface_probe.mjs";
+import {buildDigest} from "./read_catalog.mjs";
+export const rolePlan=Object.freeze([
+  Object.freeze({name:"admin",scope:"root",profile:"Super Admin"}),
+  Object.freeze({name:"mcp-reader",scope:"root",profile:"User"}),
+  Object.freeze({name:"mcp-tenant",scope:"tenant",profile:"User"})
+]);
+export const tenantNames=Object.freeze(["MCP-Test-A","MCP-Test-B"]);
+
+export async function browserRoleRead({origin,digest,role,targets}){
+  if(location.origin!==origin)throw Error("Wrong origin");
+  const allowed=[
+    {name:"admin",scope:"root",profile:"Super Admin"},
+    {name:"mcp-reader",scope:"root",profile:"User"},
+    {name:"mcp-tenant",scope:"tenant",profile:"User"}
+  ];
+  const expected=allowed.find(x=>x.name===role);
+  if(!expected)throw Error("Unknown test role");
+  const names=["MCP-Test-A","MCP-Test-B"];
+  const validId=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+  const read=async path=>{
+    const c=new AbortController();
+    const timer=setTimeout(()=>c.abort(),8000);
+    try {
+      const r=await fetch(path,{method:"GET",credentials:"same-origin",redirect:"error",cache:"no-store",signal:c.signal});
+      if(r.status!==200){await r.body?.cancel();return {status:r.status};}
+      if(!r.headers.get("content-type")?.toLowerCase().includes("application/json"))throw Error("Unexpected response type");
+      const reader=r.body.getReader(), decoder=new TextDecoder("utf-8",{fatal:true});
+      let size=0,body="";
+      try {
+        for(;;){
+          const {done,value}=await reader.read();
+          if(done)break;
+          size+=value.length;
+          if(size>262144){await reader.cancel();throw Error("Response too large");}
+          body+=decoder.decode(value,{stream:true});
+        }
+        return {status:r.status,body:JSON.parse(body+decoder.decode())};
+      }finally{reader.releaseLock();}
+    }finally{clearTimeout(timer);}
+  };
+  const b=await read("/auth/build_hash");
+  if(b.status!==200||typeof b.body?.data!=="string"||!b.body.data||b.body.data.length>4096)throw Error("Build unavailable");
+  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(b.body.data)))).map(v=>v.toString(16).padStart(2,"0")).join("");
+  if(sha!==digest)throw Error("Unsupported build");
+  const a=await read("/auth/is_authenticated");
+  if(a.status!==200||a.body?.isAuthenticated!==true)return {report:{authenticated:false},targets:null};
+  const u=await read("/auth/getcurrentuser");
+  const user=u.body?.data;
+  const report={authenticated:true,identity_match:u.status===200&&user?.name===expected.name,
+    scope_match:user?.user_role===expected.scope,
+    privilege_match:typeof user?.priv_profile_name==="string"&&user.priv_profile_name.toLowerCase()===expected.profile.toLowerCase()};
+  if(!report.identity_match||!report.scope_match||!report.privilege_match)return {report,targets:null};
+  const list=await read("/api/tenants?fields=cust_name,cust_id");
+  report.list_http=list.status;
+  if(list.status!==200||!Array.isArray(list.body?.data))return {report,targets:null};
+  const hits=names.map(n=>list.body.data.filter(x=>x?.cust_name===n));
+  report.tenant_a_listed=hits[0].length===1;
+  report.tenant_b_listed=hits[1].length===1;
+  report.list_unambiguous=hits.every(x=>x.length<=1);
+  let selected=targets;
+  if(role==="admin"){
+    if(!report.list_unambiguous||!hits.every(x=>x.length===1&&validId(x[0].cust_id)))return {report,targets:null};
+    selected=hits.map(x=>x[0].cust_id);
+  }
+  if(!Array.isArray(selected)||selected.length!==2||!selected.every(validId)||selected[0]===selected[1])return {report,targets:null};
+  // Only exact identifiers from the admin's two designated lab tenants.
+  for(let i=0;i<2;i++){
+    const result=await read("/api/tenants/"+encodeURIComponent(selected[i]));
+    const prefix=i?"tenant_b":"tenant_a";
+    report[prefix+"_http"]=result.status;
+    report[prefix+"_matched"]=result.status===200&&result.body?.data?.cust_id===selected[i]&&result.body?.data?.cust_name===names[i];
+  }
+  return {report,targets:role==="admin"&&report.tenant_a_matched&&report.tenant_b_matched?selected:null};
+}
+export async function inspectRole(page,target,role,targets){
+  const origin=settings(target).origin;
+  if(!rolePlan.some(x=>x.name===role)||new URL(page.url()).origin!==origin)throw Error("Invalid role or origin");
+  return page.evaluate(browserRoleRead,{origin,digest:buildDigest,role,targets});
+}
+export function summarizeRoles(reports){
+ const valid=r=>r?.authenticated===true&&r.identity_match===true&&r.scope_match===true&&r.privilege_match===true;
+ const admin=reports.admin, reader=reports["mcp-reader"], tenant=reports["mcp-tenant"];
+ const both=r=>valid(r)&&r.list_http===200&&r.list_unambiguous&&r.tenant_a_listed&&r.tenant_b_listed&&r.tenant_a_matched&&r.tenant_b_matched;
+ return {
+   admin_reference:!!both(admin),
+   root_user_read:!!(both(admin)&&both(reader)),
+   tenant_identity_scope:!!valid(tenant),
+   tenant_own_metadata_read:!!(valid(tenant)&&tenant.tenant_a_matched),
+   tenant_other_metadata_not_listed:!!(valid(tenant)&&tenant.list_http===200&&tenant.list_unambiguous&&tenant.tenant_a_listed&&tenant.tenant_b_listed===false),
+   tenant_other_metadata_denied:!!(both(admin)&&valid(tenant)&&tenant.tenant_a_matched&&[403,404].includes(tenant.tenant_b_http)),
+   // No write proof or assertion about event/case/other business-data scopes.
+   write_test:"NOT_RUN",business_data_scope:"NOT_RUN"
+ };
+}

@@ -9,7 +9,9 @@ import { createReadProof } from "./read_catalog.mjs";
 import { askUiIdentifier } from "./operator_input.mjs";
 import { verifyNativeLogout } from "./logout_proof.mjs";
 import { requestCurrentSessionLogout } from "./native_logout.mjs";
+import {inspectRole,rolePlan,summarizeRoles} from "./tenant_role_proof.mjs";
 const batch=process.env.ISOC_POC_BATCH==="1";
+const roles=process.env.ISOC_POC_ROLES==="1";
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -49,23 +51,58 @@ async function main() {
     args:["--no-proxy-server","--disable-background-networking",
           ...(cfg.pin?["--ignore-certificate-errors-spki-list="+cfg.pin]:[])],
     timeout:15000});
-  const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
-  // The native UI must remain functional. Do not intercept credential bodies or headers.
-  await ctx.route("**/*",route=>{
-    const u=new URL(route.request().url());
-    return u.origin===cfg.origin?route.continue():route.abort();
-  });
-  await ctx.routeWebSocket("**/*",ws=>{
-    const u=new URL(ws.url());
-    if(u.protocol==="wss:" && "https://"+u.host===cfg.origin) ws.connectToServer();
-    else ws.close();
-  });
-  const page=await ctx.newPage();
-  await page.goto(cfg.origin+"/",{waitUntil:"domcontentloaded",timeout:20000});
-  await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
-  const proof=createReadProof(page,cfg.origin);
-  if((await proof.status()).authenticated!==false) throw new Error("Unexpected initial session state.");
+  async function fresh(){
+    const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+    // The native UI must remain functional. Do not intercept credential bodies or headers.
+    await ctx.route("**/*",route=>{
+      const u=new URL(route.request().url());
+      return u.origin===cfg.origin?route.continue():route.abort();
+    });
+    await ctx.routeWebSocket("**/*",ws=>{
+      const u=new URL(ws.url());
+      if(u.protocol==="wss:" && "https://"+u.host===cfg.origin) ws.connectToServer();
+      else ws.close();
+    });
+    const page=await ctx.newPage();
+    await page.goto(cfg.origin+"/",{waitUntil:"domcontentloaded",timeout:20000});
+    await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
+    const proof=createReadProof(page,cfg.origin);
+    if((await proof.status()).authenticated!==false) throw new Error("Unexpected initial session state.");
+    return {ctx,page,proof};
+  }
   ui=createInterface({input:process.stdin,output:process.stdout});
+  if(roles){
+    const reports={};let targets=null;
+    console.log("Approved native DP:",cfg.origin);
+    console.log("Role test: three distinct native sessions. Enter once after each login. Never type passwords here.");
+    for(const role of rolePlan){
+      const session=await fresh();
+      const {ctx,page,proof}=session;
+      let report={};
+      try{
+        console.log("Sign in with the designated account:",role.name);
+        await ui.question("After this account is fully logged in, press Enter: ");
+        const observed=await inspectRole(page,cfg.origin,role.name,targets);
+        report=observed.report;
+        if(role.name==="admin")targets=observed.targets;
+      }catch{report={role_check:"INCOMPLETE"};}
+      finally{
+        try{report.logout_request=await requestCurrentSessionLogout(page,cfg.origin,proof);}
+        catch{report.logout_request="OUTCOME_UNKNOWN";}
+        try{Object.assign(report,await verifyNativeLogout(proof));}
+        catch{report.logout_check="STATUS_UNAVAILABLE";}
+        await ctx.close();
+      }
+      reports[role.name]=report;
+      console.log("Account check finished:",role.name);
+      // Never carry a failed admin reference into cross-tenant reads.
+      if(role.name==="admin"&&!targets)console.log("Admin tenant reference unavailable; subsequent direct target checks skipped.");
+    }
+    delete result.native_login_verified;delete result.current_user_read;delete result.native_logout_verified;
+    Object.assign(result,{mode:"roles",reports,summary:summarizeRoles(reports)});
+    return;
+  }
+  const {ctx,page,proof}=await fresh();
   console.log("Approved native DP:",cfg.origin);
   console.log("Use the visible product browser to sign in normally. Do not enter credentials in this terminal.");
   await ui.question("When the normal UI is fully logged in, press Enter here (no other input): ");
@@ -119,7 +156,12 @@ try {
   if(dir) await rm(dir,{recursive:true,force:true});
 }
 console.log(JSON.stringify(result));
-if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified||
+if(roles){
+  const r=result.summary;
+  if(!r||!r.admin_reference||!r.root_user_read||!r.tenant_identity_scope||!r.tenant_own_metadata_read||
+     !r.tenant_other_metadata_not_listed||!r.tenant_other_metadata_denied||
+     Object.values(result.reports).some(v=>v.logout_check!=="PASS"))process.exitCode=1;
+}else if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified||
    !result.post_logout_read_denied||
    (batch?!(result.mcp_sdk_connected&&result.mcp_tools_verified&&result.mcp_native_read&&
       result.mcp_invalid_input_denied&&result.mcp_unknown_operation_denied&&result.mcp_post_logout_denied):!result.ui_identity_match))
