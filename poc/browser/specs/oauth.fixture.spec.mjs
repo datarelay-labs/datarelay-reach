@@ -1,6 +1,6 @@
 import {test,expect} from "@playwright/test";
 import {randomBytes,createHash} from "node:crypto";
-import {createOperatorConsent} from "../../mcp/operator_consent.mjs";
+import {createOperatorConsent} from "../../mcp/fixtures/operator_consent.mjs";
 import {openRemoteGateway} from "../../mcp/remote_gateway.mjs";
 import {Client} from "../../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {StreamableHTTPClientTransport} from "../../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js";

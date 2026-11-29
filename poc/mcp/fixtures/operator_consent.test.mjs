@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";
 import {createOperatorConsent} from "./operator_consent.mjs";
-import {openRemoteGateway} from "./remote_gateway.mjs";
+import {openRemoteGateway} from "../remote_gateway.mjs";
 test("consent page requires one-time trusted operator code, bound to validated OAuth",{timeout:15000},async()=>{
  const consent=createOperatorConsent(),code=consent.takeCode();
  assert.throws(()=>consent.takeCode());

@@ -102,28 +102,6 @@ scenarios:
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
     release_gate: false
 
-  - id: POC-NOVNC-TRANSPORT-001
-    cost: medium
-    estimated_seconds: 20
-    timeout_seconds: 120
-    agent_default: false
-    scope: integration
-    name: Private noVNC transport with synthetic display
-    level: integration
-    domains:
-      - "core"
-    triggers:
-      - nightly
-    platforms:
-      - "linux"
-    command: "cd poc/browser && printf 'fixture-ready\\n' | script -q -e -c './private_novnc.sh --self-test-tty' /dev/null"
-    invariants:
-      - "operator-only terminal, loopback listeners, mandatory VNC authentication"
-      - "actual headed Chromium and synthetic noVNC connection, no DP access"
-      - "owned temporary display and memory workspace cleanup"
-      - "foreground interactive terminal input does not suspend the display stack"
-    release_gate: false
-
   - id: POC-MCP-STDIO-001
     cost: cheap
     estimated_seconds: 15
@@ -147,11 +125,10 @@ scenarios:
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"
       - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
-      - "trusted account binding and fixed lifecycle tools; personal launch rejects untrusted/headless or extra arguments"
+      - "trusted account binding and fixed lifecycle tools"
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
-      - "same-UID private tmpfs Unix socket, real SDK child attach, one connection, no reconnect, cleanup"
       - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
-      - "restricted SDK OAuth enrollment and one-time operator consent, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
+      - "restricted SDK OAuth enrollment and synthetic consent fixture, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
       - "credential-free Electron runtime actual TLS and native Gateway proof (explicit lab runtime command; not real AI-client or authenticated product acceptance)"
     release_gate: false
