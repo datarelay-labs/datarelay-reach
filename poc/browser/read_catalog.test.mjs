@@ -4,7 +4,7 @@ import {operation,createReadProof,buildDigest} from "./read_catalog.mjs";
 test("catalog is fixed to two read-only operations",()=>{
   assert.deepEqual(operation("auth.status"),{id:"auth.status",path:"/auth/is_authenticated",method:"GET",requiresAuth:false});
   assert.equal(operation("user.current").requiresAuth,true);
-  for(const id of ["user.delete","__proto__","constructor","https://other.example","/auth/getcurrentuser"])
+  for(const id of ["user.delete","candidate.user.preferences","__proto__","constructor","https://other.example","/auth/getcurrentuser"])
     assert.throws(()=>operation(id));
   for(const input of [{path:"/other"},{method:"POST"},{headers:{}},{body:{}},null,[]])
     assert.throws(()=>operation("user.current",input));

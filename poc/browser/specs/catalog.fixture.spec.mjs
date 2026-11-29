@@ -4,7 +4,7 @@ import {browserRead,operation} from "../read_catalog.mjs";
 
 test("read catalog evaluator gates build, session and exact identity; returns only booleans",async({page,context})=>{
   const origin="https://fixture.invalid";
-  let authenticated=false, build="fixture-build", userCalls=0, mode="normal";
+  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal";
   const digest=createHash("sha256").update(build).digest("hex");
   await context.route("**/*",async r=>{
     const u=new URL(r.request().url());
@@ -13,6 +13,11 @@ test("read catalog evaluator gates build, session and exact identity; returns on
     if(u.pathname==="/") return r.fulfill({contentType:"text/html",body:"<title>Fixture only</title>"});
     if(u.pathname==="/auth/build_hash") return respond(200,{data:build});
     if(u.pathname==="/auth/is_authenticated") return respond(200,{isAuthenticated:authenticated});
+    if(u.pathname==="/api/user-settings"){
+      preferenceCalls++;
+      if(!authenticated)return respond(403,{});
+      return respond(200,{locale:{timezone:"UTC",language:"en"},settings:{unrelated:"not returned"}});
+    }
     if(u.pathname==="/auth/getcurrentuser"){
       userCalls++;
       if(!authenticated)return respond(401,{});
@@ -24,11 +29,18 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   await page.goto(origin);
   const run=(id,extra={})=>page.evaluate(browserRead,{origin,op:operation(id),field:"name",expected:"fixture",denial:false,buildDigest:digest,...extra});
   await expect(run("user.current",{op:{id:"user.current",method:"GET",path:"/other"}})).rejects.toThrow("Unsupported PoC operation");
+  const prefs=(extra={})=>page.evaluate(browserRead,{origin,
+    op:{id:"candidate.user.preferences",path:"/api/user-settings",method:"GET"},
+    field:"UTC",expected:"en",denial:false,buildDigest:digest,...extra});
+  expect(await prefs()).toEqual({preferences_read:false,timezone_match:false,language_match:false});
+  expect(preferenceCalls).toBe(0);
   expect(await run("auth.status")).toEqual({authenticated:false});
   expect(await run("user.current")).toEqual({authenticated:false,identity_match:false});
   expect(userCalls).toBe(0);
   expect(await run("user.current",{denial:true})).toEqual({denied:true});
   authenticated=true;
+  expect(await prefs()).toEqual({preferences_read:true,timezone_match:true,language_match:true});
+  expect(await prefs({field:"Asia/Seoul",expected:"ko"})).toEqual({preferences_read:true,timezone_match:false,language_match:false});
   expect(await run("user.current")).toEqual({authenticated:true,current_user_read:true,identity_match:true});
   expect(await run("user.current",{expected:"Fixture"})).toEqual({authenticated:true,current_user_read:true,identity_match:false});
   expect(await run("user.current",{field:"email",expected:"fixture@example.invalid"})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
@@ -36,9 +48,11 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   mode="oversize";
   await expect(run("user.current")).rejects.toThrow("Response too large");
   mode="normal"; build="different";
-  const before=userCalls;
+  const before=userCalls, prefsBefore=preferenceCalls;
   await expect(run("user.current")).rejects.toThrow("Unsupported product build");
   expect(userCalls).toBe(before);
+  await expect(prefs()).rejects.toThrow("Unsupported product build");
+  expect(preferenceCalls).toBe(prefsBefore);
   build="fixture-build"; authenticated=false;
   expect(await run("user.current",{denial:true})).toEqual({denied:true});
 });
