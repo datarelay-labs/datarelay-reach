@@ -11,7 +11,7 @@ function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
 }
-export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0}={}){
+export async function openPrivateHttp({authorize,createBinding,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null}={}){
  if(resourceMetadataUrl!==null){const u=new URL(resourceMetadataUrl);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==resourceMetadataUrl)throw Error("Invalid trusted resource metadata URL");}
  if(!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
  if(typeof authorize!=="function"||typeof createBinding!=="function"||
@@ -20,10 +20,11 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  const origins=new Set(allowedOrigins);
  const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set();
  let bound,closing=false,closePromise;
- const reject=(res,status)=>{if(res.headersSent){res.end();return;}
+ const reject=(res,status,reason="request_rejected")=>{
+   if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
-     ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'"'}:{})});
-   res.end(JSON.stringify({error:"MCP request rejected"}));};
+     ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'", scope="mcp:tools"'}:{})});
+   res.end(JSON.stringify({error:status===401?"authentication_required":"MCP request rejected"}));};
  const tokenPattern=/^Bearer [A-Za-z0-9._~+\/-]+=*$/;
  const identity=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
  async function body(req){
@@ -41,25 +42,25 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    res.setHeader("Cache-Control","no-store");
    try{
      if(closing||!bound||req.headers.host!==bound.host||
-       (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403);
+       (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403,"host_or_origin");
      if(req.url!=="/mcp"){
        // The same private listener may mount only the trusted OAuth router.
        const path=req.url?.split("?")[0];
-       if(authRouter&&["/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-authorization-server","/authorize","/register","/token","/revoke"].includes(path)){
+       if(authRouter&&["/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-authorization-server","/authorize","/register","/token","/revoke"].includes(path)){
          authRouter(req,res);return;
        }
        return reject(res,404);
      }
-     if(!["POST","GET","DELETE"].includes(req.method))return reject(res,405);
+     if(!["POST","GET","DELETE"].includes(req.method))return reject(res,405,"method");
      const auth=req.headers.authorization;
-     if(typeof auth!=="string"||auth.length>4096||!tokenPattern.test(auth))return reject(res,401);
+     if(typeof auth!=="string"||auth.length>4096||!tokenPattern.test(auth))return reject(res,401,"missing_or_invalid_bearer");
      let owner;
      try{owner=await authorize(auth.slice(7));}catch{return reject(res,401);}
-     if(!identity(owner))return reject(res,401);
+     if(!identity(owner))return reject(res,401,"token_not_authorized");
      if(closing)return reject(res,503);
      const sid=req.headers["mcp-session-id"];
      let entry=sid?entries.get(sid):undefined;
-     if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404);
+     if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found");
      let parsed;
      try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);

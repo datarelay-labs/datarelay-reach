@@ -21,6 +21,8 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==s)throw Error("Exact HTTPS redirect required");
    return s;
  }));
+ const callbackAllowed=r=>redirects.has(r)||(redirects.has("https://chatgpt.com/connector_platform_oauth_redirect")&&
+   typeof r==="string"&&/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/.test(r));
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
  let closed=false,pending=0;
  const now=()=>Math.floor(clock()/1000);
@@ -56,7 +58,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      registerClient:c=>{
        if(closed||clients.size>=32)throw new TemporarilyUnavailableError("Enrollment capacity reached");
        if(typeof c.client_id!=="string"||!Array.isArray(c.redirect_uris)||!c.redirect_uris.length||
-         c.redirect_uris.length>4||c.redirect_uris.some(r=>!redirects.has(r))||
+         c.redirect_uris.length>4||c.redirect_uris.some(r=>!callbackAllowed(r))||
          c.token_endpoint_auth_method!=="none"||c.client_secret!==undefined||
          c.grant_types?.some(x=>!["authorization_code","refresh_token"].includes(x))||
          c.response_types?.some(x=>x!=="code"))throw new InvalidClientMetadataError("Unsupported client registration");
@@ -68,7 +70,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    async authorize(c,p,res){
      await reap();
      if(closed||pending>=maxGrants||grants.size+codes.size+pending>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
-     if(!c.redirect_uris.includes(p.redirectUri)||!redirects.has(p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
+     if(!c.redirect_uris.includes(p.redirectUri)||!callbackAllowed(p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);
      pending++;let timer;
@@ -118,7 +120,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,sweep:reap,revokeConnection:revoke,authorizeToken:async k=>{
+ return Object.freeze({provider,callbackAllowed,sweep:reap,revokeConnection:revoke,authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();

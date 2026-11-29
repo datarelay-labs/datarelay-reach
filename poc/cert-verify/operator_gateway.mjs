@@ -41,7 +41,7 @@ async function start(){
  session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.on("will-download",e=>e.preventDefault());
  const consent=createOperatorConsent();
- gateway=await openRemoteGateway({resource:RESOURCE,redirects:REDIRECTS,approve:consent.approve,consentRouter:consent.router,port:PORT,maxSessions:1,
+ gateway=await openRemoteGateway({resource:RESOURCE,redirects:REDIRECTS,approve:consent.approve,consentRouter:consent.router,port:PORT,maxSessions:1,onDiagnostic:event=>log("Gateway diagnostic: "+JSON.stringify(event)),
    createNativeBinding:(_owner,revoke)=>openNativeBinding({origin:cfg.origin,pin,account,visible:true,
      onClosed:async()=>{try{await revoke();}finally{await stop();}}})});
  log("Development Gateway ready (one enrollment; private DP display).");
