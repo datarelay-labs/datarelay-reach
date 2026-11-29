@@ -19,6 +19,12 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
  !Array.isArray(allowedOrigins)||allowedOrigins.some(x=>typeof x!=="string"||!canonicalHttpsOrigin(x)))throw Error("Trusted HTTP configuration required");
  const origins=new Set(allowedOrigins);
  const entries=new Map(),owners=new Set(),pending=new Set(),sockets=new Set(),disposing=new Set(),allocations=new Map();
+ // Failed/missing cleanup must never make room for a second native binding.
+ const quarantined=new Set();
+ async function disposeBinding(owner,binding){
+   try{if(typeof binding?.dispose!=="function")throw Error("Disposal unavailable");await binding.dispose();return true;}
+   catch{quarantined.add(owner);return false;}
+ }
  let bound,closing=false,closePromise;
  const reject=(res,status,reason="request_rejected")=>{
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
@@ -69,48 +75,47 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        if(closing||entries.get(sid)!==entry)return reject(res,404);
        await entry.transport.handleRequest(req,res,parsed);return;}
      if(req.method!=="POST"||parsed?.method!=="initialize")return reject(res,400);
-     if(owners.has(owner)||pending.has(owner))return reject(res,409);
-     if(new Set([...owners,...pending]).size>=maxSessions)return reject(res,429);
+     if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409);
+     if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429);
      pending.add(owner);
+     const controller=new AbortController();
+     let abort,done;
+     const stopped=new Promise(resolve=>{abort=()=>resolve({aborted:true});});
+     const flight={reason:null,done:new Promise(resolve=>{done=resolve;}),cancel:reason=>{
+       if(flight.reason===null){flight.reason=reason;controller.abort();abort();}
+     }};
+     allocations.set(owner,flight);
+     const settled=Promise.resolve().then(()=>createBinding(owner,{signal:controller.signal}))
+       .then(binding=>({binding}),()=>({error:true}));
+     const cancelOnDisconnect=()=>{if(!res.writableFinished)flight.cancel("disconnected");};
+     res.once("close",cancelOnDisconnect);
+     const deadline=setTimeout(()=>flight.cancel("deadline"),allocationTimeoutMs);
+     const cancelled=()=>controller.signal.aborted||closing;
+     const rejectCancelled=()=>reject(res,closing||flight.reason==="shutdown"?503:flight.reason==="revoked"?401:504,"allocation_"+flight.reason);
+     const finishAllocation=()=>{pending.delete(owner);if(allocations.get(owner)===flight)allocations.delete(owner);done();};
+     async function reauthorize(){
+       if(cancelled())return false;
+       const result=await Promise.race([Promise.resolve().then(()=>authorize(auth.slice(7))).then(value=>({value}),()=>({error:true})),stopped]);
+       return !cancelled()&&result.value===owner;
+     }
      try{
-       const controller=new AbortController();
-       let abort,done;
-       const stopped=new Promise(resolve=>{abort=()=>resolve({aborted:true});});
-       const flight={reason:null,done:new Promise(resolve=>{done=resolve;}),cancel:reason=>{
-         if(flight.reason===null){flight.reason=reason;controller.abort();abort();}
-       }};
-       allocations.set(owner,flight);
-       const settled=Promise.resolve().then(()=>createBinding(owner,{signal:controller.signal}))
-         .then(binding=>({binding}),()=>({error:true}));
-       const cancelOnDisconnect=()=>{if(!res.writableFinished)flight.cancel("disconnected");};
-       res.once("close",cancelOnDisconnect);
-       const deadline=setTimeout(()=>flight.cancel("deadline"),allocationTimeoutMs);
-       let result;
-       try{result=await Promise.race([settled,stopped]);}
-       finally{clearTimeout(deadline);res.off("close",cancelOnDisconnect);}
-       if(result.aborted||controller.signal.aborted||closing){
-         // Preserve the capacity reservation until a late allocation has
-         // actually disposed. Never publish its session after the deadline.
+       const result=await Promise.race([settled,stopped]);
+       if(result.aborted||cancelled()){
          detached=true;flight.cancel(closing?"shutdown":"deadline");
-         void settled.then(async r=>{await r.binding?.dispose?.();}).catch(()=>{}).finally(()=>{
-           pending.delete(owner);allocations.delete(owner);done();
-         });
-         return reject(res,closing||flight.reason==="shutdown"?503:flight.reason==="revoked"?401:504,"allocation_"+flight.reason);
+         // Keep the reservation until a late allocation has actually disposed.
+         // A rejected factory owns its partial cleanup by contract.
+         void settled.then(async r=>{if(r.binding)await disposeBinding(owner,r.binding);}).finally(finishAllocation);
+         return rejectCancelled();
        }
-       allocations.delete(owner);done();
        if(result.error||!result.binding)throw Error("Native binding allocation failed");
        binding=result.binding;
-       if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
-       // Do not bind a newly allocated DP context after authorization expired
-       // while the trusted factory was opening it.
-       let stillAuthorized=false;
-       try{stillAuthorized=await authorize(auth.slice(7))===owner;}catch{}
-       if(!stillAuthorized){await binding?.dispose?.();binding=null;return reject(res,401);}
-       if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
+       if(!await reauthorize())return cancelled()?rejectCancelled():reject(res,401);
+       if(cancelled())return rejectCancelled();
+       if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
        const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
-           if(closing||await authorize(auth.slice(7))!==owner)throw Error("Authorization no longer valid");
+           if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
            entries.set(id,fresh);owners.add(owner);
          }});
        let disposePromise;
@@ -118,7 +123,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
          if(!disposePromise){
            gateway.close();
            if(transport.sessionId)entries.delete(transport.sessionId);
-           disposePromise=Promise.resolve().then(()=>binding.dispose?.()).finally(()=>{
+           disposePromise=Promise.resolve().then(()=>disposeBinding(owner,binding)).finally(()=>{
              owners.delete(owner);disposing.delete(disposePromise);
            });
            disposing.add(disposePromise);
@@ -127,12 +132,14 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        }};
        server.onclose=()=>{void fresh.dispose().catch(()=>{});};
        await server.connect(transport);
+       if(cancelled())return rejectCancelled();
        await transport.handleRequest(req,res,parsed);
      }finally{
+       clearTimeout(deadline);res.off("close",cancelOnDisconnect);
        try{
-         if(fresh&&entries.get(fresh.transport.sessionId)!==fresh){await fresh.server.close();await fresh.dispose();}
-         else if(!fresh&&binding){await binding.dispose?.();}
-       }finally{if(!detached)pending.delete(owner);}
+         if(fresh&&(cancelled()||entries.get(fresh.transport.sessionId)!==fresh)){await fresh.server.close().catch(()=>{});await fresh.dispose();}
+         else if(!fresh&&binding){await disposeBinding(owner,binding);}
+       }finally{if(!detached)finishAllocation();}
      }
    }catch{if(fresh){await fresh.server.close().catch(()=>{});await fresh.dispose().catch(()=>{});}reject(res,500);}
  });
