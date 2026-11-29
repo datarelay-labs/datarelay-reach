@@ -124,3 +124,21 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   purpose of the isolated trial. No CAS, no guaranteed restoration on
   interruption or unexpected state; operator must use disposable unused
   chart without concurrent edits. Not exposed as MCP catalog operation.
+
+- Owner requested no repeated manual role/login tests and continuation of
+  independent Gateway work before combined real acceptance. P08/P10
+  reusable read core candidate now replaces the inline native MCP
+  handlers and is also used by the actual SDK Streamable HTTP fixture.
+  Fixed two PoC-only read operations; auth_status, search_operations,
+  describe_operation, execute_operation. Per trusted adapter instance,
+  bounded single in-flight read, observed expiry latched until a new
+  trusted binding, close invalidates in-flight results; sanitized
+  metadata-only in-memory audit ring (64 records). SDK/fixture suite
+  17/17 and affected synthetic Chromium native batch 1/1 PASS.
+  The adapter still relies on native browser build/auth checks and
+  trusted caller context ownership; no verified persistent identity
+  binding across an unobserved account switch, production timeout/
+  cancellation or complete session manager. No real external MCP
+  connection, new DP mutation or login. No deployable service, no
+  new public port, no final stack or Phase 2 gate decision. The previous
+  combined --roles-chart trial is deferred until combined acceptance.

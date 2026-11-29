@@ -3,43 +3,31 @@ import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
+import {createReadGateway} from "./read_gateway.mjs";
 
 const ids=Object.freeze(["auth.status","user.current"]);
 const empty={type:"object",properties:{},additionalProperties:false};
 const tools=[
  {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
+ {name:"search_operations",description:"List read-only PoC catalog operations",inputSchema:empty},
+ {name:"describe_operation",description:"Describe a fixed PoC operation",inputSchema:{type:"object",properties:{operation_id:{type:"string",enum:ids}},required:["operation_id"],additionalProperties:false}},
  {name:"execute_operation",description:"Run a fixed read-only PoC operation",inputSchema:{
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&
- Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-const reply=(status,data={},error=false)=>({isError:error,content:[{type:"text",text:JSON.stringify({status,...data})}]});
-
-export async function withNativeReadClient(proof,run){
- const server=new Server({name:"isoc-native-session-poc",version:"0.0.1"},{capabilities:{tools:{}}});
+export function createReadMcpServer(proof,{name="isoc-native-session-poc"}={}){
+ const gateway=createReadGateway(proof);
+ const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
-   const {name,arguments:args={}}=params;
-   if(name==="auth_status"){
-     if(!exact(args,[]))return reply("INVALID_INPUT",{},true);
-   }else if(name==="execute_operation"){
-     if(!exact(args,["operation_id","parameters"])||!exact(args.parameters,[]))
-       return reply("INVALID_INPUT",{},true);
-     if(!ids.includes(args.operation_id))return reply("UNVERIFIED_OPERATION",{},true);
-   }else return reply("UNVERIFIED_OPERATION",{},true);
-   try {
-     if(name==="auth_status"||args.operation_id==="auth.status"){
-       const v=await proof.status();
-       if(typeof v.authenticated!=="boolean")return reply("UPSTREAM_ERROR",{},true);
-       return reply("OK",{authenticated:v.authenticated});
-     }
-     const v=await proof.compareVisibleIdentifier(null);
-     if(v.authenticated===false)return reply("AUTH_REQUIRED",{},true);
-     if(v.authenticated!==true||v.current_user_read!==true)return reply("UPSTREAM_ERROR",{},true);
-     return reply("OK",{current_user_read:true});
-   }catch{return reply("UPSTREAM_ERROR",{},true);}
+   const body=await gateway.invoke(params.name,params.arguments??{});
+   return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  });
+ server.onclose=()=>gateway.close();
+ return {server,gateway};
+}
+export async function withNativeReadClient(proof,run){
+ const {server,gateway}=createReadMcpServer(proof);
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"isoc-native-batch-runner",version:"0.0.1"});
  try{
@@ -50,7 +38,7 @@ export async function withNativeReadClient(proof,run){
      return JSON.parse(r.content[0].text);
    };
    return await run(client,call);
- }finally{await client.close().catch(()=>{});await server.close().catch(()=>{});}
+ }finally{gateway.close();await client.close().catch(()=>{});await server.close().catch(()=>{});}
 }
 
 export async function runNativeReadBatch(proof,logoutOnce,verifyLogout){
@@ -70,7 +58,11 @@ export async function runNativeReadBatch(proof,logoutOnce,verifyLogout){
      out.mcp_sdk_connected=true;
      try {
        const list=await client.listTools();
-       out.mcp_tools_verified=list.tools.map(t=>t.name).join(",")==="auth_status,execute_operation";
+       const discovered=await call("search_operations");
+       const described=await call("describe_operation",{operation_id:"user.current"});
+       out.mcp_tools_verified=list.tools.map(t=>t.name).join(",")==="auth_status,search_operations,describe_operation,execute_operation"&&
+         discovered.status==="OK"&&discovered.operations?.map(x=>x.operation_id).join(",")==="auth.status,user.current"&&
+         described.status==="OK"&&described.operation?.verification==="poc-only";
        const status=await call("auth_status");
        if(status.status==="OK"&&status.authenticated===true){
          const read=await call("execute_operation",{operation_id:"user.current",parameters:{}});

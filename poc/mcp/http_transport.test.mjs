@@ -4,11 +4,10 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import {randomUUID} from "node:crypto";
-import {Server} from "@modelcontextprotocol/sdk/server/index.js";
+import {createReadMcpServer} from "./native_read_batch.mjs";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPServerTransport} from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 
 test("Streamable HTTP SDK handshake and per-request connection binding", {timeout:30000},async()=>{
  const profiles=[{key:randomUUID(),label:"fixture-A",dpActive:true},{key:randomUUID(),label:"fixture-B",dpActive:false}];
@@ -29,13 +28,13 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
        if(req.method!=="POST")return reject(res,400);
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:id=>entries.set(id,{owner,transport,server})});
-       const server=new Server({name:"isoc-http-synthetic-poc",version:"0.0.1"},{capabilities:{tools:{}}});
-       server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:"auth_status",description:"Synthetic fixture only",inputSchema:{type:"object",properties:{},additionalProperties:false}}]}));
-       server.setRequestHandler(CallToolRequestSchema,async({params})=>{
-         if(params.name!=="auth_status"||Object.keys(params.arguments??{}).length)return {isError:true,content:[{type:"text",text:'{"fixture":true,"status":"INVALID_INPUT"}'}]};
-         return {content:[{type:"text",text:JSON.stringify({fixture:true,authenticated:owner.dpActive})}]};
-       });
-       transport.onclose=()=>{if(transport.sessionId)entries.delete(transport.sessionId);};
+       // Same read Gateway and MCP handlers as the native browser proof;
+       // this transport test binds synthetic adapters only.
+       const {server,gateway}=createReadMcpServer({
+         status:async()=>({authenticated:owner.dpActive}),
+         compareVisibleIdentifier:async()=>({authenticated:owner.dpActive,current_user_read:owner.dpActive})
+       },{name:"isoc-http-synthetic-poc"});
+       transport.onclose=()=>{gateway.close();if(transport.sessionId)entries.delete(transport.sessionId);};
        await server.connect(transport);
        entry={owner,transport,server};
        try{accepted++;await transport.handleRequest(req,res);}finally{if(!transport.sessionId)await server.close();}
@@ -60,10 +59,13 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
    const a=await connect(profiles[0]), b=await connect(profiles[1]);
    assert.ok(a.transport.sessionId&&b.transport.sessionId);
    assert.notEqual(a.transport.sessionId,b.transport.sessionId);
-   assert.deepEqual((await a.client.listTools()).tools.map(t=>t.name),["auth_status"]);
+   assert.deepEqual((await a.client.listTools()).tools.map(t=>t.name),["auth_status","search_operations","describe_operation","execute_operation"]);
    async function state(x){const r=await x.client.callTool({name:"auth_status",arguments:{}});return JSON.parse(r.content[0].text);}
-   assert.deepEqual(await state(a),{fixture:true,authenticated:true});
-   assert.deepEqual(await state(b),{fixture:true,authenticated:false});
+   assert.deepEqual(await state(a),{status:"OK",authenticated:true});
+   assert.deepEqual(await state(b),{status:"OK",authenticated:false});
+   async function read(x){const r=await x.client.callTool({name:"execute_operation",arguments:{operation_id:"user.current",parameters:{}}});return JSON.parse(r.content[0].text);}
+   assert.deepEqual(await read(a),{status:"OK",current_user_read:true});
+   assert.deepEqual(await read(b),{status:"AUTH_REQUIRED"});
    const before=accepted;
    const headers={"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18","Mcp-Session-Id":a.transport.sessionId};
    const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"});
@@ -82,15 +84,19 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
    });
    assert.equal(hostStatus,403);
    assert.equal(accepted,before);
+   profiles[0].dpActive=false;
+   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED"});
+   profiles[0].dpActive=true;
+   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED"});
    const ended=a.transport.sessionId;
    await a.transport.terminateSession();
    assert.equal(entries.has(ended),false);
    await denial({Authorization:"Bearer "+profiles[0].key},404);
-   assert.deepEqual(await state(b),{fixture:true,authenticated:false});
+   assert.deepEqual(await state(b),{status:"OK",authenticated:false});
    const c=await connect(profiles[0]);
    assert.notEqual(c.transport.sessionId,b.transport.sessionId);
    assert.notEqual(c.transport.sessionId,ended);
-   assert.deepEqual(await state(c),{fixture:true,authenticated:true});
+   assert.deepEqual(await state(c),{status:"OK",authenticated:true});
  }finally{
    for(const {client,transport} of clients){
      if(transport.sessionId)await transport.terminateSession().catch(()=>{});
