@@ -135,5 +135,6 @@ scenarios:
       - "trusted single-use confirmation store: normalized input/identity/DP/build/operation/effect binding, expiry, cancel, capacity, no model approval endpoint"
       - "bounded catalog query/area/page, risk and success schemas; discovered-only operations remain invisible"
       - "HTTP pending allocation deadline, disconnect/shutdown/revocation cancel; late binding disposal and held capacity"
+      - "active transport shutdown/revocation bounded despite stalled adapter cleanup; immediate removal, held capacity and independent cleanup"
       - "credential-free Electron runtime actual TLS and native Gateway proof (explicit lab runtime command; not real AI-client or authenticated product acceptance)"
     release_gate: false

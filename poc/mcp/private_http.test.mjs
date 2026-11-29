@@ -116,3 +116,44 @@ test("owner revocation cancels an in-flight factory and discards its eventual re
    const stale=await req();assert.equal(stale.status,401);await stale.body.cancel();
  }finally{release?.();await h.close();}
 });
+
+
+test("active stalled disposal cannot delay shutdown or other binding invalidation",{timeout:5000},async()=>{
+ let release,disposed=[];
+ const h=await openPrivateHttp({maxSessions:2,cleanupTimeoutMs:30,authorize:async t=>t,
+   createBinding:async owner=>({proof:{status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>null},dispose:async()=>{
+     disposed.push(owner);if(owner==="fixture-a")await new Promise(r=>release=r);
+   }})});
+ const clients=[];
+ try{
+   for(const owner of ["fixture-a","fixture-b"]){
+     const c=new Client({name:owner,version:"1"});clients.push(c);
+     await c.connect(new StreamableHTTPClientTransport(new URL(h.url),{requestInit:{headers:{Authorization:"Bearer "+owner}}}));
+   }
+   const result=await Promise.race([h.close().then(()=>"closed"),new Promise(r=>setTimeout(()=>r("stalled"),500))]);
+   assert.equal(result,"closed");assert.deepEqual(disposed.sort(),["fixture-a","fixture-b"]);
+   await assert.rejects(fetch(h.url));
+   release();await new Promise(r=>setImmediate(r));assert.equal(disposed.length,2);
+ }finally{release?.();await h.close();for(const c of clients)await c.close().catch(()=>{});}
+});
+
+test("active revocation removes session immediately but reserves stalled cleanup capacity",{timeout:5000},async()=>{
+ let release,disposed=0;
+ const h=await openPrivateHttp({maxSessions:1,cleanupTimeoutMs:30,authorize:async t=>t,
+   createBinding:async owner=>({proof:{status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>null},dispose:async()=>{
+     disposed++;if(owner==="fixture-a")await new Promise(r=>release=r);
+   }})});
+ const c=new Client({name:"fixture-a",version:"1"}),t=new StreamableHTTPClientTransport(new URL(h.url),{requestInit:{headers:{Authorization:"Bearer fixture-a"}}});
+ const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+ const req=async(owner,sid,data)=>{const r=await fetch(h.url,{method:"POST",headers:{Authorization:"Bearer "+owner,Accept:"application/json, text/event-stream","Content-Type":"application/json",...(sid?{"Mcp-Session-Id":sid}: {})},body:JSON.stringify(data)});const status=r.status;await r.body.cancel();return status;};
+ try{
+   await c.connect(t);const sid=t.sessionId;
+   assert.equal(await Promise.race([h.revokeOwner("fixture-a").then(()=>"done"),new Promise(r=>setTimeout(()=>r("stalled"),500))]),"done");
+   assert.equal(await req("fixture-a",sid,{jsonrpc:"2.0",id:2,method:"tools/list"}),404);
+   assert.equal(await req("fixture-b",null,init),429);assert.equal(disposed,1);
+   release();await new Promise(r=>setImmediate(r));
+   const b=new Client({name:"fixture-b",version:"1"}),bt=new StreamableHTTPClientTransport(new URL(h.url),{requestInit:{headers:{Authorization:"Bearer fixture-b"}}});
+   try{await b.connect(bt);await bt.terminateSession();}finally{await b.close();}
+   assert.equal(disposed,2);
+ }finally{release?.();await h.close();await c.close().catch(()=>{});}
+});

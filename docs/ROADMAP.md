@@ -13,7 +13,7 @@ Phase 0 완료: Private 저장소, 문서, Engineering System, ACTIVE Work Packe
 
 ## 구현 우선순위
 
-Phase 1이 끝나기 전 다중 기능 구현이나 특정 언어/프레임워크 확정 금지. Phase 2는 수백 개 API 개별 tool 구현이 아니라 하나의 공통 실행 흐름을 먼저 입증한다. Phase 3의 API 등록은 동일 Catalog 계약으로 수행하며 불필요한 신규 서비스/Workflow 추가 금지. Phase 4의 추가 기능은 중앙형에 꼭 필요한 경계만 포함한다.
+Phase 1이 끝나기 전 다중 기능 구현이나 최종 프레임워크 확정 금지. Owner D07에 따라 성능 민감 서버 Core는 Rust를 기본으로 한다. Phase 2는 수백 개 API 개별 tool 구현이 아니라 하나의 공통 실행 흐름을 먼저 입증한다. Phase 3의 API 등록은 동일 Catalog 계약으로 수행하며 불필요한 신규 서비스/Workflow 추가 금지. Phase 4의 추가 기능은 중앙형에 꼭 필요한 경계만 포함한다.
 
 ## 개발 운영 방식
 
@@ -26,4 +26,16 @@ Phase 1이 끝나기 전 다중 기능 구현이나 특정 언어/프레임워�
 - [ACTIVE Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2): Technical PoC P01~P10.
 - 현재 HEAD, PR/CI, 결과 및 다음 작업은 해당 Issue를 기준으로 확인한다.
 - D01~D06 확정. 기존 직접 HTTP 로그인 CLI는 실제 인증 실패 후 폐기했으며 Native UI 흐름을 조사 중이다.
-- Phase 1 종료 전 MVP 구현 및 최종 기술 선택을 확정하지 않는다.
+- Phase 1 종료 전 MVP 구현 및 최종 SDK/프레임워크 선택을 확정하지 않는다. D07 Rust 방향은 확정한다.
+
+## Rust adoption sequence (D07)
+
+- Phase 1: preserve native PoC and fix independent defects; verify Rust
+  toolchain and benchmark harness using credential-free fixtures.
+- Phase 2: implement shared Rust hot-path core, compare with existing SDK
+  fixtures and require equivalent limits, failures and native identity checks.
+- Phase 3: bounded API responses, JSON projection, catalog/schema processing;
+  promote only actual verified operation contracts.
+- Phase 4: concurrency, CPU/RSS and tail latency under isolated multi-user load.
+- Phase 5: exact-candidate parity, load, actual client/DP E2E and independent
+  security acceptance. No performance or release claim before evidence.
