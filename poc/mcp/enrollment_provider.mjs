@@ -12,9 +12,10 @@ function resourceUrl(s){
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
-export function createEnrollmentProvider({resource,allowedRedirects,approve,onRevoke=async()=>{},clock=()=>Date.now(),maxGrants=4}={}){
+export function createEnrollmentProvider({resource,allowedRedirects,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
- if(typeof approve!=="function"||typeof onRevoke!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
+ if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
+ ![approvalTimeoutMs,validationTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||
  !Array.isArray(allowedRedirects)||!allowedRedirects.length||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
  const redirects=new Set(allowedRedirects.map(s=>{
    const u=new URL(s);
@@ -24,19 +25,27 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  const callbackAllowed=r=>redirects.has(r)||(redirects.has("https://chatgpt.com/connector_platform_oauth_redirect")&&
    typeof r==="string"&&/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/.test(r));
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
- let closed=false,pending=0;
+ let closed=false,pending=0,exchanging=0;
+ const pendingControllers=new Map();
  const now=()=>Math.floor(clock()/1000);
  function sameResource(r){return r===undefined||r.href===target;}
  function scope(s){if(s!==undefined&&s.length&&!(s.length===1&&s[0]===SCOPE))throw new InvalidScopeError("Unsupported scope");}
  async function revoke(id){
-   const g=grants.get(id);if(!g)return;
+   const controller=pendingControllers.get(id);controller?.abort();
+   const g=grants.get(id);
+   if(!g){
+     let found=false;
+     for(const [k,v] of codes)if(v.owner===id){codes.delete(k);found=true;}
+     if(found||controller)await onAbandon(id);
+     return;
+   }
    grants.delete(id);
    for(const m of [access,refresh,spent,codes])for(const [k,v] of m)if(v.owner===id)m.delete(k);
    await onRevoke(id);
  }
  async function reap(){
    const t=now();
-   for(const [k,v] of codes)if(v.expires<=t)codes.delete(k);
+   for(const [k,v] of codes)if(v.expires<=t){codes.delete(k);await onAbandon(v.owner);}
    for(const [k,v] of access)if(v.expires<=t)access.delete(k);
    for(const [id,g] of grants)if(g.expires<=t)await revoke(id);
  }
@@ -69,20 +78,20 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    },
    async authorize(c,p,res){
      await reap();
-     if(closed||pending>=maxGrants||grants.size+codes.size+pending>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+     if(closed||pending>=maxGrants||grants.size+codes.size+pending+exchanging>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
      if(!c.redirect_uris.includes(p.redirectUri)||!callbackAllowed(p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);
-     pending++;let timer;
+     pending++;let timer;const owner=randomUUID();let issued=false;const controller=new AbortController();pendingControllers.set(owner,controller);
      try{
-       const request=Object.freeze({request_id:randomUUID(),client_id:c.client_id,redirect_uri:p.redirectUri,resource:target,scope:SCOPE});
-       const accepted=await Promise.race([Promise.resolve().then(()=>approve(request)),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),60000);})]);
-       if(accepted!==true||closed)throw new AccessDeniedError("Operator approval required");
-       const k=secret(),owner=randomUUID();
+       const request=Object.freeze({request_id:randomUUID(),client_id:c.client_id,redirect_uri:p.redirectUri,resource:target,scope:SCOPE,connection_id:owner,signal:controller.signal});
+       const accepted=await Promise.race([Promise.resolve().then(()=>approve(request)),new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},approvalTimeoutMs);})]);
+       if(accepted!==true||closed||controller.signal.aborted)throw new AccessDeniedError("Operator approval required");
+       const k=secret();
        codes.set(digest(k),{client:c.client_id,owner,redirect:p.redirectUri,challenge:p.codeChallenge,expires:now()+120});
        const u=new URL(p.redirectUri);u.searchParams.set("code",k);if(p.state!==undefined)u.searchParams.set("state",p.state);
-       res.redirect(302,u.href);
-     }finally{clearTimeout(timer);pending--;}
+       res.redirect(302,u.href);issued=true;
+     }finally{clearTimeout(timer);pendingControllers.delete(owner);pending--;if(!issued){controller.abort();for(const [k,v] of codes)if(v.owner===owner)codes.delete(k);await onAbandon(owner);}}
    },
    async challengeForAuthorizationCode(c,k){return getCode(c,k).challenge;},
    async exchangeAuthorizationCode(c,k,verifier,redirect,r){
@@ -91,9 +100,15 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      // Pinned SDK performs S256 validation before calling this method.
      // The provider is private and not an independent token endpoint.
      if(redirect!==v.redirect||!sameResource(r))throw new InvalidGrantError("Grant binding mismatch");
-     codes.delete(digest(k));
-     const g={id:v.owner,client:v.client,expires:now()+3600,rotations:0};grants.set(g.id,g);
-     return issue(g);
+     // Consume before awaiting native verification to prevent concurrent replay.
+     codes.delete(digest(k));exchanging++;
+     let issued=false,timer;
+     try{
+       const valid=await Promise.race([Promise.resolve().then(()=>validateGrant(v.owner)),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),validationTimeoutMs);})]);
+       if(valid!==true||closed||v.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
+       const g={id:v.owner,client:v.client,expires:now()+3600,rotations:0};grants.set(g.id,g);
+       const result=issue(g);issued=true;return result;
+     }finally{clearTimeout(timer);exchanging--;if(!issued)await onAbandon(v.owner);}
    },
    async exchangeRefreshToken(c,k,scopes,r){
      if(closed||!opaque(k)||!sameResource(r))throw new InvalidGrantError("Invalid refresh token");
@@ -123,7 +138,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  return Object.freeze({provider,callbackAllowed,sweep:reap,revokeConnection:revoke,authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
-   closed=true;clearInterval(timer);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
-   await Promise.allSettled([...grants.keys()].map(revoke));
+   closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
+   await Promise.allSettled([...grants.keys()].map(revoke).concat(unexchanged.map(onAbandon)));
  }});
 }

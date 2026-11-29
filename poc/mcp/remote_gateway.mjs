@@ -4,20 +4,49 @@ import express from "express";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
-export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null}){
- if(typeof createNativeBinding!=="function"||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
+export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000}){
+ if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  let http,closed=false;
  const native=new Map();
+ const preparing=new Set();
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  async function disposeNative(owner){
    const entry=native.get(owner);if(!entry)return;
    if(!entry.disposal)entry.disposal=(async()=>{
      try{const b=await entry.binding;await b.dispose?.();}
-     finally{native.delete(owner);}
+     finally{if(native.get(owner)===entry)native.delete(owner);}
    })();
-   return entry.disposal;
+   // Return within the configured deadline even if the trusted factory has
+   // not settled. The reserved entry remains until disposal really finishes.
+   // A late binding is disposed by the existing promise, never published.
+   let timer;
+   try{return await Promise.race([entry.disposal,new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
+   finally{clearTimeout(timer);}
  }
- const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,approve,maxGrants:maxSessions,
+ async function verifyPrepared(owner){
+   const entry=native.get(owner);
+   if(!entry||entry.disposal||closed)return false;
+   try{
+     const binding=await entry.binding;
+     const status=await binding.proof.status();
+     return !closed&&!entry.disposal&&native.get(owner)===entry&&status?.authenticated===true&&status.current_user_read===true;
+   }catch{return false;}
+ }
+ async function approveNative(request){
+   if(await approve(request)!==true||closed||request.signal.aborted)return false;
+   const owner=request.connection_id;
+   if(native.has(owner)||native.size>=maxSessions)return false;
+   const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
+   native.set(owner,entry);preparing.add(owner);
+   try{
+     const verified=await verifyPrepared(owner);
+     return verified&&!request.signal.aborted;
+   }finally{preparing.delete(owner);}
+ }
+ const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,
+   approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
+   onAbandon:prepareNativeBinding?disposeNative:async()=>{},
+   validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
    onRevoke:async id=>{try{await http?.revokeOwner(id);}finally{await disposeNative(id);}}});
  const app=express();app.disable("x-powered-by");
  const options={provider:enrollment.provider,issuerUrl:issuer,resourceServerUrl:u,scopesSupported:["mcp:tools"]};
@@ -63,12 +92,13 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    // OAuth connection owns the native binding, not the MCP session ID.
    let entry=native.get(owner);
    if(!entry){
+     if(prepareNativeBinding)throw Error("Verified native binding missing");
      entry={binding:Promise.resolve().then(()=>createNativeBinding(owner,()=>enrollment.revokeConnection(owner)))};
      native.set(owner,entry);
    }
    try{
      const b=await entry.binding;
-     if(closed||entry.disposal)throw Error("Native connection closed");
+     if(closed||entry.disposal||preparing.has(owner))throw Error("Native connection closed");
      return {proof:b.proof,logoutCurrent:b.logoutCurrent,dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
