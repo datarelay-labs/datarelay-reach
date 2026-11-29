@@ -15,7 +15,7 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null}={}){
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
  const gateway=createReadGateway(proof);
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
@@ -51,7 +51,9 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    }
    return logoutResult;
  }
- server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:listed}));
+ const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
+ server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:schemes?
+   listed.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):listed}));
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    const args=params.arguments??{};
    const started=Date.now();

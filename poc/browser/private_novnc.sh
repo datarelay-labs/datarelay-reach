@@ -68,7 +68,10 @@ if [[ "${1:-}" == "--worker" ]]; then
     printf 'Use the displayed native DP page for login; never enter DP credentials in the terminal.\n'
     printf 'Session closes after proof completion or the 20-minute limit; SSH disconnect triggers best-effort cleanup.\n\n'
     unset ISOC_POC_BATCH ISOC_POC_ROLES ISOC_POC_CHART
-    if [[ "$mode" == gateway ]]; then
+    if [[ "$mode" == remote-gateway ]]; then
+        run_bounded bash "$base/../cert-verify/launch-remote.sh" "$@"
+        exit
+    elif [[ "$mode" == gateway ]]; then
         printf '%s\n' 'Private personal Gateway trial: normal certificate trust only; D06 pin mode is not yet supported.'
         run_bounded bash "$base/../mcp/launch-personal.sh" --socket "$@"
         exit
@@ -95,9 +98,12 @@ else
     if [[ "${1:-}" == "--batch" ]]; then mode=batch; shift;
     elif [[ "${1:-}" == "--roles" ]]; then mode=roles; shift;
     elif [[ "${1:-}" == "--roles-chart" ]]; then mode=roles-chart; shift;
-    elif [[ "${1:-}" == "--gateway" ]]; then mode=gateway; shift; fi
+    elif [[ "${1:-}" == "--gateway" ]]; then mode=gateway; shift;
+    elif [[ "${1:-}" == "--remote-gateway" ]]; then mode=remote-gateway; shift; fi
     [[ -t 0 && -t 1 && -t 2 ]] || fail "Trusted interactive SSH terminal required."
-    if [[ "$mode" == gateway ]]; then
+    if [[ "$mode" == remote-gateway ]]; then
+        [[ "$#" == 3 ]] || fail "Usage: $0 --remote-gateway HTTPS_ORIGIN sha256//PUBLIC_SPKI USERNAME"
+    elif [[ "$mode" == gateway ]]; then
         [[ "$#" == 2 ]] || fail "Usage: $0 --gateway HTTPS_ORIGIN USERNAME"
     else
         [[ "$#" == 1 || "$#" == 2 ]] || fail "Usage: $0 [--batch|--roles|--roles-chart] HTTPS_ORIGIN [sha256//PUBLIC_SPKI]"

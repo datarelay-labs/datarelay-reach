@@ -1,0 +1,127 @@
+// Development-only restricted enrollment provider for the pinned MCP SDK.
+// Operator approval is an injected trusted boundary, NOT a public consent form.
+// No DP passwords, cookies, OTPs or product login state are processed here.
+import {randomBytes,randomUUID,createHash} from "node:crypto";
+import {AccessDeniedError,InvalidClientMetadataError,InvalidGrantError,InvalidScopeError,InvalidRequestError,InvalidTokenError,TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth/errors.js";
+const digest=s=>createHash("sha256").update(s).digest("hex");
+const secret=()=>randomBytes(32).toString("base64url");
+const opaque=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
+const SCOPE="mcp:tools";
+function resourceUrl(s){
+ const u=new URL(s);
+ if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
+ return u.href;
+}
+export function createEnrollmentProvider({resource,allowedRedirects,approve,onRevoke=async()=>{},clock=()=>Date.now(),maxGrants=4}={}){
+ const target=resourceUrl(resource);
+ if(typeof approve!=="function"||typeof onRevoke!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
+ !Array.isArray(allowedRedirects)||!allowedRedirects.length||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
+ const redirects=new Set(allowedRedirects.map(s=>{
+   const u=new URL(s);
+   if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==s)throw Error("Exact HTTPS redirect required");
+   return s;
+ }));
+ const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
+ let closed=false,pending=0;
+ const now=()=>Math.floor(clock()/1000);
+ function sameResource(r){return r===undefined||r.href===target;}
+ function scope(s){if(s!==undefined&&s.length&&!(s.length===1&&s[0]===SCOPE))throw new InvalidScopeError("Unsupported scope");}
+ async function revoke(id){
+   const g=grants.get(id);if(!g)return;
+   grants.delete(id);
+   for(const m of [access,refresh,spent,codes])for(const [k,v] of m)if(v.owner===id)m.delete(k);
+   await onRevoke(id);
+ }
+ async function reap(){
+   const t=now();
+   for(const [k,v] of codes)if(v.expires<=t)codes.delete(k);
+   for(const [k,v] of access)if(v.expires<=t)access.delete(k);
+   for(const [id,g] of grants)if(g.expires<=t)await revoke(id);
+ }
+ function getCode(c,k){
+   if(closed||!opaque(k))throw new InvalidGrantError("Invalid authorization code");
+   const v=codes.get(digest(k));
+   if(!v||v.client!==c.client_id||v.expires<=now())throw new InvalidGrantError("Invalid authorization code");
+   return v;
+ }
+ function issue(g){
+   const a=secret(),r=secret(),expires=Math.min(now()+600,g.expires);
+   access.set(digest(a),{owner:g.id,client:g.client,expires});
+   refresh.set(digest(r),{owner:g.id,client:g.client,expires:g.expires});
+   return {access_token:a,token_type:"Bearer",expires_in:Math.max(0,expires-now()),refresh_token:r,scope:SCOPE};
+ }
+ const provider={
+   clientsStore:{
+     getClient:id=>closed?undefined:clients.get(id),
+     registerClient:c=>{
+       if(closed||clients.size>=32)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+       if(typeof c.client_id!=="string"||!Array.isArray(c.redirect_uris)||!c.redirect_uris.length||
+         c.redirect_uris.length>4||c.redirect_uris.some(r=>!redirects.has(r))||
+         c.token_endpoint_auth_method!=="none"||c.client_secret!==undefined||
+         c.grant_types?.some(x=>!["authorization_code","refresh_token"].includes(x))||
+         c.response_types?.some(x=>x!=="code"))throw new InvalidClientMetadataError("Unsupported client registration");
+       const safe=Object.freeze({client_id:c.client_id,client_id_issued_at:c.client_id_issued_at,redirect_uris:Object.freeze([...c.redirect_uris]),
+         token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]});
+       clients.set(safe.client_id,safe);return safe;
+     }
+   },
+   async authorize(c,p,res){
+     await reap();
+     if(closed||pending>=maxGrants||grants.size+codes.size+pending>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+     if(!c.redirect_uris.includes(p.redirectUri)||!redirects.has(p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
+       (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
+     scope(p.scopes);
+     pending++;let timer;
+     try{
+       const request=Object.freeze({request_id:randomUUID(),client_id:c.client_id,redirect_uri:p.redirectUri,resource:target,scope:SCOPE});
+       const accepted=await Promise.race([Promise.resolve().then(()=>approve(request)),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),60000);})]);
+       if(accepted!==true||closed)throw new AccessDeniedError("Operator approval required");
+       const k=secret(),owner=randomUUID();
+       codes.set(digest(k),{client:c.client_id,owner,redirect:p.redirectUri,challenge:p.codeChallenge,expires:now()+120});
+       const u=new URL(p.redirectUri);u.searchParams.set("code",k);if(p.state!==undefined)u.searchParams.set("state",p.state);
+       res.redirect(302,u.href);
+     }finally{clearTimeout(timer);pending--;}
+   },
+   async challengeForAuthorizationCode(c,k){return getCode(c,k).challenge;},
+   async exchangeAuthorizationCode(c,k,verifier,redirect,r){
+     const v=getCode(c,k);
+     if(grants.size>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+     // Pinned SDK performs S256 validation before calling this method.
+     // The provider is private and not an independent token endpoint.
+     if(redirect!==v.redirect||!sameResource(r))throw new InvalidGrantError("Grant binding mismatch");
+     codes.delete(digest(k));
+     const g={id:v.owner,client:v.client,expires:now()+3600,rotations:0};grants.set(g.id,g);
+     return issue(g);
+   },
+   async exchangeRefreshToken(c,k,scopes,r){
+     if(closed||!opaque(k)||!sameResource(r))throw new InvalidGrantError("Invalid refresh token");
+     scope(scopes);
+     const hash=digest(k),replayed=spent.get(hash);
+     if(replayed?.client===c.client_id){await revoke(replayed.owner);throw new InvalidGrantError("Invalid refresh token");}
+     const v=refresh.get(hash),g=v&&grants.get(v.owner);
+     if(!v||!g||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
+     if(g.rotations>=64){await revoke(g.id);throw new InvalidGrantError("New authorization required");}
+     g.rotations++;refresh.delete(hash);spent.set(hash,v);
+     for(const [id,a] of access)if(a.owner===g.id)access.delete(id);
+     return issue(g);
+   },
+   async verifyAccessToken(k){
+     if(closed||!opaque(k))throw new InvalidTokenError("Invalid access token");
+     const v=access.get(digest(k)),g=v&&grants.get(v.owner);
+     if(!v||!g||v.expires<=now()||g.expires<=now())throw new InvalidTokenError("Invalid access token");
+     return {token:k,clientId:v.client,scopes:[SCOPE],expiresAt:v.expires,resource:new URL(target),extra:{connection_id:g.id}};
+   },
+   async revokeToken(c,request){
+     const k=request.token;if(!opaque(k))return;
+     const v=access.get(digest(k))??refresh.get(digest(k))??spent.get(digest(k));
+     if(v?.client===c.client_id)await revoke(v.owner);
+   }
+ };
+ const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
+ return Object.freeze({provider,sweep:reap,revokeConnection:revoke,authorizeToken:async k=>{
+   try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
+ },close:async()=>{
+   closed=true;clearInterval(timer);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
+   await Promise.allSettled([...grants.keys()].map(revoke));
+ }});
+}

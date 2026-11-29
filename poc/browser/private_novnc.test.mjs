@@ -29,3 +29,8 @@ test("gateway wrapper rejects noninteractive launch before starting noVNC",()=>{
   assert.match(r.stderr,process.getuid()===0?/not root/:/Trusted interactive SSH terminal required/);
   assert.equal(r.stdout,"");
 });
+
+test("remote Gateway wrapper rejects noninteractive launch before native browser startup",()=>{
+ const r=spawnSync("bash",[script,"--remote-gateway","https://fixture.invalid","sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","admin"],{encoding:"utf8",timeout:10000});
+ assert.equal(r.status,1);assert.match(r.stderr,process.getuid()===0?/not root/:/Trusted interactive SSH terminal required/);assert.equal(r.stdout,"");
+});

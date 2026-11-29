@@ -266,3 +266,62 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   with native certificate verification needs positive and negative
   credential-free tests before actual login. No new DP mutation,
   authentication changes or public deployment in this turn.
+
+## Native TLS runtime and remote development integration
+
+The previous native npm installer exit132 was overcome using the
+official same-version Electron 45.5.0 release archive and its published
+SHA-256 (36b44cd0c3d355ee74557bea2353e4539f96e1a09733a52a052bd093134a6142).
+This is the documented official download alternative, not a security
+policy bypass. Verified executable version; non-root sandbox enabled.
+Initial app fixture timed out due to awaiting readiness at module top
+level; minimal CJS app confirmed readiness, then nonblocking main and
+window-all-closed handling fixed the actual test. Runtime installed in
+the development user's private cache, no system trust or sandbox changes.
+`setup-runtime.sh` verifies the pinned official artifact;
+`run-runtime-fixture.sh --real-targets` is the explicit approved
+credential-free real-target test.
+
+Actual Electron native certificate callback PASS: local generated
+self-signed correct pin succeeds; wrong pin fails before fixture HTTP
+request; same-host different-port redirect denied with zero target
+requests. Approved AIO correct pin returns anonymous auth status 200;
+wrong pin denied with no completed HTTP. Public dp.isoc.ooo normally
+trusted correct pin returns 503 (intentional offline ingress); wrong pin
+denied despite Chromium normal trust errorCode=0, no completed HTTP.
+The public test pin came from a normally verified public TLS connection;
+AIO pin was previously independently approved. No global TLS bypass,
+certificate downgrade or interception. Real native binding using the
+same certificate policy and isolated-world fixed evaluator obtains
+anonymous state and protected API denial. This proves the core D06
+runtime feasibility and integration, not all possible certificate error
+combinations, complete egress/storage proof or authenticated acceptance.
+
+Single-operator development Gateway now combines SDK OAuth and private
+Streamable HTTP in one loopback listener, exact public resource, exact
+redirect allowlist, RFC 9207 issuer on successful/error redirects,
+S256, one-time authorization code, bounded hashed access/refresh grants,
+rotation/replay revocation and grant cleanup. Trusted code consent
+page (no DP credentials) is required before grant issuance, no
+registration alone opens a browser. One connection owns one native
+binding across MCP transport termination/reconnection. Revocation or
+grant expiry disposes that binding. Operator launch starts a sandboxed
+Electron process in the existing SSH-only noVNC wrapper, with a
+nonpersistent partition, tmpfs workspace, explicit DP/account/pin,
+default session network denied, no arbitrary script or URL tool.
+Fixed native evaluators only; two PoC-only read operations; no business
+API or write activation. Development 20-minute wrapper, in-memory
+client registrations and tokens; restart requires re-enrollment and
+native login. Real external client and operator interactive launch
+NOT_RUN; do not treat the local SDK as ChatGPT/Claude.
+
+Actual integrated proof on real AIO with read-only native binding:
+missing OAuth and wrong enrollment denied; synthetic enrollment code
+accepted; issuer match, six tools, anonymous native status, protected
+API denied, MCP reconnect preserves binding, OAuth revoke disposes
+binding and rejects stale token. All nine observations true.
+No DP credentials, OTP, writes or authenticated user read performed.
+Final regression MCP 34/34, browser policy 22/22, Chromium fixture 11/11,
+actual Electron TLS/native Gateway PASS. Remaining P04/P05/P06 actual
+chart/roles/business scope, P07 MFA/SSO, P08 actual authenticated expiry/
+restart/re-login, P10 real ChatGPT/Claude, and final product acceptance.
