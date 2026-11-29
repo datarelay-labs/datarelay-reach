@@ -104,3 +104,19 @@ actual authenticated DP session coverage. No external desktop or SSH
 changes were made. Optional graphical proof is still unverified. A new
 private remote handoff is a candidate pending security authorization;
 do not publish a remote browser/debug endpoint or collect credentials.
+
+## Approved temporary private browser handoff
+
+Owner approved temporary noVNC environment on DEV DR Atlas, with existing SSH
+tunnel only and no public listener. Installed Ubuntu x11vnc 0.9.16-10,
+noVNC 1:1.3.0-2 and websockify 0.10.0+dfsg1-5build2. Package installation
+timed out after unpacking; dpkg configuration was completed and audit clean.
+No SSH/firewall changes or persistent service. The user starts the bounded
+foreground launcher from their trusted SSH terminal; the VNC password is
+separate and entered by the operator, not a DP credential. Private Xvfb,
+loopback VNC/proxy, mandatory RFB auth, no clipboard exchange, and tmpfs
+workspace are used. A dedicated temporary D-Bus session and pinned browser
+cache location solved actual headed launch issues. Actual synthetic
+transport smoke PASS including successful noVNC authentication and canvas.
+Transport does not establish DP identity; actual operator tunnel/native
+login/read/logout still NOT_RUN. No release claim or production design.
