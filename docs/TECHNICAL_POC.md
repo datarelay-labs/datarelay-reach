@@ -325,3 +325,16 @@ Final regression MCP 34/34, browser policy 22/22, Chromium fixture 11/11,
 actual Electron TLS/native Gateway PASS. Remaining P04/P05/P06 actual
 chart/roles/business scope, P07 MFA/SSO, P08 actual authenticated expiry/
 restart/re-login, P10 real ChatGPT/Claude, and final product acceptance.
+
+- PR #31 merged c9537b2 with exact-head CI 2/2 success. DEV DR Atlas
+  dedicated HTTPS ingress activated for exact MCP/OAuth routes to
+  127.0.0.1:18545; no arbitrary DP proxy. Actual public validation
+  through a temporary deny-all SDK OAuth/HTTP fixture: metadata and
+  issuer PASS, anonymous 401 and metadata challenge PASS, foreign
+  Origin 403, arbitrary DP API 404, offline 503 after cleanup.
+  Existing vhost response statuses unchanged. No actual native
+  binding allocated or credential/secret processed. The human
+  operator must initiate the bounded trusted terminal launch and
+  complete one real AI-client OAuth/native login for P10/P03.
+  No real client or authenticated read claimed. P04–P08 real
+  acceptance remains separate. No production or release changes.

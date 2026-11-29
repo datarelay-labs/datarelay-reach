@@ -566,3 +566,32 @@ Only auth.status/user.current are callable PoC reads; all business
 candidates remain unavailable until verified. D06 now has actual
 native runtime positive/negative proof; full production security,
 permission and release gates remain incomplete.
+
+### DEV DR Atlas ingress activation (2026-11-29)
+
+The dedicated vhost `deploy/dev/dp.isoc.ooo.conf` is deployed at
+`/etc/nginx/sites-available/dp.isoc.ooo`. Exact MCP/OAuth protocol
+routes only are proxied to loopback 127.0.0.1:18545; all other HTTPS
+paths are 404. With no operator-launched Gateway the protocol paths
+return 503. Do not run a different service on that reserved local
+port; the development OS account/host remains a trusted boundary.
+No public DP login proxy, VNC port or persistent service was added.
+The dedicated access log is disabled, error log is critical-only,
+and request bodies are bounded. Existing ACME webroot remains.
+Rollback: restore the saved dedicated vhost
+`/etc/nginx/sites-available/dp.isoc.ooo.before-gateway` after checking
+its expected contents, validate Nginx configuration, then reload.
+Do not change other virtual hosts.
+
+Public HTTPS validation used a temporary actual SDK OAuth/HTTP
+backend with a deny-all approval callback and a factory that cannot
+allocate a native DP binding. Verified protected-resource metadata,
+matching issuer and RFC 9207 indicator, anonymous 401 with
+WWW-Authenticate metadata link, foreign Origin 403, unknown DP API
+404, and 503 after the temporary backend was stopped. Existing
+local vhost responses before/after unchanged (parser 200,
+exporter 200, browser 502 pre-existing). No live DP session.
+Actual one-operator launch, real ChatGPT/Claude registration,
+native authenticated read and logout remain operator acceptance work.
+The 20-minute on-demand development trial is not an always-on
+centralized service; restart requires fresh OAuth registration.
