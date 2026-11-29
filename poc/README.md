@@ -251,3 +251,20 @@ OTP, 원본 사용자 데이터는 입력하거나 출력하지 않는다.
 단계로 진행한다.
 
 로그아웃 검증은 특정 로그인 입력창 표시 여부 대신 Native 인증 상태와 보호 API의 401/403 응답을 사용한다. 최대 3회 읽기 관찰만 수행하며 로그인·로그아웃 요청을 재실행하지 않는다. `logout_check`에 PASS, STILL_AUTHENTICATED, STATUS_UNAVAILABLE, DENIAL_CHECK_UNAVAILABLE 또는 PROTECTED_READ_NOT_DENIED를 표시한다. 실제 인증 해제와 보호 API 거절을 별도 판정한다. 시간대/언어 불일치는 조회 실패가 아니며 정확한 UI 값의 비교는 미완료로 남긴다.
+
+## P10 local MCP SDK protocol-only fixture
+
+```sh
+cd poc/mcp
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+```
+
+The pinned MCP SDK starts a separate stdio server process and exercises
+the actual SDK handshake, listTools and callTool. All responses explicitly
+carry fixture=true. The synthetic-active startup flag is only for this
+isolated fixture; there is no real authentication or DP network access.
+No credential, API key, target, arbitrary path or header input is accepted.
+This is not a product MCP server, remote transport, real role proof, or
+a demonstration that ChatGPT/Claude is connected. The SDK low-level API
+is a protocol experiment, not a final architecture choice.

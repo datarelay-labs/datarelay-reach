@@ -117,3 +117,25 @@ scenarios:
       - "owned temporary display and memory workspace cleanup"
       - "foreground interactive terminal input does not suspend the display stack"
     release_gate: false
+
+  - id: POC-MCP-STDIO-001
+    cost: cheap
+    estimated_seconds: 15
+    timeout_seconds: 120
+    agent_default: true
+    scope: integration
+    name: Local MCP SDK stdio protocol feasibility
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test"
+    invariants:
+      - "actual SDK process initialization, listTools and callTool"
+      - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
+      - "fresh child has no prior synthetic identity"
+    release_gate: false
