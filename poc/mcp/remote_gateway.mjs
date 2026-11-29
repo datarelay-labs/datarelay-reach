@@ -5,8 +5,9 @@ import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/serve
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
 import {waitNativeReady} from "./native_login_ready.mjs";
-export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
+export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
+ if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
  let http,closed=false;
  const native=new Map();
@@ -27,9 +28,14 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
        // quarantine the reservation rather than admit another context.
        if(e?.code!=="NATIVE_CLEANUP_INCOMPLETE"&&native.get(owner)===entry)native.delete(owner);return;
      }
-     // Do not release capacity if disposal is missing or failed.
-     try{if(typeof b?.dispose!=="function")return;await b.dispose();}catch{return;}
-     if(native.get(owner)===entry)native.delete(owner);
+     // Dispose the owner-bound runtime before the browser. Both cleanup
+     // acknowledgements must succeed before capacity is reusable.
+     let runtimeClean=true,nativeClean=false;
+     if(entry.backend){let runtime;try{runtime=await entry.backend;}catch(e){runtimeClean=e?.code!=="NATIVE_CLEANUP_INCOMPLETE";}
+       // Trusted execution runtime close owns and acknowledges native disposal.
+       if(runtime)try{await runtime.close();nativeClean=true;}catch{runtimeClean=false;}}
+     if(!nativeClean)try{if(typeof b?.dispose!=="function")return;await b.dispose();}catch{return;}
+     if(runtimeClean&&native.get(owner)===entry)native.delete(owner);
    })();
    // Return within the configured deadline even if the trusted factory has
    // not settled. The reserved entry remains until disposal really finishes.
@@ -124,18 +130,27 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
      // Terminal native state belongs to the OAuth connection, not a
      // transient MCP transport. Keep its tombstone until grant revocation.
      const invalidate=reason=>{
-       if(invalidOwners.has(owner)||native.get(owner)!==entry)return;
-       invalidOwners.add(owner);enrollment.invalidateConnection(owner);
-       if(reason!=="LOGOUT")void disposeNative(owner).catch(()=>{});
+       if(native.get(owner)!==entry)return;
+       if(!invalidOwners.has(owner)){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}
+       // Terminal Rust proof starts by disabling grant access, then reports
+       // its outcome before the parent closes the execution process.
+       if(!["LOGOUT_START","CLEANUP_START"].includes(reason)&&(reason!=="LOGOUT"||createExecutionBackend))void disposeNative(owner).catch(()=>{});
      };
-     return {proof:b.proof,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+     let executionBackend=null;
+     if(createExecutionBackend){
+       if(!entry.backend)entry.backend=Promise.resolve().then(()=>{if(closed||entry.disposal||invalidOwners.has(owner))throw Error("Native execution closed");return createExecutionBackend(b,{onInvalidated:invalidate});});
+       executionBackend=await entry.backend;
+       if(typeof executionBackend?.close!=="function"||typeof executionBackend?.active!=="function"||typeof executionBackend?.invoke!=="function")throw Error("Trusted execution backend unavailable");
+       if(closed||entry.disposal||invalidOwners.has(owner)||!executionBackend.active())throw Error("Native execution closed");
+     }
+     return {proof:b.proof,executionBackend,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
        logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
          try{return await b.logoutCurrent();}finally{void disposeNative(owner).catch(()=>{});}
        }:undefined,dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
      // is already being disposed by a concurrent revocation.
-     if(!entry.disposal){await disposeNative(owner).catch(()=>{});}
+     if(!entry.disposal){if(createExecutionBackend){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}await disposeNative(owner).catch(()=>{});}
      throw e;
    }
  }

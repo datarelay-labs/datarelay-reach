@@ -11,6 +11,7 @@ use tokio::{
 };
 
 const MAX_LINE: usize = 64;
+const MAX_CONTROL: usize = 65536;
 struct Channel<R, W> {
     reader: R,
     writer: W,
@@ -32,6 +33,58 @@ impl<R: AsyncRead + Unpin + Send + 'static, W: AsyncWrite + Unpin + Send + 'stat
                 disposed: false,
             }),
         }
+    }
+    /// Private trusted parent control frames. This is never an MCP ingress.
+    /// The controller must serialize calls and cancel this read permanently
+    /// on terminal state; a partial cancelled frame is not reusable.
+    pub async fn read_control(&self) -> Option<serde_json::Value> {
+        let mut ch = self.channel.lock().await;
+        if !ch.usable || ch.disposed {
+            return None;
+        }
+        if ch.reader.read_u8().await.ok()? != b'@' {
+            ch.usable = false;
+            return None;
+        }
+        // Once a frame has started, cancellation must not permit its tail
+        // to be interpreted as a native proof response.
+        ch.usable = false;
+        let mut value = Vec::new();
+        loop {
+            let b = ch.reader.read_u8().await.ok()?;
+            if b == b'\n' {
+                break;
+            }
+            if value.len() == MAX_CONTROL {
+                ch.usable = false;
+                return None;
+            }
+            value.push(b);
+        }
+        match serde_json::from_slice(&value) {
+            Ok(v) => {
+                ch.usable = true;
+                Some(v)
+            }
+            Err(_) => {
+                ch.usable = false;
+                None
+            }
+        }
+    }
+    /// Bounded repository-owned control result; no raw native data.
+    pub async fn write_control(&self, value: &serde_json::Value) -> bool {
+        let Ok(bytes) = serde_json::to_vec(value) else {
+            return false;
+        };
+        if bytes.len() > MAX_CONTROL {
+            return false;
+        }
+        let mut ch = self.channel.lock().await;
+        ch.writer.write_all(b"@").await.is_ok()
+            && ch.writer.write_all(&bytes).await.is_ok()
+            && ch.writer.write_all(b"\n").await.is_ok()
+            && ch.writer.flush().await.is_ok()
     }
     async fn exchange(&self, cmd: &'static [u8], allowed: &[&[u8]]) -> Option<Vec<u8>> {
         let mut ch = self.channel.lock().await;
