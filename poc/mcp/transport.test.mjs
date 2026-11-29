@@ -27,7 +27,7 @@ test("actual SDK initialize, tool discovery, and fail-closed unauthenticated cal
    assert.deepEqual(await call("auth_status"),{error:false,status:"OK",authenticated:false});
    assert.equal((await call("search_operations")).operations.length,2);
    assert.equal((await call("describe_operation",{operation_id:"user.current"})).operation.verification,"poc-only");
-   assert.deepEqual(await call("authenticate"),{error:false,status:"OK",authenticated:false,action:"SIGN_IN_IN_TRUSTED_BROWSER"});
+   assert.deepEqual(await call("authenticate"),{error:false,status:"OK",authenticated:false,action:"SIGN_IN_VIA_TRUSTED_WEB"});
    assert.equal((await call("authenticate",{password:"fixture"})).status,"INVALID_INPUT");
    assert.equal((await call("execute_operation",{operation_id:"user.current",parameters:{}})).status,"AUTH_REQUIRED");
    assert.equal((await call("execute_operation",{operation_id:"user.current",parameters:{url:"https://fixture.invalid"}})).status,"INVALID_INPUT");
@@ -43,7 +43,7 @@ test("synthetic active child does not transfer identity to fresh child",async()=
    assert.equal((await call("logout",{clear_all_user_sessions:true})).status,"INVALID_INPUT");
    assert.deepEqual(await call("logout"),{error:false,status:"OK",native_logout_verified:true,post_logout_read_denied:true});
    assert.equal((await call("execute_operation",{operation_id:"user.current",parameters:{}})).status,"AUTH_REQUIRED");
-   assert.equal((await call("authenticate")).action,"RELAUNCH_TRUSTED_CLIENT");
+   assert.equal((await call("authenticate")).action,"RECONNECT_VIA_WEB_LOGIN");
    assert.deepEqual(await call("logout"),{error:false,status:"OK",native_logout_verified:true,post_logout_read_denied:true});
  });
  await withClient(false,async(_,call)=>{

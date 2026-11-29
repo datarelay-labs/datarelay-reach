@@ -223,3 +223,36 @@ and rejection of public API path. Browser units 12/12, affected
 Chromium 1/1 PASS. Actual authenticated read NOT_RUN; candidates
 remain absent from MCP executable catalog. No credential handling,
 DP configuration change or public deployment.
+
+### Independent work while trusted web login is blocked
+
+Owner directed independent implementation before the unresolved login
+integration. P01: deployed AIO source confirms generated custom sensor
+security rule existence GET and upload POST under /api/custom-rules.
+The controller returns a boolean existence response and accepts a
+multipart file for sensor rules. Add metadata only, now twelve discovered
+candidates spanning ten areas; no upload execution, no actual validation
+or sensor-side rule activation proven. Existing executable catalog remains
+two PoC reads.
+
+T07 candidate: trusted confirmation store binds server-issued single-use
+approval to normalized input digest, account, connection, approved DP,
+operation, build and impact; reject altered, expired, denied, reused,
+other connection/target, unknown impact and invalid shape. Bounded memory,
+no raw input stored. Trusted human UI and operation-level normalization,
+native authorization/effect classification and actual dispatch integration
+are still required. No live write or approval tool exposed.
+
+T08/T12: discovered transport-level expiration state could otherwise
+be lost on reconnect. Native expiry (including before first call),
+read deadline and logout now invalidate OAuth connection access and refresh
+tokens, not just a transport. The same terminal connection cannot allocate
+a replacement browser. Disposal remains once-only; failed native logout is
+reported as OUTCOME_UNKNOWN, not upstream success. Hung native logout can
+delay underlying disposal; no claim of confirmed upstream invalidation.
+T10: service-private bounded metadata audit survives transport reconnect;
+no MCP audit retrieval or payload/token logging. Final DP/account audit
+fields and retention/access policy are not yet established. No changes
+to native permission policy, actual products, public ingress or retired
+launchers. MCP SDK tests with synthetic native state 35/35 PASS before
+final catalog change. Actual web login/OTP, real P04-P08/P10 remain open.

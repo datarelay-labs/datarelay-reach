@@ -116,7 +116,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      const hash=digest(k),replayed=spent.get(hash);
      if(replayed?.client===c.client_id){await revoke(replayed.owner);throw new InvalidGrantError("Invalid refresh token");}
      const v=refresh.get(hash),g=v&&grants.get(v.owner);
-     if(!v||!g||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
+     if(!v||!g||g.invalidated===true||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
      if(g.rotations>=64){await revoke(g.id);throw new InvalidGrantError("New authorization required");}
      g.rotations++;refresh.delete(hash);spent.set(hash,v);
      for(const [id,a] of access)if(a.owner===g.id)access.delete(id);
@@ -125,7 +125,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    async verifyAccessToken(k){
      if(closed||!opaque(k))throw new InvalidTokenError("Invalid access token");
      const v=access.get(digest(k)),g=v&&grants.get(v.owner);
-     if(!v||!g||v.expires<=now()||g.expires<=now())throw new InvalidTokenError("Invalid access token");
+     if(!v||!g||g.invalidated===true||v.expires<=now()||g.expires<=now())throw new InvalidTokenError("Invalid access token");
      return {token:k,clientId:v.client,scopes:[SCOPE],expiresAt:v.expires,resource:new URL(target),extra:{connection_id:g.id}};
    },
    async revokeToken(c,request){
@@ -135,7 +135,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,callbackAllowed,sweep:reap,revokeConnection:revoke,authorizeToken:async k=>{
+ return Object.freeze({provider,callbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();

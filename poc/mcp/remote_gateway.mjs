@@ -4,11 +4,17 @@ import express from "express";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
-export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000}){
- if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
+export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256}){
+ if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  let http,closed=false;
  const native=new Map();
- const preparing=new Set();
+ const preparing=new Set(),invalidOwners=new Set();
+ // Service-private, bounded metadata only. No tool exposes this buffer.
+ const audit=[];
+ function record(owner,event){
+   audit.push(Object.freeze({connection_id:owner,...event}));
+   if(audit.length>auditCapacity)audit.shift();
+ }
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  async function disposeNative(owner){
    const entry=native.get(owner);if(!entry)return;
@@ -47,7 +53,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
    onAbandon:prepareNativeBinding?disposeNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
-   onRevoke:async id=>{try{await http?.revokeOwner(id);}finally{await disposeNative(id);}}});
+   onRevoke:async id=>{try{await http?.revokeOwner(id);}finally{try{await disposeNative(id);}finally{invalidOwners.delete(id);}}}});
  const app=express();app.disable("x-powered-by");
  const options={provider:enrollment.provider,issuerUrl:issuer,resourceServerUrl:u,scopesSupported:["mcp:tools"]};
  // RFC 9207: stable issuer in metadata and every authorization redirect,
@@ -88,6 +94,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
  async function acquire(owner){
+   if(invalidOwners.has(owner))throw Error("Native connection invalidated");
    // A new MCP transport is NOT a new product session. The authenticated
    // OAuth connection owns the native binding, not the MCP session ID.
    let entry=native.get(owner);
@@ -98,8 +105,18 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    }
    try{
      const b=await entry.binding;
-     if(closed||entry.disposal||preparing.has(owner))throw Error("Native connection closed");
-     return {proof:b.proof,logoutCurrent:b.logoutCurrent,dispose:async()=>{}};
+     if(closed||entry.disposal||preparing.has(owner)||invalidOwners.has(owner))throw Error("Native connection closed");
+     // Terminal native state belongs to the OAuth connection, not a
+     // transient MCP transport. Keep its tombstone until grant revocation.
+     const invalidate=reason=>{
+       if(invalidOwners.has(owner)||native.get(owner)!==entry)return;
+       invalidOwners.add(owner);enrollment.invalidateConnection(owner);
+       if(reason!=="LOGOUT")void disposeNative(owner).catch(()=>{});
+     };
+     return {proof:b.proof,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+       logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
+         try{return await b.logoutCurrent();}finally{void disposeNative(owner).catch(()=>{});}
+       }:undefined,dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
      // is already being disposed by a concurrent revocation.
@@ -108,10 +125,10 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    }
  }
  try{
-   http=await openPrivateHttp({authorize:enrollment.authorizeToken,
+   http=await openPrivateHttp({authorize:async token=>{const owner=await enrollment.authorizeToken(token);return owner&&!invalidOwners.has(owner)?owner:null;},
      createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
      allowedOrigins:[u.origin,...new Set(redirects.map(r=>new URL(r).origin))]});
-   return Object.freeze({url:http.url,close:async()=>{
+   return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),close:async()=>{
      if(closed)return;closed=true;
      try{await enrollment.close();}finally{await http.close();await Promise.allSettled([...native.keys()].map(disposeNative));}
    }});

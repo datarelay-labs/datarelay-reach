@@ -131,5 +131,7 @@ scenarios:
       - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
       - "restricted SDK OAuth enrollment and synthetic consent fixture, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
       - "pre-grant native final authentication and identity binding; recheck before token exchange; expired/abandoned and late binding cleanup"
+      - "connection-level native expiry/read timeout/logout invalidate access and refresh; MCP reconnect cannot revive terminal connection; bounded audit survives transport reconnect"
+      - "trusted single-use confirmation store: normalized input/identity/DP/build/operation/effect binding, expiry, cancel, capacity, no model approval endpoint"
       - "credential-free Electron runtime actual TLS and native Gateway proof (explicit lab runtime command; not real AI-client or authenticated product acceptance)"
     release_gate: false

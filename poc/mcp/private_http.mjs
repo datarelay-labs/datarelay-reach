@@ -81,7 +81,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        try{stillAuthorized=await authorize(auth.slice(7))===owner;}catch{}
        if(!stillAuthorized){await binding?.dispose?.();binding=null;return reject(res,401);}
        if(closing){await binding?.dispose?.();binding=null;return reject(res,503);}
-       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null});
+       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(closing||await authorize(auth.slice(7))!==owner)throw Error("Authorization no longer valid");
