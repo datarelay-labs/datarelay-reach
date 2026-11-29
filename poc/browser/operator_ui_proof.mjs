@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { settings } from "./surface_probe.mjs";
 import { createReadProof } from "./read_catalog.mjs";
 import { askUiIdentifier } from "./operator_input.mjs";
+import { verifyNativeLogout } from "./logout_proof.mjs";
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -96,9 +97,7 @@ async function main() {
   }
   console.log("Use the product's normal current-session Logout button. Do not clear all sessions.");
   await ui.question("After native logout, press Enter here: ");
-  await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});
-  result.native_logout_verified=(await proof.status()).authenticated===false;
-  result.post_logout_read_denied=result.native_logout_verified && (await proof.verifyLoggedOutDenial()).denied===true;
+  Object.assign(result,await verifyNativeLogout(proof));
 }
 try {
   await main();
