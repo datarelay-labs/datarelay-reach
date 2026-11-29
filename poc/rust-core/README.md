@@ -177,9 +177,9 @@ native binding; reconnect gets a new session ID. Revocation/expiry blocks
 new requests and cancels active transport; explicit logout permits only
 bounded response drain so the verified result can reach the caller. Fixed
 loopback host, no Origin, exact `/mcp`, 64 KiB body cap; outer listener must
-bound streaming body and authenticate each request. Tested legacy protocol
-2025-06-18 only; actual client negotiation and OAuth middleware are not
-qualified. No public service or real native adapter.
+bound streaming body and authenticate each request. Initially tested legacy protocol 2025-06-18 only; the later OAuth routing
+fixture below qualifies 2025-11-25 as well, with production middleware still
+unqualified. No public service or real native adapter.
 
 Actual ephemeral TCP HTTP via Axum and reqwest (test-only dependencies),
 rmcp server and synthetic owner mapping; two-owner isolation, stale lease,
@@ -268,3 +268,25 @@ integral numeric parameters (stricter than JS for nonintegral floats); a
 verified operation-specific numeric contract is required before extending
 that domain. IDs/digests are internal and are not interoperable across the
 JS/Rust stores. No actual product change or confirmation UI is included.
+
+
+## OAuth-to-Rust SDK routing fixture
+
+The pinned JS MCP SDK OAuth endpoints and existing enrollment provider run
+on an ephemeral loopback listener. The trusted test harness validates each
+synthetic access token and maps its owner to a private inherited-stream
+Rust fixture. The child owns exact `Lease` values, the actual `OwnerRouter`
+and synthetic native adapters. It receives only fixed fixture owner numbers,
+MCP request data and protocol/session identifiers; no OAuth bearer or PKCE
+secret and no native identity/session. This harness is not a deployable
+OAuth-to-Rust process bridge or an actual authenticated DP integration.
+
+The router supports the explicit stateful revisions 2025-06-18 and
+2025-11-25, binds the requested protocol to the SDK transport, and rejects
+an explicitly mismatched header. The new stateless 2026-07-28 revision
+remains denied. Actual pinned JS SDK `Client`/StreamableHTTPClientTransport
+negotiates 2025-11-25, lists six tools and reads synthetic native identity.
+A legacy client is independent. OAuth consent/native proof denial, proof
+loss before token exchange, cross-owner session rejection, access rotation,
+revocation, transport DELETE/reconnect and teardown all pass. No real
+user-operated login, remote client or public service is qualified.
