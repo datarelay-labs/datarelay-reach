@@ -256,3 +256,20 @@ fields and retention/access policy are not yet established. No changes
 to native permission policy, actual products, public ingress or retired
 launchers. MCP SDK tests with synthetic native state 35/35 PASS before
 final catalog change. Actual web login/OTP, real P04-P08/P10 remain open.
+
+### Independent catalog and HTTP transport completion (candidate)
+
+FR-05/T04: bounded search_operations query, area, page and page size,
+ordinary_read risk metadata and success result schema in describe_operation.
+The fixed two-operation PoC list is preserved; discovered-only routes
+remain invisible and cannot be executed. No native API needed for search.
+
+FR-02/T12: bounded private HTTP allocation wait, cancellation on disconnect,
+owner revocation and shutdown, 401/503/504 classification. Unresolved
+allocation reserves capacity until eventual cleanup; a late context cannot
+initialize a session. Shutdown waits a bounded time for pending allocation
+cleanup; a non-cooperative adapter can remain unresolved, and existing
+active adapter shutdown under hung disposal is not fully proven.
+Trusted factories receive an AbortSignal, not AI input. MCP 39/39 PASS,
+including SDK search and cancellation/late disposal. No actual authenticated
+product operation, public deployment or real client acceptance.

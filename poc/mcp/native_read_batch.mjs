@@ -5,11 +5,11 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {createReadGateway} from "./read_gateway.mjs";
 
-import {executableIds as ids} from "./catalog_registry.mjs";
+import {executableIds as ids,searchSchema} from "./catalog_registry.mjs";
 const empty={type:"object",properties:{},additionalProperties:false};
 const tools=[
  {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
- {name:"search_operations",description:"List read-only PoC catalog operations",inputSchema:empty},
+ {name:"search_operations",description:"Search and paginate verified read-only PoC operations",inputSchema:searchSchema},
  {name:"describe_operation",description:"Describe a fixed PoC operation",inputSchema:{type:"object",properties:{operation_id:{type:"string",enum:ids}},required:["operation_id"],additionalProperties:false}},
  {name:"execute_operation",description:"Run a fixed read-only PoC operation",inputSchema:{
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
