@@ -21,12 +21,9 @@ Phase 1이 끝나기 전 다중 기능 구현이나 특정 언어/프레임워�
 
 단일 현재 Work Packet에 목표, 상태, 검증 근거, 다음 실행 작업을 기록한다. 기존 변경사항 보존, 영향 테스트 우선, coherent commit/push, PR/CI 검증 및 actionable review 조치. 현재 상태의 재조회로 완료 여부를 판단하고 반복적인 전체 테스트와 작업 단위마다 Issue를 생성하는 행위를 피한다.
 
-## 최초 Work Packet 내용 (저장 전 초안)
+## 현재 Work Packet
 
-- Objective: 실제 AT Secu AIO의 정상 사용자 로그인 기반 Internal API Gateway 실현 가능성 검증.
-- Scope: TECHNICAL_POC P01~P10, 승인된 비운영 테스트 계정/DP 및 변경 범위.
-- Non-goals: 제품 소스 외부 게시, Root/SSH/DB 인증 우회, 전체 API 등록, 중앙 배포, 제품 운영 변경.
-- Next Action: 지정 Private 저장소 `isoc-labs/stellar-cyber-isoc-mcp` 생성/확인 → 확정 문서 반영 → Engineering System 채택 → Work Packet 등록 → P01부터 실행. D01~D05 재질문 불필요.
-- Done: PoC 결과 및 증적 기록, 실제 관찰 결과로 최소 설계 결정, Phase 2 첫 구현 단위 식별.
-
-실제 Issue 번호, branch, HEAD, CI/Worktree는 아직 존재 또는 상태를 확인하지 못했으므로 이 문서에서 가정하지 않는다. Work Packet은 저장소 생성 및 기준 확인 후 실제 GitHub에 생성하고 재조회 검증한다.
+- [ACTIVE Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2): Technical PoC P01~P10.
+- 현재 HEAD, PR/CI, 결과 및 다음 작업은 해당 Issue를 기준으로 확인한다.
+- D01~D06 확정. 기존 직접 HTTP 로그인 CLI는 실제 인증 실패 후 폐기했으며 Native UI 흐름을 조사 중이다.
+- Phase 1 종료 전 MVP 구현 및 최종 기술 선택을 확정하지 않는다.

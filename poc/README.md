@@ -26,7 +26,9 @@ Linux, Node.js, locked Playwright 1.63.0 and matching Chromium are required.
 In poc/browser install the locked dependency with npm ci --ignore-scripts,
 then use the matching Chromium installation. The probe starts a fresh headless
 browser and inspects the native root-to-login surface, without filling fields
-or submitting forms. It blocks cross-origin requests, non-GET/HEAD requests
+or submitting forms. The initial identifier stage requires the username field
+and Next button, not a visible password field. Password field presence and
+visibility are diagnostic only. It blocks cross-origin requests, non-GET/HEAD requests
 and WebSockets. Only an independently verified SPKI pin may enable D06.
 This is not a login service, an authenticated browser integration or a user
 acceptance test.
