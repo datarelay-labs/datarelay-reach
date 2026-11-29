@@ -361,3 +361,44 @@ invalidation and shutdown. Cleanup runs once and late native proof cannot
 issue a grant. Token exchange still uses immediate proof revalidation, not
 a fresh interactive wait. No credential collection, new login controller,
 public deployment or product settings change.
+
+
+### Browser-only login feasibility and private runtime assembly (2026-11-30)
+
+Actual approved AIO anonymous HTTPS GET requests, using the existing
+independently confirmed SPKI, returned HTTP 200 for `/` and
+`/auth/is_authenticated`. Only selected non-secret headers were inspected.
+Both returned `Content-Security-Policy: frame-ancestors 'none'` and
+`X-Frame-Options: SAMEORIGIN`; the latter request sent the designated
+Gateway origin and received no Access-Control-Allow-Origin or
+Access-Control-Allow-Credentials header. This does not prove every
+product route's behavior, but the tested login-page framing and direct
+cross-origin browser API path are not supported by the observed policy.
+Do not strip CSP, alter CORS, expose cookies, replay credentials, or
+substitute built-in public-API MCP/API keys. Product-supported delegated
+native Web session establishment has not been demonstrated. An authorized
+product documentation search was attempted and returned an internal tool
+error; no conclusion that such a feature does not exist is asserted.
+DEV DR Atlas has no human-visible DISPLAY/WAYLAND; reserved loopback port
+18545 was free, public development endpoint HTTP503 with valid TLS.
+
+`runtime_service.mjs` now assembles the existing private JS SDK OAuth/HTTP
+service and fixed Rust execution backend. A trusted controller must be
+supplied by the caller, report readiness before listener creation, and own
+approval, native binding preparation and shutdown. There is no default
+approval, login UI, dynamic module loading or public listener. Controller
+readiness alone cannot issue an OAuth grant: native proof remains required
+before code and again before token. Runtime children start only after
+verified grant use. Service close is idempotent. Startup gate and actual
+SDK synthetic owner runtime tests pass, as does the existing fixed actual
+AIO anonymous pre-grant fixture using this assembly. No credentials
+submitted and no public deployment. This is an integration candidate, not
+an implemented user-facing login controller or final deployment decision.
+
+E02/E03 remain unresolved under the existing browser-only, memory-only,
+no SSH/VNC/terminal and no credential relay constraints. A normal supported
+product-side native session handoff (if available) or an explicitly approved
+trusted interactive host architecture must be established before real
+P04-P08/P10. Neither scope-changing installation nor authentication/security
+configuration change is authorized by this record. Do not continue adding
+unrelated core fixtures to disguise this gating dependency.

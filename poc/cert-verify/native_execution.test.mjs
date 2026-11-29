@@ -4,7 +4,7 @@ import {randomBytes,createHash} from "node:crypto";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {StreamableHTTPClientTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js";
 import {openRustExecution} from "./native_execution.mjs";
-import {openRemoteGateway} from "../mcp/remote_gateway.mjs";
+import {openNativeRuntime} from "./runtime_service.mjs";
 const resource="https://fixture.invalid/mcp",redirect="https://client.invalid/callback";
 const proof=()=>({authenticated:true,current_user_read:true});
 test("actual Rust runtime preserves one-shot native lifecycle and denies unverified input",{timeout:10000},async()=>{
@@ -20,10 +20,10 @@ test("actual Rust runtime preserves one-shot native lifecycle and denies unverif
  }finally{await backend.close();}assert.equal(disposals,1);
 });
 test("actual SDK OAuth gateway uses one Rust process per native connection across reconnect and revocation",{timeout:15000},async()=>{
- let created=0,disposed=0,backends=0,clients=[];
- const g=await openRemoteGateway({resource,redirects:[redirect],maxSessions:2,approve:async()=>true,
+ let created=0,disposed=0,controllerClosed=0,clients=[];
+ const g=await openNativeRuntime({resource,redirects:[redirect],maxSessions:2,controller:{ready:async()=>true,approve:async()=>true,close:async()=>{controllerClosed++;},
    prepareNativeBinding:async()=>{created++;let cleaned=false;return {proof:{status:async()=>proof(),compareVisibleIdentifier:async()=>proof()},dispose:async()=>{if(!cleaned){cleaned=true;disposed++;}},logoutCurrent:async()=>({native_logout_verified:true,post_logout_read_denied:true})};},
-   createExecutionBackend:async(b,options)=>{backends++;return openRustExecution(b,options);}});
+   }});
  const base=new URL(g.url).origin;
  const post=(path,p,json=false)=>fetch(base+path,{method:"POST",redirect:"manual",headers:{"Content-Type":json?"application/json":"application/x-www-form-urlencoded"},body:json?JSON.stringify(p):new URLSearchParams(p)});
  try{
@@ -31,10 +31,10 @@ test("actual SDK OAuth gateway uses one Rust process per native connection acros
   const grant=async()=>{const verifier=randomBytes(32).toString("base64url"),challenge=createHash("sha256").update(verifier).digest("base64url");const args={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource};const a=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual"});const code=new URL(a.headers.get("location")).searchParams.get("code");assert.ok(code);await a.body.cancel();const t=await post("/token",{grant_type:"authorization_code",client_id:c.client_id,code,code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(t.status,200);return t.json();};
   const connect=async token=>{const c=new Client({name:"rust-execution-fixture",version:"1"});clients.push(c);const t=new StreamableHTTPClientTransport(new URL(g.url),{requestInit:{headers:{Authorization:"Bearer "+token.access_token}}});await c.connect(t);return {c,t};};
   const call=async(c,name,args={})=>JSON.parse((await c.callTool({name,arguments:args})).content[0].text);
-  const a=await grant(),b=await grant();assert.equal(created,2);assert.equal(backends,0);
-  let aa=await connect(a),bb=await connect(b);assert.equal(backends,2);assert.equal((await aa.c.listTools()).tools.length,6);
+  const a=await grant(),b=await grant();assert.equal(created,2);assert.equal(g.stats().runtimeStarts,0);
+  let aa=await connect(a),bb=await connect(b);assert.equal(g.stats().runtimeStarts,2);assert.equal((await aa.c.listTools()).tools.length,6);
   assert.equal((await call(aa.c,"execute_operation",{operation_id:"user.current",parameters:{}})).current_user_read,true);
-  await aa.t.terminateSession();await aa.c.close();aa=await connect(a);assert.equal(backends,2);assert.equal(disposed,0);assert.equal((await call(aa.c,"auth_status")).authenticated,true);
+  await aa.t.terminateSession();await aa.c.close();aa=await connect(a);assert.equal(g.stats().runtimeStarts,2);assert.equal(disposed,0);assert.equal((await call(aa.c,"auth_status")).authenticated,true);
   const foreign=await fetch(g.url,{method:"POST",headers:{Authorization:"Bearer "+a.access_token,"Mcp-Session-Id":bb.t.sessionId,"Content-Type":"application/json",Accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"})});assert.equal(foreign.status,404);await foreign.body.cancel();
   const rev=await post("/revoke",{client_id:c.client_id,token:a.refresh_token});assert.equal(rev.status,200);await rev.body.cancel();assert.equal(disposed,1);
   const missing=await fetch(g.url,{headers:{Authorization:"Bearer "+a.access_token}});assert.equal(missing.status,401);await missing.body.cancel();
@@ -42,7 +42,7 @@ test("actual SDK OAuth gateway uses one Rust process per native connection acros
   const stale=await fetch(g.url,{headers:{Authorization:"Bearer "+b.access_token}});assert.equal(stale.status,401);await stale.body.cancel();
   assert.ok(g.audit().some(e=>e.tool==="execute_operation"&&e.status==="OK"));
  }finally{await Promise.allSettled(clients.map(c=>c.close()));await g.close();}
- assert.equal(disposed,2);
+ assert.equal(disposed,2);assert.equal(controllerClosed,1);
 });
 test("stalled proof invalidation does not accept late native result",{timeout:10000},async()=>{
  let started,release,disposed=0;const ready=new Promise(r=>started=r);const events=[];

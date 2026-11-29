@@ -157,7 +157,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -175,5 +175,6 @@ scenarios:
       - "trusted-only confirmation scope and bounded digest, one-use approval, expiry/deny/restart/cancel and concurrent consume; no actual write dispatch"
       - "synthetic OAuth SDK HTTP routing to exact Rust SDK leases; actual pinned JS SDK client 2025-11-25, legacy 2025-06-18, mismatched protocol denial, token rotation and revocation"
       - "optional owner-bound Rust execution backend in actual JS SDK OAuth/HTTP service; one child per native binding, fixed proof/control frames, reuse on reconnect, terminal invalidation and cleanup; explicit real anonymous AIO fixture"
+      - "private service assembly requires ready trusted login controller and executable Rust backend before listening; no synthetic fallback; actual anonymous pregrant and actual SDK synthetic owner lifecycle"
       - "no public listener or actual authenticated DP integration"
     release_gate: false
