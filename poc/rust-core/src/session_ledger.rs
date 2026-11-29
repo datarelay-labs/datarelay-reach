@@ -15,6 +15,7 @@ pub struct Lease {
 enum State {
     Pending(Instant),
     Active,
+    Bound,
     Draining,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +103,21 @@ impl SessionLedger {
             _ => Err(LedgerError::Stale),
         }
     }
+    /// Exactly one Gateway may claim each active reservation. Clones share it.
+    pub(crate) fn claim(&mut self, lease: Lease) -> Result<(), LedgerError> {
+        if self.closing {
+            return Err(LedgerError::Closed);
+        }
+        let s = self.state_mut(lease)?;
+        if *s != State::Active {
+            return Err(LedgerError::Busy);
+        }
+        *s = State::Bound;
+        Ok(())
+    }
     pub fn active(&self, lease: Lease) -> bool {
-        !self.closing && self.entries.get(&lease.owner) == Some(&(lease, State::Active))
+        !self.closing
+            && matches!(self.entries.get(&lease.owner),Some((stored,State::Active|State::Bound)) if *stored==lease)
     }
     /// Logical invalidation precedes cleanup; no reservation is released here.
     pub fn invalidate(&mut self, lease: Lease) -> Result<(), LedgerError> {

@@ -146,3 +146,21 @@ owns all state and constructs separate SDK managers; this is not proof of
 real OAuth request routing or native browser authentication. Lifecycle
 `authenticate`/`logout` tools, automatic adapter cleanup, live HTTP listener,
 actual client and DP remain integration gates.
+
+
+## Async adapter and lifecycle slice
+
+`BoundSession` is a trusted, typed asynchronous Rust interface, not an actual
+native DP adapter. Unique ledger claims prohibit multiple Gateway instances
+for the same generation. Clones share one read-flight and native-operation
+lock. A Tokio lifetime timer invalidates even an idle or orphaned binding;
+read deadline, request cancellation, identity loss and trusted revocation
+initiate the same one-shot cleanup. Revocation interrupts a pending read;
+logout is serialized and never replayed. Cleanup capacity is held until the
+adapter acknowledges actual quiescence; failure retains the reservation.
+The adapter must implement native identity proof, cancellation/quiescence and
+verified current-session logout without exposing upstream data. Runtime shutdown
+before cleanup is not evidence of successful disposal. Six existing tools
+(including authenticate/logout) are exercised through actual in-memory rmcp.
+Unit 19/19 and SDK 5/5 PASS. No network listener, OAuth owner router or
+actual native DP adapter. No production runtime selection or deployment.
