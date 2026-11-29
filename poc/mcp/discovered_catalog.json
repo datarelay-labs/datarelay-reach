@@ -1,0 +1,94 @@
+{
+  "product": "Stellar Cyber",
+  "version": "7.0.0",
+  "build_sha256": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+  "status": "discovered-only",
+  "entries": [
+    {
+      "id": "system.info",
+      "area": "system",
+      "method": "GET",
+      "route": "/system_info",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "system.version",
+      "area": "system",
+      "method": "GET",
+      "route": "/software/version",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "sensor.record",
+      "area": "sensor",
+      "method": "GET",
+      "route": "/get_sensor_record",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "connector.list",
+      "area": "connector",
+      "method": "GET",
+      "route": "/connectors",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "data.enrichment",
+      "area": "data",
+      "method": "GET",
+      "route": "/enrichment/:cust_id",
+      "source": "legacy",
+      "verification": "discovered"
+    },
+    {
+      "id": "detection.list",
+      "area": "detection",
+      "method": "GET",
+      "route": "/dms/v2/detections",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "event.search",
+      "area": "event",
+      "method": "POST",
+      "route": "/scroll_search",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "case.list",
+      "area": "case",
+      "method": "GET",
+      "route": "/cases",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "parser.list",
+      "area": "parser",
+      "method": "GET",
+      "route": "/cust_log/parsers",
+      "source": "generated",
+      "verification": "discovered"
+    },
+    {
+      "id": "report.config.list",
+      "area": "report",
+      "method": "GET",
+      "route": "/report-configs",
+      "source": "generated",
+      "verification": "discovered"
+    }
+  ],
+  "unresolved": [
+    {
+      "area": "ids",
+      "reason": "Custom IDS rule management route not established by bounded inspection"
+    }
+  ]
+}

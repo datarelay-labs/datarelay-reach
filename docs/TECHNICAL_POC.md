@@ -160,3 +160,18 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   remote/headless Linux transport, full browser egress, same-account
   unobserved session replacement, natural expiry/restart remain open.
   No production/configuration/permission changes or external listener.
+
+- P01/P10 catalog preparation: actual deployed route-registration
+  metadata inspected for System, Sensor, Connector, Enrichment,
+  Detection, Event Search, Case, Parser and Report. Ten route candidates
+  recorded in private offline discovery catalog; custom IDS rule
+  management route not established (explicit unresolved area).
+  Registration is not a validated request/response contract, native
+  authorization, supported endpoint, or proven effect. Event search
+  POST is not classified executable. The shared MCP read core/tool
+  schema now use a common validated executable catalog derived from the
+  two existing PoC entries, with separate fixed browser adapter gates.
+  Discovery metadata cannot be listed/described/executed by MCP; reject
+  invalid routes, duplicate identifiers, unsupported promotion, and
+  build mismatch. 23/23 MCP/fixture and affected Chromium 1/1 PASS.
+  No actual business API call, data export or mutation. Phase 1 open.

@@ -146,4 +146,5 @@ scenarios:
       - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
       - "trusted account binding and fixed lifecycle tools; personal launch rejects untrusted/headless or extra arguments"
+      - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
     release_gate: false

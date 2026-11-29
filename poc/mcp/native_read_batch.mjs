@@ -5,7 +5,7 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {createReadGateway} from "./read_gateway.mjs";
 
-const ids=Object.freeze(["auth.status","user.current"]);
+import {executableIds as ids} from "./catalog_registry.mjs";
 const empty={type:"object",properties:{},additionalProperties:false};
 const tools=[
  {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
