@@ -108,9 +108,10 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/browser && npm run test:novnc"
+    command: "cd poc/browser && printf 'fixture-ready\\n' | script -q -e -c './private_novnc.sh --self-test-tty' /dev/null"
     invariants:
       - "operator-only terminal, loopback listeners, mandatory VNC authentication"
       - "actual headed Chromium and synthetic noVNC connection, no DP access"
       - "owned temporary display and memory workspace cleanup"
+      - "foreground interactive terminal input does not suspend the display stack"
     release_gate: false

@@ -189,3 +189,19 @@ npm run test:novnc
 Checks actual loopback bindings, RFB auth type, headed Chromium, noVNC
 password prompt, successful synthetic VNC connection and visible canvas.
 Confirm no owned listener or temporary workspace remains after exit.
+
+### Interactive terminal regression (2026-11-29)
+
+An actual operator attempt exposed a GNU timeout process-group error: the
+original outer timeout moved the entire display stack out of the SSH
+foreground group; the interactive Node readline stopped it on terminal input.
+The old listeners were present but unresponsive. Keep Xvfb and the worker in
+the SSH terminal group and use timeout --foreground around the bounded proof.
+The 20-minute bound applies to the proof process after display readiness.
+The launcher cleans owned resources after normal completion or failure;
+disconnect and forced termination remain best-effort.
+
+Synthetic regression with a real pseudo-terminal, no DP access:
+```sh
+printf 'fixture-ready\n' | script -q -e -c './private_novnc.sh --self-test-tty' /dev/null
+```

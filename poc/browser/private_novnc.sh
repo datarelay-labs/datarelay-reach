@@ -50,8 +50,16 @@ if [[ "${1:-}" == "--worker" ]]; then
         sleep 0.2
     done
     [[ "$ready" == true ]] || fail "Private loopback binding check failed."
-    if [[ "$mode" == selftest ]]; then
-        node "$base/novnc_transport_smoke.mjs" "$work/synthetic.pass"
+    # GNU timeout must not detach the interactive child from the foreground TTY.
+    run_bounded() {
+        timeout --foreground --signal=TERM --kill-after=10s 1200s "$@"
+    }
+    if [[ "$mode" == selftest || "$mode" == selftest-tty ]]; then
+        run_bounded node "$base/novnc_transport_smoke.mjs" "$work/synthetic.pass"
+        if [[ "$mode" == selftest-tty ]]; then
+            printf 'SYNTHETIC_TTY_READY\n'
+            run_bounded bash -c 'IFS= read -r line; [[ "$line" == fixture-ready ]]; echo SYNTHETIC_TTY_PASS'
+        fi
         exit
     fi
     [[ -t 0 && -t 1 ]] || fail "Operator terminal required."
@@ -59,13 +67,16 @@ if [[ "${1:-}" == "--worker" ]]; then
     printf 'Open http://127.0.0.1:16080/vnc.html in your own browser, click Connect, and enter the separate temporary VNC password.\n'
     printf 'Use the displayed native DP page for login; never enter DP credentials in the terminal.\n'
     printf 'Session closes after proof completion or the 20-minute limit; SSH disconnect triggers best-effort cleanup.\n\n'
-    node "$base/operator_ui_proof.mjs" "$@"
+    run_bounded node "$base/operator_ui_proof.mjs" "$@"
     exit
 fi
 
 mode=operator
 if [[ "${1:-}" == "--self-test" && "$#" == 1 ]]; then
     mode=selftest; shift
+elif [[ "${1:-}" == "--self-test-tty" && "$#" == 1 ]]; then
+    [[ -t 0 && -t 1 ]] || fail "Synthetic TTY test requires a real PTY."
+    mode=selftest-tty; shift
 else
     [[ -t 0 && -t 1 && -t 2 ]] || fail "Trusted interactive SSH terminal required."
     [[ "$#" == 1 || "$#" == 2 ]] || fail "Usage: $0 HTTPS_ORIGIN [sha256//PUBLIC_SPKI]"
@@ -86,7 +97,7 @@ export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
 mkdir -m 700 "$work/runtime" "$work/cache" "$work/config"
 export TMPDIR="$work" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/runtime"
 unset SSLKEYLOGFILE DEBUG PWDEBUG
-if [[ "$mode" == selftest ]]; then
+if [[ "$mode" == selftest || "$mode" == selftest-tty ]]; then
     # Disposable synthetic VNC password, never used for an actual user or DP.
     fixture_password="$(openssl rand -hex 4)"
     printf %s "$fixture_password" >"$work/synthetic.pass"
@@ -98,6 +109,6 @@ else
     x11vnc -storepasswd "$work/vnc.pass"
 fi
 chmod 600 "$work/vnc.pass"
-timeout --signal=TERM --kill-after=10s 1200s xvfb-run -a -f "$work/Xauthority" \
+xvfb-run -a -f "$work/Xauthority" \
     -s '-screen 0 1440x900x24 -nolisten tcp' \
     dbus-run-session -- bash "$base/private_novnc.sh" --worker "$work" "$mode" "$@"
