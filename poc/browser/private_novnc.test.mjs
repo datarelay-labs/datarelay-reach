@@ -14,3 +14,11 @@ test("operator path rejects a noninteractive tool call before startup",()=>{
   assert.match(r.stderr,process.getuid()===0?/not root/:/Trusted interactive SSH terminal required/);
   assert.equal(r.stdout,"");
 });
+
+test("interactive timeout preserves foreground terminal input",()=>{
+  const r=spawnSync("script",["-q","-e","-c",
+    "timeout --foreground --signal=TERM --kill-after=1s 5s bash -c 'IFS= read -r line; test \"$line\" = fixture-ready && echo FOREGROUND_PASS'",
+    "/dev/null"],{encoding:"utf8",input:"fixture-ready\n",timeout:10000});
+  assert.equal(r.status,0,r.stdout+r.stderr);
+  assert.match(r.stdout,/FOREGROUND_PASS/);
+});
