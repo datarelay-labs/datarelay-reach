@@ -268,6 +268,9 @@ impl BoundSession {
         }
         if !self.active() {
             self.end(End::Revoked);
+            if tool == "authenticate" {
+                return json!({"status":"AUTH_REQUIRED","action":"RECONNECT_VIA_WEB_LOGIN"});
+            }
             return fail("AUTH_REQUIRED");
         }
         let native_tool = if tool == "authenticate" {

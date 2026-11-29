@@ -1,0 +1,682 @@
+{
+  "tools": [
+    {
+      "name": "auth_status",
+      "description": "Read native authentication state",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_operations",
+      "description": "Search and paginate verified read-only PoC operations",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "area": {
+            "type": "string",
+            "enum": [
+              "authentication",
+              "system",
+              "sensor",
+              "connector",
+              "data",
+              "detection",
+              "event",
+              "case",
+              "parser",
+              "ids",
+              "report"
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "describe_operation",
+      "description": "Describe a fixed PoC operation",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "auth.status",
+              "user.current"
+            ]
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "execute_operation",
+      "description": "Run a fixed read-only PoC operation",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "auth.status",
+              "user.current"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "operation_id",
+          "parameters"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "authenticate",
+      "description": "Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "logout",
+      "description": "Close this binding and log out only this native session",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ],
+  "sequences": [
+    {
+      "name": "anonymous-to-active-and-logout",
+      "initial": false,
+      "steps": [
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": false
+          }
+        },
+        {
+          "tool": "authenticate",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": false,
+            "action": "SIGN_IN_VIA_TRUSTED_WEB"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "AUTH_REQUIRED"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "auth.status",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "OK",
+            "authenticated": false
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "operations": [
+              {
+                "operation_id": "auth.status",
+                "summary": "Native authentication state",
+                "area": "authentication",
+                "effect": "read",
+                "risk_class": "ordinary_read",
+                "native_auth_required": false,
+                "verification": "poc-only",
+                "product_version": "7.0.0"
+              },
+              {
+                "operation_id": "user.current",
+                "summary": "Check current native user read",
+                "area": "authentication",
+                "effect": "read",
+                "risk_class": "ordinary_read",
+                "native_auth_required": true,
+                "verification": "poc-only",
+                "product_version": "7.0.0"
+              }
+            ],
+            "pagination": {
+              "page": 1,
+              "page_size": 20,
+              "total": 2,
+              "has_more": false
+            }
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {
+            "query": "native",
+            "page_size": 1
+          },
+          "expected": {
+            "status": "OK",
+            "operations": [
+              {
+                "operation_id": "auth.status",
+                "summary": "Native authentication state",
+                "area": "authentication",
+                "effect": "read",
+                "risk_class": "ordinary_read",
+                "native_auth_required": false,
+                "verification": "poc-only",
+                "product_version": "7.0.0"
+              }
+            ],
+            "pagination": {
+              "page": 1,
+              "page_size": 1,
+              "total": 2,
+              "has_more": true
+            }
+          }
+        },
+        {
+          "tool": "describe_operation",
+          "args": {
+            "operation_id": "user.current"
+          },
+          "expected": {
+            "status": "OK",
+            "operation": {
+              "operation_id": "user.current",
+              "summary": "Check current native user read",
+              "area": "authentication",
+              "effect": "read",
+              "risk_class": "ordinary_read",
+              "native_auth_required": true,
+              "verification": "poc-only",
+              "product_version": "7.0.0"
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "result_schema": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "OK"
+                },
+                "current_user_read": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "status",
+                "current_user_read"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "mode": "active"
+        },
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": true
+          }
+        },
+        {
+          "tool": "authenticate",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": true,
+            "action": "NONE"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "OK",
+            "current_user_read": true
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "native_logout_verified": true,
+            "post_logout_read_denied": true
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "native_logout_verified": true,
+            "post_logout_read_denied": true
+          }
+        },
+        {
+          "tool": "authenticate",
+          "args": {},
+          "expected": {
+            "status": "AUTH_REQUIRED",
+            "action": "RECONNECT_VIA_WEB_LOGIN"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "AUTH_REQUIRED"
+          }
+        }
+      ],
+      "logout_calls": 1
+    },
+    {
+      "name": "strict-input-and-catalog",
+      "initial": true,
+      "steps": [
+        {
+          "tool": "auth_status",
+          "args": {
+            "unexpected": true
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "authenticate",
+          "args": {
+            "unexpected": true
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {
+            "unexpected": true
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {
+            "page": 0
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {
+            "query": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {
+            "include_unverified": true
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "describe_operation",
+          "args": {},
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "describe_operation",
+          "args": {
+            "operation_id": "system.info"
+          },
+          "expected": {
+            "status": "UNVERIFIED_OPERATION"
+          }
+        },
+        {
+          "tool": "describe_operation",
+          "args": {
+            "operation_id": "auth.status",
+            "extra": true
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current"
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {
+              "url": "fixture"
+            }
+          },
+          "expected": {
+            "status": "INVALID_INPUT"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "system.info",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "UNVERIFIED_OPERATION"
+          }
+        },
+        {
+          "tool": "unknown_tool",
+          "args": {},
+          "expected": {
+            "status": "UNVERIFIED_OPERATION"
+          }
+        },
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": true
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "OK",
+            "current_user_read": true
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "native_logout_verified": true,
+            "post_logout_read_denied": true
+          }
+        }
+      ],
+      "logout_calls": 1
+    },
+    {
+      "name": "terminal-native-expiry",
+      "initial": true,
+      "steps": [
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": true
+          }
+        },
+        {
+          "mode": "anonymous"
+        },
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "OK",
+            "authenticated": false
+          }
+        },
+        {
+          "mode": "active"
+        },
+        {
+          "tool": "authenticate",
+          "args": {},
+          "expected": {
+            "status": "AUTH_REQUIRED",
+            "action": "RECONNECT_VIA_WEB_LOGIN"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "AUTH_REQUIRED"
+          }
+        },
+        {
+          "tool": "search_operations",
+          "args": {},
+          "rust_expected": {
+            "status": "AUTH_REQUIRED"
+          },
+          "reason": "Rust refuses metadata after native binding invalidation",
+          "expected": {
+            "status": "OK",
+            "operations": [
+              {
+                "operation_id": "auth.status",
+                "summary": "Native authentication state",
+                "area": "authentication",
+                "effect": "read",
+                "risk_class": "ordinary_read",
+                "native_auth_required": false,
+                "verification": "poc-only",
+                "product_version": "7.0.0"
+              },
+              {
+                "operation_id": "user.current",
+                "summary": "Check current native user read",
+                "area": "authentication",
+                "effect": "read",
+                "risk_class": "ordinary_read",
+                "native_auth_required": true,
+                "verification": "poc-only",
+                "product_version": "7.0.0"
+              }
+            ],
+            "pagination": {
+              "page": 1,
+              "page_size": 20,
+              "total": 2,
+              "has_more": false
+            }
+          }
+        },
+        {
+          "tool": "describe_operation",
+          "args": {
+            "operation_id": "auth.status"
+          },
+          "rust_expected": {
+            "status": "AUTH_REQUIRED"
+          },
+          "reason": "Rust refuses metadata after native binding invalidation",
+          "expected": {
+            "status": "OK",
+            "operation": {
+              "operation_id": "auth.status",
+              "summary": "Native authentication state",
+              "area": "authentication",
+              "effect": "read",
+              "risk_class": "ordinary_read",
+              "native_auth_required": false,
+              "verification": "poc-only",
+              "product_version": "7.0.0"
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "result_schema": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "OK"
+                },
+                "authenticated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "status",
+                "authenticated"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "logout_calls": 0
+    },
+    {
+      "name": "native-read-error-and-unverified-logout",
+      "initial": true,
+      "logout_verified": false,
+      "steps": [
+        {
+          "mode": "invalid"
+        },
+        {
+          "tool": "auth_status",
+          "args": {},
+          "expected": {
+            "status": "UPSTREAM_ERROR"
+          }
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "UPSTREAM_ERROR"
+          }
+        },
+        {
+          "mode": "active"
+        },
+        {
+          "tool": "execute_operation",
+          "args": {
+            "operation_id": "user.current",
+            "parameters": {}
+          },
+          "expected": {
+            "status": "OK",
+            "current_user_read": true
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {},
+          "expected": {
+            "status": "OUTCOME_UNKNOWN"
+          }
+        },
+        {
+          "tool": "logout",
+          "args": {},
+          "expected": {
+            "status": "OUTCOME_UNKNOWN"
+          }
+        },
+        {
+          "tool": "authenticate",
+          "args": {},
+          "expected": {
+            "status": "AUTH_REQUIRED",
+            "action": "RECONNECT_VIA_WEB_LOGIN"
+          }
+        }
+      ],
+      "logout_calls": 1
+    }
+  ]
+}

@@ -239,3 +239,16 @@ Trusted callers remain responsible for authorized access, correlating the
 binding with their own identifiers and limiting retained handles. This is
 not persistent enterprise audit storage or a user-facing audit UI.
 Unit 26/26 and actual HTTP router 3/3 PASS, including reconnect and isolation.
+
+
+## Shared lifecycle tool contract
+
+`tool-contract-cases.json` captures six exact tool schemas and 42 calls in
+four stateful sequences from the actual JavaScript MCP SDK in-memory client.
+The Rust integration test exercises `BoundSession` with the same synthetic
+outcomes and checks one-shot logout counts and cleanup. Forty call results
+match exactly; two documented stricter Rust differences deny search and
+describe after terminal native expiry. The Rust authenticate result now
+returns the reconnect action after invalidation. Tests do not silently
+regenerate expected fixtures (`node tool-contract.mjs --generate` is
+explicit only). This is not real authenticated DP or external client proof.
