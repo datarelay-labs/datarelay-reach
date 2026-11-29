@@ -3,6 +3,7 @@ import {app,BrowserWindow,session} from "electron";
 import {createVerifier} from "./verifier.mjs";
 import {openNativeBinding} from "./native_binding.mjs";
 import {verifyGatewayFixture} from "./gateway_fixture.mjs";
+import {verifyRustProofFixture} from "./rust_proof_fixture.mjs";
 import {createServer} from "node:https";
 import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
@@ -49,6 +50,17 @@ function generate(n){
 async function main(){
 try{
  await app.whenReady();
+ if(process.env.ISOC_RUST_PROOF_FIXTURE==="1"){
+   const b=await openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true});
+   try{
+     const denial=await b.anonymousDenial();
+     const verified=b.stats().verified>0;
+     const rust=await verifyRustProofFixture(b);
+     const report={rust_native_gateway:rust,native_protected_denied:denial.denied===true,certificate_verified:verified,credentials_submitted:false,pass:rust&&denial.denied===true&&verified};
+     console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;
+   }finally{await b.dispose();}
+   return;
+ }
  const a=generate("a"),b=generate("b");let requests=0,foreignRequests=0;
  foreign=createServer({key:a.key,cert:a.cert},(_req,res)=>{foreignRequests++;res.end("foreign");});
  await new Promise(resolve=>foreign.listen(0,"127.0.0.1",resolve));

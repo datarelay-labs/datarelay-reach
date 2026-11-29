@@ -308,3 +308,17 @@ new login surface, cookie transfer or real DP authentication was introduced.
 DEV DR Atlas has no user-visible DISPLAY. The actual trusted web UI controller
 and interactive client-to-product path still require implementation and
 verification. The readiness wait is not itself a login implementation.
+
+
+### Rust native proof interface — actual anonymous AIO
+
+The Rust SDK OwnerRouter now exercises the existing Electron native adapter
+through fixed, bounded inherited-stream proof messages. The actual approved
+AIO anonymous fixture passed certificate validation, protected native API
+denial, SDK status and protected-tool denial, and revocation/disposal.
+No credentials submitted; no cookie/token/account fingerprint or raw
+response transferred. The existing Electron fixture bootstrap remains
+credential-free. Normal user-operated product login, a user-visible trusted
+controller and real authenticated role/scope/write/client evidence are still
+open. The current development shell has no user-visible display, and the
+retired SSH/VNC/terminal workflow is not an accepted product surface.
