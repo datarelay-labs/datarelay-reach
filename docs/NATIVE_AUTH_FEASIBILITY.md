@@ -145,3 +145,30 @@ catalog entries. A personal preference is not necessarily admin-only;
 do not infer P05 denial from a read-only label. Need exact operation effect,
 role, original-value readback/restore contract and real authorized session.
 No real product setting was changed.
+
+## P03 batch and reversible operation selection
+
+Read-only route/controller/model metadata confirms the candidate GET
+/api/user-settings returns top-level locale.timezone and locale.language;
+the service scopes by native req.user.user_id and org_id. The controller
+can return defaults (UTC/en) without persisted settings. Add an optional
+operator-only candidate comparison after exact identity match in the same
+browser context. It is separate from the two verified catalog operations.
+Synthetic browser checks cover native auth and build gating, exact value
+match/mismatch, and no raw settings returned. Actual candidate read NOT_RUN.
+
+Do not use dashboard PATCH for P04: product controller/service/test metadata
+indicates dashboard ACL-related behavior, which is outside the ordinary
+reversible setting scope. Personal settings PUT may upsert the settings
+document; personal preference permission cannot establish admin-only
+authorization or read-only denial. No write candidate is enabled.
+
+Next batch: owner logs in normally once as the designated lab user, compares
+the visible account identifier and optionally exact UI locale, logs out and
+verifies protected read denial. For P04/P05/P06 select an existing disposable
+lab object and designated accounts with known native roles and tenant
+assignments. Do not create accounts, modify role/ACL configuration, or touch
+real shared dashboards merely to make the test pass. Verify the specific
+object's mutation schema and restore preconditions first. P04 must compare
+pre/change/restore state; P05 the actual denied same operation and unchanged
+state; P06 actual own vs other authorized test scope. No actual change yet.

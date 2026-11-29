@@ -74,6 +74,19 @@ async function main() {
   const compared=await proof.compare(field,identifier);
   result.current_user_read=compared.current_user_read===true;
   result.ui_identity_match=compared.identity_match===true;
+  // Separate optional discovery candidate; never register it as a verified operation.
+  if(result.ui_identity_match) {
+    console.log("Optional read-only preferences check: open your own UI preferences.");
+    console.log("Use exact IANA time zone and language code if both are identifiable; otherwise press Enter to skip.");
+    const timezone=(await ui.question("UI timezone (e.g. UTC / Asia/Seoul, Enter to skip): ")).trim();
+    if(timezone) {
+      const language=(await ui.question("UI language code (e.g. en / ko): ")).trim();
+      try {
+        const prefs=await proof.inspectPreferences(timezone,language);
+        result.preferences_candidate=prefs;
+      } catch { result.preferences_candidate={preferences_read:false,timezone_match:false,language_match:false}; }
+    } else result.preferences_candidate="NOT_RUN";
+  } else result.preferences_candidate="NOT_RUN";
   console.log("Use the product's normal current-session Logout button. Do not clear all sessions.");
   await ui.question("After native logout, press Enter here: ");
   await page.locator("input[name=username]").waitFor({state:"visible",timeout:15000});

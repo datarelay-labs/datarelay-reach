@@ -33,14 +33,24 @@ export function createReadProof(page,target) {
         throw new Error("Exact UI account identifier required");
       return read("user.current",field,expected);
     },
-    verifyLoggedOutDenial:()=>read("user.current",null,null,true)
+    verifyLoggedOutDenial:()=>read("user.current",null,null,true),
+    inspectPreferences:async (timezone,language)=>{
+      if(typeof timezone!=="string"||!timezone||timezone.length>128||
+         typeof language!=="string"||!/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(language))
+        throw new Error("Exact UI preference values required");
+      if(new URL(page.url()).origin!==origin) throw new Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"candidate.user.preferences",
+        path:"/api/user-settings",method:"GET"},field:timezone,expected:language,
+        denial:false,buildDigest});
+    }
   });
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
 export async function browserRead({origin,op,field,expected,denial,buildDigest}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
-        op?.id==="user.current"?"/auth/getcurrentuser":null;
+        op?.id==="user.current"?"/auth/getcurrentuser":
+        op?.id==="candidate.user.preferences"?"/api/user-settings":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -77,9 +87,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest})
       const authenticated=auth.body.isAuthenticated;
       if(op.id==="auth.status") return {authenticated};
       if(denial) {
+        if(op.id!=="user.current") throw new Error("Unsupported denial proof");
         if(authenticated) throw new Error("Expected unauthenticated session");
         const r=await read(path,262144);
         return {denied:[401,403].includes(r.status)};
+      }
+      if(op.id==="candidate.user.preferences") {
+        if(!authenticated) return {preferences_read:false,timezone_match:false,language_match:false};
+        const r=await read(path,262144);
+        const locale=r.body?.locale;
+        const recognized=r.status===200&&typeof locale?.timezone==="string"&&typeof locale?.language==="string";
+        return {preferences_read:recognized,timezone_match:recognized&&locale.timezone===field,
+          language_match:recognized&&locale.language===expected};
       }
       if(!authenticated) return {authenticated:false,identity_match:false};
       const r=await read(path,262144);
