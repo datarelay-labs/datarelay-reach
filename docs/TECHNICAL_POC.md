@@ -70,3 +70,13 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
   synthetic Chromium CLI 3/3 PASS. Real batch and logout POST NOT_RUN.
   P04–P06 are not part of the batch: actual disposable lab object and
   existing role/scope accounts have not been designated.
+
+- P10 Streamable HTTP: actual pinned SDK Client/Server over ephemeral
+  127.0.0.1 HTTP. Two synthetic connection identities and independent
+  MCP sessions. Missing synthetic connection credential, mismatched
+  connection/session binding, unauthorized Origin/Host/path, and reuse
+  after session termination all rejected; other connection remains
+  usable. Five SDK tests passed including existing stdio and in-process
+  tests. This is a test-local HTTP fixture, not a deployable OAuth
+  service or actual external ChatGPT/Claude connection. It does not
+  validate DP role/tenant permissions or DP expiry.

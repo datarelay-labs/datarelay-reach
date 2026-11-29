@@ -125,7 +125,7 @@ scenarios:
     timeout_seconds: 120
     agent_default: true
     scope: integration
-    name: Local MCP SDK stdio protocol feasibility
+    name: Local MCP SDK stdio and Streamable HTTP protocol feasibility
     level: integration
     domains:
       - "core"
@@ -139,4 +139,5 @@ scenarios:
       - "actual SDK process initialization, listTools and callTool"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
       - "fresh child has no prior synthetic identity"
+      - "loopback-only Streamable HTTP SDK session binding, denial and termination"
     release_gate: false

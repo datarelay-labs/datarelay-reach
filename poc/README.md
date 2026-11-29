@@ -299,3 +299,18 @@ acceptance. Actual lab writes need an identified disposable object and
 an exact reversible contract; read-only and scoped users must be
 designated with existing native permissions, no new accounts or ACL changes
 unless separately approved. Do not provide credentials to AI.
+
+### Streamable HTTP transport proof
+
+```sh
+cd poc/mcp
+node --test http_transport.test.mjs
+```
+
+The test creates an ephemeral loopback listener and tears it down.
+Only disposable synthetic connection credentials exist in process
+memory. The SDK establishes two distinct sessions, and the fixture
+requires the correct connection binding on each request, checks
+Host/Origin/path, and denies a terminated session. No real DP session,
+external endpoint, OAuth provider or permanent service is involved.
+Do not deploy or expose this test fixture.
