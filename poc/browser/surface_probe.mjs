@@ -27,6 +27,20 @@ export function allowedRequest(target, url, method, resourceType) {
   } catch { return false; }
 }
 
+// The initial screen is an identifier stage, not a password stage.
+export function classifyInitialSurface(observed) {
+  const root_navigation = observed.root_navigation === true;
+  const username_field = observed.username_field === true;
+  const next_button = observed.next_button === true;
+  return {
+    root_navigation, username_field, next_button,
+    password_field_present: observed.password_field_present === true,
+    password_field_visible: observed.password_field_visible === true,
+    credentials_submitted: false,
+    preflight: root_navigation && username_field && next_button,
+  };
+}
+
 export async function inspectSurface(target, pin) {
   const cfg = settings(target, pin);
   let browser;
@@ -45,13 +59,15 @@ export async function inspectSurface(target, pin) {
     const password = page.locator("input[name=password]");
     const next = page.getByRole("button",{name:"Next",exact:true});
     await username.waitFor({state:"visible",timeout:15000});
+    await next.waitFor({state:"visible",timeout:15000});
     const actual = new URL(page.url());
-    const result = {root_navigation:actual.origin===cfg.origin && actual.pathname==="/login",
-      username_field:await username.isVisible(),password_field:await password.isVisible(),
-      next_button:await next.isVisible(),credentials_submitted:false};
-    result.preflight = result.root_navigation && result.username_field &&
-      result.password_field && result.next_button;
-    return result;
+    return classifyInitialSurface({
+      root_navigation:actual.origin===cfg.origin && actual.pathname==="/login",
+      username_field:await username.isVisible(),
+      next_button:await next.isVisible(),
+      password_field_present:await password.count() > 0,
+      password_field_visible:await password.isVisible(),
+    });
   } finally { if(browser) await browser.close(); }
 }
 

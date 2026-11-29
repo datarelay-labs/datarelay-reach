@@ -2,11 +2,11 @@
 
 ## 1. 가설 및 현재 증거
 
-상태: PoC 미착수. 최초 대상은 D03에서 확정한 기존 AT Secu AIO 7.0.0.
+상태: PoC 진행 중. 실제 Native UI 로그인은 Owner가 성공을 확인했으나 Gateway 인증 및 세션 기반 API는 미검증. 최초 대상은 D03에서 확정한 기존 AT Secu AIO 7.0.0.
 
 목표: 정상 사용자 로그인 세션으로 제품의 기존 웹 기능을 AI Gateway에서 안전하게 호출할 수 있는지 실제 환경에서 입증한다. 이 단계는 전체 제품 구현이나 운영 설정 변경이 아니다.
 
-Owner 차터에 보고된 AT Secu AIO 7.0.0 조사: Node.js/Express/TypeScript, Passport.js, express-session, MongoDB Session Store, Internal API `/api`, Public API `/connect/api/v1`. 생성 라우트 등록 수는 각각 648/294로 보고되었으나 고유 API 개수·활성화·실제 권한은 미검증이다. 레거시와 Proxy route도 별도 존재한다고 보고되었다. 소스 경로와 원본 스키마는 승인된 비공개 조사 자료에서만 참조하며 외부 공개하지 않는다. 이번 문서 작업은 실제 조사 결과를 재현하지 않았다.
+Owner 차터에 보고된 AT Secu AIO 7.0.0 조사: Node.js/Express/TypeScript, Passport.js, express-session, MongoDB Session Store, Internal API `/api`, Public API `/connect/api/v1`. 생성 라우트 등록 수는 각각 648/294로 보고되었으나 고유 API 개수·활성화·실제 권한은 미검증이다. 레거시와 Proxy route도 별도 존재한다고 보고되었다. 소스 경로와 원본 스키마는 승인된 비공개 조사 자료에서만 참조하며 외부 공개하지 않는다. 초기 라우트 메타데이터 및 제품 빌드는 실제 조사로 확인했다. 상세 증거와 실패 이력은 docs/evidence/2026-11-29-bootstrap-poc.md 및 ACTIVE Issue #2 참조.
 
 ## 2. 사전 조건
 
