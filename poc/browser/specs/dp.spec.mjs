@@ -58,3 +58,19 @@ test("actual DP identifier stage transitions without a password submission",asyn
   expect(credentialSubmitAttempts).toBe(0);
   console.log(JSON.stringify({blocked_nonread_requests:blockedWrites,credential_submit_attempts:credentialSubmitAttempts}));
 });
+
+test("actual DP versioned read catalog denies anonymous protected read",async({page,context},info)=>{
+  const origin=info.project.metadata.origin;
+  if(!origin) throw new Error("Explicit approved DP origin required.");
+  await context.route("**/*",r=>allowedRequest(origin,r.request().url(),
+    r.request().method(),r.request().resourceType())?r.continue():r.abort());
+  await context.routeWebSocket("**/*",ws=>ws.close());
+  await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+  await expect(page.locator("input[name=username]")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Next",exact:true})).toBeVisible();
+  await expect(page).toHaveURL(origin+"/login");
+  const {createReadProof}=await import("../read_catalog.mjs");
+  const proof=createReadProof(page,origin);
+  expect(await proof.status()).toEqual({authenticated:false});
+  expect(await proof.verifyLoggedOutDenial()).toEqual({denied:true});
+});

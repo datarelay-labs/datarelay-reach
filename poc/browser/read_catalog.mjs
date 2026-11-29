@@ -1,0 +1,91 @@
+// Fixed read-only PoC catalog; no arbitrary URL, method, headers, or body.
+import {readFileSync} from "node:fs";
+import {settings} from "./surface_probe.mjs";
+
+const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
+const fixed=Object.freeze({"auth.status":"/auth/is_authenticated","user.current":"/auth/getcurrentuser"});
+if(raw.status!=="poc-only"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||
+   raw.operations.length!==2||new Set(raw.operations.map(x=>x.id)).size!==2||
+   raw.operations.some(x=>!Object.hasOwn(fixed,x.id)||x.path!==fixed[x.id]||x.method!=="GET"||
+      x.effect!=="read"||x.native_auth_required!==(x.id==="user.current")))
+  throw new Error("Invalid PoC catalog");
+export const buildDigest=raw.build_sha256;
+
+export function operation(id, input={}) {
+  if(!Object.hasOwn(fixed,id)||!input||Object.getPrototypeOf(input)!==Object.prototype||
+     Reflect.ownKeys(input).length!==0) throw new Error("Unsupported PoC operation or input");
+  return {id,path:fixed[id],method:"GET",requiresAuth:id==="user.current"};
+}
+
+// Keep native browser session inside the dedicated human-controlled process.
+// No response data or secret-bearing headers are returned from the browser.
+export function createReadProof(page,target) {
+  const origin=settings(target).origin;
+  async function read(id, field=null, expected=null, denial=false) {
+    const op=operation(id);
+    if(new URL(page.url()).origin!==origin) throw new Error("Wrong browser origin");
+    return page.evaluate(browserRead,{origin,op,field,expected,denial,buildDigest});
+  }
+  return Object.freeze({
+    status:()=>read("auth.status"),
+    compare: (field,expected)=>{
+      if(!["name","email","user_id"].includes(field)||typeof expected!=="string"||!expected||expected.length>256)
+        throw new Error("Exact UI account identifier required");
+      return read("user.current",field,expected);
+    },
+    verifyLoggedOutDenial:()=>read("user.current",null,null,true)
+  });
+}
+
+// Serializable evaluator; synthetic tests pass only synthetic build evidence.
+export async function browserRead({origin,op,field,expected,denial,buildDigest}) {
+      const path=op?.id==="auth.status"?"/auth/is_authenticated":
+        op?.id==="user.current"?"/auth/getcurrentuser":null;
+      if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
+      if(location.origin!==origin) throw new Error("Wrong browser origin");
+      const read=async(path,max)=>{
+        const controller=new AbortController();
+        const timer=setTimeout(()=>controller.abort(),8000);
+        try {
+          const r=await fetch(path,{method:"GET",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal});
+          if(r.status!==200) {await r.body?.cancel();return {status:r.status};}
+          if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
+          const reader=r.body.getReader();
+          const decoder=new TextDecoder("utf-8",{fatal:true});
+          let length=0,text="";
+          try {
+            for(;;){
+              const {done,value}=await reader.read();
+              if(done) break;
+              length+=value.length;
+              if(length>max){await reader.cancel();throw new Error("Response too large");}
+              text+=decoder.decode(value,{stream:true});
+            }
+            text+=decoder.decode();
+            return {status:r.status,body:JSON.parse(text)};
+          }finally{reader.releaseLock();}
+        }finally{clearTimeout(timer);}
+      };
+      const build=await read("/auth/build_hash",65536);
+      const value=build.body?.data;
+      if(build.status!==200||typeof value!=="string"||!value||value.length>4096) throw new Error("Build unavailable");
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))))
+        .map(x=>x.toString(16).padStart(2,"0")).join("");
+      if(hash!==buildDigest) throw new Error("Unsupported product build");
+      const auth=await read("/auth/is_authenticated",65536);
+      if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
+      const authenticated=auth.body.isAuthenticated;
+      if(op.id==="auth.status") return {authenticated};
+      if(denial) {
+        if(authenticated) throw new Error("Expected unauthenticated session");
+        const r=await read(path,262144);
+        return {denied:[401,403].includes(r.status)};
+      }
+      if(!authenticated) return {authenticated:false,identity_match:false};
+      const r=await read(path,262144);
+      const data=r.body?.data;
+      const recognized=!!data&&typeof data==="object"&&["name","email","user_id"].some(k=>typeof data[k]==="string"&&data[k].length>0);
+      const identity_match=recognized&&["name","email","user_id"].includes(field)&&typeof expected==="string"&&
+        expected.length>0&&expected.length<=256&&data[field]===expected;
+      return {authenticated:true,current_user_read:r.status===200&&recognized,identity_match};
+}

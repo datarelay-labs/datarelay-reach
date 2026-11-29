@@ -1,0 +1,11 @@
+{
+  "product": "Stellar Cyber",
+  "version": "7.0.0",
+  "ui_build": "7.0.0.91009-1d34e22e7",
+  "build_sha256": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+  "status": "poc-only",
+  "operations": [
+    {"id":"auth.status","method":"GET","path":"/auth/is_authenticated","effect":"read","native_auth_required":false,"evidence":"actual anonymous and owner authenticated status"},
+    {"id":"user.current","method":"GET","path":"/auth/getcurrentuser","effect":"read","native_auth_required":true,"evidence":"actual owner native session read; anonymous denial"}
+  ]
+}
