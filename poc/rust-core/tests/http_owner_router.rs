@@ -11,6 +11,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use isoc_core_poc::{
     adapter::{AdapterFuture, BoundSession, Limits, NativeAdapter},
+    audit::AuditTrail,
     gateway::{NativeOutcome, NativeRead},
     http_gateway::{OwnerRouter, MAX_BODY},
     session_ledger::{Lease, SessionLedger},
@@ -84,7 +85,7 @@ fn attach(
     owner: u64,
     f: Arc<Fake>,
     lifetime: Duration,
-) -> Lease {
+) -> (Lease, AuditTrail) {
     let lease = {
         let mut l = ledger.lock().unwrap();
         let now = Instant::now();
@@ -104,8 +105,9 @@ fn attach(
         f.auth.load(Ordering::Acquire),
     )
     .unwrap();
+    let audit = s.audit();
     router.attach(s).unwrap();
-    lease
+    (lease, audit)
 }
 fn req(method: &str, body: impl Into<Bytes>, sid: Option<&str>, host: &str) -> Request<Bytes> {
     let mut b = Request::builder()
@@ -236,8 +238,8 @@ async fn actual_tcp_http_owner_isolation_reconnect_and_revocation() {
         let router = Arc::new(OwnerRouter::new(addr.to_string(), 2, ledger.clone()).unwrap());
         let fa = Fake::new(true, true);
         let fb = Fake::new(false, false);
-        let a = attach(&router, &ledger, 1, fa.clone(), Duration::from_secs(10));
-        let b = attach(&router, &ledger, 2, fb.clone(), Duration::from_secs(10));
+        let (a, audit_a) = attach(&router, &ledger, 1, fa.clone(), Duration::from_secs(10));
+        let (b, audit_b) = attach(&router, &ledger, 2, fb.clone(), Duration::from_secs(10));
         let app = Router::new()
             .fallback(any(fixture_http))
             .with_state(TestState {
@@ -317,7 +319,9 @@ async fn actual_tcp_http_owner_isolation_reconnect_and_revocation() {
         assert!(ca.send("DELETE", "", Some(&sa)).await.status().is_success());
         assert_eq!(fa.logouts.load(Ordering::SeqCst), 0);
         assert_eq!(fa.disposed.load(Ordering::SeqCst), 0);
+        let before = audit_a.snapshot().events;
         let anew = ca.init().await;
+        assert_eq!(audit_a.snapshot().events, before);
         assert_ne!(sa, anew);
         assert_eq!(
             ca.send("POST", &call_body(7, "auth_status", json!({})), Some(&sa))
@@ -391,6 +395,19 @@ async fn actual_tcp_http_owner_isolation_reconnect_and_revocation() {
         );
         assert!(router.close().await);
         assert_eq!(ledger.lock().unwrap().reserved(), 0);
+        let aa = audit_a.snapshot().events;
+        let bb = audit_b.snapshot().events;
+        assert!(aa.iter().any(|e| e.status == "UNVERIFIED_OPERATION"));
+        assert!(aa.iter().any(|e| e.status == "LIMIT_EXCEEDED"));
+        assert!(aa
+            .iter()
+            .any(|e| e.tool == "cleanup_revoke" && e.status == "DISPOSED"));
+        assert!(bb
+            .iter()
+            .any(|e| e.tool == "cleanup_logout" && e.status == "DISPOSED"));
+        assert!(!bb
+            .iter()
+            .any(|e| e.status == "UNVERIFIED_OPERATION" || e.status == "LIMIT_EXCEEDED"));
         server.abort();
         let _ = server.await;
     })
@@ -402,7 +419,7 @@ async fn exact_generation_and_protocol_admission() {
     let host = "127.0.0.1:12345";
     let ledger = Arc::new(Mutex::new(SessionLedger::new(1).unwrap()));
     let router = OwnerRouter::new(host.into(), 1, ledger.clone()).unwrap();
-    let a = attach(
+    let (a, _) = attach(
         &router,
         &ledger,
         1,
@@ -451,7 +468,7 @@ async fn exact_generation_and_protocol_admission() {
         StatusCode::PAYLOAD_TOO_LARGE
     );
     assert!(router.revoke(a).await);
-    let b = attach(
+    let (b, _) = attach(
         &router,
         &ledger,
         1,
@@ -479,7 +496,7 @@ async fn loopback_concurrent_owners() {
     tokio::time::timeout(Duration::from_secs(25),async{
   for n in [1usize,4,16]{
    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();let ledger=Arc::new(Mutex::new(SessionLedger::new(n).unwrap()));let router=Arc::new(OwnerRouter::new(addr.to_string(),n,ledger.clone()).unwrap());let mut owners=BTreeMap::new();let mut clients=Vec::new();let http=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-   for i in 0..n{let token=format!("Bearer fixture-{i}");let f=Fake::new(true,false);let lease=attach(&router,&ledger,i as u64,f,Duration::from_secs(20));owners.insert(token.clone(),lease);clients.push(Client{http:http.clone(),url:format!("http://{addr}/mcp"),token});}
+   for i in 0..n{let token=format!("Bearer fixture-{i}");let f=Fake::new(true,false);let (lease,_)=attach(&router,&ledger,i as u64,f,Duration::from_secs(20));owners.insert(token.clone(),lease);clients.push(Client{http:http.clone(),url:format!("http://{addr}/mcp"),token});}
    let app=Router::new().fallback(any(fixture_http)).with_state(TestState{router:router.clone(),owners:Arc::new(owners)});let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
    let mut sessions=Vec::new();for c in clients{let sid=c.init().await;assert_eq!(c.call(&sid,2,"auth_status",json!({})).await["authenticated"],true);sessions.push((c,sid));}
    let barrier=Arc::new(tokio::sync::Barrier::new(n+1));let mut jobs=tokio::task::JoinSet::new();for(c,sid)in sessions{let b=barrier.clone();jobs.spawn(async move{b.wait().await;let mut times=Vec::new();for i in 0..32{let start=Instant::now();let(v,expected)=if i%2==0{(c.call(&sid,i+10,"auth_status",json!({})).await,"authenticated")}else{(c.call(&sid,i+10,"search_operations",json!({"page_size":1})).await,"operations")};assert_eq!(v["status"],"OK");assert!(v.get(expected).is_some());times.push(start.elapsed().as_secs_f64()*1000.0);}times});}

@@ -1,6 +1,7 @@
 //! Trusted asynchronous adapter boundary. No credentials, network endpoint,
 //! raw response, or model-authored identity enters this interface.
 use crate::{
+    audit::AuditTrail,
     gateway::{Dispatch, NativeOutcome, NativeRead, ReadGateway},
     session_ledger::{Lease, LedgerError, SessionLedger},
 };
@@ -58,6 +59,7 @@ struct Ending {
 }
 struct Shared {
     gateway: ReadGateway,
+    audit: AuditTrail,
     ledger: Arc<Mutex<SessionLedger>>,
     lease: Lease,
     adapter: Arc<dyn NativeAdapter>,
@@ -99,6 +101,7 @@ impl BoundSession {
         let gateway = ReadGateway::new(ledger.clone(), lease, initially_authenticated)?;
         let session = Self(Arc::new(Shared {
             gateway,
+            audit: AuditTrail::default(),
             ledger,
             lease,
             adapter,
@@ -123,6 +126,10 @@ impl BoundSession {
             }
         });
         Ok(session)
+    }
+    /// Trusted handle; keep across MCP reconnect and session teardown.
+    pub fn audit(&self) -> AuditTrail {
+        self.0.audit.clone()
     }
     pub(crate) fn lease(&self) -> Lease {
         self.0.lease
@@ -170,6 +177,7 @@ impl BoundSession {
         });
         let s = self.0.clone();
         self.0.runtime.spawn(async move {
+            let started = std::time::Instant::now();
             let logout_verified = requested == End::Logout
                 && timeout(s.limits.read, async {
                     let _lock = s.native_gate.lock().await;
@@ -184,6 +192,15 @@ impl BoundSession {
                 && s.ledger
                     .lock()
                     .is_ok_and(|mut l| l.finish_cleanup(s.lease).is_ok());
+            s.audit.cleanup(
+                if requested == End::Logout {
+                    "logout"
+                } else {
+                    "revoke"
+                },
+                disposed,
+                started,
+            );
             let _ = tx.send(Some(EndResult {
                 logout_verified,
                 disposed,
@@ -220,6 +237,12 @@ impl BoundSession {
         self.revoke().await
     }
     pub async fn invoke(&self, tool: &str, args: &Value) -> Value {
+        let audit = self.0.audit.start(tool, args);
+        let result = self.invoke_inner(tool, args).await;
+        audit.finish(&result);
+        result
+    }
+    async fn invoke_inner(&self, tool: &str, args: &Value) -> Value {
         if tool == "logout" || tool == "authenticate" {
             if !args.as_object().is_some_and(|v| v.is_empty()) {
                 return fail("INVALID_INPUT");
@@ -401,6 +424,7 @@ mod tests {
     async fn cancelled_request_retains_capacity_until_actual_cleanup() {
         let f = Fake::new(true, true, true);
         let (l, _, s) = setup(f.clone(), limits());
+        let audit = s.audit();
         let c = s.clone();
         let task = tokio::spawn(async move { c.invoke("auth_status", &json!({})).await });
         f.started.notified().await;
@@ -414,6 +438,9 @@ mod tests {
         assert_eq!(l.lock().unwrap().reserved(), 0);
         assert_eq!(f.disposals.load(Ordering::SeqCst), 1);
         assert_eq!(f.logouts.load(Ordering::SeqCst), 0);
+        let events = audit.snapshot().events;
+        assert!(events.iter().any(|e| e.status == "CANCELLED"));
+        assert!(events.iter().any(|e| e.status == "DISPOSED"));
     }
     #[tokio::test]
     async fn timeout_and_failed_dispose_fail_closed() {
@@ -478,5 +505,33 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(f.disposals.load(Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn audit_survives_cleanup_and_isolated_sessions() {
+        let f = Fake::new(false, false, true);
+        let (_, _, s) = setup(f, limits());
+        let audit = s.audit();
+        assert_eq!(
+            s.invoke("search_operations", &json!({})).await["status"],
+            "OK"
+        );
+        assert_eq!(
+            s.invoke(
+                "execute_operation",
+                &json!({"operation_id":"user.current","parameters":{"password":"never-log"}})
+            )
+            .await["status"],
+            "INVALID_INPUT"
+        );
+        let (_, _, other) = setup(Fake::new(false, false, true), limits());
+        assert!(other.audit().snapshot().events.is_empty());
+        assert!(s.revoke().await);
+        drop(s);
+        let events = audit.snapshot().events;
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1].operation, Some("user.current"));
+        assert_eq!(events[2].status, "DISPOSED");
+        assert!(!format!("{events:?}").contains("never-log"));
+        assert!(other.revoke().await);
     }
 }
