@@ -285,3 +285,26 @@ Revoked session disappears immediately; its capacity stays held until disposal
 settles. Two affected regression fixtures verify stalled shutdown, independent
 cleanup, revocation and eventual capacity release. No forced termination or
 claim that a non-cooperative native adapter actually released its resources.
+
+
+### Native user-operated login readiness (next integration slice)
+
+The owner reaffirmed that a prior scoped safety denial is not a permanent
+block on a normal user-operated product UI login; do not recreate the retired
+credential-handling implementation. The existing trusted adapter remains the
+only source of native proof. `openRemoteGateway` now has an optional trusted
+`nativeLoginWaitMs` (default disabled) and `nativeLoginPollMs` configuration
+for a bounded wait after operator consent and native adapter creation. A
+positive result requires `authenticated` and `current_user_read`; identity
+loss, malformed proof, cancellation or deadline fail closed. Late results
+cannot issue a grant; token exchange still performs a separate immediate
+native proof. Failed or missing adapter disposal retains capacity rather
+than admitting a replacement. A rejecting factory owns its partial cleanup.
+
+The readiness tests exercise synthetic proof only and the actual SDK OAuth
+route with delayed successful native proof, token recheck, timeout, and
+cleanup failure. No password/OTP collection, form automation, remote display,
+new login surface, cookie transfer or real DP authentication was introduced.
+DEV DR Atlas has no user-visible DISPLAY. The actual trusted web UI controller
+and interactive client-to-product path still require implementation and
+verification. The readiness wait is not itself a login implementation.

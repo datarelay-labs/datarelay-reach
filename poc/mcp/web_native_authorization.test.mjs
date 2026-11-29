@@ -93,3 +93,23 @@ test("deadline cancels pending native factory and late context is disposed witho
    release();await new Promise(r=>setImmediate(r));assert.equal(disposed,1);
  }finally{release?.();await g.close();}
 });
+
+
+test("native pre-grant readiness waits for user proof; timeout and cleanup failure do not issue grant",{timeout:10000},async()=>{
+ let mode="ready",reads=0,created=0,disposed=0;
+ const g=await openRemoteGateway({resource,redirects:[redirect],approve:async()=>true,approvalTimeoutMs:500,nativeLoginWaitMs:100,nativeLoginPollMs:1,
+   prepareNativeBinding:async()=>{created++;let polls=0;const selected=mode;return {proof:{status:async()=>{reads++;return selected==="ready"&&++polls>=3?{authenticated:true,current_user_read:true}:{authenticated:false};}},dispose:async()=>{disposed++;if(selected==="cleanup-failure")throw Error("fixture cleanup failure");}};}});
+ const base=new URL(g.url).origin;
+ try{
+  const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+  const c=await reg.json(),verifier=randomBytes(32).toString("base64url"),challenge=createHash("sha256").update(verifier).digest("base64url");
+  const p={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource};
+  const auth=async()=>new URL((await fetch(base+"/authorize?"+new URLSearchParams(p),{redirect:"manual"})).headers.get("location"));
+  const post=(path,args)=>fetch(base+path,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(args)});
+  const granted=await auth();assert.ok(granted.searchParams.get("code"));assert.equal(reads,3);
+  const tr=await post("/token",{grant_type:"authorization_code",client_id:c.client_id,code:granted.searchParams.get("code"),code_verifier:verifier,redirect_uri:redirect,resource});assert.equal(tr.status,200);const token=await tr.json();assert.equal(reads,4);
+  await post("/revoke",{client_id:c.client_id,token:token.refresh_token});assert.equal(disposed,1);
+  mode="cleanup-failure";const denied=await auth();assert.equal(denied.searchParams.get("error"),"access_denied");assert.equal(denied.searchParams.has("code"),false);assert.equal(disposed,2);
+  assert.equal((await auth()).searchParams.get("error"),"access_denied");assert.equal(created,2);
+ }finally{await g.close();}
+});
