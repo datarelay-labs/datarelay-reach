@@ -22,9 +22,10 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    const entry=native.get(owner);if(!entry)return;
    if(!entry.disposal)entry.disposal=(async()=>{
      let b;
-     try{b=await entry.binding;}catch{
-       // A rejecting factory is responsible for its own partial allocation.
-       if(native.get(owner)===entry)native.delete(owner);return;
+     try{b=await entry.binding;}catch(e){
+       // A trusted factory must report partial cleanup failure explicitly;
+       // quarantine the reservation rather than admit another context.
+       if(e?.code!=="NATIVE_CLEANUP_INCOMPLETE"&&native.get(owner)===entry)native.delete(owner);return;
      }
      // Do not release capacity if disposal is missing or failed.
      try{if(typeof b?.dispose!=="function")return;await b.dispose();}catch{return;}
@@ -37,14 +38,14 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    try{return await Promise.race([entry.disposal,new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
    finally{clearTimeout(timer);}
  }
- async function verifyPrepared(owner,signal=null){
+ async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
    try{
      const binding=await entry.binding;
      const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted;
      if(!current())return false;
-     if(signal&&nativeLoginWaitMs>0){
+     if(waitForLogin&&signal&&nativeLoginWaitMs>0){
        const ready=await waitNativeReady(()=>current()?binding.proof.status():null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
        return ready&&current();
      }
@@ -59,7 +60,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
    native.set(owner,entry);preparing.add(owner);
    try{
-     const verified=await verifyPrepared(owner,request.signal);
+     const verified=await verifyPrepared(owner,request.signal,true);
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }

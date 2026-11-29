@@ -1,0 +1,18 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createNativeLifecycle} from "./native_lifecycle.mjs";
+test("native closure invalidates synchronously before delayed cleanup; rejects late proof",async()=>{
+ let release,complete,notified=0,disposals=0,reads=0;
+ const l=createNativeLifecycle({cleanup:()=>{disposals++;return new Promise(r=>release=r);},onClosed:()=>notified++});
+ const p=l.wrapProof({status:()=>{reads++;return new Promise(r=>complete=r);},compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})});
+ const pending=p.status();assert.equal(reads,1);
+ const a=l.nativeClosed(),b=l.nativeClosed();assert.equal(a,b);assert.equal(notified,1);assert.equal(l.closing(),true);
+ assert.deepEqual(await p.status(),{authenticated:false,binding_invalid:true});assert.equal(reads,1);
+ complete({authenticated:true,current_user_read:true});assert.deepEqual(await pending,{authenticated:false,binding_invalid:true});
+ assert.equal(disposals,1);release();await a;assert.equal(l.dispose(),a);
+});
+test("cleanup rejection is retained and never retried; explicit dispose does not notify native closure",async()=>{
+ let notified=0,calls=0;const l=createNativeLifecycle({cleanup:async()=>{calls++;throw Error("fixture failure");},onClosed:()=>notified++});
+ const a=l.dispose();await assert.rejects(a);assert.equal(l.dispose(),a);assert.equal(calls,1);assert.equal(notified,0);
+ await assert.rejects(l.nativeClosed());assert.equal(notified,1);assert.equal(calls,1);
+});

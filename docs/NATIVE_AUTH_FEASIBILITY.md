@@ -337,3 +337,27 @@ cover both reauthorization boundaries, active/late/missing disposal and
 prior timeout, isolation and teardown contracts. Targeted 10/10 and full
 MCP 48/48 PASS on the candidate. No actual authenticated DP or public
 listener qualification.
+
+
+### Actual native pre-grant and closure boundary
+
+`run-runtime-fixture.sh --native-pregrant` uses only the existing fixed
+approved AIO origin and SPKI, anonymous GET/HEAD, and private loopback
+OAuth SDK. The synthetic test-only approval callback permits allocation,
+not a product grant. On dev-dratlas all results were true: rejected consent
+creates no context, native anonymous proof and protected API denial, valid
+TLS pin, no OAuth code/token issued, unissued bearer denied, context disposed.
+`credentials_submitted=false`. This exercises the actual pre-grant path,
+not the earlier anonymous post-grant synthetic enrollment. No interactive
+user surface, real authentication or remote client acceptance is claimed.
+
+Native browser proof is now gated immediately when closure starts; delayed
+success is discarded, and the trusted close callback is notified before
+potentially slow cleanup. The browser window remains hidden until anonymous
+preflight completes. All cleanup steps are attempted; incomplete allocation
+cleanup explicitly quarantines the native reservation. During authorization
+code exchange an exact pending flight is abortable by native revocation,
+invalidation and shutdown. Cleanup runs once and late native proof cannot
+issue a grant. Token exchange still uses immediate proof revalidation, not
+a fresh interactive wait. No credential collection, new login controller,
+public deployment or product settings change.

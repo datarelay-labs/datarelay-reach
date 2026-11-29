@@ -77,3 +77,20 @@ test("SDK OAuth enrollment requires operator approval and enforces PKCE, binding
    assert.equal(await e.authorizeToken(lastGrant.access_token),null);assert.deepEqual(revoked,[owner,owner2,owner3]);
  }finally{await client?.close().catch(()=>{});await e.close();await http?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+
+test("revoking a consumed code during native grant verification cancels exchange once",{timeout:5000},async()=>{
+ for(const mode of ["revoke","invalidate","close"]){
+  let owner,location,release,started,abandoned=0,signal;
+  const ready=new Promise(r=>started=r);
+  const e=createEnrollmentProvider({resource,allowedRedirects:[callback],approve:async req=>{owner=req.connection_id;return true;},maxGrants:1,
+   validateGrant:async(_owner,s)=>{assert.equal(_owner,owner);signal=s;started();return new Promise(r=>release=r);},onAbandon:async id=>{assert.equal(id,owner);abandoned++;}});
+  const c={client_id:"fixture",redirect_uris:[callback]},p={redirectUri:callback,codeChallenge:randomBytes(32).toString("base64url"),resource:new URL(resource)};
+  try{await e.provider.authorize(c,p,{redirect:(_status,url)=>location=url});const code=new URL(location).searchParams.get("code");
+   const exchanging=e.provider.exchangeAuthorizationCode(c,code,"fixture",callback,new URL(resource));const denied=assert.rejects(exchanging);await ready;
+   if(mode==="revoke")await e.revokeConnection(owner);else if(mode==="invalidate")e.invalidateConnection(owner);else await e.close();
+   await denied;assert.equal(signal.aborted,true);assert.equal(abandoned,1);release(true);await new Promise(r=>setImmediate(r));assert.equal(abandoned,1);
+   await assert.rejects(e.provider.exchangeAuthorizationCode(c,code,"fixture",callback,new URL(resource)));
+  }finally{release?.(false);await e.close();}
+ }
+});

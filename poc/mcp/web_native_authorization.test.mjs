@@ -113,3 +113,17 @@ test("native pre-grant readiness waits for user proof; timeout and cleanup failu
   assert.equal((await auth()).searchParams.get("error"),"access_denied");assert.equal(created,2);
  }finally{await g.close();}
 });
+
+
+test("native factory reports failed partial cleanup and capacity is quarantined",{timeout:5000},async()=>{
+ let calls=0;
+ const g=await openRemoteGateway({resource,redirects:[redirect],maxSessions:1,approve:async()=>true,
+   prepareNativeBinding:async()=>{calls++;const e=Error("fixture incomplete cleanup");e.code="NATIVE_CLEANUP_INCOMPLETE";throw e;}});
+ const base=new URL(g.url).origin;
+ try{
+  const r=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+  const c=await r.json();const args={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:randomBytes(32).toString("base64url"),code_challenge_method:"S256",resource};
+  for(let i=0;i<2;i++){const response=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual"});assert.equal(new URL(response.headers.get("location")).searchParams.get("error"),"access_denied");await response.body?.cancel();}
+  assert.equal(calls,1);
+ }finally{await g.close();}
+});
