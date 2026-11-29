@@ -205,3 +205,21 @@ implementation was safety-blocked and retired; do not recreate it through
 another tool or transport. A supported normal native login integration
 within the approved trust boundary is required for real acceptance.
 No deployment, no actual credentials, no user login request, no Public API.
+
+### System Internal API contract inspection (P01/P03)
+
+Deployed AIO static inspection confirms the consolidated router mounts
+generated UI routes at /api, distinct from /connect/api/v1. Candidate
+GET /api/software/version returns data.software_version and an optional
+untyped upgrade field. GET /api/system_info returns data with an
+is_dark_site number and sensitive fields including token. Implement
+candidate-only browser read projection for software_version and
+boolean dark-site status, requiring existing bound native identity,
+matching product build and final auth before and after the read.
+No raw response or untyped upgrade/customer/token fields leave the
+browser evaluator. Synthetic Chromium tests cover identity mismatch,
+account change, expiry, denied and malformed responses, projection,
+and rejection of public API path. Browser units 12/12, affected
+Chromium 1/1 PASS. Actual authenticated read NOT_RUN; candidates
+remain absent from MCP executable catalog. No credential handling,
+DP configuration change or public deployment.
