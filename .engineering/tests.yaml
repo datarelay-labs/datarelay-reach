@@ -79,7 +79,7 @@ scenarios:
     timeout_seconds: 300
     agent_default: false
     scope: integration
-    name: Synthetic isolated Chromium session lifecycle
+    name: Synthetic Chromium lifecycle and Control-style CLI UI test
     level: integration
     domains:
       - "core"
@@ -87,8 +87,9 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture"
+    command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture && npm run test:cli:fixture"
     invariants:
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
+      - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
     release_gate: false

@@ -85,3 +85,22 @@ user operations only. No remote desktop or SSH configuration changes.
 Noninteractive rejection is tested; actual X11 display forwarding and
 authenticated DP execution are NOT_RUN. No claim of supported MFA/SSO or
 complete memory-only storage verification.
+
+## Control-style server automation
+
+Owner requested using the same server-side Playwright CLI workflow as Control.
+Actual Control main-v2 d909b32ae61360bf7a34490cfab0d2803cc2b193 source
+(e2e/README.md, package.json, playwright.config.ts) confirms @playwright/test,
+single worker, explicit projects and zero automatic retries. noVNC use was
+not established from those files. DEV DR Atlas already has Chromium and
+Playwright; x11vnc, websockify and noVNC assets were not found.
+
+Added pinned Playwright Test CLI projects fixture and dp. Synthetic UI 1/1
+PASS and actual approved AIO headless tests 2/2 PASS: native entry, anonymous
+status and current-user API denial; staged Next/Sign In with password empty,
+Sign In disabled, two non-read requests blocked and zero native Local
+credential submissions attempted. This is actual browser coverage, not
+actual authenticated DP session coverage. No external desktop or SSH
+changes were made. Optional graphical proof is still unverified. A new
+private remote handoff is a candidate pending security authorization;
+do not publish a remote browser/debug endpoint or collect credentials.
