@@ -1,0 +1,814 @@
+[
+  {
+    "name": "search-0",
+    "kind": "search",
+    "input": {},
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "auth.status",
+          "summary": "Native authentication state",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": false,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        },
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-1",
+    "kind": "search",
+    "input": {
+      "query": "native"
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "auth.status",
+          "summary": "Native authentication state",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": false,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        },
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-2",
+    "kind": "search",
+    "input": {
+      "query": "NATIVE user"
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 1,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-3",
+    "kind": "search",
+    "input": {
+      "query": "﻿native user"
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 1,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-4",
+    "kind": "search",
+    "input": {
+      "query": "nativeuser"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-5",
+    "kind": "search",
+    "input": {
+      "area": "authentication"
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "auth.status",
+          "summary": "Native authentication state",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": false,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        },
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-6",
+    "kind": "search",
+    "input": {
+      "area": "ids"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-7",
+    "kind": "search",
+    "input": {
+      "query": "native",
+      "page": 1,
+      "page_size": 1
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "auth.status",
+          "summary": "Native authentication state",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": false,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 1,
+        "total": 2,
+        "has_more": true
+      }
+    }
+  },
+  {
+    "name": "search-8",
+    "kind": "search",
+    "input": {
+      "query": "native",
+      "page": 2,
+      "page_size": 1
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 2,
+        "page_size": 1,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-9",
+    "kind": "search",
+    "input": {
+      "page": 10000,
+      "page_size": 50
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 10000,
+        "page_size": 50,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-10",
+    "kind": "search",
+    "input": {
+      "page": 1
+    },
+    "expected": {
+      "operations": [
+        {
+          "operation_id": "auth.status",
+          "summary": "Native authentication state",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": false,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        },
+        {
+          "operation_id": "user.current",
+          "summary": "Check current native user read",
+          "area": "authentication",
+          "effect": "read",
+          "risk_class": "ordinary_read",
+          "native_auth_required": true,
+          "verification": "poc-only",
+          "product_version": "7.0.0"
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 2,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-11",
+    "kind": "search",
+    "input": {
+      "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-12",
+    "kind": "search",
+    "input": {
+      "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-13",
+    "kind": "search",
+    "input": {
+      "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-14",
+    "kind": "search",
+    "input": {
+      "query": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-15",
+    "kind": "search",
+    "input": {
+      "query": "native\n"
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-16",
+    "kind": "search",
+    "input": {
+      "query": null
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-17",
+    "kind": "search",
+    "input": {
+      "page": 0
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-18",
+    "kind": "search",
+    "input": {
+      "page": 1.5
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-19",
+    "kind": "search",
+    "input": {
+      "page_size": 51
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-20",
+    "kind": "search",
+    "input": {
+      "area": "unknown"
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-21",
+    "kind": "search",
+    "input": {
+      "include_unverified": true
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-22",
+    "kind": "search",
+    "input": {
+      "url": "https://fixture.invalid"
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-23",
+    "kind": "search",
+    "input": {
+      "page": true
+    },
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-24",
+    "kind": "search",
+    "input": null,
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-25",
+    "kind": "search",
+    "input": [],
+    "expected": {
+      "error": "INVALID_INPUT"
+    }
+  },
+  {
+    "name": "search-26",
+    "kind": "search",
+    "input": {
+      "query": "system.info"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-27",
+    "kind": "search",
+    "input": {
+      "query": "system.version"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-28",
+    "kind": "search",
+    "input": {
+      "query": "sensor.record"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-29",
+    "kind": "search",
+    "input": {
+      "query": "connector.list"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-30",
+    "kind": "search",
+    "input": {
+      "query": "data.enrichment"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-31",
+    "kind": "search",
+    "input": {
+      "query": "detection.list"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-32",
+    "kind": "search",
+    "input": {
+      "query": "event.search"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-33",
+    "kind": "search",
+    "input": {
+      "query": "case.list"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-34",
+    "kind": "search",
+    "input": {
+      "query": "parser.list"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-35",
+    "kind": "search",
+    "input": {
+      "query": "report.config.list"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-36",
+    "kind": "search",
+    "input": {
+      "query": "ids.custom.exists"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "search-37",
+    "kind": "search",
+    "input": {
+      "query": "ids.custom.upload"
+    },
+    "expected": {
+      "operations": [],
+      "pagination": {
+        "page": 1,
+        "page_size": 20,
+        "total": 0,
+        "has_more": false
+      }
+    }
+  },
+  {
+    "name": "describe-auth.status",
+    "kind": "describe",
+    "input": "auth.status",
+    "expected": {
+      "operation": {
+        "operation_id": "auth.status",
+        "summary": "Native authentication state",
+        "area": "authentication",
+        "effect": "read",
+        "risk_class": "ordinary_read",
+        "native_auth_required": false,
+        "verification": "poc-only",
+        "product_version": "7.0.0"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "OK"
+          },
+          "authenticated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "authenticated"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "describe-user.current",
+    "kind": "describe",
+    "input": "user.current",
+    "expected": {
+      "operation": {
+        "operation_id": "user.current",
+        "summary": "Check current native user read",
+        "area": "authentication",
+        "effect": "read",
+        "risk_class": "ordinary_read",
+        "native_auth_required": true,
+        "verification": "poc-only",
+        "product_version": "7.0.0"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "OK"
+          },
+          "current_user_read": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "status",
+          "current_user_read"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "describe-unknown.operation",
+    "kind": "describe",
+    "input": "unknown.operation",
+    "expected": null
+  },
+  {
+    "name": "describe-system.info",
+    "kind": "describe",
+    "input": "system.info",
+    "expected": null
+  },
+  {
+    "name": "describe-system.version",
+    "kind": "describe",
+    "input": "system.version",
+    "expected": null
+  },
+  {
+    "name": "describe-sensor.record",
+    "kind": "describe",
+    "input": "sensor.record",
+    "expected": null
+  },
+  {
+    "name": "describe-connector.list",
+    "kind": "describe",
+    "input": "connector.list",
+    "expected": null
+  },
+  {
+    "name": "describe-data.enrichment",
+    "kind": "describe",
+    "input": "data.enrichment",
+    "expected": null
+  },
+  {
+    "name": "describe-detection.list",
+    "kind": "describe",
+    "input": "detection.list",
+    "expected": null
+  },
+  {
+    "name": "describe-event.search",
+    "kind": "describe",
+    "input": "event.search",
+    "expected": null
+  },
+  {
+    "name": "describe-case.list",
+    "kind": "describe",
+    "input": "case.list",
+    "expected": null
+  },
+  {
+    "name": "describe-parser.list",
+    "kind": "describe",
+    "input": "parser.list",
+    "expected": null
+  },
+  {
+    "name": "describe-report.config.list",
+    "kind": "describe",
+    "input": "report.config.list",
+    "expected": null
+  },
+  {
+    "name": "describe-ids.custom.exists",
+    "kind": "describe",
+    "input": "ids.custom.exists",
+    "expected": null
+  },
+  {
+    "name": "describe-ids.custom.upload",
+    "kind": "describe",
+    "input": "ids.custom.upload",
+    "expected": null
+  }
+]

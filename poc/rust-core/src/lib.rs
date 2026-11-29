@@ -3,6 +3,7 @@
 //! after retrieval; this module cannot authorize or execute any operation.
 #![forbid(unsafe_code)]
 use serde_json::{json, Value};
+pub mod catalog;
 pub mod session_ledger;
 
 pub const MAX_RESPONSE_BYTES: usize = 262_144;

@@ -105,3 +105,20 @@ request. It is not yet wired to rmcp or any native adapter; cancellation,
 cleanup execution, active session expiry, and request-to-owner binding are
 integration requirements, not provided by this ledger. No live DP, credentials,
 public service or actual AI-client acceptance. HTTP SDK 3/3, ledger 4/4 PASS.
+
+
+## Operation catalog parity
+
+Pure Rust search/describe metadata implements the two existing PoC entries
+only, bounded query (128 UTF-16 units), area, page (1–10000), page size
+(1–50), exact result schema, and no raw routes. The static allowlist is checked
+against the existing verified source in unit tests; discovered metadata
+cannot add an operation. This does not parse arbitrary external catalogs,
+authorize operations, or implement dispatch. `cargo run --locked --example
+catalog_parity` and `node catalog-parity.mjs` execute the same 53 fixtures
+against the Rust and canonical JavaScript metadata functions. The checked-in
+fixtures were generated from the JS reference, including all twelve discovery
+candidates, negative inputs, pagination, UTF-16 and whitespace cases.
+Both 53/53 PASS; full Rust library 10/10 and Clippy warnings-as-errors PASS.
+MCP tool integration, live product access, and exhaustive Unicode parity
+remain unverified.
