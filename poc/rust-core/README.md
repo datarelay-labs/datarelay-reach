@@ -24,3 +24,45 @@ DEV DR Atlas, rustc 1.100.0, 2026-11-29, one run after warmup:
 Results are illustrative, not a gateway speedup or a repeatability claim.
 CPU/RSS, p95/p99, multithreaded load and real product acceptance are not yet
 measured. Rust tests 4/4 and Clippy warnings-as-errors PASS locally.
+
+
+## Contract parity and concurrent projection load
+
+`cargo run --locked --example parity` and `node parity-browser.mjs` execute
+38 shared synthetic cases. The JS test invokes the actual browser evaluator
+with synthetic fetch responses and identity/build evidence in Node (not a
+Chromium or real DP test). 36 cases have equal outcomes; two explicitly
+expected stricter Rust rejections (deep JSON and unpaired Unicode surrogate).
+These are intentional fail-closed differences, not claims of exact equivalence.
+Byte limits and invalid UTF-8 are independently covered by Rust unit tests.
+
+Build `cargo build --locked --release --example load`, then run
+`python3 run-load.py` for the 1/4/16-worker comparison. Same payloads, fixed
+operation counts, 100 warmup iterations per worker, synchronized start,
+per-operation latency and whole-process CPU/RSS from GNU time. Rust native
+threads versus Node worker threads; this is CPU parallelism, **not** concurrent
+HTTP/DP requests or the memory cost of the full Gateway. Node per-worker V8
+runtime overhead is included; normal asynchronous Node HTTP would not require
+one worker per request. CPU time includes process startup/warmup and output;
+throughput excludes startup but includes joining/collecting results. One
+non-isolated host run; no statistical or production performance claim.
+
+DEV DR Atlas (8 logical CPUs visible), rustc 1.100.0, Node v24.21.0:
+
+| Bytes | Workers | Runtime | ops/s | p50 us | p95 us | p99 us | CPU s | Peak RSS KiB |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+|166|1|Rust|848838|0.84|1.52|1.67|0.07|3200|
+|166|1|Node|438064|1.38|3.72|6.79|0.50|73864|
+|166|4|Rust|2601431|0.87|1.68|4.30|0.08|3328|
+|166|4|Node|975574|1.86|7.63|14.45|1.07|119548|
+|166|16|Rust|3211585|0.89|1.95|4.34|0.11|2816|
+|166|16|Node|776418|2.97|11.68|25.56|3.06|280624|
+|65574|1|Rust|28323|30.60|53.19|71.92|0.56|2560|
+|65574|1|Node|11088|74.19|142.34|295.43|1.72|73520|
+|65574|4|Rust|102008|30.91|56.04|86.04|0.61|2944|
+|65574|4|Node|39977|77.78|154.99|318.96|2.23|109872|
+|65574|16|Rust|186281|30.89|62.49|138.53|0.66|4480|
+|65574|16|Node|50310|95.14|378.00|4179.43|4.47|283312|
+
+Integration gate remains open: actual native identity boundaries, streaming
+transport and full end-to-end resource measurements are not tested here.

@@ -154,9 +154,10 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
+      - "shared fixtures exercise actual JavaScript evaluator and Rust, explicit stricter malformed Unicode/depth policy"
       - "no execution, authentication, network or live DP integration"
     release_gate: false
