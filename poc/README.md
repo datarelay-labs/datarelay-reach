@@ -347,3 +347,44 @@ batch remains unexecuted until the designated accounts sign in.
 ### Native Local privilege profile correction
 
 The real owner run confirmed all three native identities/scopes and logout/denial, but the prior assumed top-level profile field/display label failed for all three. Actual deployed Local login/controller/rank source identifies `profile_info.name` and internal built-in names `super_admin` / `user`. Compare the exact native field; only enumerated built-in names or OTHER/UNAVAILABLE are reported. A mismatched profile remains a failed privilege check, not a grant. The read-only candidate independently observes designated tenant metadata when identity and scope match; a profile mismatch or denied list no longer suppresses known-target read evidence, and summary PASS still requires matching privileges. No writes. Real corrected role/tenant proof remains NOT_RUN.
+
+## Combined actual role and disposable chart candidate
+
+Owner has approved ordinary lab chart testing and created the three
+accounts/two tenants. Before the new `--roles-chart` run, owner creates
+one **disposable, unused, custom chart** named exactly `MCP-Test-Chart`
+in `MCP-Test-A`. Do not attach it to any dashboard, report, rule or other
+object. Leave both temporary names `MCP-Test-Chart-Renamed` and
+`MCP-Test-Chart-Denied` unused. Do not edit the fixture concurrently.
+Do not designate a real chart by renaming it to the test name.
+Use the same approved SSH-only noVNC procedure and origin/pin as before,
+with `--roles-chart`; login once per prompted account (admin, mcp-reader,
+mcp-tenant), press Enter after each. No further terminal inputs are needed.
+Admin context is retained only through the reader test, then both sessions
+log out; tenant session follows. The old `--roles` mode stays read-only
+apart from logout.
+
+This is explicitly a first controlled trial of the actual chart update
+contract on the disposable chart, **not yet a verified MCP operation**.
+The deployed controller has a chart validate_only branch that does not
+call persistence; the model permits name-only PUT, and body cust_id can
+signal a move, so the body is exactly {name} and tenant is fixed in query.
+Downstream update preservation is not yet proven. Recheck exact product
+build, native account, scope and built-in profile on each step. Admin
+confirms test tenant and unique chart; reject known usage references and
+temporary-name collisions. Read both accounts, compare canonical content
+fingerprints (exclude name/audit changes and role-dependent permissions
+for cross-role comparisons; preserve admin permission fingerprint).
+Verify dry-run state unchanged, rename, reader's same name-update
+operation denied with 403 and still-authenticated read, state unchanged,
+then restore and verify. Only known changed states are automatically
+restored; no blind overwrite or retry. If state has unexpected content,
+session is lost, or process is interrupted, original state may require
+manual recovery of the disposable object. The test does not provide
+atomic compare-and-swap; no concurrent edits. All output is sanitized
+status only; identifiers/hashes remain in memory. No ACL/body tenant
+changes, arbitrary API path, creation/deletion or shared objects.
+No product writes have been performed by this development turn.
+Actual test execution requires the owner-designated chart and native
+logins. P06 business-data scope, MFA/SSO, expiry/restart, full TLS
+enforcement and external AI client remain separate gates.

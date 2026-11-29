@@ -11,7 +11,8 @@ import { verifyNativeLogout } from "./logout_proof.mjs";
 import { requestCurrentSessionLogout } from "./native_logout.mjs";
 import {inspectRole,rolePlan,summarizeRoles} from "./tenant_role_proof.mjs";
 const batch=process.env.ISOC_POC_BATCH==="1";
-const roles=process.env.ISOC_POC_ROLES==="1";
+const chart=process.env.ISOC_POC_CHART==="1";
+const roles=process.env.ISOC_POC_ROLES==="1"||chart;
 
 const TMPFS_MAGIC = 0x01021994;
 const result = {native_login_verified:false,current_user_read:false,native_logout_verified:false};
@@ -72,34 +73,56 @@ async function main() {
   }
   ui=createInterface({input:process.stdin,output:process.stdout});
   if(roles){
-    const reports={};let targets=null;
+    const reports={};let targets=null,retained=null;
+    let chartResult={target:"NOT_RUN"};
+    const close=async(session,report)=>{
+      try{report.logout_request=await requestCurrentSessionLogout(session.page,cfg.origin,session.proof);}
+      catch{report.logout_request="OUTCOME_UNKNOWN";}
+      try{Object.assign(report,await verifyNativeLogout(session.proof));}
+      catch{report.logout_check="STATUS_UNAVAILABLE";}
+      await session.ctx.close();
+    };
     console.log("Approved native DP:",cfg.origin);
     console.log("Role test: three distinct native sessions. Enter once after each login. Never type passwords here.");
-    for(const role of rolePlan){
-      const session=await fresh();
-      const {ctx,page,proof}=session;
-      let report={};
-      try{
-        console.log("Sign in with the designated account:",role.name);
-        await ui.question("After this account is fully logged in, press Enter: ");
-        const observed=await inspectRole(page,cfg.origin,role.name,targets);
-        report=observed.report;
-        if(role.name==="admin")targets=observed.targets;
-      }catch{report={role_check:"INCOMPLETE"};}
-      finally{
-        try{report.logout_request=await requestCurrentSessionLogout(page,cfg.origin,proof);}
-        catch{report.logout_request="OUTCOME_UNKNOWN";}
-        try{Object.assign(report,await verifyNativeLogout(proof));}
-        catch{report.logout_check="STATUS_UNAVAILABLE";}
-        await ctx.close();
+    if(chart)console.log("Disposable chart proof enabled: MCP-Test-A / MCP-Test-Chart only. Do not edit it or interrupt the test.");
+    try{
+      for(const role of rolePlan){
+        const session=await fresh();
+        const {ctx,page}=session;
+        let report={};
+        try{
+          await page.bringToFront();
+          console.log("Sign in with the designated account:",role.name);
+          await ui.question("After this account is fully logged in, press Enter: ");
+          const observed=await inspectRole(page,cfg.origin,role.name,targets);
+          report=observed.report;
+          if(role.name==="admin")targets=observed.targets;
+          if(chart&&role.name==="mcp-reader"&&retained&&targets&&report.identity_match&&report.scope_match&&report.privilege_match){
+            const {exerciseNativeChart}=await import("./native_chart_proof.mjs");
+            chartResult=await exerciseNativeChart(retained.session.page,page,cfg.origin,targets[0]);
+          }
+        }catch{report.role_check="INCOMPLETE";}
+        finally{
+          if(chart&&role.name==="admin"&&targets&&report.identity_match&&report.scope_match&&report.privilege_match){
+            retained={session,report};
+          }else await close(session,report);
+          if(role.name==="mcp-reader"&&retained){
+            const old=retained;retained=null;
+            await close(old.session,old.report);
+          }
+        }
+        reports[role.name]=report;
+        console.log("Account check finished:",role.name);
+        if(role.name==="admin"&&!targets)console.log("Admin tenant reference unavailable; subsequent direct target checks skipped.");
       }
-      reports[role.name]=report;
-      console.log("Account check finished:",role.name);
-      // Never carry a failed admin reference into cross-tenant reads.
-      if(role.name==="admin"&&!targets)console.log("Admin tenant reference unavailable; subsequent direct target checks skipped.");
-    }
+    }finally{if(retained)await close(retained.session,retained.report);}
     delete result.native_login_verified;delete result.current_user_read;delete result.native_logout_verified;
-    Object.assign(result,{mode:"roles",reports,summary:summarizeRoles(reports)});
+    Object.assign(result,{mode:chart?"roles-chart":"roles",reports,summary:summarizeRoles(reports)});
+    if(chart){
+      result.chart=chartResult;
+      result.summary.write_test=["baseline","validate_only","admin_change","reader_denial","unchanged_after_denial","restore"].every(k=>chartResult[k]==="PASS")?"PASS":
+        chartResult.target==="NOT_RUN"?"NOT_RUN":"INCOMPLETE";
+    }
     return;
   }
   const {ctx,page,proof}=await fresh();
@@ -160,7 +183,8 @@ if(roles){
   const r=result.summary;
   if(!r||!r.admin_reference||!r.root_user_read||!r.tenant_identity_scope||!r.tenant_own_metadata_read||
      !r.tenant_other_metadata_not_listed||!r.tenant_other_metadata_denied||
-     Object.values(result.reports).some(v=>v.logout_check!=="PASS"))process.exitCode=1;
+     Object.values(result.reports).some(v=>v.logout_check!=="PASS")||
+     (chart&&(!result.chart||!["baseline","validate_only","admin_change","reader_denial","unchanged_after_denial","restore"].every(k=>result.chart[k]==="PASS"))))process.exitCode=1;
 }else if(!result.native_login_verified||!result.current_user_read||!result.native_logout_verified||
    !result.post_logout_read_denied||
    (batch?!(result.mcp_sdk_connected&&result.mcp_tools_verified&&result.mcp_native_read&&

@@ -97,6 +97,7 @@ scenarios:
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
+      - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
     release_gate: false
 
   - id: POC-NOVNC-TRANSPORT-001

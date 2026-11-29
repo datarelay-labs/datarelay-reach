@@ -107,3 +107,20 @@ PoC 후 최소 설계 확정: 언어/SDK, 로그인 UX, transport, 메모리 세
 - Actual role batch at 63ce959: three native login/identity/scope and logout/read denial PASS; privilege comparison false (incorrect assumed field/display naming); tenant tests NOT_RUN. Source-grounded correction uses Local profile_info.name and built-in internal identifiers, with explicit profile outcome and independent read-only tenant observations under matching identity/scope. Synthetic regression PASS; actual corrected privilege and tenant metadata NOT_RUN. No authorization expansion or writes.
 
 - P04/P05 reversible test orchestration: actual chart PUT controller/model/service metadata confirms name and optional fields, validation, exact existing ID and cust_id and downstream repository. It does not prove name-only PUT preserves all other fields; no live adapter is enabled. Added synthetic-only orchestration of designated disposable chart read, rename, readback, still-authenticated reader 403, unchanged state and verified restore. Unexpected collateral changes cause conflict, not blind overwrite; unknown mutation result is reconciled before a bounded restore. Compare all fixture fields except modified_at/modified_by; actual role-specific projection, API semantics, exact disposable object and concurrency contract still require confirmation. Seven synthetic cases PASS; actual P04/P05 NOT_RUN. No actual product mutation.
+
+- P04/P05 combined live candidate: deployed update controller exposes
+  chart validate_only=true (validation without persistence); update model
+  permits optional name, body cust_id may signal tenant move. Added
+  explicit --roles-chart operator mode for owner-created unused
+  MCP-Test-A / MCP-Test-Chart only, fixed name-only PUT with verified
+  identity/scope/profile/build and baseline fingerprints. Admin and
+  reader separate contexts retained until bounded change/denial/restore
+  completes. Dry-run readback, actual change readback, reader 403 plus
+  continued authorized read, unchanged admin state, known-state restore;
+  wrong role/target, collateral state changes, unexpected reader write,
+  expired session and dry-run mutation covered by 7 Chromium fixtures.
+  Browser policy 19/19, total synthetic Chromium CLI 11/11 PASS.
+  No live write executed; actual preservation/authorization is the
+  purpose of the isolated trial. No CAS, no guaranteed restoration on
+  interruption or unexpected state; operator must use disposable unused
+  chart without concurrent edits. Not exposed as MCP catalog operation.
