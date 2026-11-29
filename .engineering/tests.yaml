@@ -93,3 +93,24 @@ scenarios:
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
       - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
     release_gate: false
+
+  - id: POC-NOVNC-TRANSPORT-001
+    cost: medium
+    estimated_seconds: 20
+    timeout_seconds: 120
+    agent_default: false
+    scope: integration
+    name: Private noVNC transport with synthetic display
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/browser && npm run test:novnc"
+    invariants:
+      - "operator-only terminal, loopback listeners, mandatory VNC authentication"
+      - "actual headed Chromium and synthetic noVNC connection, no DP access"
+      - "owned temporary display and memory workspace cleanup"
+    release_gate: false

@@ -132,5 +132,60 @@ role-based operation tests and MCP session delegation are still NOT_RUN.
 Actual login needs a trusted operator-controlled native UI; headless
 Playwright alone cannot create a valid session without authentication.
 The earlier graphical SSH proof remains optional, not a prerequisite for
-ordinary CLI tests. A temporary private remote browser handoff is a candidate,
-not deployed. A new remote login surface requires a separate security decision.
+ordinary CLI tests. The owner subsequently approved a temporary SSH-only noVNC handoff;
+see the following operator procedure. No persistent remote desktop is deployed.
+
+## Owner-approved temporary noVNC login proof
+
+DEV DR Atlas dependencies: Ubuntu packages x11vnc, novnc, websockify,
+Xvfb, xauth and dbus-run-session; locked Playwright and existing Chromium.
+The launcher runs as the regular user with a private Xvfb display, Xauthority,
+tmpfs workspace, and one authenticated VNC viewer. It verifies exact
+loopback listeners owned by the launched processes. It never exposes a
+public listener, changes SSH/firewall policy, starts a system service,
+or asks for DP credentials. Clipboard exchange and recording are disabled.
+VNC transport is protected by the SSH tunnel; VNC password is separate
+and limited to eight characters, so use a fresh random eight-character
+password. This is a trusted single development host PoC, not hardened
+multi-user production isolation. Host root and the same OS account
+remain trusted; complete D05 storage/egress proof is pending.
+
+First create local port forwarding over the existing DEV DR Atlas SSH
+connection (use the same SSH host/port/account as normal):
+```sh
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:16080:127.0.0.1:16080 aella@YOUR_EXISTING_SSH_HOST
+```
+A Termius local forwarding profile can use local 16080 and remote
+127.0.0.1:16080 on the existing saved DEV DR Atlas connection. Client support
+is not verified. No XQuartz is required.
+
+Inside the SSH terminal:
+```sh
+cd /home/aella/stellar-cyber-isoc-mcp/poc/browser
+./private_novnc.sh https://YOUR_APPROVED_DP 'sha256//YOUR_VERIFIED_SPKI'
+```
+
+Set a **new temporary VNC password**, not a DP password, at the hidden
+interactive prompt. Confirm creation if prompted. Wait for "Private noVNC
+ready", open http://127.0.0.1:16080/vnc.html on the same client with the
+SSH forwarding active, click Connect, and enter the temporary VNC password.
+Use the real DP UI in the displayed browser to authenticate normally;
+do not send credentials to the terminal or AI. After normal login, press
+Enter in the SSH terminal for the fixed status/current-user proof. Then
+use the native current-session Logout button and press Enter again.
+Return only the final JSON booleans/error. This proof closes the browser
+afterward and does not leave a reusable authenticated session.
+
+The display, VNC and proxy terminate at proof completion or the bounded
+20-minute limit; disconnect cleanup is best-effort. Do not leave the
+terminal open unattended. Ctrl-C to cancel. No secret or raw account record
+is returned. Existing unrelated processes are not stopped. The actual
+operator connection and real DP login are still NOT_RUN.
+
+Local transport smoke (no real DP, only synthetic temporary VNC password):
+```sh
+npm run test:novnc
+```
+Checks actual loopback bindings, RFB auth type, headed Chromium, noVNC
+password prompt, successful synthetic VNC connection and visible canvas.
+Confirm no owned listener or temporary workspace remains after exit.

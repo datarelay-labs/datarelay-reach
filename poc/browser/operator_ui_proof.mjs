@@ -1,8 +1,9 @@
 // Human-operated native browser proof. Never fills, reads, or submits login fields.
 import { chromium } from "playwright";
 import { createInterface } from "node:readline/promises";
-import { mkdtemp, rm, statfs } from "node:fs/promises";
+import { mkdtemp, rm, statfs, stat, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { settings } from "./surface_probe.mjs";
 
 const TMPFS_MAGIC = 0x01021994;
@@ -16,7 +17,21 @@ async function main() {
     throw new Error("Memory-backed workspace is required.");
   const cfg=settings(process.argv[2],process.argv[3]||"");
   if(process.argv.length>4) throw new Error("Only approved origin and optional public pin accepted.");
-  dir=await mkdtemp(join("/dev/shm","isoc-native-ui-"));
+  // If launched by private_novnc, nest browser files in the wrapper's owned
+  // memory workspace so outer cleanup also removes them after a signal.
+  let parent="/dev/shm";
+  if(process.env.TMPDIR?.startsWith("/dev/shm/isoc-novnc.")){
+    const candidate=await realpath(process.env.TMPDIR);
+    const meta=await stat(candidate);
+    if(!/^\/dev\/shm\/isoc-novnc\.[A-Za-z0-9]+$/.test(candidate) ||
+       !meta.isDirectory() || meta.uid!==process.getuid() || (meta.mode&0o077)!==0 ||
+       (await statfs(candidate)).type!==TMPFS_MAGIC)
+      throw new Error("Invalid private memory workspace.");
+    parent=candidate;
+  }
+  dir=await mkdtemp(join(parent,"isoc-native-ui-"));
+  process.env.PLAYWRIGHT_BROWSERS_PATH=process.env.PLAYWRIGHT_BROWSERS_PATH ||
+    join(homedir(),".cache","ms-playwright");
   // Browser temporary profile and cache in tmpfs. Do not use a persistent context.
   process.env.TMPDIR=dir;
   process.env.XDG_CACHE_HOME=dir;
