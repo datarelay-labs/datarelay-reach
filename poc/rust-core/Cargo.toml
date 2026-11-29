@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 serde_json = "=1.0.154"
+tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
 rmcp = { version = "=3.12.0", default-features = false, features = ["server", "client", "transport-streamable-http-server"] }

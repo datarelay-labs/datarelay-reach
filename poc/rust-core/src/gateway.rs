@@ -2,7 +2,7 @@
 //! authenticate transport requests; this module does not issue or accept credentials.
 use crate::{
     catalog,
-    session_ledger::{Lease, SessionLedger},
+    session_ledger::{Lease, LedgerError, SessionLedger},
 };
 use serde_json::{json, Value};
 use std::sync::{
@@ -84,13 +84,17 @@ impl ReadGateway {
         ledger: Arc<Mutex<SessionLedger>>,
         lease: Lease,
         initially_authenticated: bool,
-    ) -> Self {
-        Self(Arc::new(Shared {
+    ) -> Result<Self, LedgerError> {
+        ledger
+            .lock()
+            .map_err(|_| LedgerError::Closed)?
+            .claim(lease)?;
+        Ok(Self(Arc::new(Shared {
             ledger,
             lease,
             busy: AtomicBool::new(false),
             was_authenticated: AtomicBool::new(initially_authenticated),
-        }))
+        })))
     }
     pub fn active(&self) -> bool {
         self.0.active()
@@ -216,7 +220,7 @@ mod tests {
         let lease = l.reserve(1, now, Duration::from_secs(1)).unwrap();
         l.activate(lease, now).unwrap();
         let l = Arc::new(Mutex::new(l));
-        let g = ReadGateway::new(l.clone(), lease, true);
+        let g = ReadGateway::new(l.clone(), lease, true).unwrap();
         (l, lease, g)
     }
     fn native(d: Dispatch) -> ReadFlight {

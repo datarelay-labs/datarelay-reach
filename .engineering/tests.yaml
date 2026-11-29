@@ -165,5 +165,6 @@ scenarios:
       - "pure session reservation ledger: bounded capacity, generation isolation, pending expiry, revoke/shutdown and cleanup acknowledgement"
       - "Rust and JS catalog 53 shared search/describe cases; verified-only metadata and discovered candidate denial"
       - "Rust read dispatch binds ledger generation, fixed catalog, one native read per binding, cancelled/late result rejection; direct SDK HTTP owner-isolated synthetic integration"
+      - "trusted asynchronous typed adapter, unique gateway claim, six-tool SDK lifecycle, one-shot logout, automatic expiry and cancellation; successful cleanup alone releases capacity"
       - "no public listener, actual authentication or live DP integration"
     release_gate: false

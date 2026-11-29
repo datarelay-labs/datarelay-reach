@@ -501,13 +501,13 @@ mod http_fixture {
             let ledger = Arc::new(Mutex::new(l));
             let ct = CancellationToken::new();
             let fa = Integrated {
-                gateway: ReadGateway::new(ledger.clone(), a, true),
+                gateway: ReadGateway::new(ledger.clone(), a, true).unwrap(),
                 authenticated: Arc::new(AtomicBool::new(true)),
                 started: Arc::new(Notify::new()),
                 release: Arc::new(Notify::new()),
             };
             let fb = Integrated {
-                gateway: ReadGateway::new(ledger.clone(), b, false),
+                gateway: ReadGateway::new(ledger.clone(), b, false).unwrap(),
                 authenticated: Arc::new(AtomicBool::new(false)),
                 started: Arc::new(Notify::new()),
                 release: Arc::new(Notify::new()),
@@ -618,5 +618,126 @@ mod http_fixture {
         })
         .await
         .expect("bounded integrated HTTP fixture");
+    }
+    use isoc_core_poc::adapter::{
+        lifecycle_tools, AdapterFuture, BoundSession, Limits, NativeAdapter,
+    };
+    struct LifecycleFixture(Arc<std::sync::atomic::AtomicUsize>);
+    impl NativeAdapter for LifecycleFixture {
+        fn read(&self, op: NativeRead) -> AdapterFuture<'_, NativeOutcome> {
+            Box::pin(async move {
+                match op {
+                    NativeRead::Status => NativeOutcome::Authenticated,
+                    NativeRead::CurrentUser => NativeOutcome::CurrentUserVerified,
+                }
+            })
+        }
+        fn logout(&self) -> AdapterFuture<'_, bool> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+        }
+        fn dispose(&self) -> AdapterFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+    }
+    struct LifecycleHandler(BoundSession);
+    impl ServerHandler for LifecycleHandler {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult {
+                tools: serde_json::from_value(lifecycle_tools()).unwrap(),
+                ..Default::default()
+            })
+        }
+        async fn call_tool(
+            &self,
+            req: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            let body = self
+                .0
+                .invoke(&req.name, &Value::Object(req.arguments.unwrap_or_default()))
+                .await;
+            let content = vec![ContentBlock::text(body.to_string())];
+            Ok(if body["status"] == "OK" {
+                CallToolResult::success(content)
+            } else {
+                CallToolResult::error(content)
+            }
+            .into())
+        }
+    }
+    #[tokio::test]
+    async fn six_tool_sdk_lifecycle_with_one_shot_logout() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut l = SessionLedger::new(1).unwrap();
+            let now = Instant::now();
+            let lease = l.reserve(1, now, Duration::from_secs(1)).unwrap();
+            l.activate(lease, now).unwrap();
+            let ledger = Arc::new(Mutex::new(l));
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let bound = BoundSession::new(
+                ledger.clone(),
+                lease,
+                Arc::new(LifecycleFixture(count.clone())),
+                Limits {
+                    read: Duration::from_secs(1),
+                    cleanup: Duration::from_secs(1),
+                    lifetime: Duration::from_secs(5),
+                },
+                true,
+            )
+            .unwrap();
+            let (s, c) = tokio::io::duplex(65536);
+            let (server, client) =
+                tokio::join!(LifecycleHandler(bound.clone()).serve(s), ().serve(c));
+            let server = server.unwrap();
+            let client = client.unwrap();
+            let list = client.list_tools(None).await.unwrap();
+            assert_eq!(
+                list.tools
+                    .iter()
+                    .map(|t| t.name.as_ref())
+                    .collect::<Vec<_>>(),
+                [
+                    "auth_status",
+                    "search_operations",
+                    "describe_operation",
+                    "execute_operation",
+                    "authenticate",
+                    "logout"
+                ]
+            );
+            for name in ["authenticate", "logout", "logout", "auth_status"] {
+                let r = client
+                    .call_tool(CallToolRequestParams::new(name))
+                    .await
+                    .unwrap();
+                let v: Value = serde_json::from_str(&r.content[0].as_text().unwrap().text).unwrap();
+                assert_eq!(
+                    v["status"],
+                    if name == "auth_status" {
+                        "AUTH_REQUIRED"
+                    } else {
+                        "OK"
+                    }
+                );
+            }
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            assert_eq!(ledger.lock().unwrap().reserved(), 0);
+            assert!(!bound.active());
+            client.cancel().await.unwrap();
+            server.cancel().await.unwrap();
+        })
+        .await
+        .expect("bounded lifecycle SDK test");
     }
 }
