@@ -368,4 +368,255 @@ mod http_fixture {
         .await
         .expect("bounded HTTP fixture");
     }
+
+    use isoc_core_poc::{
+        gateway::{tools, Dispatch, NativeOutcome, NativeRead, ReadGateway},
+        session_ledger::SessionLedger,
+    };
+    use std::{sync::Mutex, time::Instant};
+    use tokio::sync::Notify;
+    #[derive(Clone)]
+    struct Integrated {
+        gateway: ReadGateway,
+        authenticated: Arc<AtomicBool>,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl ServerHandler for Integrated {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult {
+                tools: if self.gateway.active() {
+                    serde_json::from_value(tools()).unwrap()
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            })
+        }
+        async fn call_tool(
+            &self,
+            req: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            let body = match self
+                .gateway
+                .begin(&req.name, &Value::Object(req.arguments.unwrap_or_default()))
+            {
+                Dispatch::Immediate(v) => v,
+                Dispatch::Native(f) => {
+                    let out = match f.operation() {
+                        NativeRead::Status => {
+                            if self.authenticated.load(Ordering::Acquire) {
+                                NativeOutcome::Authenticated
+                            } else {
+                                NativeOutcome::Anonymous
+                            }
+                        }
+                        NativeRead::CurrentUser => {
+                            self.started.notify_one();
+                            self.release.notified().await;
+                            if self.authenticated.load(Ordering::Acquire) {
+                                NativeOutcome::CurrentUserVerified
+                            } else {
+                                NativeOutcome::IdentityLost
+                            }
+                        }
+                    };
+                    f.complete(out)
+                }
+            };
+            let content = vec![ContentBlock::text(body.to_string())];
+            Ok(if body["status"] == "OK" {
+                CallToolResult::success(content)
+            } else {
+                CallToolResult::error(content)
+            }
+            .into())
+        }
+    }
+    type IntegratedHttp = StreamableHttpService<Integrated, LocalSessionManager>;
+    fn integrated_http(f: Integrated, ct: CancellationToken) -> IntegratedHttp {
+        IntegratedHttp::new(
+            move || Ok(f.clone()),
+            Default::default(),
+            StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(true)
+                .with_sse_keep_alive(None)
+                .with_allowed_hosts(["127.0.0.1:12345"])
+                .enforce_origin_validation()
+                .with_max_request_body_bytes(65536)
+                .with_cancellation_token(ct),
+        )
+    }
+    async fn start(s: &IntegratedHttp) -> String {
+        let r = s
+            .clone()
+            .oneshot(request("POST", INIT, None))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let sid = r.headers()["mcp-session-id"].to_str().unwrap().to_owned();
+        assert_eq!(result(r.into_body(), 1).await["id"], 1);
+        let n = s
+            .clone()
+            .oneshot(request(
+                "POST",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                Some(&sid),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(n.status(), StatusCode::ACCEPTED);
+        sid
+    }
+    async fn call(s: &IntegratedHttp, sid: &str, id: i64, name: &str, args: Value) -> Value {
+        let body=json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string();
+        let r = s
+            .clone()
+            .oneshot(request("POST", &body, Some(sid)))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = result(r.into_body(), id).await;
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    #[tokio::test]
+    async fn integrated_http_catalog_owner_isolation_revocation_and_capacity() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // Owner identity is provided by the trusted test harness, never by
+            // HTTP headers or arguments. Each owner has a separate SDK manager.
+            let now = Instant::now();
+            let mut l = SessionLedger::new(2).unwrap();
+            let a = l.reserve(1, now, Duration::from_secs(5)).unwrap();
+            let b = l.reserve(2, now, Duration::from_secs(5)).unwrap();
+            l.activate(a, now).unwrap();
+            l.activate(b, now).unwrap();
+            let ledger = Arc::new(Mutex::new(l));
+            let ct = CancellationToken::new();
+            let fa = Integrated {
+                gateway: ReadGateway::new(ledger.clone(), a, true),
+                authenticated: Arc::new(AtomicBool::new(true)),
+                started: Arc::new(Notify::new()),
+                release: Arc::new(Notify::new()),
+            };
+            let fb = Integrated {
+                gateway: ReadGateway::new(ledger.clone(), b, false),
+                authenticated: Arc::new(AtomicBool::new(false)),
+                started: Arc::new(Notify::new()),
+                release: Arc::new(Notify::new()),
+            };
+            let sa = integrated_http(fa.clone(), ct.child_token());
+            let sb = integrated_http(fb.clone(), ct.child_token());
+            let (ida, idb) = tokio::join!(start(&sa), start(&sb));
+            assert_ne!(ida, idb);
+            let list = sa
+                .clone()
+                .oneshot(request("POST", LIST, Some(&ida)))
+                .await
+                .unwrap();
+            let data = result(list.into_body(), 2).await;
+            assert_eq!(
+                data["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                [
+                    "auth_status",
+                    "search_operations",
+                    "describe_operation",
+                    "execute_operation"
+                ]
+            );
+            let search = call(&sa, &ida, 3, "search_operations", json!({"page_size":1})).await;
+            assert_eq!(search["pagination"]["total"], 2);
+            assert_eq!(search["pagination"]["has_more"], true);
+            assert_eq!(
+                call(
+                    &sa,
+                    &ida,
+                    4,
+                    "describe_operation",
+                    json!({"operation_id":"user.current"})
+                )
+                .await["result_schema"]["properties"]["current_user_read"]["const"],
+                true
+            );
+            assert_eq!(
+                call(
+                    &sa,
+                    &ida,
+                    5,
+                    "execute_operation",
+                    json!({"operation_id":"system.info","parameters":{}})
+                )
+                .await["status"],
+                "UNVERIFIED_OPERATION"
+            );
+            assert_eq!(
+                call(&sb, &idb, 6, "auth_status", json!({})).await["authenticated"],
+                false
+            );
+            let cross = sb
+                .clone()
+                .oneshot(request("POST", LIST, Some(&ida)))
+                .await
+                .unwrap();
+            assert_eq!(cross.status(), StatusCode::NOT_FOUND);
+            let sa1 = sa.clone();
+            let ida1 = ida.clone();
+            let flight = tokio::spawn(async move {
+                call(
+                    &sa1,
+                    &ida1,
+                    7,
+                    "execute_operation",
+                    json!({"operation_id":"user.current","parameters":{}}),
+                )
+                .await
+            });
+            fa.started.notified().await;
+            assert_eq!(
+                call(&sa, &ida, 8, "auth_status", json!({})).await["status"],
+                "LIMIT_EXCEEDED"
+            );
+            assert_eq!(
+                call(&sb, &idb, 9, "auth_status", json!({})).await["status"],
+                "OK"
+            );
+            ledger.lock().unwrap().invalidate(a).unwrap();
+            assert_eq!(ledger.lock().unwrap().reserved(), 2);
+            fa.release.notify_one();
+            assert_eq!(flight.await.unwrap()["status"], "AUTH_REQUIRED");
+            assert_eq!(
+                call(&sa, &ida, 10, "search_operations", json!({})).await["status"],
+                "AUTH_REQUIRED"
+            );
+            let deleted = sa
+                .clone()
+                .oneshot(request("DELETE", "", Some(&ida)))
+                .await
+                .unwrap();
+            assert!(deleted.status().is_success());
+            // Only the trusted harness may acknowledge completed disposal.
+            ledger.lock().unwrap().finish_cleanup(a).unwrap();
+            assert_eq!(ledger.lock().unwrap().reserved(), 1);
+            assert_eq!(
+                call(&sb, &idb, 11, "auth_status", json!({})).await["status"],
+                "OK"
+            );
+            ct.cancel();
+            ledger.lock().unwrap().shutdown();
+        })
+        .await
+        .expect("bounded integrated HTTP fixture");
+    }
 }
