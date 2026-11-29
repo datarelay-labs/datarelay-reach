@@ -46,6 +46,15 @@ export function createReadProof(page,target) {
       return read("user.current","name_or_email",expected);
     },
     verifyLoggedOutDenial:()=>read("user.current",null,null,true),
+    // Candidate-only; trusted caller must supply the existing native identity
+    // binding. These operations remain absent from the executable MCP catalog.
+    inspectSystem:async(id,expected,binding)=>{
+      const path=id==="system.version"?"/api/software/version":id==="system.info"?"/api/system_info":null;
+      if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
+        typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
+    },
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
          typeof language!=="string"||!/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(language))
@@ -62,7 +71,8 @@ export function createReadProof(page,target) {
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
-        op?.id==="candidate.user.preferences"?"/api/user-settings":null;
+        op?.id==="candidate.user.preferences"?"/api/user-settings":
+        op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -97,6 +107,38 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
+      if(op.id==="system.version"||op.id==="system.info"){
+        if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
+           /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
+          throw Error("Existing native identity required");
+        if(!authenticated)return {status:"AUTH_REQUIRED"};
+        const sameIdentity=async()=>{
+          const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
+          if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
+             !["root","partner","tenant"].includes(d.user_role))return false;
+          const scope=[d.org_id,d.cust_id];
+          if(scope.some(v=>v!==undefined&&v!==null&&(typeof v!=="string"||v.length>256)))return false;
+          const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+            new TextEncoder().encode(JSON.stringify([d.user_id,d.name,d.user_role,...scope.map(v=>v??null)])))))
+            .map(x=>x.toString(16).padStart(2,"0")).join("");
+          return hash===binding;
+        };
+        if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        const r=await read(path,262144);
+        // Recheck final auth and the same account after the candidate read.
+        const after=await read("/auth/is_authenticated",65536);
+        if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(r.status===401)return {status:"AUTH_REQUIRED"};
+        if(r.status===403)return {status:"FORBIDDEN"};
+        const d=r.body?.data;
+        if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+        if(op.id==="system.version"){
+          if(typeof d.software_version!=="string"||! /^[0-9][A-Za-z0-9._-]{0,95}$/.test(d.software_version))return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{software_version:d.software_version}};
+        }
+        if(![0,1].includes(d.is_dark_site))return {status:"UPSTREAM_ERROR"};
+        return {status:"OK",data:{is_dark_site:d.is_dark_site===1}};
+      }
       if(op.id==="auth.status") return {authenticated};
       if(denial) {
         if(op.id!=="user.current") throw new Error("Unsupported denial proof");

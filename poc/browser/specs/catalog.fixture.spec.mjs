@@ -2,9 +2,9 @@ import {test,expect} from "@playwright/test";
 import {createHash} from "node:crypto";
 import {browserRead,operation} from "../read_catalog.mjs";
 
-test("read catalog evaluator gates build, session and exact identity; returns only booleans",async({page,context})=>{
+test("read catalog evaluator gates build, session and exact identity; returns only bounded projections",async({page,context})=>{
   const origin="https://fixture.invalid";
-  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal",userId="fixture-id",scope="root",custId="fixture-A";
+  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal",userId="fixture-id",scope="root",custId="fixture-A",systemCalls=0,systemMode="normal";
   const digest=createHash("sha256").update(build).digest("hex");
   await context.route("**/*",async r=>{
     const u=new URL(r.request().url());
@@ -17,6 +17,14 @@ test("read catalog evaluator gates build, session and exact identity; returns on
       preferenceCalls++;
       if(!authenticated)return respond(403,{});
       return respond(200,{locale:{timezone:"UTC",language:"en"},settings:{unrelated:"not returned"}});
+    }
+    if(["/api/software/version","/api/system_info"].includes(u.pathname)){
+      systemCalls++;
+      if(systemMode==="forbidden")return respond(403,{});
+      if(systemMode==="change-account")userId="changed-after-read";
+      if(systemMode==="expire")authenticated=false;
+      if(systemMode==="malformed")return respond(200,{data:{software_version:"<unexpected>",is_dark_site:2}});
+      return respond(200,{data:{software_version:"7.0.0s",is_dark_site:1,token:"fixture-secret",uid:"private-id",most_recent_upgrade:{secret:"fixture-secret"}}});
     }
     if(u.pathname==="/auth/getcurrentuser"){
       userCalls++;
@@ -52,6 +60,24 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   expect(bound.identity_match).toBe(true);
   expect(bound.binding).toMatch(/^[a-f0-9]{64}$/);
   expect(await run("user.current",{field:"trusted_binding",binding:bound.binding})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
+  const candidate=(id,extra={})=>page.evaluate(browserRead,{origin,op:{id,path:id==="system.version"?"/api/software/version":"/api/system_info",method:"GET"},field:"trusted_binding",expected:"fixture",binding:bound.binding,denial:false,buildDigest:digest,...extra});
+  expect(await candidate("system.version")).toEqual({status:"OK",data:{software_version:"7.0.0s"}});
+  expect(await candidate("system.info")).toEqual({status:"OK",data:{is_dark_site:true}});
+  systemMode="forbidden";
+  expect(await candidate("system.info")).toEqual({status:"FORBIDDEN"});
+  systemMode="malformed";
+  expect(await candidate("system.version")).toEqual({status:"UPSTREAM_ERROR"});
+  expect(await candidate("system.info")).toEqual({status:"UPSTREAM_ERROR"});
+  systemMode="change-account";
+  expect(await candidate("system.info")).toEqual({status:"AUTH_REQUIRED"});
+  userId="fixture-id";systemMode="expire";
+  expect(await candidate("system.version")).toEqual({status:"AUTH_REQUIRED"});
+  authenticated=true;systemMode="normal";
+  const beforeSystem=systemCalls;
+  expect(await candidate("system.info",{expected:"wrong"})).toEqual({status:"AUTH_REQUIRED"});
+  await expect(candidate("system.info",{binding:null})).rejects.toThrow("Existing native identity required");
+  await expect(candidate("system.info",{op:{id:"system.info",path:"/connect/api/v1/system_info",method:"GET"}})).rejects.toThrow("Unsupported PoC operation");
+  expect(systemCalls).toBe(beforeSystem);
   userId="other-id";
   expect((await run("user.current",{field:"trusted_binding",binding:bound.binding})).identity_match).toBe(false);
   userId="fixture-id";custId="fixture-B";
