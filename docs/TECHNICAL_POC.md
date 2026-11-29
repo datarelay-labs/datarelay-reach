@@ -338,3 +338,22 @@ restart/re-login, P10 real ChatGPT/Claude, and final product acceptance.
   complete one real AI-client OAuth/native login for P10/P03.
   No real client or authenticated read claimed. P04–P08 real
   acceptance remains separate. No production or release changes.
+
+### ChatGPT registration incident (2026-11-29)
+
+Owner reported the generic MCP rejection during actual ChatGPT add, not
+direct URL navigation. Existing active Gateway remained untouched.
+Server observations: anonymous /mcp 401 with resource metadata challenge,
+path-specific metadata 200, root protected-resource metadata 404.
+Compared the established working authenticated-web MCP source and current
+OpenAI auth guidance. Compatibility changes: root discovery alias,
+canonical slashless issuer consistent with metadata and RFC9207 redirect,
+scope challenge and bearer metadata, public-client revocation metadata,
+restricted ChatGPT callback-ID path (exact client registration binding,
+no other host/path), sanitized diagnostic events with fixed paths/status
+and rejection reasons only. No bearer, state, client ID, request body,
+query, enrollment code or credentials logged. This fixes identified
+differences; the exact cause of the user's registration failure remains
+unconfirmed until an actual client retry. No downgrade of authentication.
+The operator must terminate the old process and launch the new candidate
+after merge; no automatic restart of the human session.

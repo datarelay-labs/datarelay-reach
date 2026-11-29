@@ -54,7 +54,7 @@ test("SDK OAuth enrollment requires operator approval and enforces PKCE, binding
        dispose:async()=>{disposed++;}};
    }});
    const anon=await fetch(http.url);assert.equal(anon.status,401);
-   assert.equal(anon.headers.get("www-authenticate"),'Bearer resource_metadata="'+issuer+'.well-known/oauth-protected-resource/mcp"');await anon.body.cancel();
+   assert.equal(anon.headers.get("www-authenticate"),'Bearer resource_metadata="'+issuer+'.well-known/oauth-protected-resource/mcp", scope="mcp:tools"');await anon.body.cancel();
    client=new Client({name:"oauth-fixture",version:"1.0.0"});
    const transport=new StreamableHTTPClientTransport(new URL(http.url),{requestInit:{headers:{Authorization:"Bearer "+last.access_token}}});
    await client.connect(transport);

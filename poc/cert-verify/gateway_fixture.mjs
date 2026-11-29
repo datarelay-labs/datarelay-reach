@@ -27,7 +27,7 @@ export async function verifyGatewayFixture(createNativeBinding){
    out.wrong_enrollment_denied=denied.status===403&&created===0;await denied.body.cancel();
    const a=await post("/authorize",{...p,enrollment_code:code});
    const loc=new URL(a.headers.get("location"));
-   out.issuer_match=loc.searchParams.get("iss")==="https://dp.isoc.ooo/";
+   out.issuer_match=loc.searchParams.get("iss")==="https://dp.isoc.ooo";
    const t=await post("/token",{grant_type:"authorization_code",client_id:c.client_id,code:loc.searchParams.get("code"),code_verifier:verifier,redirect_uri:redirect,resource});
    if(t.status!==200)throw Error("Fixture token failed");
    const token=await t.json();
