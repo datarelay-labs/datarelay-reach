@@ -66,3 +66,19 @@ DEV DR Atlas (8 logical CPUs visible), rustc 1.100.0, Node v24.21.0:
 
 Integration gate remains open: actual native identity boundaries, streaming
 transport and full end-to-end resource measurements are not tested here.
+
+
+## Rust MCP SDK feasibility
+
+`cargo test --locked --test sdk_transport` uses actual rmcp 3.12.0 and Tokio
+1.54.1 (locked dev dependencies), over bounded in-memory duplex streams.
+Two separately constructed synthetic bindings complete the real SDK initialize,
+list and call sequence; the anonymous one cannot read, unregistered system
+operations and unexpected input are denied, and revoking the active fixture
+prevents further reads. The fixture has only two tools and no real DP access,
+OAuth, credential handling, network listener, or production code path.
+The test is bounded to ten seconds after compilation; first builds are slower.
+Tested on Rust 1.100.0; the SDK declares a minimum of 1.88, but the entire
+locked dependency tree's minimum compiler has not been independently tested.
+Streamable HTTP, real native session lifecycle, complete catalog parity and
+AI client interoperability remain separate integration gates.
