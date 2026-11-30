@@ -83,3 +83,21 @@ allocate a session, expose a public tool, prove role/scope behavior, or replace
 the actual integrated acceptance gate. The operator retains responsibility for
 closing the dedicated native binding. No automated login or product write is
 performed.
+
+## Private upload preparation candidate
+
+`prepareUpload` in `poc/mcp/upload_intake.mjs` prepares only in-memory
+multipart artifacts. The legacy parser candidate uses a JSON/CONF pair and
+the reviewed tenant, parser name and version form fields. The IDS candidate
+uses one text rules file. The local per-file limit is 1 MiB, not a claim
+about product limits. The manifest binds exact filenames, bytes and metadata
+with SHA-256. The returned handle can build the fixed multipart form for the
+same digest and discard its retained buffer copies on disposal; already
+created Blob/form objects remain the caller's responsibility.
+
+Format checks do not establish parser or IDS grammar validity, safe code
+execution, target tenant authorization, product-side validation or human
+approval. Do not dispatch these forms until the corresponding verified
+native operation, product validation, authorization and required approval
+are established. No network request, upload, executable catalog exposure
+or product-side validation is performed by this module.
