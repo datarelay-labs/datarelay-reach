@@ -1,7 +1,8 @@
-//! Pure metadata catalog for the two existing verified PoC operations.
-//! No API paths, execution, authentication or candidate promotion.
+//! Compile-time registry for the existing verified PoC operations.
+//! One source for discovery, tool schemas, typed dispatch and audit labels.
+//! No API paths, dynamic registration, authentication or candidate promotion.
 use serde_json::{json, Value};
-const AREAS: [&str; 11] = [
+pub(crate) const AREAS: [&str; 11] = [
     "authentication",
     "system",
     "sensor",
@@ -14,16 +15,53 @@ const AREAS: [&str; 11] = [
     "ids",
     "report",
 ];
-const OPERATIONS: [(&str, &str, bool); 2] = [
-    ("auth.status", "Native authentication state", false),
-    ("user.current", "Check current native user read", true),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeRead {
+    Status,
+    CurrentUser,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct OperationSpec {
+    pub id: &'static str,
+    pub read: NativeRead,
+    summary: &'static str,
+    area: &'static str,
+    native_auth_required: bool,
+    result_field: &'static str,
+    result_true_only: bool,
+}
+const OPERATIONS: [OperationSpec; 2] = [
+    OperationSpec {
+        id: "auth.status",
+        read: NativeRead::Status,
+        summary: "Native authentication state",
+        area: "authentication",
+        native_auth_required: false,
+        result_field: "authenticated",
+        result_true_only: false,
+    },
+    OperationSpec {
+        id: "user.current",
+        read: NativeRead::CurrentUser,
+        summary: "Check current native user read",
+        area: "authentication",
+        native_auth_required: true,
+        result_field: "current_user_read",
+        result_true_only: true,
+    },
 ];
+pub(crate) fn resolve(id: &str) -> Option<&'static OperationSpec> {
+    OPERATIONS.iter().find(|op| op.id == id)
+}
+pub(crate) fn operation_ids() -> Vec<&'static str> {
+    OPERATIONS.iter().map(|op| op.id).collect()
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogError {
     InvalidInput,
 }
-fn metadata((id, summary, auth): (&str, &str, bool)) -> Value {
-    json!({"operation_id":id,"summary":summary,"area":"authentication","effect":"read","risk_class":"ordinary_read","native_auth_required":auth,"verification":"poc-only","product_version":"7.0.0"})
+fn metadata(op: &OperationSpec) -> Value {
+    json!({"operation_id":op.id,"summary":op.summary,"area":op.area,"effect":"read","risk_class":"ordinary_read","native_auth_required":op.native_auth_required,"verification":"poc-only","product_version":"7.0.0"})
 }
 // ECMAScript whitespace, including BOM but not NEL or U+0085.
 fn js_whitespace(c: char) -> bool {
@@ -71,10 +109,10 @@ pub fn search(input: &Value) -> Result<Value, CatalogError> {
         .filter(|x| !x.is_empty())
         .collect();
     let found: Vec<_> = OPERATIONS
-        .into_iter()
-        .filter(|(id, summary, _)| {
-            let haystack = format!("{id} {summary} authentication").to_lowercase();
-            area.is_none_or(|a| a == "authentication") && terms.iter().all(|t| haystack.contains(t))
+        .iter()
+        .filter(|op| {
+            let haystack = format!("{} {} {}", op.id, op.summary, op.area).to_lowercase();
+            area.is_none_or(|a| a == op.area) && terms.iter().all(|t| haystack.contains(t))
         })
         .collect();
     let total = found.len();
@@ -90,11 +128,12 @@ pub fn search(input: &Value) -> Result<Value, CatalogError> {
     )
 }
 pub fn describe(id: &str) -> Option<Value> {
-    let op = OPERATIONS.into_iter().find(|(i, _, _)| *i == id)?;
-    let (field, schema) = if id == "auth.status" {
-        ("authenticated", json!({"type":"boolean"}))
+    let op = resolve(id)?;
+    let field = op.result_field;
+    let schema = if op.result_true_only {
+        json!({"type":"boolean","const":true})
     } else {
-        ("current_user_read", json!({"type":"boolean","const":true}))
+        json!({"type":"boolean"})
     };
     Some(
         json!({"operation":metadata(op),"parameters":{"type":"object","properties":{},"additionalProperties":false},"result_schema":{"type":"object","properties":{"status":{"const":"OK"},(field):schema},"required":["status",field],"additionalProperties":false}}),
@@ -113,9 +152,9 @@ mod tests {
         assert_eq!(source["status"], "poc-only");
         let ops = source["operations"].as_array().unwrap();
         assert_eq!(ops.len(), OPERATIONS.len());
-        for (row, (id, _, auth)) in ops.iter().zip(OPERATIONS) {
-            assert_eq!(row["id"], id);
-            assert_eq!(row["native_auth_required"], auth);
+        for (row, op) in ops.iter().zip(OPERATIONS) {
+            assert_eq!(row["id"], op.id);
+            assert_eq!(row["native_auth_required"], op.native_auth_required);
             assert_eq!(row["effect"], "read");
         }
         for row in discovered["entries"].as_array().unwrap() {
@@ -127,6 +166,31 @@ mod tests {
             );
         }
         assert_eq!(search(&json!({})).unwrap()["pagination"]["total"], 2);
+    }
+    #[test]
+    fn registry_drives_tool_enums_and_dispatch_without_candidate_exposure() {
+        let ids = operation_ids();
+        let unique = ids.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique.len(), ids.len());
+        let tools = crate::gateway::tools();
+        let tools = tools.as_array().unwrap();
+        for name in ["describe_operation", "execute_operation"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["operation_id"]["enum"],
+                json!(ids)
+            );
+        }
+        assert_eq!(
+            resolve("auth.status").map(|s| s.read),
+            Some(NativeRead::Status)
+        );
+        assert_eq!(
+            resolve("user.current").map(|s| s.read),
+            Some(NativeRead::CurrentUser)
+        );
+        assert!(resolve("system.version").is_none());
+        assert!(resolve("ids.custom.upload").is_none());
     }
     #[test]
     fn invalid_or_unbounded_inputs_are_denied() {
