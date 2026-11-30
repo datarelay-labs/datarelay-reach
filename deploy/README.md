@@ -29,3 +29,24 @@ unready controllers remain a hard startup failure. No default controller,
 synthetic login fallback, public deployment, user client installation or
 production approval is implied. Native product login and live client acceptance
 remain outstanding.
+
+## Running transport health and shutdown
+
+After an authorized operator starts the configured native runtime, run:
+
+```sh
+node poc/cert-verify/deployment_health_cli.mjs /path/to/operator-config.json
+```
+
+The probe makes three bounded, anonymous requests to the configured loopback
+port: protected-resource metadata, issuer metadata and anonymous MCP denial.
+It checks the exact expected HTTPS resource/issuer and OAuth routes, not merely
+TCP connectivity. Exit 0 means transport contract PASS; exit 1 means transport
+not qualified; exit 2 means invalid configuration. It never follows redirects,
+sends credentials, emits upstream bodies, or claims authenticated DP readiness.
+
+The trusted in-process runtime handle also provides `health()` with
+RUNNING/STOPPING/STOPPED/STOP_FAILED lifecycle state. Shutdown is idempotent.
+STOPPED means the assembly close calls returned; it is not proof of remote DP
+logout or physical cleanup of all native resources. No new public health route
+or user tool is installed.
