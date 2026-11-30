@@ -9,10 +9,20 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
  nativeLoginWaitMs=30000,nativeLoginPollMs=500,browserConsent=false,onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
- if(!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
+ if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
  const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||!redirects.length||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
- let gateway,closePromise,runtimeStarts=0,state="STARTING";
- async function closeController(){await controller.close();}
+ let gateway,closePromise,runtimeStarts=0,state="STARTING",controllerCleanup="NOT_RUN";
+ async function closeController(){
+   let timer;
+   controllerCleanup="PENDING";
+   try{
+     const closed=await Promise.race([Promise.resolve().then(()=>controller.close()).then(()=>true),
+       new Promise(resolve=>{timer=setTimeout(()=>resolve(false),cleanupTimeoutMs);})]);
+     if(!closed){controllerCleanup="INCOMPLETE";throw unavailable("TRUSTED_CONTROLLER_CLEANUP_INCOMPLETE");}
+     controllerCleanup="ACKNOWLEDGED";
+   }catch(e){if(controllerCleanup!=="INCOMPLETE")controllerCleanup="FAILED";throw e;}
+   finally{clearTimeout(timer);}
+ }
  try{
    if(!await checkRustExecution())throw unavailable("RUST_EXECUTION_UNAVAILABLE");
    const stop=new AbortController();let timer;
@@ -30,13 +40,16 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    state="RUNNING";
    return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),stats:()=>Object.freeze({runtimeStarts}),
      // Trusted operator only: running transport does not assert a DP session.
-     health:()=>Object.freeze({state,transport_running:state==="RUNNING",native_login_verified:false}),
+     health:()=>Object.freeze({state,transport_running:state==="RUNNING",native_login_verified:false,controller_cleanup:controllerCleanup,cleanup:gateway.cleanupStatus()}),
      close:()=>{
        if(!closePromise){
          state="STOPPING";
          closePromise=(async()=>{
-           try{try{await gateway.close();}finally{await closeController();}state="STOPPED";}
-           catch(e){state="STOP_FAILED";throw e;}
+           try{
+             try{await gateway.close();}finally{await closeController();}
+             if(!gateway.cleanupStatus().complete)throw unavailable("RUNTIME_CLEANUP_INCOMPLETE");
+             state="STOPPED";
+           }catch(e){state=["RUNTIME_CLEANUP_INCOMPLETE","TRUSTED_CONTROLLER_CLEANUP_INCOMPLETE"].includes(e?.code)?"STOP_INCOMPLETE":"STOP_FAILED";throw e;}
          })();
        }
        return closePromise;

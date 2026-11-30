@@ -25,7 +25,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    try{if(typeof binding?.dispose!=="function")throw Error("Disposal unavailable");await binding.dispose();return true;}
    catch{quarantined.add(owner);return false;}
  }
- let bound,closing=false,closePromise;
+ let bound,closing=false,listenerClosed=false,closePromise;
  const reject=(res,status,reason="request_rejected")=>{
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
@@ -153,7 +153,14 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    try{await Promise.race([Promise.allSettled(tasks),new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
    finally{clearTimeout(timer);}
  }
- return Object.freeze({url:bound.href,revokeOwner:async owner=>{
+ // Trusted service inspection only; never exposed as an MCP operation.
+ function cleanupStatus(){
+   const openSockets=[...sockets].filter(s=>!s.destroyed).length;
+   return Object.freeze({listener_closed:listenerClosed,open_sockets:openSockets,active_transports:entries.size,
+     pending_allocations:allocations.size,disposing:disposing.size,quarantined:quarantined.size,
+     complete:listenerClosed&&entries.size===0&&owners.size===0&&pending.size===0&&allocations.size===0&&disposing.size===0&&quarantined.size===0&&openSockets===0});
+ }
+ return Object.freeze({url:bound.href,cleanupStatus,revokeOwner:async owner=>{
    const flight=allocations.get(owner);flight?.cancel("revoked");
    const targets=[...entries.values()].filter(e=>e.owner===owner);
    // Invalidate synchronously, before waiting on any adapter or transport.
@@ -168,7 +175,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      const tasks=all.flatMap(e=>[e.dispose(),Promise.resolve().then(()=>e.server.close())]);
      const cleanup=waitCleanup([...new Set([...tasks,...disposing,...flights.map(f=>f.done)])]);
      for(const s of sockets)s.destroy();
-     await new Promise(resolve=>listener.close(resolve));
+     await new Promise(resolve=>listener.close(resolve));listenerClosed=true;
      await cleanup;
    })();}
    return closePromise;
