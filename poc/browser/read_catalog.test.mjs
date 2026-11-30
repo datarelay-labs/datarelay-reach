@@ -423,6 +423,7 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    if(url==="/auth/getcurrentuser")return json({data:identity});
    calls++;assert.equal(options.method,"GET");
    const row={id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected",cust_id:tenant,receiver_conf:"discard"};
+   if(url==="/api/view_configs")return json({data:[{_id:"filter-1",name:"Filter",context:"alerts",ownerId:missing?"other":identity.user_id,config:{discard:true}}]});
    if(url==="/api/alert_watchers/watcher-1")return json({data:{id:missing?"other":"watcher-1",name:"Watcher",active:false,conf:"discard"}});
    if(url==="/api/alert_watchers")return json({data:[{id:"watcher-1",name:"Watcher",active:missing?"yes":false,recipients:["discard"]}]});
    if(url==="/api/system-config/system_notification?cust_id=tenant-a")return json({data:{key:"system_notification",cust_id:tenant,val_str:missing?"{":JSON.stringify({
@@ -472,7 +473,10 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    tenant="tenant-a";missing=false;
    assert.deepEqual(await browserRead(notification),{status:"OK",data:{use_recipient:false,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
    missing=true;assert.deepEqual(await browserRead(notification),{status:"UPSTREAM_ERROR"});
-   assert.equal(calls,21);
+   const filter={...args,op:{id:"alert.view_filter.list",path:"/api/view_configs",method:"GET"}};
+   missing=false;assert.deepEqual(await browserRead(filter),{status:"OK",data:{items:[{_id:"filter-1",name:"Filter",context:"alerts"}],completeness:"unverified"}});
+   missing=true;assert.deepEqual(await browserRead(filter),{status:"UPSTREAM_ERROR"});
+   assert.equal(calls,23);
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

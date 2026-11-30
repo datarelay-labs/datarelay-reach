@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -151,6 +151,17 @@ export function bindNativeIdentity(proof,expected){
          seen.add(row.id);items.push({id:row.id,name:row.name,...(watcher?{active:row.active}:{})});
        }
        return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="alert.view_filter.list"){
+       const rows=v?.data?.items;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+       const text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+       const seen=new Set(),items=[];
+       for(const row of rows){
+         if(!row||!text(row._id)||!text(row.name)||!text(row.context)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};
+         seen.add(row._id);items.push({_id:row._id,name:row.name,context:row.context});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
      }
      if(id==="ingestion.port.list"){
        const rows=v?.data?.items;
