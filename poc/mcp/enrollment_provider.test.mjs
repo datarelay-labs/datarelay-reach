@@ -132,3 +132,31 @@ test("refresh requires current native proof and cannot resurrect a revoked grant
   }finally{release?.(false);await e.close();}
  }
 });
+
+test("dynamic registration recovers idle capacity without evicting active authorization",{timeout:10000},async()=>{
+ let offset=0,owner,location;
+ const e=createEnrollmentProvider({resource,allowedRedirects:[callback],clock:()=>offset,approve:async req=>{owner=req.connection_id;return true;}});
+ const store=e.provider.clientsStore;
+ const register=id=>store.registerClient({client_id:id,redirect_uris:[callback],token_endpoint_auth_method:"none"});
+ try{
+  for(let i=0;i<32;i++)register("client-"+i);
+  assert.throws(()=>register("overflow"));
+  offset=3599000;
+  const active=store.getClient("client-0");
+  await e.provider.authorize(active,{redirectUri:callback,codeChallenge:randomBytes(32).toString("base64url"),resource:new URL(resource)},{redirect:(_status,url)=>location=url});
+  const code=new URL(location).searchParams.get("code");
+  offset=3601000;
+  await e.sweep();
+  assert.equal(store.getClient("client-1"),undefined);
+  assert.equal(store.getClient("client-0").client_id,"client-0");
+  assert.equal(register("replacement").client_id,"replacement");
+  const tokens=await e.provider.exchangeAuthorizationCode(active,code,"fixture",callback,new URL(resource));
+  assert.equal(await e.authorizeToken(tokens.access_token),owner);
+  assert.throws(()=>register("client-0"));
+  offset=7199000;await e.sweep();
+  assert.equal(store.getClient("client-0").client_id,"client-0");
+  await e.revokeConnection(owner);
+  offset+=3601000;await e.sweep();
+  assert.equal(store.getClient("client-0"),undefined);
+ }finally{await e.close();}
+});

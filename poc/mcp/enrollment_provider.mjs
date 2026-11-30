@@ -7,7 +7,7 @@ import {AccessDeniedError,InvalidClientMetadataError,InvalidGrantError,InvalidSc
 const digest=s=>createHash("sha256").update(s).digest("hex");
 const secret=()=>randomBytes(32).toString("base64url");
 const opaque=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const SCOPE="mcp:tools";
+const SCOPE="mcp:tools",CLIENT_IDLE_SECONDS=3600,MAX_CLIENTS=32;
 function resourceUrl(s){
  const u=new URL(s);
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
@@ -21,8 +21,20 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  const {callbackAllowed,registeredCallbackAllowed}=createRedirectPolicy(allowedRedirects);
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
  let closed=false,pending=0,exchanging=0;
- const pendingControllers=new Map(), exchangeFlights=new Map(),refreshFlights=new Map();
+ const pendingControllers=new Map(),pendingClients=new Map(),exchangeFlights=new Map(),refreshFlights=new Map();
  const now=()=>Math.floor(clock()/1000);
+ // Reclaim idle dynamic registrations without evicting a client that
+ // still owns a pending authorization, code, exchange or grant.
+ function reapClients(){
+   const t=now(),active=new Set(pendingClients.values());
+   for(const v of codes.values())active.add(v.client);
+   for(const v of exchangeFlights.values())active.add(v.client);
+   for(const v of grants.values())active.add(v.client);
+   for(const [id,entry] of clients){
+     if(active.has(id)){entry.lastUsed=t;continue;}
+     if(entry.lastUsed+CLIENT_IDLE_SECONDS<=t)clients.delete(id);
+   }
+ }
  function sameResource(r){return r===undefined||r.href===target;}
  function scope(s){if(s!==undefined&&s.length&&!(s.length===1&&s[0]===SCOPE))throw new InvalidScopeError("Unsupported scope");}
  async function revoke(id){
@@ -44,6 +56,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    for(const [k,v] of codes)if(v.expires<=t){codes.delete(k);await onAbandon(v.owner);}
    for(const [k,v] of access)if(v.expires<=t)access.delete(k);
    for(const [id,g] of grants)if(g.expires<=t)await revoke(id);
+   reapClients();
  }
  function getCode(c,k){
    if(closed||!opaque(k))throw new InvalidGrantError("Invalid authorization code");
@@ -59,17 +72,18 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  }
  const provider={
    clientsStore:{
-     getClient:id=>closed?undefined:clients.get(id),
+     getClient:id=>{if(closed)return undefined;reapClients();const entry=clients.get(id);if(!entry)return undefined;entry.lastUsed=now();return entry.metadata;},
      registerClient:c=>{
-       if(closed||clients.size>=32)throw new TemporarilyUnavailableError("Enrollment capacity reached");
-       if(typeof c.client_id!=="string"||!Array.isArray(c.redirect_uris)||!c.redirect_uris.length||
+       reapClients();
+       if(closed||clients.size>=MAX_CLIENTS)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+       if(typeof c.client_id!=="string"||clients.has(c.client_id)||!Array.isArray(c.redirect_uris)||!c.redirect_uris.length||
          c.redirect_uris.length>4||c.redirect_uris.some(r=>!callbackAllowed(r))||
          c.token_endpoint_auth_method!=="none"||c.client_secret!==undefined||
          c.grant_types?.some(x=>!["authorization_code","refresh_token"].includes(x))||
          c.response_types?.some(x=>x!=="code"))throw new InvalidClientMetadataError("Unsupported client registration");
        const safe=Object.freeze({client_id:c.client_id,client_id_issued_at:c.client_id_issued_at,redirect_uris:Object.freeze([...c.redirect_uris]),
          token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]});
-       clients.set(safe.client_id,safe);return safe;
+       clients.set(safe.client_id,{metadata:safe,lastUsed:now()});return safe;
      }
    },
    async authorize(c,p,res){
@@ -78,7 +92,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      if(!registeredCallbackAllowed(c.redirect_uris,p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);
-     pending++;let timer;const owner=randomUUID();let issued=false;const controller=new AbortController();pendingControllers.set(owner,controller);
+     pending++;let timer;const owner=randomUUID();let issued=false;const controller=new AbortController();pendingControllers.set(owner,controller);pendingClients.set(owner,c.client_id);
      // A closed authorization tab must not leave a live native login pending.
      // Normal response completion is not cancellation.
      const disconnect=()=>{if(!res.writableFinished)controller.abort();};
@@ -93,7 +107,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
        codes.set(digest(k),{client:c.client_id,owner,redirect:p.redirectUri,challenge:p.codeChallenge,expires:now()+120});
        const u=new URL(p.redirectUri);u.searchParams.set("code",k);if(p.state!==undefined)u.searchParams.set("state",p.state);
        res.redirect(302,u.href);issued=true;
-     }finally{clearTimeout(timer);res.removeListener?.("close",disconnect);pendingControllers.delete(owner);pending--;if(!issued){controller.abort();for(const [k,v] of codes)if(v.owner===owner)codes.delete(k);await onAbandon(owner);}}
+     }finally{clearTimeout(timer);res.removeListener?.("close",disconnect);pendingControllers.delete(owner);pendingClients.delete(owner);pending--;if(!issued){controller.abort();for(const [k,v] of codes)if(v.owner===owner)codes.delete(k);await onAbandon(owner);}}
    },
    async challengeForAuthorizationCode(c,k){return getCode(c,k).challenge;},
    async exchangeAuthorizationCode(c,k,verifier,redirect,r){
@@ -106,7 +120,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      codes.delete(digest(k));exchanging++;
      let issued=false,timer,abandoned;
      const controller=new AbortController();
-     const flight={controller,abandon:()=>abandoned??=Promise.resolve().then(()=>onAbandon(v.owner))};
+     const flight={controller,client:v.client,abandon:()=>abandoned??=Promise.resolve().then(()=>onAbandon(v.owner))};
      exchangeFlights.set(v.owner,flight);
      const cancelled=new Promise(resolve=>controller.signal.addEventListener("abort",()=>resolve(false),{once:true}));
      try{
