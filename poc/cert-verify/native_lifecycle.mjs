@@ -15,11 +15,12 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
  const denied=()=>({authenticated:false,binding_invalid:true});
  function wrapProof(proof){
   if(typeof proof?.status!=="function"||typeof proof?.compareVisibleIdentifier!=="function")throw Error("Trusted native proof required");
-  const guard=fn=>async(...args)=>{
-   if(closing)return denied();
-   try{const result=await fn(...args);return closing?denied():result;}catch(e){if(closing)return denied();throw e;}
+  const guard=(fn,deny=denied)=>async(...args)=>{
+   if(closing)return deny();
+   try{const result=await fn(...args);return closing?deny():result;}catch(e){if(closing)return deny();throw e;}
   };
-  return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier)});
+  return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier),
+    ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{})});
  }
  return Object.freeze({dispose,nativeClosed,wrapProof,closing:()=>closing});
 }

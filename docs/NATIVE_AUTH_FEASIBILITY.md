@@ -449,3 +449,20 @@ Electron allocation/cleanup and anonymous DP evidence, not a full proof
 of authenticated storage, memory forensics, swap/crash behavior, process
 restart or actual logged-in user isolation. Those acceptance conditions
 remain open. No alternative login mechanism or public service introduced.
+
+
+### Native system candidate acceptance path (2026-11-30)
+
+The two existing system read candidates are now callable only by the
+trusted acceptance runner through an already verified native binding.
+The account fingerprint stays inside the bound identity closure; fixed
+operation IDs, actual browser build/identity checks and before/after
+verification remain required. Only the recognized software version or
+Dark Site boolean can be returned; native 403 remains FORBIDDEN and
+identity loss or closure suppresses results. Neither candidate is promoted
+or exposed through MCP. Targeted synthetic tests verify both projections,
+denial, identity loss and delayed result rejection. The actual AIO
+anonymous native-execution fixture verifies both candidate reads are
+blocked before authentication; all eight checks passed. Positive
+authenticated operation proof and UI comparison remain NOT_RUN. This
+prepares P03 without asking the user to repeat individual operations.

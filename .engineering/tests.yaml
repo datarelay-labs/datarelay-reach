@@ -126,6 +126,7 @@ scenarios:
       - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
       - "trusted account binding and fixed lifecycle tools"
+      - "trusted-only system candidate read binds native identity before and after, strips extra fields and rejects late results; not registered as MCP tools"
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
       - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
