@@ -127,3 +127,35 @@ test("native factory reports failed partial cleanup and capacity is quarantined"
   assert.equal(calls,1);
  }finally{await g.close();}
 });
+
+test("disconnected authorization browser cancels native readiness and cleans up late binding",{timeout:8000},async()=>{
+ let release,started,signal,disposed=0,created=0;
+ const ready=new Promise(r=>started=r);
+ const g=await openRemoteGateway({resource,redirects:[redirect],maxSessions:1,
+   approvalTimeoutMs:60000,cleanupTimeoutMs:25,approve:async()=>true,
+   prepareNativeBinding:async req=>{
+     created++;signal=req.signal;
+     if(created===1){started();await new Promise(r=>release=r);}
+     return {proof:{status:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{disposed++;}};
+   }});
+ const base=new URL(g.url).origin,stop=new AbortController();
+ try{
+   const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+   const c=await reg.json();
+   const args={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:randomBytes(32).toString("base64url"),code_challenge_method:"S256",resource};
+   const auth=options=>fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",...options});
+   const disconnected=assert.rejects(auth({signal:stop.signal}));
+   await ready;stop.abort();await disconnected;
+   for(let i=0;i<100&&!signal.aborted;i++)await new Promise(r=>setTimeout(r,10));
+   assert.equal(signal.aborted,true,"disconnect must abort the trusted login request before its deadline");
+   const unavailable=await auth();assert.equal(new URL(unavailable.headers.get("location")).searchParams.has("code"),false);
+   assert.equal(created,1);
+   release();
+   for(let i=0;i<100&&!disposed;i++)await new Promise(r=>setTimeout(r,10));
+   assert.equal(disposed,1);
+   const fresh=await auth();
+   assert.ok(new URL(fresh.headers.get("location")).searchParams.get("code"));
+   assert.equal(created,2);
+ }finally{stop.abort();release?.();await g.close();}
+ assert.equal(disposed,2);
+});
