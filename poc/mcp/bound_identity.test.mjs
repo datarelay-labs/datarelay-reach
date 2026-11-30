@@ -61,3 +61,19 @@ test("overlapping same-identity initial proofs are accepted",async()=>{
  const a=p.compareVisibleIdentifier(),b=p.compareVisibleIdentifier();for(const resolve of pending)resolve({authenticated:true,identity_match:true,current_user_read:true,binding:"a".repeat(64)});
  assert.equal((await a).authenticated,true);assert.equal((await b).authenticated,true);
 });
+
+test("tenant candidate requires existing native identity and denies stale result",async()=>{
+ let active=false,mode="ok",identity="a".repeat(64),calls=0;
+ const b=bindNativeIdentity({status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>({authenticated:active,current_user_read:active,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectTenants:async(expected,binding)=>{
+   calls++;assert.equal(expected,"fixture");assert.equal(binding,"a".repeat(64));
+   if(mode==="lost")identity="b".repeat(64);
+   if(mode==="limit")return {status:"LIMIT_EXCEEDED",detail:"discard"};
+   return {status:"OK",data:{items:[{cust_id:"fixture-a",cust_name:"Fixture",secret:"discard"}],completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await b.inspectTenantCandidate(),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+ active=true;assert.deepEqual(await b.inspectTenantCandidate(),{status:"OK",data:{items:[{cust_id:"fixture-a",cust_name:"Fixture"}],completeness:"unverified"}});
+ mode="limit";assert.deepEqual(await b.inspectTenantCandidate(),{status:"LIMIT_EXCEEDED"});
+ mode="lost";assert.deepEqual(await b.inspectTenantCandidate(),{status:"AUTH_REQUIRED"});
+ identity="a".repeat(64);assert.deepEqual(await b.inspectTenantCandidate(),{status:"AUTH_REQUIRED"});assert.equal(calls,3);
+ assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});

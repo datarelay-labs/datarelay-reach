@@ -50,6 +50,27 @@ export function bindNativeIdentity(proof,expected){
      return {status:"UPSTREAM_ERROR"};
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
+ // Candidate-only native list; no model-selected tenant, raw records or
+ // assertion of inventory completeness until the live contract is verified.
+ async function inspectTenantCandidate(){
+   if(typeof proof.inspectTenants!=="function")return {status:"UNVERIFIED_OPERATION"};
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     const v=await proof.inspectTenants(expected,binding);
+     if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
+     if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(v.data.items)||v.data.items.length>100)return {status:"UPSTREAM_ERROR"};
+     const items=[],seen=new Set();
+     for(const row of v.data.items){
+       if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
+         typeof row.cust_name!=="string"||!row.cust_name||Buffer.byteLength(row.cust_name)>256||
+         /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};
+       seen.add(row.cust_id);items.push({cust_id:row.cust_id,cust_name:row.cust_name});
+     }
+     return {status:"OK",data:{items,completeness:"unverified"}};
+   }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
  // Private lab acceptance only; caller supplies admin-discovered references
  // in the same process, not model parameters or a public tool.
  async function inspectRoleCandidate(targets=null){
@@ -78,7 +99,7 @@ export function bindNativeIdentity(proof,expected){
      return value;
    }catch{return {status:write&&dispatched?"OUTCOME_UNKNOWN":invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
- return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,
+ return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }
