@@ -1,0 +1,1 @@
+{"version":1,"mode":"central","resource":"https://gateway.example.invalid/mcp","redirects":["https://client.example.invalid/callback"],"port":18547,"maxSessions":4}
