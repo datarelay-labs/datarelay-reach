@@ -466,3 +466,17 @@ anonymous native-execution fixture verifies both candidate reads are
 blocked before authentication; all eight checks passed. Positive
 authenticated operation proof and UI comparison remain NOT_RUN. This
 prepares P03 without asking the user to repeat individual operations.
+
+
+### Native identity and shutdown race corrections
+
+Overlapping initial identity proofs must agree on the first committed
+identity fingerprint. A differing result terminally invalidates the
+binding; a delayed result cannot revive it. The trusted Rust HTTP router
+closes ledger admission before draining attached sessions and reports
+shutdown success only when no reservation remains. Unattached pending
+allocations are still the allocating owner's cleanup responsibility;
+shutdown cannot attest their cleanup. Targeted identity tests 5/5 and
+Rust router tests 4/4 passed using synthetic adapters and actual local SDK
+transport. No new authentication method, actual DP grant or public service
+is claimed.

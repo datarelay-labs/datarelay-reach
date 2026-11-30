@@ -126,6 +126,7 @@ scenarios:
       - "synthetic reversible chart change, active-reader denial, readback and conflict-safe restoration"
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
       - "trusted account binding and fixed lifecycle tools"
+      - "overlapping initial native proofs must agree on the first committed fingerprint; terminal invalidation cannot be revived by a delayed proof"
       - "trusted-only system candidate read binds native identity before and after, strips extra fields and rejects late results; not registered as MCP tools"
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
@@ -179,5 +180,6 @@ scenarios:
       - "synthetic OAuth SDK HTTP routing to exact Rust SDK leases; actual pinned JS SDK client 2025-11-25, legacy 2025-06-18, mismatched protocol denial, token rotation and revocation"
       - "optional owner-bound Rust execution backend in actual JS SDK OAuth/HTTP service; one child per native binding, fixed proof/control frames, reuse on reconnect, terminal invalidation and cleanup; explicit real anonymous AIO fixture"
       - "private service assembly requires ready trusted login controller and executable Rust backend before listening; no synthetic fallback; actual anonymous pregrant and actual SDK synthetic owner lifecycle"
+      - "Rust router shutdown closes ledger admission and reports failure while any reservation remains without acknowledged cleanup"
       - "no public listener or actual authenticated DP integration"
     release_gate: false

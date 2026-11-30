@@ -505,3 +505,29 @@ async fn loopback_concurrent_owners() {
   }
  }).await.expect("bounded loopback concurrency regression");
 }
+
+#[tokio::test]
+async fn close_does_not_attest_unattached_pending_allocation_cleanup() {
+    let ledger = Arc::new(Mutex::new(SessionLedger::new(2).unwrap()));
+    let router = OwnerRouter::new("127.0.0.1:12345".into(), 2, ledger.clone()).unwrap();
+    let fake = Fake::new(true, false);
+    attach(&router, &ledger, 1, fake.clone(), Duration::from_secs(5));
+    let pending = ledger
+        .lock()
+        .unwrap()
+        .reserve(2, Instant::now(), Duration::from_secs(1))
+        .unwrap();
+    assert!(!router.close().await);
+    assert_eq!(fake.disposed.load(Ordering::SeqCst), 1);
+    {
+        let mut l = ledger.lock().unwrap();
+        assert_eq!(l.reserved(), 1);
+        assert!(l.activate(pending, Instant::now()).is_err());
+        assert!(l
+            .reserve(3, Instant::now(), Duration::from_secs(1))
+            .is_err());
+        // Only the external factory owner can acknowledge its actual cleanup.
+        l.finish_cleanup(pending).unwrap();
+    }
+    assert!(router.close().await);
+}
