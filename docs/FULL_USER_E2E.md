@@ -21,6 +21,7 @@ Start from known clean or namespaced state. Use actual supported ChatGPT and Cla
 | U10 | Create a lab custom dashboard, configure supported charts/widgets and layout, verify saved configuration and native UI render, check native role/scope denial and clean up |
 | U11 | Configure supported IDS Home/External Network modes and custom CIDRs on a lab sensor profile, verify saved and applied settings, native denial and restoration |
 | U12 | Manage Private IP Enrichment and Custom Geo overrides, verify saved settings and effects on new lab events, native denial and cleanup; verify built-in GeoIP settings separately where the product supports management |
+| U13 | Audit a lab installation against secret-free customer YAML or JSON, apply approved supported settings through the client, verify readback and applicable propagation and ingestion/detection/notification effects, report unsupported or blocked items, check denial and clean up |
 
 Map capability -> persona goal -> public actions -> transitions -> real effect/readback -> negative/recovery -> final visible state -> evidence. Include invalid input, stale context, cancellation, duplicate action and recovery. Repeat risky/stateful/concurrent journeys across different order/start/retry conditions as applicable. Measure performance without invented SLOs. Destructive/external containment only in safe isolated fixtures; fixtures never substitute for required real product effects. Mark unavailable required effects BLOCKED.
 

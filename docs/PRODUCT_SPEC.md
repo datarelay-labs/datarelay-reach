@@ -43,6 +43,23 @@ Private IP Enrichment는 이벤트의 IP 분류 설정으로 관리한다. IDS H
 
 각 변경 시나리오에는 변경 전/후 제품 상태와 원복 또는 정리 방법을 기록한다. 실제로 구현된 API만 지원 목록에 표시한다. 전체 라우트 수를 기능 지원 수로 계산하지 않는다.
 
+### Post-installation configuration
+
+The AI agent inspects the installed deployment, compares its current state with approved customer settings, and applies supported changes through native operations. Identify settings required by this deployment and customer-specific choices. Preserve existing values unless the customer has requested a change. Record support and prerequisites by exact version, deployment type, licensing, and native permissions.
+
+| Area | Configuration and verification scope |
+|---|---|
+| System | Health, cluster, storage, ingestion and license usage; global settings, timezone, tenants, users, RBAC and notification recipients |
+| Receivers and sensors | Receivers, provisioning, profile create/clone/assign, modules, IDS networks, deduplication, metadata summarization, stream slicing, handshake/flood settings, log-forwarder workers/batch/compression, buffering, raw log capture and traffic mirroring |
+| Sources and identity | Connectors, AD/DHCP/DNS, identity and asset validation; log source IP/vendor/parser/port/protocol mapping, built-in and custom parser activation, ingestion, normalization and parsing errors |
+| Filtering and enrichment | Log and traffic filters, custom applications and groups, Private IP, Custom Geo and supported built-in GeoIP settings, DNS Track, asset tags and TIP feeds |
+| Detection | Profiles and preferences, supported On/Silent/Off settings, alert filters, watchlists, saved queries, custom IDS rules and ATH |
+| Presentation and actions | Dashboards, charts, scheduled reports, System Action Center rules and recipients, and supported AI settings |
+
+A customer may supply intended settings in YAML or JSON without secrets. For example, the agent can compare a customer-approved timezone with the current setting, apply an approved difference if the installed version supports that operation, and read it back. This input is for the AI-agent workflow. The gateway executes individual registered operations using its existing authorization and confirmation rules.
+
+The agent reports the initial state, applied changes, readback, applicable propagation and observed ingestion, detection or notification results. It records unsupported or blocked settings and distinguishes saved configuration from observed effects.
+
 ## 3. 사용자 여정
 
 ### 최초 연결

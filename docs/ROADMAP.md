@@ -49,6 +49,8 @@ Track C includes version-specific native contracts for ATH list/detail, creation
 
 Track C also covers native Sensor Profile HOME_NET and EXTERNAL_NET options and custom CIDRs, Private IP Enrichment, built-in GeoIP settings where manageable, and Custom Geo overrides. Verify each operation on the exact lab build, including scope, defaults, IPv4/IPv6 behavior, saved readback, applied sensor or enrichment behavior, denial and restoration.
 
+Post-installation configuration spans Tracks B–E. Track C establishes version-specific native contracts for the configuration areas in PRODUCT_SPEC. Track B exposes verified operations through the shared catalog and gateway, Track D verifies deployment and scope differences, and Track E exercises customer-provided intent through actual supported clients. Use 7.1 documentation as a discovery lead and establish 7.0.0 support separately. Acceptance requires approved settings, readback, applicable propagation and a report of observed outcomes, including unsupported or blocked items.
+
 ## Rust adoption tracks (D07; independent implementation)
 
 - Phase 1: preserve native PoC and fix independent defects; verify Rust
