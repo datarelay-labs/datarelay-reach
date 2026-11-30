@@ -117,7 +117,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs"
     invariants:
       - "actual SDK process initialization, listTools and callTool"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"

@@ -1,0 +1,37 @@
+// Trusted lab-only read verification. A dedicated existing native binding
+// is supplied by the operator; this does not create or authenticate one.
+const plan=Object.freeze([
+  ["system.version","inspectSystemCandidate"],
+  ["system.info","inspectSystemCandidate"],
+  ["tenant.list","inspectTenantCandidate"],
+  ...["connector.list","parser.list","ids.custom.exists","case.list",
+    "report.config.list","detection.list","sensor.record"].map(id=>[id,"inspectInventoryCandidate"])
+].map(Object.freeze));
+const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
+export async function verifyReadCandidates({binding,labConfirmed=false}={}){
+  const observations=Object.fromEntries(plan.map(([id])=>[id,"NOT_RUN"]));
+  let initial="NOT_RUN",final="NOT_RUN";
+  const result=()=>Object.freeze({initial_identity:initial,final_identity:final,
+    observations:Object.freeze({...observations}),
+    // These are observations, not proof of scope or acceptance.
+    role_scope:"NOT_RUN",product_acceptance:"NOT_RUN"});
+  if(labConfirmed!==true||typeof binding?.proof?.status!=="function")return result();
+  const p=binding.proof;
+  async function identity(){
+    try{const r=await p.status();return r?.authenticated===true&&r.current_user_read===true?"OBSERVED":r?.authenticated===false?"AUTH_REQUIRED":"UPSTREAM_ERROR";}
+    catch{return "UPSTREAM_ERROR";}
+  }
+  initial=await identity();if(initial!=="OBSERVED")return result();
+  for(const [id,method] of plan){
+    if(typeof p[method]!=="function"){observations[id]="UNVERIFIED_OPERATION";continue;}
+    try{
+      const r=method==="inspectTenantCandidate"?await p[method]():await p[method](id);
+      observations[id]=statuses.has(r?.status)?r.status:"UPSTREAM_ERROR";
+    }catch{observations[id]="UPSTREAM_ERROR";}
+    // Do not keep requesting product data after a lost or uncertain binding.
+    if(observations[id]==="AUTH_REQUIRED"){final="AUTH_REQUIRED";return result();}
+    const state=await identity();
+    if(state!=="OBSERVED"){final=state;return result();}
+  }
+  final=await identity();return result();
+}

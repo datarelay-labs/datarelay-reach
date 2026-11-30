@@ -1,0 +1,37 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {verifyReadCandidates} from "./read_acceptance.mjs";
+const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record"];
+function fixture(){
+ let calls=[],active=true,failAt=null;
+ const outcome=id=>{calls.push(id);if(failAt===id){active=false;return {status:"AUTH_REQUIRED",data:"fixture-secret"};}
+   return {status:id==="parser.list"?"FORBIDDEN":id==="sensor.record"?"LIMIT_EXCEEDED":"OK",data:"fixture-secret"};};
+ const proof={status:async()=>({authenticated:active,current_user_read:active}),inspectSystemCandidate:async id=>outcome(id),
+   inspectTenantCandidate:async()=>outcome("tenant.list"),inspectInventoryCandidate:async id=>outcome(id)};
+ return {calls,binding:{proof},setActive:v=>active=v,failAt:id=>failAt=id};
+}
+test("fixed private read batch records only observations, not product acceptance",async()=>{
+ const f=fixture(),r=await verifyReadCandidates({binding:f.binding,labConfirmed:true});
+ assert.deepEqual(f.calls,ids);assert.deepEqual(Object.keys(r.observations),ids);
+ assert.equal(r.initial_identity,"OBSERVED");assert.equal(r.final_identity,"OBSERVED");
+ assert.equal(r.observations["parser.list"],"FORBIDDEN");assert.equal(r.observations["sensor.record"],"LIMIT_EXCEEDED");
+ assert.equal(r.product_acceptance,"NOT_RUN");assert.equal(r.role_scope,"NOT_RUN");
+ assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
+});
+test("no opt-in or anonymous binding cannot initiate any read",async()=>{
+ const f=fixture();assert.equal((await verifyReadCandidates({binding:f.binding})).initial_identity,"NOT_RUN");
+ f.setActive(false);const r=await verifyReadCandidates({binding:f.binding,labConfirmed:true});
+ assert.equal(r.initial_identity,"AUTH_REQUIRED");assert.deepEqual(f.calls,[]);
+ assert.ok(Object.values(r.observations).every(v=>v==="NOT_RUN"));
+});
+test("identity loss stops batch and remaining operations stay not run",async()=>{
+ const f=fixture();f.failAt("connector.list");const r=await verifyReadCandidates({binding:f.binding,labConfirmed:true});
+ assert.deepEqual(f.calls,ids.slice(0,4));assert.equal(r.final_identity,"AUTH_REQUIRED");
+ assert.equal(r.observations["connector.list"],"AUTH_REQUIRED");assert.equal(r.observations["parser.list"],"NOT_RUN");
+});
+test("unexpected response and exception are sanitized and post-call identity is checked",async()=>{
+ const f=fixture();f.binding.proof.inspectSystemCandidate=async()=>{f.setActive(false);throw Error("fixture-secret");};
+ const r=await verifyReadCandidates({binding:f.binding,labConfirmed:true});
+ assert.equal(r.observations["system.version"],"UPSTREAM_ERROR");assert.equal(r.final_identity,"AUTH_REQUIRED");
+ assert.equal(r.observations["system.info"],"NOT_RUN");assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
+});
