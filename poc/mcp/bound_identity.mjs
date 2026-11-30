@@ -50,5 +50,19 @@ export function bindNativeIdentity(proof,expected){
      return {status:"UPSTREAM_ERROR"};
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
- return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate});
+ // Private lab acceptance only; caller supplies admin-discovered references
+ // in the same process, not model parameters or a public tool.
+ async function inspectRoleCandidate(targets=null){
+   if(typeof proof.inspectRole!=="function")return {status:"UNVERIFIED_OPERATION"};
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     const value=await proof.inspectRole(expected,binding,targets);
+     if(value?.report?.binding_invalid===true||value?.report?.authenticated===false){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
+     if(value?.report?.authenticated!==true)return {status:"UPSTREAM_ERROR"};
+     return {status:"OK",report:value.report,targets:value.targets??null};
+   }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
+ return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,
+   ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{})});
 }

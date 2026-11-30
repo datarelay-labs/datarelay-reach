@@ -1,5 +1,5 @@
 // Owner-designated lab accounts; read-only candidate, not an MCP catalog entry.
-import {settings} from "./surface_probe.mjs";
+import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 export const rolePlan=Object.freeze([
   Object.freeze({name:"admin",scope:"root",profile:"super_admin"}),
@@ -8,7 +8,7 @@ export const rolePlan=Object.freeze([
 ]);
 export const tenantNames=Object.freeze(["MCP-Test-A","MCP-Test-B"]);
 
-export async function browserRoleRead({origin,digest,role,targets}){
+export async function browserRoleRead({origin,digest,role,targets,binding=null}){
   if(location.origin!==origin)throw Error("Wrong origin");
   const allowed=[
     {name:"admin",scope:"root",profile:"super_admin"},
@@ -16,7 +16,7 @@ export async function browserRoleRead({origin,digest,role,targets}){
     {name:"mcp-tenant",scope:"tenant",profile:"user"}
   ];
   const expected=allowed.find(x=>x.name===role);
-  if(!expected)throw Error("Unknown test role");
+  if(!expected||(binding!==null&&(typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))))throw Error("Unknown test role or binding");
   const names=["MCP-Test-A","MCP-Test-B"];
   const validId=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
   const read=async path=>{
@@ -48,6 +48,14 @@ export async function browserRoleRead({origin,digest,role,targets}){
   if(a.status!==200||a.body?.isAuthenticated!==true)return {report:{authenticated:false},targets:null};
   const u=await read("/auth/getcurrentuser");
   const user=u.body?.data;
+  const matches=async d=>{
+    if(!d||d.name!==role||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||d.user_role!==expected.scope)return false;
+    const scope=[d.org_id,d.cust_id];
+    if(scope.some(v=>v!==undefined&&v!==null&&(typeof v!=="string"||v.length>256)))return false;
+    const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([d.user_id,d.name,d.user_role,...scope.map(x=>x??null)]))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+    return fingerprint===binding;
+  };
+  if(binding!==null&&(u.status!==200||!await matches(user)))return {report:{authenticated:false,binding_invalid:true},targets:null};
   // Native Local login attaches the profile object; getCurrentUser returns
   // a sanitized copy of req.user. Compare exact internal built-in names.
   const profile=user?.profile_info?.name;
@@ -83,6 +91,10 @@ export async function browserRoleRead({origin,digest,role,targets}){
     const prefix=i?"tenant_b":"tenant_a";
     report[prefix+"_http"]=result.status;
     report[prefix+"_matched"]=result.status===200&&result.body?.data?.cust_id===selected[i]&&result.body?.data?.cust_name===names[i];
+  }
+  if(binding!==null){
+    const auth=await read("/auth/is_authenticated"),current=await read("/auth/getcurrentuser");
+    if(auth.status!==200||auth.body?.isAuthenticated!==true||current.status!==200||!await matches(current.body?.data))return {report:{authenticated:false,binding_invalid:true},targets:null};
   }
   return {report,targets:role==="admin"&&report.tenant_a_matched&&report.tenant_b_matched?selected:null};
 }
