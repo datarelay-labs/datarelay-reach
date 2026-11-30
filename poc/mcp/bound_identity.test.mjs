@@ -185,3 +185,20 @@ test("enrichment candidate exposes only validated aggregate counts and rejects s
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"data.enrichment",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("structured event search snapshots inputs and verifies returned page and filter",async()=>{
+ let identity="a".repeat(64),mode="ok",calls=0;
+ const end=Date.now()-1000,start=end-10000,params={start,end,limit:2,offset:1,min_score:70};
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,_expected,_binding,input)=>{
+   calls++;assert.equal(id,"event.search");assert.ok(Object.isFrozen(input));assert.deepEqual(input,params);
+   if(mode==="lost")identity="b".repeat(64);
+   return {status:"OK",data:{items:[{timestamp:start,score:mode==="below"?69:75,hidden:"discard"}],window_start:start,window_end:end,limit:2,offset:mode==="wrongpage"?2:1,pagination:"unstable_snapshot",completeness:"unverified"}};
+ }},"fixture");
+ for(const x of [null,{...params,offset:-1},{...params,query:{}},{...params,limit:100}])assert.deepEqual(await p.inspectInventoryCandidate("event.search",x),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ assert.deepEqual(await p.inspectInventoryCandidate("event.search",params),{status:"OK",data:{items:[{timestamp:start,score:75}],window_start:start,window_end:end,offset:1,limit:2,pagination:"unstable_snapshot",completeness:"unverified"}});
+ for(const m of ["below","wrongpage"]){mode=m;assert.deepEqual(await p.inspectInventoryCandidate("event.search",params),{status:"UPSTREAM_ERROR"});}
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("event.search",params),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:params})).status,"INVALID_INPUT");
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});

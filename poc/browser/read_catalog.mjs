@@ -63,13 +63,13 @@ export function createReadProof(page,target) {
       return page.evaluate(browserRead,{origin,op:{id:"tenant.list",path:"/api/tenants?fields=cust_name,cust_id",method:"GET"},
         field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
-    // Reviewed read contracts. No caller-controlled query or scope.
-    inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":id==="event.recent"?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
+    // Reviewed read contracts. Only bounded scalar search inputs; no arbitrary DSL or scope.
+    inspectInventory:async(id,expected,binding,parameters=null)=>{
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id,path,method:id==="event.recent"?"POST":"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
+      return page.evaluate(browserRead,{origin,op:{id,path,method:["event.recent","event.search"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     },
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
@@ -84,15 +84,29 @@ export function createReadProof(page,target) {
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
         op?.id==="candidate.user.preferences"?"/api/user-settings":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":op?.id==="event.recent"?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(op.id==="event.recent"?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+      if(!path||op.path!==path||op.method!==(["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      // Structured search inputs are checked again inside the native evaluator.
+      // A plain scalar contract only; never accept caller-supplied query DSL.
+      let search=null;
+      if(op.id==="event.search"){
+        const p=parameters,keys=["start","end","limit","offset","min_score"];
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
+           !["start","end","limit","offset"].every(k=>Object.hasOwn(p,k))||
+           !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
+           p.end-p.start>3600000||p.end>Date.now()||
+           !Number.isSafeInteger(p.limit)||p.limit<1||p.limit>50||
+           !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
+           (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
+        search={start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})};
+      }else if(parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
         if(body!==null&&path!=="/api/asset_events")throw Error("Unsupported read body");
@@ -127,7 +141,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -168,13 +182,16 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:{items,completeness:"unverified"}};
         }
 
-        // One fixed recent event query. No caller-selected index, tenant,
-        // filters, sort, script, aggregation, cursor or arbitrary DSL.
-        const end=Date.now(),start=end-15*60*1000;
-        const eventBody=op.id==="event.recent"?{query:{size:50,timeout:"2s",track_total_hits:false,
+        // One fixed query template with bounded time, offset and optional score.
+        // No caller-selected index, tenant, sort, script, aggregation or DSL.
+        const end=search?.end??Date.now(),start=search?.start??end-15*60*1000;
+        const must=[{range:{timestamp:{gte:start,lte:end}}}];
+        if(search&&Object.hasOwn(search,"min_score"))must.push({range:{score:{gte:search.min_score}}});
+        const eventBody=["event.recent","event.search"].includes(op.id)?{query:{size:search?.limit??50,
+          ...(search?{from:search.offset}:{}),timeout:"2s",track_total_hits:false,
           _source:["timestamp","event_name","event_type","score","severity"],
           sort:[{timestamp:{order:"desc"}}],
-          query:{constant_score:{filter:{bool:{must:[{range:{timestamp:{gte:start,lte:end}}}]}}}}}}:null;
+          query:{constant_score:{filter:{bool:{must}}}}}}:null;
         const r=await read(path,262144,eventBody);
         // Recheck final auth and the same account after the candidate read.
         const after=await read("/auth/is_authenticated",65536);
@@ -199,13 +216,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{exists:d.exists}};
         }
-        if(op.id==="event.recent"){
+        if(["event.recent","event.search"].includes(op.id)){
           if(r.status!==200||d?.timed_out!==false||d?._shards?.failed!==0||!Array.isArray(d?.hits?.hits))return {status:"UPSTREAM_ERROR"};
-          if(d.hits.hits.length>50)return {status:"LIMIT_EXCEEDED"};
+          if(d.hits.hits.length>(search?.limit??50))return {status:"LIMIT_EXCEEDED"};
           const items=[],text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
           for(const hit of d.hits.hits){
             const row=hit?._source;
             if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
+            if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
             const out={timestamp:row.timestamp};
             for(const key of ["event_name","event_type","score","severity"]){
               if(!Object.hasOwn(row,key))continue;
@@ -214,7 +232,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             }
             items.push(out);
           }
-          return {status:"OK",data:{items,window_start:start,window_end:end,completeness:"unverified"}};
+          return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
         }
         if(op.id==="user.preferences"){
           // Settings are returned at the root, not in a data envelope.
