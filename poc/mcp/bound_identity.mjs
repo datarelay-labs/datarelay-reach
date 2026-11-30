@@ -3,7 +3,7 @@
 export function bindNativeIdentity(proof,expected){
  if(typeof proof?.identityBinding!=="function"||typeof proof?.status!=="function"||
     typeof expected!=="string"||!expected)throw Error("Trusted account required");
- let binding=null,invalid=false;
+ let binding=null,invalid=false,writeInProgress=false;
  async function verify(){
    if(invalid)return {authenticated:false,binding_invalid:true};
    const snapshot=binding;
@@ -383,6 +383,9 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function dispatchWrite(method,parameters,unchanged,project){
+   if(invalid)return {status:"AUTH_REQUIRED"};
+   if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
+   writeInProgress=true;
    let dispatched=false;
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
@@ -397,6 +400,7 @@ export function bindNativeIdentity(proof,expected){
      }
      return {status:"OUTCOME_UNKNOWN"};
    }catch{return {status:dispatched?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
+   finally{writeInProgress=false;}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),

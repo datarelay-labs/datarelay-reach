@@ -375,3 +375,28 @@ test("private saved-query create returns only a verified ID and name",async()=>{
  assert.deepEqual(await proof.createSavedQueryCandidate({...input,event_type:"fixture_event"}),{status:"OUTCOME_UNKNOWN"});
  assert.equal(calls,2);
 });
+
+test("private native writes cannot overlap preconditions on one binding",async()=>{
+ const fingerprint="a".repeat(64),input={name:"Fixture query",event_type:"fixture_event"};
+ let finish,notifyDispatched,calls=0,saved=false;
+ const dispatched=new Promise(resolve=>{notifyDispatched=resolve;});
+ const proof=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createSavedQuery:async()=>{
+     calls++;
+     if(saved)return {status:"CONFLICT"};
+     notifyDispatched();
+     await new Promise(resolve=>{finish=resolve;});
+     saved=true;
+     return {status:"OK",data:{id:"q1",name:input.name}};
+   }
+ },"fixture");
+ const first=proof.createSavedQueryCandidate(input);
+ await dispatched;
+ assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"WRITE_IN_PROGRESS"});
+ assert.equal(calls,1);
+ finish();assert.deepEqual(await first,{status:"OK",data:{id:"q1",name:input.name}});
+ assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"CONFLICT"});
+ assert.equal(calls,2);
+});
