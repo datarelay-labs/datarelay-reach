@@ -251,6 +251,7 @@ test("bound receiver list validates native metadata and suppresses stale results
    status:async()=>({authenticated:active}),
    identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
    inspectInventory:async(id,_expected,_binding,parameters)=>{
+     if(id==="query.saved.list")return {status:"OK",data:{items:[{id:"query-1",name:"Saved query",conditions:"discard"}],completeness:"unverified"}};
      if(id==="receiver.detail"){
        assert.deepEqual(parameters,{id:row.id});
        return mode==="missing"?{status:"NOT_OBSERVED"}:{status:"OK",data:{...row,id:mode==="other"?"other":row.id,receiver_conf:"discard"}};
@@ -261,6 +262,7 @@ test("bound receiver list validates native metadata and suppresses stale results
    }
  },"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"OK",data:{items:[row],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.list"),{status:"OK",data:{items:[{id:"query-1",name:"Saved query"}],completeness:"unverified"}});
  const input={id:row.id};
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
  mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
