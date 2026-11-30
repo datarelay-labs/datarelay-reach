@@ -369,6 +369,17 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("renameSavedQuery",{id,expected:previous,name:desired},previous===desired,
      result=>result?.id===id&&result.name===desired?{id,name:desired}:null);
  }
+ async function createSavedQueryCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !Object.hasOwn(parameters,"name")||!Object.hasOwn(parameters,"event_type"))return {status:"INVALID_INPUT"};
+   const {name,event_type}=parameters;
+   if(typeof name!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(name)||!name.trim()||
+      typeof event_type!=="string"||!event_type.trim()||Buffer.byteLength(event_type)>256||/[\x00-\x1f\x7f-\x9f]/u.test(event_type))return {status:"INVALID_INPUT"};
+   return dispatchWrite("createSavedQuery",{name,event_type},false,result=>{
+     const id=result?.id;
+     return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)&&result.name===name?{id,name}:null;
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    let dispatched=false;
    try{
@@ -388,6 +399,7 @@ export function bindNativeIdentity(proof,expected){
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
    ...(typeof proof.renameSavedQuery==="function"?{renameSavedQueryCandidate}:{}),
+   ...(typeof proof.createSavedQuery==="function"?{createSavedQueryCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

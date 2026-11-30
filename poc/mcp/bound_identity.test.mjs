@@ -352,3 +352,26 @@ test("private saved-query rename validates the exact readback under the bound id
  mode="wrong";
  assert.deepEqual(await proof.renameSavedQueryCandidate({...input,id:"q1"}),{status:"OUTCOME_UNKNOWN"});
 });
+
+test("private saved-query create returns only a verified ID and name",async()=>{
+ const fingerprint="a".repeat(64);
+ let calls=0,mode="ok";
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createSavedQuery:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{name:"Fixture query",event_type:"fixture_event"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:mode==="wrong"?"../q1":"q1",name:input.name,conditions:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,createSavedQuery:undefined},"fixture").createSavedQueryCandidate,undefined);
+ const proof=bindNativeIdentity(native,"fixture"),input={name:"Fixture query",event_type:"fixture_event"};
+ assert.deepEqual(await proof.createSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=proof.createSavedQueryCandidate(input);input.event_type="changed";
+ assert.deepEqual(await pending,{status:"OK",data:{id:"q1",name:"Fixture query"}});
+ mode="wrong";
+ assert.deepEqual(await proof.createSavedQueryCandidate({...input,event_type:"fixture_event"}),{status:"OUTCOME_UNKNOWN"});
+ assert.equal(calls,2);
+});

@@ -616,3 +616,17 @@ test("saved-query create posts one structured condition and verifies native read
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("saved-query create requires an independent trusted adapter opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64),parameters={name:"Fixture query",event_type:"fixture_event"};
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"query.saved.create",path:"/api/queries",method:"POST"});
+   assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
+   return {status:"OK",data:{id:"q1",name:parameters.name}};
+ }};
+ assert.equal(createReadProof(page,origin,{allowSavedQueryRename:true}).createSavedQuery,undefined);
+ const proof=createReadProof(page,origin,{allowSavedQueryCreate:true});
+ assert.equal(proof.renameSavedQuery,undefined);
+ assert.deepEqual(await proof.createSavedQuery("fixture",binding,parameters),{status:"OK",data:{id:"q1",name:parameters.name}});
+});

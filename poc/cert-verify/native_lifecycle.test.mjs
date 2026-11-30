@@ -68,3 +68,19 @@ test("native closure reports a pending saved-query rename as uncertain",async()=
  assert.deepEqual(await proof.renameSavedQueryCandidate(request),{status:"AUTH_REQUIRED"});
  assert.equal(calls,1);
 });
+
+test("native closure reports a pending saved-query create as uncertain",async()=>{
+ let finish,calls=0;
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof({
+   status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),
+   createSavedQueryCandidate:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}
+ });
+ const input={name:"Fixture query",event_type:"fixture_event"};
+ const pending=proof.createSavedQueryCandidate(input);
+ await lifecycle.dispose();
+ finish({status:"OK",data:{id:"q1",name:input.name}});
+ assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,1);
+});

@@ -29,6 +29,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.inspectInventoryCandidate==="function"?{inspectInventoryCandidate:guard(proof.inspectInventoryCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.updateDhcpLeaseCandidate==="function"?{updateDhcpLeaseCandidate:writeGuard(proof.updateDhcpLeaseCandidate)}:{}),
     ...(typeof proof.renameSavedQueryCandidate==="function"?{renameSavedQueryCandidate:writeGuard(proof.renameSavedQueryCandidate)}:{}),
+    ...(typeof proof.createSavedQueryCandidate==="function"?{createSavedQueryCandidate:writeGuard(proof.createSavedQueryCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};
