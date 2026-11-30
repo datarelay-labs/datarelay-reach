@@ -10,11 +10,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeRead {
-    Status,
-    CurrentUser,
-}
+pub use crate::catalog::NativeRead;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeOutcome {
     Authenticated,
@@ -41,10 +37,10 @@ fn exact(value: &Value, keys: &[&str]) -> bool {
 
 pub fn tools() -> Value {
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
-    let ids = json!({"type":"string","enum":["auth.status","user.current"]});
+    let ids = json!({"type":"string","enum":catalog::operation_ids()});
     json!([
       {"name":"auth_status","description":"Read native authentication state","inputSchema":empty},
-      {"name":"search_operations","description":"Search and paginate verified read-only PoC operations","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":128},"area":{"type":"string","enum":["authentication","system","sensor","connector","data","detection","event","case","parser","ids","report"]},"page":{"type":"integer","minimum":1,"maximum":10000},"page_size":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}},
+      {"name":"search_operations","description":"Search and paginate verified read-only PoC operations","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":128},"area":{"type":"string","enum":catalog::AREAS},"page":{"type":"integer","minimum":1,"maximum":10000},"page_size":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}},
       {"name":"describe_operation","description":"Describe a fixed PoC operation","inputSchema":{"type":"object","properties":{"operation_id":ids},"required":["operation_id"],"additionalProperties":false}},
       {"name":"execute_operation","description":"Run a fixed read-only PoC operation","inputSchema":{"type":"object","properties":{"operation_id":ids,"parameters":empty},"required":["operation_id","parameters"],"additionalProperties":false}}
     ])
@@ -114,10 +110,9 @@ impl ReadGateway {
                 if !valid {
                     return immediate(fail("INVALID_INPUT"));
                 }
-                match args["operation_id"].as_str() {
-                    Some("auth.status") => Some(NativeRead::Status),
-                    Some("user.current") => Some(NativeRead::CurrentUser),
-                    _ => return immediate(fail("UNVERIFIED_OPERATION")),
+                match args["operation_id"].as_str().and_then(catalog::resolve) {
+                    Some(spec) => Some(spec.read),
+                    None => return immediate(fail("UNVERIFIED_OPERATION")),
                 }
             }
             _ => return immediate(fail("UNVERIFIED_OPERATION")),

@@ -70,11 +70,10 @@ impl AuditTrail {
     pub(crate) fn start(&self, tool: &str, args: &Value) -> AuditFlight {
         let tool = tool_label(tool);
         let op = if matches!(tool, "describe_operation" | "execute_operation") {
-            match args.get("operation_id").and_then(Value::as_str) {
-                Some("auth.status") => Some("auth.status"),
-                Some("user.current") => Some("user.current"),
-                _ => None,
-            }
+            args.get("operation_id")
+                .and_then(Value::as_str)
+                .and_then(crate::catalog::resolve)
+                .map(|spec| spec.id)
         } else {
             None
         };
