@@ -399,3 +399,9 @@ Stellar Cyber's 7.0.xs ATH example documents interval scheduling, a named query 
 The 7.0.xs dashboard guide documents creating a tenant-scoped dashboard and then saving components and layout through the editor. It describes Classic and New Layout, including configurable grid columns for New Layout. Inspect creation, component save, dashboard layout save and reopened rendering separately on the lab build. Earlier Dashboard PATCH review identified an ACL operation, which provides no contract for these saves. [Working with Dashboards](https://docs.stellarcyber.ai/7.0.xs/Using/Visualizer/Visualizer-Using-Dashboards.htm)
 
 These sources establish UI workflows. Exact lab request and response schemas, permissions, scope checks, product effects and cleanup for both features remain unverified.
+
+## IDS network and IP/Geo Enrichment contract discovery
+
+The 7.0.xs Modular Sensor Profile guide documents separate Home and External Network selectors with address ranges for Specific. Verify the exact accepted mode and CIDR encoding independently for each field, including address-family support and whether Specific retains default ranges. Observe both the saved profile and the configuration applied to the designated sensor. [Modular Sensor Profiles](https://docs.stellarcyber.ai/7.0.xs/Configure/Sensors/Sensor-Profile-Modular-Config.htm)
+
+Earlier Data Enrichment documentation describes Private IP as event classification and Custom Geo as a tenant-scoped location override. These are leads for lab verification. Confirm the corresponding 7.0.0 schemas, default classification and precedence on new events, and any separately supported built-in GeoIP management. The exact 7.0.xs enrichment documentation URL redirected to sign-in during this review. [Data Enrichment, 5.4.xs](https://docs.stellarcyber.ai/prod-docs/5.4.xs/Configure/Data-Enrichment.htm)
