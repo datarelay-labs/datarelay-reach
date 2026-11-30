@@ -84,15 +84,21 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);
      pending++;let timer;const owner=randomUUID();let issued=false;const controller=new AbortController();pendingControllers.set(owner,controller);
+     // A closed authorization tab must not leave a live native login pending.
+     // Normal response completion is not cancellation.
+     const disconnect=()=>{if(!res.writableFinished)controller.abort();};
+     const cancelled=new Promise(resolve=>controller.signal.addEventListener("abort",()=>resolve(false),{once:true}));
+     res.once?.("close",disconnect);
+     if(res.destroyed)disconnect();
      try{
        const request=Object.freeze({request_id:randomUUID(),client_id:c.client_id,redirect_uri:p.redirectUri,resource:target,scope:SCOPE,connection_id:owner,signal:controller.signal});
-       const accepted=await Promise.race([Promise.resolve().then(()=>approve(request)),new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},approvalTimeoutMs);})]);
-       if(accepted!==true||closed||controller.signal.aborted)throw new AccessDeniedError("Operator approval required");
+       const accepted=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:approve(request)),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},approvalTimeoutMs);})]);
+       if(accepted!==true||closed||controller.signal.aborted||res.destroyed)throw new AccessDeniedError("Operator approval required");
        const k=secret();
        codes.set(digest(k),{client:c.client_id,owner,redirect:p.redirectUri,challenge:p.codeChallenge,expires:now()+120});
        const u=new URL(p.redirectUri);u.searchParams.set("code",k);if(p.state!==undefined)u.searchParams.set("state",p.state);
        res.redirect(302,u.href);issued=true;
-     }finally{clearTimeout(timer);pendingControllers.delete(owner);pending--;if(!issued){controller.abort();for(const [k,v] of codes)if(v.owner===owner)codes.delete(k);await onAbandon(owner);}}
+     }finally{clearTimeout(timer);res.removeListener?.("close",disconnect);pendingControllers.delete(owner);pending--;if(!issued){controller.abort();for(const [k,v] of codes)if(v.owner===owner)codes.delete(k);await onAbandon(owner);}}
    },
    async challengeForAuthorizationCode(c,k){return getCode(c,k).challenge;},
    async exchangeAuthorizationCode(c,k,verifier,redirect,r){
