@@ -1,0 +1,206 @@
+//! Bounded projection for trusted, code-defined operation contracts.
+//! A schema is not authentication or authorization. No dynamic model-provided
+//! schema, upstream URL, or executable catalog registration is accepted here.
+use crate::{ProjectionError, MAX_RESPONSE_BYTES};
+use serde_json::{Map, Value};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Scalar {
+    Bool,
+    BinaryFlag,
+    Version,
+    Text { max_bytes: usize },
+    NonnegativeInteger,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub name: &'static str,
+    pub kind: Scalar,
+    pub required: bool,
+}
+
+const MAX_FIELDS: usize = 32;
+pub const MAX_PAGE_ROWS: usize = 100;
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<Value, ProjectionError> {
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err(ProjectionError::ResponseTooLarge);
+    }
+    serde_json::from_slice(bytes).map_err(|_| ProjectionError::InvalidResponse)
+}
+
+fn scalar(v: &Value, kind: Scalar) -> Option<Value> {
+    match kind {
+        Scalar::Bool => v.as_bool().map(Value::from),
+        Scalar::BinaryFlag => match v.as_f64() {
+            Some(n) if n == 0.0 || n == 1.0 => Some(Value::from(n == 1.0)),
+            _ => None,
+        },
+        Scalar::Version => {
+            let s = v.as_str()?;
+            let b = s.as_bytes();
+            (!b.is_empty()
+                && b.len() <= 96
+                && b[0].is_ascii_digit()
+                && b.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-')))
+            .then(|| Value::from(s))
+        }
+        Scalar::Text { max_bytes } => {
+            let s = v.as_str()?;
+            (max_bytes > 0
+                && max_bytes <= 4096
+                && s.len() <= max_bytes
+                && !s.chars().any(char::is_control))
+            .then(|| Value::from(s))
+        }
+        Scalar::NonnegativeInteger => v
+            .as_u64()
+            .filter(|n| *n <= 9_007_199_254_740_991)
+            .map(Value::from),
+    }
+}
+
+fn validate_fields(fields: &[Field]) -> Result<(), ProjectionError> {
+    if fields.is_empty() || fields.len() > MAX_FIELDS {
+        return Err(ProjectionError::InvalidResponse);
+    }
+    for (i, field) in fields.iter().enumerate() {
+        if field.name.is_empty()
+            || field.name.len() > 64
+            || !field
+                .name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || fields[..i].iter().any(|other| other.name == field.name)
+        {
+            return Err(ProjectionError::InvalidResponse);
+        }
+    }
+    Ok(())
+}
+
+fn object(v: &Value, fields: &[Field]) -> Result<Value, ProjectionError> {
+    let source = v.as_object().ok_or(ProjectionError::InvalidResponse)?;
+    let mut out = Map::new();
+    for field in fields {
+        match source.get(field.name) {
+            Some(value) => {
+                out.insert(
+                    field.name.to_owned(),
+                    scalar(value, field.kind).ok_or(ProjectionError::InvalidResponse)?,
+                );
+            }
+            None if field.required => return Err(ProjectionError::InvalidResponse),
+            None => {}
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+pub(crate) fn project_object(v: &Value, fields: &[Field]) -> Result<Value, ProjectionError> {
+    validate_fields(fields)?;
+    object(v, fields)
+}
+
+/// Candidate helper for a bounded page of rows. The enclosing operation
+/// must validate pagination metadata and native scope independently.
+/// Reject rather than silently truncate or report a partial page as complete.
+pub fn project_page(
+    bytes: &[u8],
+    fields: &[Field],
+    page_size: usize,
+) -> Result<Vec<Value>, ProjectionError> {
+    validate_fields(fields)?;
+    if page_size == 0 || page_size > MAX_PAGE_ROWS {
+        return Err(ProjectionError::InvalidResponse);
+    }
+    let value = parse(bytes)?;
+    let rows = value.as_array().ok_or(ProjectionError::InvalidResponse)?;
+    if rows.len() > page_size {
+        return Err(ProjectionError::ResponseTooLarge);
+    }
+    let projected: Vec<Value> = rows
+        .iter()
+        .map(|row| object(row, fields))
+        .collect::<Result<_, _>>()?;
+    if serde_json::to_vec(&projected)
+        .map_err(|_| ProjectionError::InvalidResponse)?
+        .len()
+        > MAX_RESPONSE_BYTES
+    {
+        return Err(ProjectionError::ResponseTooLarge);
+    }
+    Ok(projected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    const FIELDS: &[Field] = &[
+        Field {
+            name: "label",
+            kind: Scalar::Text { max_bytes: 12 },
+            required: true,
+        },
+        Field {
+            name: "enabled",
+            kind: Scalar::Bool,
+            required: true,
+        },
+        Field {
+            name: "count",
+            kind: Scalar::NonnegativeInteger,
+            required: false,
+        },
+    ];
+    #[test]
+    fn allowlisted_rows_only_and_empty_page() {
+        let raw = br#"[{"label":"fixture","enabled":true,"hidden":{"secret":"discard"},"count":2},{"label":"other","enabled":false}]"#;
+        assert_eq!(
+            project_page(raw, FIELDS, 2).unwrap(),
+            vec![
+                json!({"label":"fixture","enabled":true,"count":2}),
+                json!({"label":"other","enabled":false})
+            ]
+        );
+        assert!(project_page(b"[]", FIELDS, 1).unwrap().is_empty());
+        assert_eq!(
+            project_page(raw, FIELDS, 1),
+            Err(ProjectionError::ResponseTooLarge)
+        );
+    }
+    #[test]
+    fn fails_entire_page_on_bad_row_or_schema() {
+        for raw in [
+            r#"{"label":"x","enabled":true}"#,
+            r#"[{"label":"x","enabled":true},{"label":"y"}]"#,
+            r#"[{"label":"x","enabled":1}]"#,
+            r#"[{"label":"1234567890123","enabled":true}]"#,
+            r#"[{"label":"a\u0000b","enabled":true}]"#,
+            r#"[{"label":"x","enabled":true,"count":-1}]"#,
+            r#"[{"label":"x","enabled":true,"count":9007199254740992}]"#,
+        ] {
+            assert_eq!(
+                project_page(raw.as_bytes(), FIELDS, 10),
+                Err(ProjectionError::InvalidResponse)
+            );
+        }
+        for size in [0, MAX_PAGE_ROWS + 1] {
+            assert_eq!(
+                project_page(b"[]", FIELDS, size),
+                Err(ProjectionError::InvalidResponse)
+            );
+        }
+        assert_eq!(
+            project_page(b"[]", &[FIELDS[0], FIELDS[0]], 1),
+            Err(ProjectionError::InvalidResponse)
+        );
+        assert_eq!(
+            project_page(&vec![b' '; MAX_RESPONSE_BYTES + 1], FIELDS, 1),
+            Err(ProjectionError::ResponseTooLarge)
+        );
+    }
+}
