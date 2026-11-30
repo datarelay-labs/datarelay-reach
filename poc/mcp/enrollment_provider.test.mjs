@@ -94,3 +94,41 @@ test("revoking a consumed code during native grant verification cancels exchange
   }finally{release?.(false);await e.close();}
  }
 });
+
+test("refresh requires current native proof and cannot resurrect a revoked grant",{timeout:10000},async()=>{
+ for(const mode of ["valid","expired","timeout","replay","revoke","invalidate","close"]){
+  let owner,location,phase="initial",release,started,signal,revoked=0;
+  const ready=new Promise(r=>started=r);
+  const e=createEnrollmentProvider({resource,allowedRedirects:[callback],approve:async req=>{owner=req.connection_id;return true;},maxGrants:1,validationTimeoutMs:100,
+   validateGrant:async(id,s)=>{assert.equal(id,owner);if(phase==="initial")return true;signal=s;started();
+     if(mode==="valid")return true;
+     if(mode==="expired")return false;
+     return new Promise(r=>release=r);
+   },onRevoke:async id=>{assert.equal(id,owner);revoked++;}});
+  const c={client_id:"fixture",redirect_uris:[callback]},p={redirectUri:callback,codeChallenge:randomBytes(32).toString("base64url"),resource:new URL(resource)};
+  try{
+   await e.provider.authorize(c,p,{redirect:(_status,url)=>location=url});
+   const code=new URL(location).searchParams.get("code");
+   const token=await e.provider.exchangeAuthorizationCode(c,code,"fixture",callback,new URL(resource));
+   phase="refresh";
+   const rotate=()=>e.provider.exchangeRefreshToken(c,token.refresh_token,undefined,new URL(resource));
+   if(mode==="valid"){
+    const next=await rotate();assert.ok(next.access_token);assert.equal(await e.authorizeToken(next.access_token),owner);assert.equal(await e.authorizeToken(token.access_token),null);continue;
+   }
+   const rejected=assert.rejects(rotate());
+   await ready;
+   if(mode==="replay")await assert.rejects(rotate());
+   if(mode==="revoke")await e.revokeConnection(owner);
+   if(mode==="invalidate")e.invalidateConnection(owner);
+   if(mode==="close")await e.close();
+   await rejected;
+   assert.equal(signal.aborted,true,mode);
+   assert.equal(revoked,1,mode);
+   release?.(true);
+   await new Promise(r=>setImmediate(r));
+   assert.equal(await e.authorizeToken(token.access_token),null);
+   await assert.rejects(rotate());
+   assert.equal(revoked,1);
+  }finally{release?.(false);await e.close();}
+ }
+});

@@ -21,12 +21,12 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  const {callbackAllowed,registeredCallbackAllowed}=createRedirectPolicy(allowedRedirects);
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
  let closed=false,pending=0,exchanging=0;
- const pendingControllers=new Map(), exchangeFlights=new Map();
+ const pendingControllers=new Map(), exchangeFlights=new Map(),refreshFlights=new Map();
  const now=()=>Math.floor(clock()/1000);
  function sameResource(r){return r===undefined||r.href===target;}
  function scope(s){if(s!==undefined&&s.length&&!(s.length===1&&s[0]===SCOPE))throw new InvalidScopeError("Unsupported scope");}
  async function revoke(id){
-   const controller=pendingControllers.get(id);controller?.abort();
+   const controller=pendingControllers.get(id);controller?.abort();refreshFlights.get(id)?.abort();
    const flight=exchangeFlights.get(id);if(flight){flight.controller.abort();await flight.abandon();return;}
    const g=grants.get(id);
    if(!g){
@@ -124,9 +124,21 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
      const v=refresh.get(hash),g=v&&grants.get(v.owner);
      if(!v||!g||g.invalidated===true||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
      if(g.rotations>=64){await revoke(g.id);throw new InvalidGrantError("New authorization required");}
+     // Consume before awaiting proof. Replay during validation revokes the
+     // entire grant, and a late successful proof cannot resurrect it.
      g.rotations++;refresh.delete(hash);spent.set(hash,v);
      for(const [id,a] of access)if(a.owner===g.id)access.delete(id);
-     return issue(g);
+     const controller=new AbortController();refreshFlights.set(g.id,controller);
+     let timer,issued=false;
+     const cancelled=new Promise(resolve=>controller.signal.addEventListener("abort",()=>resolve(false),{once:true}));
+     try{
+       const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(g.id,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
+       if(valid!==true||closed||controller.signal.aborted||grants.get(g.id)!==g||g.invalidated===true||g.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
+       const result=issue(g);issued=true;return result;
+     }finally{
+       clearTimeout(timer);refreshFlights.delete(g.id);
+       if(!issued){controller.abort();await revoke(g.id);}
+     }
    },
    async verifyAccessToken(k){
      if(closed||!opaque(k))throw new InvalidTokenError("Invalid access token");
@@ -141,10 +153,10 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
+ return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
-   closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
+   closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();for(const c of refreshFlights.values())c.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
    await Promise.allSettled([...grants.keys()].map(revoke).concat(unexchanged.map(onAbandon),exchangeCleanup));
  }});
 }
