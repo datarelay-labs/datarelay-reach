@@ -74,7 +74,7 @@ try{
    return;
  }
  if(process.env.ISOC_NATIVE_PREGRANT_FIXTURE==="1"){
-   const report=await verifyNativePregrant(onClosed=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed}));
+   const report=await verifyNativePregrant((onClosed,signal)=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed,signal}));
    console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;return;
  }
  if(process.env.ISOC_RUST_PROOF_FIXTURE==="1"){
