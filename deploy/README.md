@@ -132,3 +132,7 @@ fixed event route and code-defined query template; no arbitrary DSL, index,
 tenant selector or scroll. Pagination is explicitly not snapshot-consistent.
 Actual score mapping, backend resource bounds, native scope and response
 contract still require live product acceptance. Not registered as an MCP tool.
+The private read observation batch also exercises this operation with a fixed
+15-minute window, 20-row limit, zero offset and minimum score 70. It records
+only the outcome category; an empty result is not proof of filter correctness.
+All fourteen candidates remain subject to authenticated product acceptance.

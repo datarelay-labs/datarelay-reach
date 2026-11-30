@@ -1,13 +1,13 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {verifyReadCandidates} from "./read_acceptance.mjs";
-const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"];
+const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment","event.search"];
 function fixture(){
  let calls=[],active=true,failAt=null;
  const outcome=id=>{calls.push(id);if(failAt===id){active=false;return {status:"AUTH_REQUIRED",data:"fixture-secret"};}
    return {status:id==="parser.list"?"FORBIDDEN":id==="sensor.record"?"LIMIT_EXCEEDED":"OK",data:"fixture-secret"};};
  const proof={status:async()=>({authenticated:active,current_user_read:active}),inspectSystemCandidate:async id=>outcome(id),
-   inspectTenantCandidate:async()=>outcome("tenant.list"),inspectInventoryCandidate:async id=>outcome(id)};
+   inspectTenantCandidate:async()=>outcome("tenant.list"),inspectInventoryCandidate:async (id,params)=>{if(id==="event.search"){assert.ok(Object.isFrozen(params));assert.equal(params.end-params.start,900000);assert.equal(params.limit,20);assert.equal(params.offset,0);assert.equal(params.min_score,70);assert.ok(params.end<=Date.now());}else assert.equal(params,undefined);return outcome(id);}};
  return {calls,binding:{proof},setActive:v=>active=v,failAt:id=>failAt=id};
 }
 test("fixed private read batch records only observations, not product acceptance",async()=>{
@@ -15,6 +15,7 @@ test("fixed private read batch records only observations, not product acceptance
  assert.deepEqual(f.calls,ids);assert.deepEqual(Object.keys(r.observations),ids);
  assert.equal(r.initial_identity,"OBSERVED");assert.equal(r.final_identity,"OBSERVED");
  assert.equal(r.observations["parser.list"],"FORBIDDEN");assert.equal(r.observations["sensor.record"],"LIMIT_EXCEEDED");
+ assert.equal(r.observations["event.search"],"OK");
  assert.equal(r.product_acceptance,"NOT_RUN");assert.equal(r.role_scope,"NOT_RUN");
  assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
 });
