@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. No caller-controlled query or scope.
     inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":null;
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -91,7 +91,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":null;
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -126,7 +126,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -166,6 +166,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="ids.custom.exists"){
           if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{exists:d.exists}};
+        }
+        if(op.id==="detection.list"){
+          if(r.status!==200||!Array.isArray(d?.detections)||!Number.isSafeInteger(d.total)||d.total<d.detections.length)return {status:"UPSTREAM_ERROR"};
+          if(d.detections.length>50)return {status:"LIMIT_EXCEEDED"};
+          const items=[],seen=new Set(),text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          for(const row of d.detections){
+            if(!row||typeof row.detection_id!=="string"||! /^[A-Za-z0-9_.:-]{1,128}$/.test(row.detection_id)||seen.has(row.detection_id)||
+              !text(row.name)||!["Ready","Disabled","Error"].includes(row.status)||!["RULE","3rd party"].includes(row.type))return {status:"UPSTREAM_ERROR"};
+            seen.add(row.detection_id);items.push({detection_id:row.detection_id,name:row.name,status:row.status,type:row.type});
+          }
+          return {status:"OK",data:{items,reported_total:d.total,completeness:"unverified"}};
         }
         if(["case.list","report.config.list"].includes(op.id)){
           const isCase=op.id==="case.list",rows=isCase?d?.cases:d,total=isCase?d?.total:r.body?.total;
