@@ -32,7 +32,12 @@ export function prepareUpload(input){
    !exact(input,parser?["kind","cust_id","parser_name","version","files"]:["kind","files"])||
    !Array.isArray(input.files)||input.files.length!==(parser?2:1))invalid();
  if(parser&&(!id(input.cust_id)||!text(input.parser_name)||!text(input.version)))invalid();
- const files=input.files.map(v=>file(v,parser?[".json",".conf"]:[".rules"])).sort((a,b)=>a.ext.localeCompare(b.ext,"en"));
+ const files=[];
+ for(let index=0;index<input.files.length;index++){
+   if(!Object.hasOwn(input.files,index))invalid();
+   files.push(file(input.files[index],parser?[".json",".conf"]:[".rules"]));
+ }
+ files.sort((a,b)=>a.ext.localeCompare(b.ext,"en"));
  if(new Set(files.map(f=>f.ext)).size!==files.length||files.reduce((n,f)=>n+f.bytes.length,0)>MAX_TOTAL)invalid();
  const fields=Object.freeze(parser?{cust_id:input.cust_id,parser_name:input.parser_name,version:input.version}:{});
  const metadata=Object.freeze(files.map(f=>Object.freeze({name:f.name,bytes:f.bytes.length,sha256:f.sha256})));

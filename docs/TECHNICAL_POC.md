@@ -383,3 +383,11 @@ Owner-shared one-time code treated as exposed, never used or copied to repo.
 Existing operator process not restarted automatically. Owner should end
 that process, relaunch once and retry only OAuth before opening noVNC.
 Actual ChatGPT/native authenticated acceptance still NOT_RUN.
+
+## Parser Studio dry-run contract
+
+Stellar Cyber's 7.0.0s release notes identify a Parser Studio dry-run operation. The Parser Studio guide describes previewing output before saving and separately describes the upload flow, which creates a parser after validation. The documented preview is a candidate for contract review on the exact lab build. Its request and response schemas, native role and tenant enforcement, absence of persisted changes, and applicability to legacy parser or IDS artifacts still require evidence before Gateway dispatch.
+
+[Stellar Cyber 7.0.0s release notes](https://docs.stellarcyber.ai/7.0.xs/Release-Notes/Stellar-Cyber-7.0.0-Release-Notes.htm) · [Parser Studio guide](https://docs.stellarcyber.ai/7.0.xs/Configure/LogParser/Parser-Studio-Parsers.htm)
+
+The Sensor Overview guide documents a separate IDS import workflow. It describes sensor feedback after upload and deployment, so that feedback cannot establish a validation-only contract. Review any candidate IDS validator independently of Parser Studio, including whether validation stages a rule or changes a sensor. [Stellar Cyber Sensor Overview](https://docs.stellarcyber.ai/prod-docs/7.0.x/Configure/Sensors/Sensor-List-Main.htm)

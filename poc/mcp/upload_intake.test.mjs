@@ -45,3 +45,6 @@ test("IDS accepts exactly one text rules artifact without claiming rule validity
  }finally{p.dispose();}
  assert.throws(()=>prepareUpload({kind:"ids.custom.upload",files:[b("x.rules","  ")]}),{code:"INVALID_UPLOAD_INTAKE"});
 });
+test("IDS rejects a missing artifact even when the array length is one",()=>{
+ assert.throws(()=>prepareUpload({kind:"ids.custom.upload",files:new Array(1)}),{code:"INVALID_UPLOAD_INTAKE"});
+});
