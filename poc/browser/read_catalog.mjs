@@ -55,6 +55,14 @@ export function createReadProof(page,target) {
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
+    // Candidate only: use the native user's list, never a caller-selected tenant.
+    inspectTenants:async(expected,binding)=>{
+      if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
+        typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Existing identity required");
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"tenant.list",path:"/api/tenants?fields=cust_name,cust_id",method:"GET"},
+        field:"trusted_binding",expected,denial:false,buildDigest,binding});
+    },
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
          typeof language!=="string"||!/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(language))
@@ -72,7 +80,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
         op?.id==="candidate.user.preferences"?"/api/user-settings":
-        op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":null;
+        op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
+        op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -107,7 +116,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(op.id==="system.version"||op.id==="system.info"){
+      if(["system.version","system.info","tenant.list"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -131,6 +140,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(r.status===401)return {status:"AUTH_REQUIRED"};
         if(r.status===403)return {status:"FORBIDDEN"};
         const d=r.body?.data;
+        if(op.id==="tenant.list"){
+          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+          if(d.length>100)return {status:"LIMIT_EXCEEDED"};
+          const rows=[],seen=new Set();
+          for(const row of d){
+            if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
+              typeof row.cust_name!=="string"||!row.cust_name||new TextEncoder().encode(row.cust_name).length>256||
+              /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};
+            seen.add(row.cust_id);rows.push({cust_id:row.cust_id,cust_name:row.cust_name});
+          }
+          // No observed pagination contract: do not assert a complete inventory.
+          return {status:"OK",data:{items:rows,completeness:"unverified"}};
+        }
         if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d))return {status:"UPSTREAM_ERROR"};
         if(op.id==="system.version"){
           if(typeof d.software_version!=="string"||! /^[0-9][A-Za-z0-9._-]{0,95}$/.test(d.software_version))return {status:"UPSTREAM_ERROR"};

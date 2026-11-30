@@ -23,3 +23,10 @@ test("trusted candidate result cannot escape a closing native binding",async()=>
  const p=l.wrapProof({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),inspectSystemCandidate:async()=>new Promise(r=>release=r)});
  const pending=p.inspectSystemCandidate("system.info");await l.dispose();release({status:"OK",data:{is_dark_site:false}});assert.deepEqual(await pending,{status:"AUTH_REQUIRED"});assert.deepEqual(await p.inspectSystemCandidate("system.info"),{status:"AUTH_REQUIRED"});
 });
+
+test("tenant candidate is discarded when native binding closes",async()=>{
+ let release;const l=createNativeLifecycle({cleanup:async()=>{}});
+ const p=l.wrapProof({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),inspectTenantCandidate:async()=>new Promise(r=>release=r)});
+ const pending=p.inspectTenantCandidate();await l.dispose();release({status:"OK",data:{items:[],completeness:"unverified"}});
+ assert.deepEqual(await pending,{status:"AUTH_REQUIRED"});assert.deepEqual(await p.inspectTenantCandidate(),{status:"AUTH_REQUIRED"});
+});
