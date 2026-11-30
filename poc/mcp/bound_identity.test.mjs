@@ -252,6 +252,10 @@ test("bound receiver list validates native metadata and suppresses stale results
    identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
    inspectInventory:async(id,_expected,_binding,parameters)=>{
      if(id==="alert.watcher.list")return {status:"OK",data:{items:[{id:"watcher-1",name:"Watcher",active:mode==="other"?0:false,recipients:["discard"]}],completeness:"unverified"}};
+     if(id==="query.saved.detail"){
+       assert.deepEqual(parameters,{id:"query-1"});
+       return {status:"OK",data:{id:mode==="other"?"other":"query-1",name:"Saved query",conditions:"discard"}};
+     }
      if(id==="query.saved.list")return {status:"OK",data:{items:[{id:"query-1",name:"Saved query",conditions:"discard"}],completeness:"unverified"}};
      if(id==="receiver.detail"){
        assert.deepEqual(parameters,{id:row.id});
@@ -265,11 +269,13 @@ test("bound receiver list validates native metadata and suppresses stale results
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"OK",data:{items:[row],completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("query.saved.list"),{status:"OK",data:{items:[{id:"query-1",name:"Saved query"}],completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.list"),{status:"OK",data:{items:[{id:"watcher-1",name:"Watcher",active:false}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.detail",{id:"query-1"}),{status:"OK",data:{id:"query-1",name:"Saved query"}});
  const input={id:row.id};
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
  mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
  mode="other";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"UPSTREAM_ERROR"});
  assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.list"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.detail",{id:"query-1"}),{status:"UPSTREAM_ERROR"});
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",{...input,cust_id:"other"}),{status:"INVALID_INPUT"});
  mode="duplicate";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"AUTH_REQUIRED"});

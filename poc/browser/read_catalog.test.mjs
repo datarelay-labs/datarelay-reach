@@ -424,6 +424,7 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    calls++;assert.equal(options.method,"GET");
    const row={id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected",cust_id:tenant,receiver_conf:"discard"};
    if(url==="/api/alert_watchers")return json({data:[{id:"watcher-1",name:"Watcher",active:missing?"yes":false,recipients:["discard"]}]});
+   if(url==="/api/queries/query-1")return json({data:{id:"query-1",name:"Saved query",type:"query",cust_id:tenant,conditions:"discard"}});
    if(url==="/api/queries?cust_id=tenant-a")return json({data:[{id:"query-1",name:"Saved query",type:"query",cust_id:tenant,conditions:"discard"}]});
    if(url===path+"/fixture-receiver?cust_id=tenant-a")return missing?json({},404):json({data:row});
    assert.equal(url,path+"?cust_id=tenant-a");return json({data:[row]});
@@ -443,7 +444,11 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    const watcher={...args,op:{id:"alert.watcher.list",path:"/api/alert_watchers",method:"GET"}};
    missing=false;assert.deepEqual(await browserRead(watcher),{status:"OK",data:{items:[{id:"watcher-1",name:"Watcher",active:false}],completeness:"unverified"}});
    missing=true;assert.deepEqual(await browserRead(watcher),{status:"UPSTREAM_ERROR"});
-   assert.equal(calls,9);
+   const queryDetail={...query,op:{...query.op,id:"query.saved.detail"},parameters:{id:"query-1"}};
+   assert.deepEqual(await browserRead(queryDetail),{status:"UPSTREAM_ERROR"});
+   tenant="tenant-a";assert.deepEqual(await browserRead(queryDetail),{status:"OK",data:{id:"query-1",name:"Saved query"}});
+   assert.deepEqual(await browserRead({...queryDetail,parameters:{id:"query-1",cust_id:"other"}}),{status:"INVALID_INPUT"});
+   assert.equal(calls,11);
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
