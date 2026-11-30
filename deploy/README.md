@@ -101,3 +101,15 @@ approval. Do not dispatch these forms until the corresponding verified
 native operation, product validation, authorization and required approval
 are established. No network request, upload, executable catalog exposure
 or product-side validation is performed by this module.
+
+## Private structured event search candidate
+
+The trusted native adapter accepts `inspectInventoryCandidate("event.search",
+{start, end, limit, offset, min_score})` with integer epoch-millisecond start
+and end, a nonfuture window up to one hour, 1–50 rows, offset plus limit at
+most 500, and optional numeric minimum score (0–100). These are conservative
+candidate limits, not verified product limits. The request uses the existing
+fixed event route and code-defined query template; no arbitrary DSL, index,
+tenant selector or scroll. Pagination is explicitly not snapshot-consistent.
+Actual score mapping, backend resource bounds, native scope and response
+contract still require live product acceptance. Not registered as an MCP tool.

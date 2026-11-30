@@ -72,11 +72,23 @@ export function bindNativeIdentity(proof,expected){
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
  // Reviewed inventory reads, trusted in-process candidate only.
- async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+ async function inspectInventoryCandidate(id,parameters=null){
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   let search=null;
+   if(id==="event.search"){
+     const p=parameters,keys=["start","end","limit","offset","min_score"];
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
+        !["start","end","limit","offset"].every(k=>Object.hasOwn(p,k))||
+        !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
+        p.end-p.start>3600000||p.end>Date.now()||
+        !Number.isSafeInteger(p.limit)||p.limit<1||p.limit>50||
+        !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
+        (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
+     search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
+   }else if(parameters!==null)return {status:"INVALID_INPUT"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
-     const v=await proof.inspectInventory(id,expected,binding);
+     const v=await proof.inspectInventory(id,expected,binding,search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
@@ -92,13 +104,14 @@ export function bindNativeIdentity(proof,expected){
        }
        return {status:"OK",data:{items,completeness:"unverified"}};
      }
-     if(id==="event.recent"){
+     if(["event.recent","event.search"].includes(id)){
        const d=v?.data,start=d?.window_start,end=d?.window_end;
-       if(v?.status!=="OK"||d?.completeness!=="unverified"||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==15*60*1000||
-         !Array.isArray(d.items)||d.items.length>50)return {status:"UPSTREAM_ERROR"};
+       if(v?.status!=="OK"||d?.completeness!=="unverified"||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||(search?(start!==search.start||end!==search.end||d.offset!==search.offset||d.limit!==search.limit||d.pagination!=="unstable_snapshot"):end-start!==15*60*1000)||
+         !Array.isArray(d.items)||d.items.length>(search?.limit??50))return {status:"UPSTREAM_ERROR"};
        const items=[],text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
        for(const row of d.items){
          if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
+         if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
          const out={timestamp:row.timestamp};
          for(const key of ["event_name","event_type","score","severity"]){
            if(!Object.hasOwn(row,key))continue;
@@ -107,7 +120,7 @@ export function bindNativeIdentity(proof,expected){
          }
          items.push(out);
        }
-       return {status:"OK",data:{items,window_start:start,window_end:end,completeness:"unverified"}};
+       return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
      }
      if(id==="user.preferences"){
        const d=v?.data,text=(x,max)=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
