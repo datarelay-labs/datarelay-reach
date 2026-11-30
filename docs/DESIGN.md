@@ -77,7 +77,7 @@ response_redaction: <reviewed rules>
 limits_profile: standard
 ```
 
-상태: `discovered` → `verified` → 필요 시 `disabled`/`stale`. 호출 가능 조건은 신뢰된 Catalog에 등록, 해당 실제 버전에서 검증, 명확한 입력·효과·위험 분류, 정상 인증 필요 여부 및 검증 증거 존재이다. 경로 템플릿 치환 후에도 고정 DP origin과 등록된 route 제약을 재검사한다. UI에서 관찰되지 않은 API나 단순 route 등록 수는 verified로 승격하지 않는다. 버전별 차이는 최소 metadata/adapter 변형으로 처리한다. 제품의 실제 비공개 경로·스키마·증적은 승인된 접근 제한 저장소에만 보관한다.
+상태: `discovered` → `verified` → 필요 시 `disabled`/`stale`. 호출 가능 조건은 신뢰된 Catalog에 등록, 해당 실제 버전에서 검증, 명확한 입력·효과·위험 분류, 정상 인증 필요 여부 및 검증 증거 존재이다. 경로 템플릿 치환 후에도 고정 DP origin과 등록된 route 제약을 재검사한다. UI에서 관찰되지 않은 API나 단순 route 등록 수는 verified로 승격하지 않는다. 버전별 차이는 최소 metadata/adapter 변형으로 처리한다. 공개 미승인 제품 내부 경로·스키마·증적은 별도의 승인된 접근 제한 저장소에만 보관한다. Public 개발 저장소에는 공개 가능한 구현과 합성 증적만 반영한다.
 
 검증 증거는 제품 버전/빌드, 역할, 관찰된 상태 코드/의미, 변경 전후 상태, 시간, 검증 방법, 비밀 제거된 증적 참조를 기록한다. 권한표는 테스트 증거이지 Gateway의 별도 인가표가 아니다.
 

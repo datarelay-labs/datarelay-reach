@@ -2,7 +2,7 @@
 
 작성일: 2026-11-29 (KST) | 버전: 1.0 | 상태: 제품 범위 및 Owner 결정 확정; 기술 설계는 PoC 이후 확정
 
-사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. 신규 Private 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소 생성 여부는 아직 확인되지 않았다.
+사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
 
 ## 문서 구성 및 권위
 
@@ -21,7 +21,7 @@
 
 ## 확정된 프로젝트 기준
 
-- 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (Private).
+- 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (Public).
 - 개인 설치형: Linux 서버 우선.
 - 최초 PoC: 기존 AT Secu AIO 7.0.0, Lab 데이터 및 가역적 작업.
 - 사용 범위: Lab 및 회사·고객 정책에 따라 승인된 고객 환경.
@@ -32,13 +32,13 @@
 - [Canonical Engineering System](https://github.com/datarelay-labs/engineering-system), 현재 확인한 버전 1.7.0.
 - 참조: [AGENTS.md](https://github.com/datarelay-labs/engineering-system/blob/main/AGENTS.md), [.engineering/project.yaml](https://github.com/datarelay-labs/engineering-system/blob/main/.engineering/project.yaml), [DESIGN](https://github.com/datarelay-labs/engineering-system/blob/main/standards/DESIGN.md), [KNOWLEDGE](https://github.com/datarelay-labs/engineering-system/blob/main/standards/KNOWLEDGE.md), [SECURITY](https://github.com/datarelay-labs/engineering-system/blob/main/standards/SECURITY.md).
 - 기존 [ISOC Authenticated Web MCP](https://github.com/isoc-labs/isoc-authenticated-web-mcp)의 README, AGENTS.md, 프로젝트 메타데이터를 읽었다. 문서용 MCP는 Rust, HTTP 기반, 독립적인 사이트 로그인, connection별 세션 분리를 사용한다고 명시한다. 실제 코드의 재사용 적합성은 미검증이다.
-- 신규 Private 저장소 생성 및 접근 범위 확인 후 canonical adoption 도구로 실제 immutable baseline을 고정한다. AGENTS.md, .engineering/project.yaml, tests/release profile 등을 임의로 생성해 adoption PASS로 간주하지 않는다.
+- Public 저장소 생성 및 접근 범위 확인 후 canonical adoption 도구로 실제 immutable baseline을 고정한다. AGENTS.md, .engineering/project.yaml, tests/release profile 등을 임의로 생성해 adoption PASS로 간주하지 않는다.
 - 제품 수준 명세는 PRODUCT_SPEC, 보안 계약은 SECURITY, 설계 후보는 DESIGN에 유지한다. ADR은 PoC 이후 되돌리기 어려운 결정을 확정할 때만 작성한다. Work Packet은 현재 작업 상태를 담고 제품 명세를 복제하지 않는다.
 
 ## 첫 실행
 
 1. DECISIONS의 D01~D05 확정 완료.
-2. 지정된 Private 저장소 생성/확인 및 Engineering System 채택.
+2. 지정된 Public 저장소 생성/확인 및 Engineering System 채택.
 3. TECHNICAL_POC 순서로 승인된 AIO에서 검증하고 근거 기록.
 4. 결과로 구현 설계 확정 후 ROADMAP 진행.
 
