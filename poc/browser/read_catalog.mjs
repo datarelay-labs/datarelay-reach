@@ -99,15 +99,15 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
-        op?.id==="candidate.user.preferences"?"/api/user-settings":
+        op?.id==="candidate.user.preferences"?"/api/user-settings":op?.id==="dashboard.custom.create"?"/api/custom_objects/dashboard":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
         op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="alert.view_filter.list"?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -122,6 +122,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="dashboard.custom.create"){
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"name")||
+           typeof p.name!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(p.name)||
+           !p.name.trim()||new TextEncoder().encode(p.name).length>256)return {status:"INVALID_INPUT"};
+        dashboardCreate=p.name.trim();
       }else if(op.id==="query.saved.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
@@ -146,13 +152,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
-        const createQuery=queryCreate!==null&&path==="/api/queries"&&body!==null;
-        if(body!==null&&path!=="/api/asset_events"&&!createQuery)throw Error("Unsupported request body");
+        const createObject=body!==null&&((queryCreate!==null&&path==="/api/queries")||(dashboardCreate!==null&&path==="/api/custom_objects/dashboard"));
+        if(body!==null&&path!=="/api/asset_events"&&!createObject)throw Error("Unsupported request body");
         const controller=new AbortController();
         const timer=setTimeout(()=>controller.abort(),8000);
         try {
           const r=await fetch(path,{method:body===null?"GET":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
-          if(r.status!==200&&!(createQuery&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
+          if(r.status!==200&&!(createObject&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
           const reader=r.body.getReader();
           const decoder=new TextDecoder("utf-8",{fatal:true});
@@ -179,7 +185,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -202,6 +208,36 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(dashboardCreate){
+          const tenant=scopedTenant;
+          if(!tenant)return {status:"FORBIDDEN"};
+          const query="?cust_id="+encodeURIComponent(tenant);
+          const existing=await read(path+query,262144);
+          const sameSession=async()=>{
+            const r=await read("/auth/is_authenticated",65536);
+            return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
+          };
+          if(!await sameSession())return {status:"AUTH_REQUIRED"};
+          if(existing.status===403)return {status:"FORBIDDEN"};
+          const rows=existing.body?.data;
+          if(existing.status!==200||!Array.isArray(rows)||rows.some(row=>row?.cust_id!==tenant||
+             row.object_type!=="dashboard"||typeof row.name!=="string"))return {status:"UPSTREAM_ERROR"};
+          if(rows.some(row=>row.name===dashboardCreate))return {status:"CONFLICT"};
+          const id=crypto.randomUUID().replaceAll("-","");
+          const data={id,title:dashboardCreate,charts:[],cust_id:0,description:null,width:1164,height:800,padding:0,custom:false,new:false};
+          try{
+            const created=await read(path,262144,{id,name:dashboardCreate,object_type:"dashboard",cust_id:tenant,data});
+            if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
+            if(created.status===403)return {status:"FORBIDDEN"};
+            if(![200,201].includes(created.status)||created.body?.data?.id!==id)return {status:"OUTCOME_UNKNOWN"};
+            const after=await read(path+"/"+id+query,262144),saved=after.body?.data;
+            if(!await sameSession()||after.status!==200||saved?.id!==id||saved.object_type!=="dashboard"||
+               saved.cust_id!==tenant||saved.name!==dashboardCreate||saved.data?.id!==id||saved.data.title!==dashboardCreate||
+               !Array.isArray(saved.data.charts)||saved.data.charts.length!==0||saved.data.width!==data.width||
+               saved.data.height!==data.height||saved.data.padding!==data.padding)return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:{id,name:dashboardCreate}};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+        }
         if(queryCreate){
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};

@@ -630,3 +630,39 @@ test("saved-query create requires an independent trusted adapter opt-in",async()
  assert.equal(proof.renameSavedQuery,undefined);
  assert.deepEqual(await proof.createSavedQuery("fixture",binding,parameters),{status:"OK",data:{id:"q1",name:parameters.name}});
 });
+
+test("custom dashboard create verifies the tenant and saved blank layout",async()=>{
+ const origin="https://fixture.invalid",path="/api/custom_objects/dashboard",scope="?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"dashboard.custom.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:"Fixture dashboard"}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let mode="duplicate",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+scope)return json({data:mode==="duplicate"?[{name:"Fixture dashboard",cust_id:"tenant-a",object_type:"dashboard"}]:[]});
+   if(saved&&url===path+"/"+saved.id+scope)return json({data:mode==="mismatch"?{...saved,data:{...saved.data,width:1}}:saved});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const input=JSON.parse(options.body);
+   assert.match(input.id,/^[a-f0-9]{32}$/);
+   assert.deepEqual(input,{id:input.id,name:"Fixture dashboard",object_type:"dashboard",cust_id:"tenant-a",data:{
+     id:input.id,title:"Fixture dashboard",charts:[],cust_id:0,description:null,width:1164,height:800,padding:0,custom:false,new:false
+   }});
+   if(mode==="denied")return json({},403);
+   saved=input;return json({data:{id:input.id}},201);
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,acls:[]}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";const result=await browserRead(args);
+   assert.deepEqual(result,{status:"OK",data:{id:saved.id,name:"Fixture dashboard"}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
