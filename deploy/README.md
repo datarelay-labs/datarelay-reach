@@ -30,6 +30,25 @@ synthetic login fallback, public deployment, user client installation or
 production approval is implied. Native product login and live client acceptance
 remain outstanding.
 
+## Prepare the server-side development runtime
+
+From a dedicated, non-root Linux x64 build checkout:
+
+```sh
+bash deploy/prepare-runtime.sh --offline
+```
+
+The optional offline mode requires previously cached locked dependencies
+and the pinned Electron runtime. Without that flag, preparation can fetch
+the pinned archive and dependency packages. The script reuses the existing
+Electron version/archive checks, installs the locked server SDK dependencies
+with lifecycle scripts disabled, and builds the fixed Rust execution binary
+with Cargo's locked dependency graph. It does not install Playwright or any
+end-user client, change a running service, create a public listener, or provide
+a login controller. Use a dedicated build checkout, not an active service
+directory. This builds the existing development profile; release builds and
+final packaging remain acceptance work.
+
 ## Running transport health and shutdown
 
 After an authorized operator starts the configured native runtime, run:
