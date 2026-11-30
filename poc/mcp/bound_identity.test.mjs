@@ -330,3 +330,25 @@ test("private DHCP update snapshots input and rejects uncertain outcomes",async(
  assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"AUTH_REQUIRED"});
  assert.equal(calls,3);
 });
+
+test("private saved-query rename validates the exact readback under the bound identity",async()=>{
+ const fingerprint="a".repeat(64);
+ let mode="ok",calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   renameSavedQuery:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{id:"q1",expected:"Before",name:"After"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:mode==="wrong"?"q2":"q1",name:"After",raw:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,renameSavedQuery:undefined},"fixture").renameSavedQueryCandidate,undefined);
+ const proof=bindNativeIdentity(native,"fixture"),input={id:"q1",expected:"Before",name:"After"};
+ assert.deepEqual(await proof.renameSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=proof.renameSavedQueryCandidate(input);input.id="q2";
+ assert.deepEqual(await pending,{status:"OK",data:{id:"q1",name:"After"}});
+ mode="wrong";
+ assert.deepEqual(await proof.renameSavedQueryCandidate({...input,id:"q1"}),{status:"OUTCOME_UNKNOWN"});
+});

@@ -567,3 +567,17 @@ test("saved-query rename sends only the name and verifies the saved definition",
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("saved-query rename adapter requires its own trusted opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64),parameters={id:"q1",expected:"Before",name:"After"};
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"query.saved.rename",path:"/api/queries",method:"PUT"});
+   assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
+   return {status:"OK",data:{id:"q1",name:"After"}};
+ }};
+ assert.equal(createReadProof(page,origin,{allowDhcpUpdate:true}).renameSavedQuery,undefined);
+ const proof=createReadProof(page,origin,{allowSavedQueryRename:true});
+ assert.equal(proof.updateDhcpLease,undefined);
+ assert.deepEqual(await proof.renameSavedQuery("fixture",binding,parameters),{status:"OK",data:{id:"q1",name:"After"}});
+});

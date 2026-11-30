@@ -357,21 +357,37 @@ export function bindNativeIdentity(proof,expected){
       !Object.hasOwn(parameters,"expected")||!Object.hasOwn(parameters,"value"))return {status:"INVALID_INPUT"};
    const {expected:previous,value}=parameters;
    if(!Number.isFinite(previous)||!Number.isFinite(value))return {status:"INVALID_INPUT"};
+   return dispatchWrite("updateDhcpLease",{expected:previous,value},previous===value,
+     result=>result?.val_num===value?{val_num:value}:null);
+ }
+ async function renameSavedQueryCandidate(parameters){
+   const name=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&Buffer.byteLength(x)<=256;
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==3||
+      !["id","expected","name"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected:previous,name:desired}=parameters;
+   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!name(previous)||!name(desired))return {status:"INVALID_INPUT"};
+   return dispatchWrite("renameSavedQuery",{id,expected:previous,name:desired},previous===desired,
+     result=>result?.id===id&&result.name===desired?{id,name:desired}:null);
+ }
+ async function dispatchWrite(method,parameters,unchanged,project){
    let dispatched=false;
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      dispatched=true;
-     const result=await proof.updateDhcpLease(expected,binding,Object.freeze({expected:previous,value}));
+     const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
-     if(result?.status==="OK"&&previous!==value&&result.data?.val_num===value)return {status:"OK",data:{val_num:value}};
-     if(result?.status==="UNCHANGED"&&previous===value&&result.data?.val_num===value)return {status:"UNCHANGED",data:{val_num:value}};
+     if(result?.status===(unchanged?"UNCHANGED":"OK")){
+       const data=project(result.data);
+       if(data)return {status:result.status,data};
+     }
      return {status:"OUTCOME_UNKNOWN"};
    }catch{return {status:dispatched?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
+   ...(typeof proof.renameSavedQuery==="function"?{renameSavedQueryCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

@@ -19,14 +19,16 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
    if(closing)return deny();
    try{const result=await fn(...args);return closing?deny():result;}catch(e){if(closing)return deny();throw e;}
   };
+  const writeGuard=fn=>async(...args)=>{
+   if(closing)return {status:"AUTH_REQUIRED"};
+   return guard(fn,()=>({status:"OUTCOME_UNKNOWN"}))(...args);
+  };
   return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier),
     ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectTenantCandidate==="function"?{inspectTenantCandidate:guard(proof.inspectTenantCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectInventoryCandidate==="function"?{inspectInventoryCandidate:guard(proof.inspectInventoryCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
-    ...(typeof proof.updateDhcpLeaseCandidate==="function"?{updateDhcpLeaseCandidate:async(...args)=>{
-      if(closing)return {status:"AUTH_REQUIRED"};
-      return guard(proof.updateDhcpLeaseCandidate,()=>({status:"OUTCOME_UNKNOWN"}))(...args);
-    }}:{}),
+    ...(typeof proof.updateDhcpLeaseCandidate==="function"?{updateDhcpLeaseCandidate:writeGuard(proof.updateDhcpLeaseCandidate)}:{}),
+    ...(typeof proof.renameSavedQueryCandidate==="function"?{renameSavedQueryCandidate:writeGuard(proof.renameSavedQueryCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};

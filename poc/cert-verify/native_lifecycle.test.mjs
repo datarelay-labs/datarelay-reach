@@ -52,3 +52,19 @@ test("native closure suppresses a pending DHCP write result and denies new write
  assert.deepEqual(await proof.updateDhcpLeaseCandidate({expected:74,value:73}),{status:"AUTH_REQUIRED"});
  assert.equal(calls,1);
 });
+
+test("native closure reports a pending saved-query rename as uncertain",async()=>{
+ let finish,calls=0;
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof({
+   status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),
+   renameSavedQueryCandidate:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}
+ });
+ const request={id:"q1",expected:"Before",name:"After"};
+ const pending=proof.renameSavedQueryCandidate(request);
+ await lifecycle.dispose();
+ finish({status:"OK",data:{id:"q1",name:"After"}});
+ assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.renameSavedQueryCandidate(request),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,1);
+});
