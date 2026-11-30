@@ -206,6 +206,7 @@ test("sensor records project bounded observation buckets, not raw nested records
      {_id:"node-a",status:"connected",host_conf:"discard"},
      {_id:mode==="duplicate"?"node-a":"node-b",status:"disconnected"}
    ]});
+   if(url==="/api/sensor-profiles/_templates/default")return response({data:mode==="missing"?null:{event_logs:{builtin_profile:{version:"1",release:"r1",volume_level:mode==="invalid"?7:"normal"},Others:["discard"]}}});
    if(url==="/api/sensor-profiles/_default_policy_value")return response({data:{mt_max_file_size:mode==="invalid"?-1:42,dev_conf:"discard"}});
    assert.equal(url,args.op.path);
    if(mode==="forbidden")return response({},403);
@@ -223,6 +224,10 @@ test("sensor records project bounded observation buckets, not raw nested records
    assert.deepEqual(await browserRead(defaults),{status:"OK",data:{mt_max_file_size:42}});
    mode="invalid";assert.deepEqual(await browserRead(defaults),{status:"UPSTREAM_ERROR"});
    assert.throws(()=>operation(defaults.op.id));
+   const template={...args,op:{id:"sensor.profile.template.default",path:"/api/sensor-profiles/_templates/default",method:"GET"}};
+   mode="ok";assert.deepEqual(await browserRead(template),{status:"OK",data:{version:"1",release:"r1",volume_level:"normal"}});
+   mode="missing";assert.deepEqual(await browserRead(template),{status:"NOT_OBSERVED"});
+   mode="invalid";assert.deepEqual(await browserRead(template),{status:"UPSTREAM_ERROR"});
    const cluster={...args,op:{id:"system.cluster_health",path:"/api/cluster_resources",method:"GET"}};
    mode="ok";assert.deepEqual(await browserRead(cluster),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
    mode="duplicate";assert.deepEqual(await browserRead(cluster),{status:"UPSTREAM_ERROR"});

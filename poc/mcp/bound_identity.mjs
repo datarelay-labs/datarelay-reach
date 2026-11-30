@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,receiverId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -167,6 +167,12 @@ export function bindNativeIdentity(proof,expected){
        const total=v?.data?.total_usage,enabled=v?.data?.enabled_tenant_count;
        if(v?.status!=="OK"||!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(enabled)||enabled<0)return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{total_usage:total,enabled_tenant_count:enabled}};
+     }
+     if(id==="sensor.profile.template.default"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data,text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+       if(v?.status!=="OK"||![d?.version,d?.release,d?.volume_level].every(text))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{version:d.version,release:d.release,volume_level:d.volume_level}};
      }
      if(id==="sensor.profile.defaults"){
        const size=v?.data?.mt_max_file_size;
