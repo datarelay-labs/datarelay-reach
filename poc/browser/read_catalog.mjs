@@ -94,12 +94,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="candidate.user.preferences"?"/api/user-settings":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
-        op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
+        op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
         op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="alert.view_filter.list"?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(op.id==="system.dhcp_lease_period.update"?"PUT":["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename"].includes(op.id)?"PUT":["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -114,6 +114,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="query.saved.rename"){
+        const p=parameters;
+        const name=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&new TextEncoder().encode(x).length<=256;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
+           !["id","expected","name"].every(k=>Object.hasOwn(p,k))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
+           !name(p.expected)||!name(p.name))return {status:"INVALID_INPUT"};
+        queryRename={id:p.id,expected:p.expected,name:p.name};
       }else if(op.id==="system.dhcp_lease_period.update"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
@@ -155,7 +162,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -178,6 +185,46 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(queryRename){
+          const tenant=scopedTenant;
+          if(nativeRole==="tenant"&&!tenant)return {status:"FORBIDDEN"};
+          const queryPath=path+"/"+encodeURIComponent(queryRename.id);
+          const authenticatedBinding=async()=>{
+            const r=await read("/auth/is_authenticated",65536);
+            return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
+          };
+          const load=async()=>{
+            const r=await read(queryPath,262144),d=r.body?.data;
+            if(r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||d?.id!==queryRename.id||d.type!=="query"||typeof d.name!=="string"||
+               (tenant&&d.cust_id!==tenant)||!d.conditions||typeof d.conditions!=="object")return {status:"UPSTREAM_ERROR"};
+            return {status:"OK",data:d};
+          };
+          const before=await load();
+          if(!await authenticatedBinding())return {status:"AUTH_REQUIRED"};
+          if(before.status!=="OK")return {status:before.status};
+          if(before.data.name!==queryRename.expected)return {status:"CONFLICT"};
+          const result={id:queryRename.id,name:queryRename.name};
+          if(before.data.name===queryRename.name)return {status:"UNCHANGED",data:result};
+          const sameDefinition=(a,b)=>a.cust_id===b.cust_id&&a.org_id===b.org_id&&
+            ["conditions","aggregations","data","metadata","tenants","tenant_grps"].every(key=>JSON.stringify(a[key])===JSON.stringify(b[key]));
+          const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+          try{
+            const response=await fetch(queryPath,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+              headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({name:queryRename.name})});
+            await response.body?.cancel();
+            if(!await authenticatedBinding())return {status:"OUTCOME_UNKNOWN"};
+            if(response.status===403)return {status:"FORBIDDEN"};
+            if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
+            const after=await load();
+            if(!await authenticatedBinding()||after.status!=="OK"||after.data.name!==queryRename.name||
+               !sameDefinition(before.data,after.data))return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:result};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+          finally{clearTimeout(timer);}
+        }
         if(leaseUpdate){
           // This update requires an existing setting in the bound user's tenant.
           if(!scopedTenant)return {status:"FORBIDDEN"};

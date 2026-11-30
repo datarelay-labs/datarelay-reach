@@ -531,3 +531,39 @@ test("DHCP write adapter requires an explicit trusted opt-in",async()=>{
  page.url=()=>"https://other.invalid/";
  await assert.rejects(p.updateDhcpLease("fixture",binding,parameters),/Wrong browser origin/);
 });
+
+test("saved-query rename sends only the name and verifies the saved definition",async()=>{
+ const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"query.saved.rename",method:"PUT",path},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:"Before",name:"After"}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const saved={id:"q1",type:"query",name:"Before",cust_id:"tenant-a",conditions:{operator:"and"}};
+ let writes=0,mode="denied";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   assert.equal(url,path+"/q1");
+   if(options.method==="GET")return json({data:saved});
+   assert.equal(options.method,"PUT");writes++;
+   assert.deepEqual(JSON.parse(options.body),{name:"After"});
+   if(mode==="denied")return json({},403);
+   saved.name="After";
+   if(mode==="collateral")saved.conditions={operator:"or"};
+   return json({});
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,expected:"Stale"}}),{status:"CONFLICT"});
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,name:"Before"}}),{status:"UNCHANGED",data:{id:"q1",name:"Before"}});
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,cust_id:"other"}}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="collateral";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   saved.name="Before";mode="ok";
+   assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"q1",name:"After"}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
