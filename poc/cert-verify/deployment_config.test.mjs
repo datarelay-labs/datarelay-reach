@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:net";
-import {mkdtemp,writeFile,symlink,rm} from "node:fs/promises";
+import {mkdtemp,writeFile,symlink,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime} from "./deployment_config.mjs";
@@ -35,4 +35,19 @@ test("deployment preflight detects occupied port without changing service and ne
  }finally{await new Promise(r=>s.close(r));}
  assert.equal((await deploymentPreflight({...base,port})).loopback_port_available,true);
  await assert.rejects(openConfiguredNativeRuntime({...base,port}),{code:"TRUSTED_LOGIN_CONTROLLER_REQUIRED"});
+});
+
+test("development ingress candidate matches the dedicated runtime port and resource",async()=>{
+ const root=new URL("../../deploy/",import.meta.url);
+ const config=validateDeploymentConfig(JSON.parse(await readFile(new URL("dev/dp.example.json",root),"utf8")));
+ const ingress=await readFile(new URL("dev/dp.isoc.ooo.conf",root),"utf8");
+ assert.equal(config.mode,"central");
+ assert.equal(config.resource,"https://dp.isoc.ooo/mcp");
+ const ports=[...ingress.matchAll(/127[.]0[.]0[.]1:([0-9]+)/g)].map(m=>Number(m[1]));
+ assert.deepEqual(ports,[config.port,config.port]);
+ for(const name of ["personal.example.json","central.example.json"]){
+  const other=validateDeploymentConfig(JSON.parse(await readFile(new URL(name,root),"utf8")));
+  assert.notEqual(config.port,other.port);
+ }
+ assert.notEqual(config.port,18545);
 });

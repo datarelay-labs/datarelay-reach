@@ -30,6 +30,23 @@ synthetic login fallback, public deployment, user client installation or
 production approval is implied. Native product login and live client acceptance
 remain outstanding.
 
+## Dedicated development ingress candidate
+
+The repository's deploy/dev/dp.isoc.ooo.conf and deploy/dev/dp.example.json
+now use a dedicated loopback port, 18548. The previously designated port
+18545 is occupied by the separate Web MCP staging service; do not stop,
+reconfigure or route traffic to that service for this project. Port 18548
+is a development candidate, not a permanent reservation.
+
+Run the existing preflight on the development example, replace its
+fictional callback with the approved client callback, and start the trusted
+native runtime only when its login controller is available. Require the
+exact resource/issuer and anonymous denial health checks on that backend
+before applying the development ingress configuration. Recheck port
+availability at startup. Do not install this configuration or reload any
+live ingress merely because preflight passes. No production deployment
+or authentication setting change is authorized by this example.
+
 ## Prepare the server-side development runtime
 
 From a dedicated, non-root Linux x64 build checkout:
