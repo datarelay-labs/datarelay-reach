@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. No caller-controlled query or scope.
     inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":null;
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -91,7 +91,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":null;
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -126,7 +126,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -166,6 +166,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="ids.custom.exists"){
           if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{exists:d.exists}};
+        }
+        if(op.id==="user.preferences"){
+          // Settings are returned at the root, not in a data envelope.
+          const locale=r.body?.locale;
+          const text=(v,max)=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          if(r.status!==200||!locale||!text(locale.timezone,128)||!text(locale.language,32)||
+             typeof locale.use24HourTime!=="boolean"||![0,1].includes(locale.startOfWeek))return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{timezone:locale.timezone,language:locale.language,use24HourTime:locale.use24HourTime,startOfWeek:locale.startOfWeek}};
         }
         if(op.id==="sensor.record"){
           // Native service returns terms aggregation buckets, not an inventory

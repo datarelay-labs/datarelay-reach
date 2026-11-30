@@ -215,3 +215,33 @@ test("sensor records project bounded observation buckets, not raw nested records
    const count=calls;await assert.rejects(browserRead({...args,op:{...args.op,path:args.op.path+"?cust_id=other"}}));assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("bound user preference candidate reads only root locale display fields",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"user.preferences",path:"/api/user-settings",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,mode="ok",calls=0;
+ const locale={timezone:"Asia/Seoul",language:"ko",use24HourTime:true,startOfWeek:1,extra:"discard"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.method,"GET");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,args.op.path);calls++;
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   if(mode==="envelope")return response({data:{locale}});
+   return response({locale:mode==="invalid"?{...locale,startOfWeek:2}:locale,settings:{secret:"discard"}});
+ };
+ try{
+   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+   active=true;assert.deepEqual(await browserRead(args),{status:"OK",data:{timezone:"Asia/Seoul",language:"ko",use24HourTime:true,startOfWeek:1}});
+   for(const [m,status] of [["denied","FORBIDDEN"],["invalid","UPSTREAM_ERROR"],["envelope","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
+     mode=m;assert.deepEqual(await browserRead(args),{status});
+   }
+   await assert.rejects(browserRead({...args,op:{...args.op,method:"PUT"}}));assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

@@ -73,7 +73,7 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding);
@@ -81,6 +81,12 @@ export function bindNativeIdentity(proof,expected){
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(id==="user.preferences"){
+       const d=v?.data,text=(x,max)=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+       if(v?.status!=="OK"||!d||!text(d.timezone,128)||!text(d.language,32)||
+         typeof d.use24HourTime!=="boolean"||![0,1].includes(d.startOfWeek))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{timezone:d.timezone,language:d.language,use24HourTime:d.use24HourTime,startOfWeek:d.startOfWeek}};
+     }
      if(id==="sensor.record"){
        const rows=v?.data?.items;
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>500)return {status:"UPSTREAM_ERROR"};

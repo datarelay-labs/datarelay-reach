@@ -148,3 +148,15 @@ test("sensor candidate revalidates aggregate rows and drops stale native results
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"sensor.record",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("preference candidate only returns own bound locale and rejects stale results",async()=>{
+ let identity="a".repeat(64),mode="ok";
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+   assert.equal(id,"user.preferences");if(mode==="lost")identity="b".repeat(64);
+   return {status:"OK",data:{timezone:"Asia/Seoul",language:"ko",use24HourTime:true,startOfWeek:mode==="bad"?3:1,settings:"discard"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("user.preferences"),{status:"OK",data:{timezone:"Asia/Seoul",language:"ko",use24HourTime:true,startOfWeek:1}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("user.preferences"),{status:"UPSTREAM_ERROR"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("user.preferences"),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"user.preferences",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
