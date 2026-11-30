@@ -361,20 +361,22 @@ export function bindNativeIdentity(proof,expected){
      result=>result?.val_num===value?{val_num:value}:null);
  }
  async function renameSavedQueryCandidate(parameters){
-   const name=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&Buffer.byteLength(x)<=256;
+   const validName=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&Buffer.byteLength(x)<=256;
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==3||
       !["id","expected","name"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
    const {id,expected:previous,name:desired}=parameters;
-   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!name(previous)||!name(desired))return {status:"INVALID_INPUT"};
-   return dispatchWrite("renameSavedQuery",{id,expected:previous,name:desired},previous===desired,
-     result=>result?.id===id&&result.name===desired?{id,name:desired}:null);
+   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!validName(previous)||!validName(desired))return {status:"INVALID_INPUT"};
+   const expectedName=previous.trim(),name=desired.trim();
+   return dispatchWrite("renameSavedQuery",{id,expected:expectedName,name},expectedName===name,
+     result=>result?.id===id&&result.name===name?{id,name}:null);
  }
  async function createSavedQueryCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
       !Object.hasOwn(parameters,"name")||!Object.hasOwn(parameters,"event_type"))return {status:"INVALID_INPUT"};
-   const {name,event_type}=parameters;
-   if(typeof name!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(name)||!name.trim()||
+   const {name:requestedName,event_type}=parameters;
+   if(typeof requestedName!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(requestedName)||!requestedName.trim()||
       typeof event_type!=="string"||!event_type.trim()||Buffer.byteLength(event_type)>256||/[\x00-\x1f\x7f-\x9f]/u.test(event_type))return {status:"INVALID_INPUT"};
+   const name=requestedName.trim();
    return dispatchWrite("createSavedQuery",{name,event_type},false,result=>{
      const id=result?.id;
      return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)&&result.name===name?{id,name}:null;

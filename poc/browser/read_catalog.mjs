@@ -129,14 +129,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            typeof p.name!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(p.name)||!p.name.trim()||
            typeof p.event_type!=="string"||!p.event_type.trim()||new TextEncoder().encode(p.event_type).length>256||
            /[\x00-\x1f\x7f-\x9f]/u.test(p.event_type))return {status:"INVALID_INPUT"};
-        queryCreate={name:p.name,eventType:p.event_type};
+        queryCreate={name:p.name.trim(),eventType:p.event_type};
       }else if(op.id==="query.saved.rename"){
         const p=parameters;
         const name=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&new TextEncoder().encode(x).length<=256;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
            !["id","expected","name"].every(k=>Object.hasOwn(p,k))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            !name(p.expected)||!name(p.name))return {status:"INVALID_INPUT"};
-        queryRename={id:p.id,expected:p.expected,name:p.name};
+        queryRename={id:p.id,expected:p.expected.trim(),name:p.name.trim()};
       }else if(op.id==="system.dhcp_lease_period.update"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||

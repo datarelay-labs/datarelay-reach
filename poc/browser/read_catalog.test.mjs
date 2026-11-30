@@ -536,7 +536,7 @@ test("saved-query rename sends only the name and verifies the saved definition",
  const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"query.saved.rename",method:"PUT",path},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:"Before",name:"After"}};
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:" Before ",name:" After "}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const saved={id:"q1",type:"query",name:"Before",cust_id:"tenant-a",conditions:{operator:"and",items:["first","second"]}};
@@ -587,7 +587,7 @@ test("saved-query create posts one structured condition and verifies native read
  const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"query.saved.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:"Fixture query",event_type:"fixture_event"}};
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:" Fixture query ",event_type:"fixture_event"}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="duplicate",writes=0,saved;

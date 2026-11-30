@@ -344,7 +344,7 @@ test("private saved-query rename validates the exact readback under the bound id
    }
  };
  assert.equal(bindNativeIdentity({...native,renameSavedQuery:undefined},"fixture").renameSavedQueryCandidate,undefined);
- const proof=bindNativeIdentity(native,"fixture"),input={id:"q1",expected:"Before",name:"After"};
+ const proof=bindNativeIdentity(native,"fixture"),input={id:"q1",expected:" Before ",name:" After "};
  assert.deepEqual(await proof.renameSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
  assert.equal(calls,0);
  const pending=proof.renameSavedQueryCandidate(input);input.id="q2";
@@ -366,7 +366,7 @@ test("private saved-query create returns only a verified ID and name",async()=>{
    }
  };
  assert.equal(bindNativeIdentity({...native,createSavedQuery:undefined},"fixture").createSavedQueryCandidate,undefined);
- const proof=bindNativeIdentity(native,"fixture"),input={name:"Fixture query",event_type:"fixture_event"};
+ const proof=bindNativeIdentity(native,"fixture"),input={name:" Fixture query ",event_type:"fixture_event"};
  assert.deepEqual(await proof.createSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
  assert.equal(calls,0);
  const pending=proof.createSavedQueryCandidate(input);input.event_type="changed";
