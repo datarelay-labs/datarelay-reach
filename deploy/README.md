@@ -71,3 +71,15 @@ cleared, and the trusted controller to acknowledge cleanup. Incomplete cleanup
 returns an explicit failure; only aggregate counts are exposed to the operator.
 This is not proof of remote DP logout. No new public health route
 or user tool is installed.
+
+## Private product read observations
+
+The trusted lab operator can use `verifyReadCandidates` from
+`poc/cert-verify/read_acceptance.mjs` with a dedicated, already authenticated
+native binding and explicit `labConfirmed: true`. It runs the fixed reviewed
+read candidates sequentially, records only sanitized status categories, and
+stops on lost or uncertain native identity. It does not obtain credentials,
+allocate a session, expose a public tool, prove role/scope behavior, or replace
+the actual integrated acceptance gate. The operator retains responsibility for
+closing the dedicated native binding. No automated login or product write is
+performed.
