@@ -160,3 +160,15 @@ test("preference candidate only returns own bound locale and rejects stale resul
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("user.preferences"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"user.preferences",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("recent event read revalidates time bounds, schema and native identity",async()=>{
+ let identity="a".repeat(64),mode="ok";
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+  assert.equal(id,"event.recent");if(mode==="lost")identity="b".repeat(64);
+  return {status:"OK",data:{window_start:1000000,window_end:mode==="window"?2000000:1900000,items:[{timestamp:mode==="outside"?999999:1100000,event_type:"fixture",severity:mode==="bad"?"bad":3,hidden:"discard"}],completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("event.recent"),{status:"OK",data:{items:[{timestamp:1100000,event_type:"fixture",severity:3}],window_start:1000000,window_end:1900000,completeness:"unverified"}});
+ for(const m of ["window","outside","bad"]){mode=m;assert.deepEqual(await p.inspectInventoryCandidate("event.recent"),{status:"UPSTREAM_ERROR"});}
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("event.recent"),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.recent",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});

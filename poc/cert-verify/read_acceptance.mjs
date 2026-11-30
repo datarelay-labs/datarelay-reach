@@ -5,7 +5,7 @@ const plan=Object.freeze([
   ["system.info","inspectSystemCandidate"],
   ["tenant.list","inspectTenantCandidate"],
   ...["connector.list","parser.list","ids.custom.exists","case.list",
-    "report.config.list","detection.list","sensor.record","user.preferences"].map(id=>[id,"inspectInventoryCandidate"])
+    "report.config.list","detection.list","sensor.record","user.preferences","event.recent"].map(id=>[id,"inspectInventoryCandidate"])
 ].map(Object.freeze));
 const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
