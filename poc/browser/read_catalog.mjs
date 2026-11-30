@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. Only bounded scalar search inputs; no arbitrary DSL or scope.
     inspectInventory:async(id,expected,binding,parameters=null)=>{
-      const path=id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
+      const path=id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -91,7 +91,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
       if(!path||op.path!==path||op.method!==(["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
@@ -145,7 +145,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -201,7 +201,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           sort:[{timestamp:{order:"desc"}}],
           query:{constant_score:{filter:{bool:{must}}}}}}:null;
         const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
-        const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period"].includes(op.id);
+        const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period","system.notification.settings"].includes(op.id);
         const requestTenant=tenantScopedRead?scopedTenant:null;
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
         if(["query.saved.detail","storage.external.list"].includes(op.id)&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
@@ -301,10 +301,25 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
         }
-        if(op.id==="system.dhcp_lease_period"){
+        if(["system.dhcp_lease_period","system.notification.settings"].includes(op.id)){
+          const notification=op.id==="system.notification.settings";
+          const key=notification?"system_notification":"dhcp_lease_period";
           if(r.status===404)return {status:"NOT_OBSERVED"};
-          if(r.status!==200||d?.key!=="dhcp_lease_period"||d.cust_id!==(requestTenant??"all-tenants")||
-             (d.org_id!==undefined&&d.org_id!==scopedOrganization)||!Number.isFinite(d.val_num))return {status:"UPSTREAM_ERROR"};
+          if(r.status!==200||d?.key!==key||d.cust_id!==(requestTenant??"all-tenants")||
+             (d.org_id!==undefined&&d.org_id!==scopedOrganization))return {status:"UPSTREAM_ERROR"};
+          if(notification){
+            let settings;
+            try{if(typeof d.val_str==="string")settings=JSON.parse(d.val_str);}catch{return {status:"UPSTREAM_ERROR"};}
+            const flags=settings?.configuration,enabled=settings?.recipient?.use_recipient;
+            if(typeof enabled!=="boolean")return {status:"UPSTREAM_ERROR"};
+            const out={use_recipient:enabled};
+            for(const flag of ["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"]){
+              if(typeof flags?.[flag]!=="boolean")return {status:"UPSTREAM_ERROR"};
+              out[flag]=flags[flag];
+            }
+            return {status:"OK",data:out};
+          }
+          if(!Number.isFinite(d.val_num))return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{val_num:d.val_num}};
         }
         if(op.id==="storage.external.list"){

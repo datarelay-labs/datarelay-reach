@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -181,6 +181,16 @@ export function bindNativeIdentity(proof,expected){
          items.push(item);
        }
        return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="system.notification.settings"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       if(v?.status!=="OK")return {status:"UPSTREAM_ERROR"};
+       const out={};
+       for(const flag of ["use_recipient","license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"]){
+         if(typeof v.data?.[flag]!=="boolean")return {status:"UPSTREAM_ERROR"};
+         out[flag]=v.data[flag];
+       }
+       return {status:"OK",data:out};
      }
      if(id==="system.dhcp_lease_period"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

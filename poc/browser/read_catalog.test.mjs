@@ -425,6 +425,10 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    const row={id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected",cust_id:tenant,receiver_conf:"discard"};
    if(url==="/api/alert_watchers/watcher-1")return json({data:{id:missing?"other":"watcher-1",name:"Watcher",active:false,conf:"discard"}});
    if(url==="/api/alert_watchers")return json({data:[{id:"watcher-1",name:"Watcher",active:missing?"yes":false,recipients:["discard"]}]});
+   if(url==="/api/system-config/system_notification?cust_id=tenant-a")return json({data:{key:"system_notification",cust_id:tenant,val_str:missing?"{":JSON.stringify({
+     recipient:{use_recipient:false,recipients:["discard"]},
+     configuration:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}
+   })}});
    if(url==="/api/system-config/dhcp_lease_period?cust_id=tenant-a")return json({data:{key:"dhcp_lease_period",val_num:73,cust_id:tenant,org_id:"default-organization",val_str:"discard"}});
    if(url==="/api/external_storages")return json({data:[{name:"Storage",type:"s3",mode:"cs",disk_free_in_bytes:-1,cust_id:tenant,params:{secret:"discard"}}]});
    if(url==="/api/logfwd_ingestion_ports?cust_id=tenant-a")return json({data:[{_id:"port-1",ingestion_port:6514,parser_port:6801,tls:true,udp:false,cust_id:tenant,addresses:["discard"]}]});
@@ -464,7 +468,11 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    const lease={...args,op:{id:"system.dhcp_lease_period",path:"/api/system-config/dhcp_lease_period",method:"GET"}};
    assert.deepEqual(await browserRead(lease),{status:"OK",data:{val_num:73}});
    tenant="other";assert.deepEqual(await browserRead(lease),{status:"UPSTREAM_ERROR"});
-   assert.equal(calls,19);
+   const notification={...args,op:{id:"system.notification.settings",path:"/api/system-config/system_notification",method:"GET"}};
+   tenant="tenant-a";missing=false;
+   assert.deepEqual(await browserRead(notification),{status:"OK",data:{use_recipient:false,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
+   missing=true;assert.deepEqual(await browserRead(notification),{status:"UPSTREAM_ERROR"});
+   assert.equal(calls,21);
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
