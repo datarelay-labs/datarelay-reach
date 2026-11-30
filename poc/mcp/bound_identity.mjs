@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -151,6 +151,17 @@ export function bindNativeIdentity(proof,expected){
          seen.add(row.id);items.push({id:row.id,name:row.name,...(watcher?{active:row.active}:{})});
        }
        return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="ingestion.port.list"){
+       const rows=v?.data?.items;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+       const items=[];
+       for(const row of rows){
+         if(![514,6514,443].includes(row?.ingestion_port)||!Number.isSafeInteger(row.parser_port)||
+            typeof row.tls!=="boolean"||typeof row.udp!=="boolean")return {status:"UPSTREAM_ERROR"};
+         items.push({ingestion_port:row.ingestion_port,parser_port:row.parser_port,tls:row.tls,udp:row.udp});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
      }
      if(id==="receiver.list"||detailId){
        if(detailId&&v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

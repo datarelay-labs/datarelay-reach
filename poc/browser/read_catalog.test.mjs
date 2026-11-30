@@ -425,6 +425,7 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    const row={id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected",cust_id:tenant,receiver_conf:"discard"};
    if(url==="/api/alert_watchers/watcher-1")return json({data:{id:missing?"other":"watcher-1",name:"Watcher",active:false,conf:"discard"}});
    if(url==="/api/alert_watchers")return json({data:[{id:"watcher-1",name:"Watcher",active:missing?"yes":false,recipients:["discard"]}]});
+   if(url==="/api/logfwd_ingestion_ports?cust_id=tenant-a")return json({data:[{_id:"port-1",ingestion_port:6514,parser_port:6801,tls:true,udp:false,cust_id:tenant,addresses:["discard"]}]});
    if(url==="/api/queries/query-1")return json({data:{id:"query-1",name:"Saved query",type:"query",cust_id:tenant,conditions:"discard"}});
    if(url==="/api/queries?cust_id=tenant-a")return json({data:[{id:"query-1",name:"Saved query",type:"query",cust_id:tenant,conditions:"discard"}]});
    if(url===path+"/fixture-receiver?cust_id=tenant-a")return missing?json({},404):json({data:row});
@@ -452,7 +453,10 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    const watcherDetail={...watcher,op:{...watcher.op,id:"alert.watcher.detail"},parameters:{id:"watcher-1"}};
    missing=false;assert.deepEqual(await browserRead(watcherDetail),{status:"OK",data:{id:"watcher-1",name:"Watcher",active:false}});
    missing=true;assert.deepEqual(await browserRead(watcherDetail),{status:"UPSTREAM_ERROR"});
-   assert.equal(calls,13);
+   const ingestion={...args,op:{id:"ingestion.port.list",path:"/api/logfwd_ingestion_ports",method:"GET"}};
+   assert.deepEqual(await browserRead(ingestion),{status:"OK",data:{items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
+   tenant="other";assert.deepEqual(await browserRead(ingestion),{status:"UPSTREAM_ERROR"});
+   assert.equal(calls,15);
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
