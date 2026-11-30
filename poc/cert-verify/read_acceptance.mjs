@@ -11,7 +11,8 @@ const plan=Object.freeze([
   ]),
   ["event.search","inspectInventoryCandidate"],
   ...["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list",
-    "sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list"].map(id=>[id,"inspectInventoryCandidate"])
+    "sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list",
+    "storage.external.list","system.dhcp_lease_period","system.notification.settings"].map(id=>[id,"inspectInventoryCandidate"])
 ].map(Object.freeze));
 const statuses=new Set(["OK","NOT_OBSERVED","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
