@@ -480,3 +480,39 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("native DHCP update is tenant-bound, verifies readback, and never retries",async()=>{
+ const origin="https://fixture.invalid",path="/api/system-config/dhcp_lease_period";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"system.dhcp_lease_period.update",method:"PUT",path},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id])),parameters:{expected:73,value:74}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let saved=73,writes=0,mode="ok";
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(options.method==="GET"){
+     assert.equal(url,path+"?cust_id=tenant-a");
+     return json({data:{key:"dhcp_lease_period",cust_id:"tenant-a",val_num:saved}});
+   }
+   assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+   assert.deepEqual(JSON.parse(options.body),{key:"dhcp_lease_period",cust_id:"tenant-a",val_num:74});
+   if(mode==="denied")return json({},403);
+   if(mode==="ok")saved=74;
+   return json({});
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{expected:70,value:74}}),{status:"CONFLICT"});
+   assert.deepEqual(await browserRead({...args,parameters:{expected:73,value:73}}),{status:"UNCHANGED",data:{val_num:73}});
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,cust_id:"other"}}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});assert.equal(saved,73);
+   mode="stale";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});assert.equal(writes,2);
+   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{val_num:74}});assert.equal(writes,3);
+   assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

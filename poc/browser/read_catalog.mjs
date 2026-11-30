@@ -91,11 +91,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="alert.view_filter.list"?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="alert.view_filter.list"?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+      if(!path||op.path!==path||op.method!==(op.id==="system.dhcp_lease_period.update"?"PUT":["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null;
+      let search=null,detailId=null,leaseUpdate=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -110,6 +110,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="system.dhcp_lease_period.update"){
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+           !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
+          return {status:"INVALID_INPUT"};
+        leaseUpdate={expected:p.expected,value:p.value};
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
@@ -145,7 +151,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -168,6 +174,46 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(leaseUpdate){
+          // This update requires an existing setting in the bound user's tenant.
+          if(!scopedTenant)return {status:"FORBIDDEN"};
+          const tenant=scopedTenant,org=scopedOrganization;
+          const scopedPath=path+"?cust_id="+encodeURIComponent(tenant);
+          const readLease=async()=>{
+            const r=await read(scopedPath,65536),d=r.body?.data;
+            if(r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||d?.key!=="dhcp_lease_period"||d.cust_id!==tenant||
+               (d.org_id!==undefined&&d.org_id!==org)||!Number.isFinite(d.val_num))return {status:"UPSTREAM_ERROR"};
+            return {status:"OK",value:d.val_num};
+          };
+          const authenticatedBinding=async()=>{
+            const r=await read("/auth/is_authenticated",65536);
+            return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
+          };
+          const before=await readLease();
+          if(!await authenticatedBinding())return {status:"AUTH_REQUIRED"};
+          if(before.status!=="OK")return {status:before.status};
+          if(before.value!==leaseUpdate.expected)return {status:"CONFLICT"};
+          if(before.value===leaseUpdate.value)return {status:"UNCHANGED",data:{val_num:before.value}};
+          const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+          try{
+            const response=await fetch(path,{
+              method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+              headers:{"Content-Type":"application/json"},signal:controller.signal,
+              body:JSON.stringify({key:"dhcp_lease_period",cust_id:tenant,val_num:leaseUpdate.value})
+            });
+            await response.body?.cancel();
+            if(!await authenticatedBinding())return {status:"OUTCOME_UNKNOWN"};
+            if(response.status===403)return {status:"FORBIDDEN"};
+            if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
+            const after=await readLease();
+            if(!await authenticatedBinding()||after.status!=="OK"||after.value!==leaseUpdate.value)return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:{val_num:after.value}};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+          finally{clearTimeout(timer);}
+        }
         if(op.id==="data.enrichment"){
           // Own-tenant only. No model-selected tenant, tenant group, wildcard,
           // root scope or user-supplied path. Reject any mixed-scope response.
