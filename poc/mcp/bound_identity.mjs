@@ -74,7 +74,7 @@ export function bindNativeIdentity(proof,expected){
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id,parameters=null){
    if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
-   let search=null;
+   let search=null,enrichmentType=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -85,16 +85,20 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
+   }else if(id==="data.enrichment"&&parameters!==null){
+     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"type"))return {status:"INVALID_INPUT"};
+     enrichmentType=parameters.type;
+     if(!["dns_tracking","private_ip_ranges","custom_geo"].includes(enrichmentType))return {status:"INVALID_INPUT"};
    }else if(parameters!==null)return {status:"INVALID_INPUT"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
-     const v=await proof.inspectInventory(id,expected,binding,search);
+     const v=await proof.inspectInventory(id,expected,binding,enrichmentType?{type:enrichmentType}:search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
      if(id==="data.enrichment"){
-       const rows=v?.data?.items,types=["dns_tracking","private_ip_ranges","custom_geo"];
+       const rows=v?.data?.items,types=enrichmentType?[enrichmentType]:["dns_tracking","private_ip_ranges","custom_geo"];
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length!==types.length)return {status:"UPSTREAM_ERROR"};
        const items=[];
        for(let i=0;i<types.length;i++){

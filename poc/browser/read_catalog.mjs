@@ -106,7 +106,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
            (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
         search={start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})};
-      }else if(parameters!==null)return {status:"INVALID_INPUT"};
+      }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
         if(body!==null&&path!=="/api/asset_events")throw Error("Unsupported read body");
@@ -164,10 +164,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="data.enrichment"){
           // Own-tenant only. No model-selected tenant, tenant group, wildcard,
           // root scope or user-supplied path. Reject any mixed-scope response.
+          const types=["dns_tracking","private_ip_ranges","custom_geo"];
+          if(parameters!==null&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"type")||!types.includes(parameters.type)))return {status:"INVALID_INPUT"};
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const items=[];
-          for(const type of ["dns_tracking","private_ip_ranges","custom_geo"]){
+          for(const type of parameters?[parameters.type]:types){
             const r=await read("/api/enrich/"+type+"?cust_id="+encodeURIComponent(tenant),262144);
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity()||scopedTenant!==tenant)return {status:"AUTH_REQUIRED"};

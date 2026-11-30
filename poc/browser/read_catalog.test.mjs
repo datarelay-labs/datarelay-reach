@@ -308,6 +308,12 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls.length,0);
   active=true;assert.deepEqual(await browserRead(args),{status:"OK",data:{items:types.map(type=>({type,configuration_rows:1})),completeness:"unverified"}});
   assert.deepEqual(calls,types.map(t=>"/api/enrich/"+t+"?cust_id=tenant-a"));
+  calls=[];
+  assert.deepEqual(await browserRead({...args,parameters:{type:"custom_geo"}}),{status:"OK",data:{items:[{type:"custom_geo",configuration_rows:1}],completeness:"unverified"}});
+  assert.deepEqual(calls,["/api/enrich/custom_geo?cust_id=tenant-a"]);
+  calls=[];
+  assert.deepEqual(await browserRead({...args,parameters:{type:"custom_geo",cust_id:"other"}}),{status:"INVALID_INPUT"});
+  assert.equal(calls.length,0);
   for(const [m,status] of [["denied","FORBIDDEN"],["mixed","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["lost","AUTH_REQUIRED"]]){
     mode=m;calls=[];assert.deepEqual(await browserRead(args),{status});assert.equal(calls.length,1);
   }
