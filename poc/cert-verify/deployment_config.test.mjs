@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:net";
+import {randomBytes,createHash} from "node:crypto";
 import {mkdtemp,writeFile,symlink,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -50,4 +51,36 @@ test("development ingress candidate matches the dedicated runtime port and resou
   assert.notEqual(config.port,other.port);
  }
  assert.notEqual(config.port,18545);
+});
+
+test("configured deployment requires browser consent before calling its trusted controller",async()=>{
+ const s=createServer();await new Promise(r=>s.listen(0,"127.0.0.1",r));const port=s.address().port;
+ await new Promise(r=>s.close(r));
+ let approvals=0,preparations=0,closed=0;
+ const runtime=await openConfiguredNativeRuntime({...base,port},{controller:{
+   ready:async()=>true,approve:async()=>{approvals++;return false;},
+   prepareNativeBinding:async()=>{preparations++;throw Error("unexpected allocation");},
+   close:async()=>{closed++;}
+ }});
+ const origin=new URL(base.resource).origin,local=new URL(runtime.url).origin;
+ try{
+   const reg=await fetch(local+"/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({redirect_uris:base.redirects,token_endpoint_auth_method:"none"})});
+   assert.equal(reg.status,201);const client=await reg.json();
+   const challenge=createHash("sha256").update(randomBytes(32)).digest("base64url");
+   const q={client_id:client.client_id,redirect_uri:base.redirects[0],response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource:base.resource};
+   const form=await fetch(local+"/authorize?"+new URLSearchParams(q),{redirect:"manual"});
+   assert.equal(form.status,200);assert.match(form.headers.get("content-type"),/^text\/html/);
+   const html=await form.text();assert.match(html,/Approve MCP connection/);
+   const nonce=html.match(/name="request" value="([A-Za-z0-9_-]{43})"/)?.[1];assert.ok(nonce);
+   assert.equal(approvals,0);assert.equal(preparations,0);
+   const post=(request,decision,from=origin)=>fetch(local+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:from,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision})});
+   assert.equal((await post(nonce,"approve","https://foreign.invalid")).status,403);
+   assert.equal(approvals,0);
+   const denied=await post(nonce,"approve");
+   assert.equal(denied.status,302);assert.equal(new URL(denied.headers.get("location")).searchParams.get("error"),"access_denied");
+   assert.equal(approvals,1);assert.equal(preparations,0);
+   assert.equal((await post(nonce,"approve")).status,403);
+   assert.equal(approvals,1);assert.equal(runtime.stats().runtimeStarts,0);
+ }finally{await runtime.close();}
+ assert.equal(closed,1);
 });
