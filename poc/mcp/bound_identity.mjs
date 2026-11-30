@@ -73,7 +73,7 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding);
@@ -81,6 +81,17 @@ export function bindNativeIdentity(proof,expected){
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(id==="data.enrichment"){
+       const rows=v?.data?.items,types=["dns_tracking","private_ip_ranges","custom_geo"];
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length!==types.length)return {status:"UPSTREAM_ERROR"};
+       const items=[];
+       for(let i=0;i<types.length;i++){
+         const row=rows[i];
+         if(row?.type!==types[i]||!Number.isSafeInteger(row.configuration_rows)||row.configuration_rows<0||row.configuration_rows>100)return {status:"UPSTREAM_ERROR"};
+         items.push({type:types[i],configuration_rows:row.configuration_rows});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
+     }
      if(id==="event.recent"){
        const d=v?.data,start=d?.window_start,end=d?.window_end;
        if(v?.status!=="OK"||d?.completeness!=="unverified"||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==15*60*1000||

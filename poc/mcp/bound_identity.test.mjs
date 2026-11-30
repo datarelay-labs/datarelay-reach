@@ -172,3 +172,16 @@ test("recent event read revalidates time bounds, schema and native identity",asy
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("event.recent"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.recent",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("enrichment candidate exposes only validated aggregate counts and rejects stale results",async()=>{
+ let identity="a".repeat(64),mode="ok";
+ const types=["dns_tracking","private_ip_ranges","custom_geo"];
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+  assert.equal(id,"data.enrichment");if(mode==="lost")identity="b".repeat(64);
+  return {status:"OK",data:{items:types.map(type=>({type,configuration_rows:mode==="bad"?101:1,detail:"discard"})),completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"OK",data:{items:types.map(type=>({type,configuration_rows:1})),completeness:"unverified"}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"UPSTREAM_ERROR"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"data.enrichment",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
