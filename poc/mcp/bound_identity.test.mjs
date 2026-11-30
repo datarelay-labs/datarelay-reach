@@ -303,3 +303,30 @@ test("bound receiver list validates native metadata and suppresses stale results
  mode="duplicate";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"AUTH_REQUIRED"});
 });
+
+test("private DHCP update snapshots input and rejects uncertain outcomes",async()=>{
+ const fingerprint="a".repeat(64);
+ let calls=0,active=true,mode="ok";
+ const native={
+   status:async()=>({authenticated:active}),
+   identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
+   updateDhcpLease:async(account,binding,input)=>{
+     calls++;
+     assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{expected:73,value:74});assert.ok(Object.isFrozen(input));
+     if(mode==="lost")active=false;
+     return {status:"OK",data:{val_num:mode==="wrong"?75:74,raw:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,updateDhcpLease:undefined},"fixture").updateDhcpLeaseCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture");
+ const input={expected:73,value:74};
+ assert.deepEqual(await p.updateDhcpLeaseCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=p.updateDhcpLeaseCandidate(input);input.value=90;
+ assert.deepEqual(await pending,{status:"OK",data:{val_num:74}});
+ mode="wrong";assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"OUTCOME_UNKNOWN"});
+ mode="lost";assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,3);
+});

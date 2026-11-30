@@ -37,3 +37,18 @@ test("inventory results cannot escape native shutdown",async()=>{
  const pending=p.inspectInventoryCandidate("connector.list");await l.dispose();release({status:"OK",data:{items:[],completeness:"unverified"}});
  assert.deepEqual(await pending,{status:"AUTH_REQUIRED"});assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"AUTH_REQUIRED"});
 });
+
+test("native closure suppresses a pending DHCP write result and denies new writes",async()=>{
+ let finish,calls=0;
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof({
+   status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),
+   updateDhcpLeaseCandidate:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}
+ });
+ const pending=proof.updateDhcpLeaseCandidate({expected:73,value:74});
+ await lifecycle.dispose();
+ finish({status:"OK",data:{val_num:74}});
+ assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.updateDhcpLeaseCandidate({expected:74,value:73}),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,1);
+});

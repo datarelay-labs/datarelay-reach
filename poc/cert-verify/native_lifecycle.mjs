@@ -23,6 +23,10 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectTenantCandidate==="function"?{inspectTenantCandidate:guard(proof.inspectTenantCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectInventoryCandidate==="function"?{inspectInventoryCandidate:guard(proof.inspectInventoryCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
+    ...(typeof proof.updateDhcpLeaseCandidate==="function"?{updateDhcpLeaseCandidate:async(...args)=>{
+      if(closing)return {status:"AUTH_REQUIRED"};
+      return guard(proof.updateDhcpLeaseCandidate,()=>({status:"OUTCOME_UNKNOWN"}))(...args);
+    }}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};

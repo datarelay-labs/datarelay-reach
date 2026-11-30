@@ -352,7 +352,26 @@ export function bindNativeIdentity(proof,expected){
      return value;
    }catch{return {status:write&&dispatched?"OUTCOME_UNKNOWN":invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
+ async function updateDhcpLeaseCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !Object.hasOwn(parameters,"expected")||!Object.hasOwn(parameters,"value"))return {status:"INVALID_INPUT"};
+   const {expected:previous,value}=parameters;
+   if(!Number.isFinite(previous)||!Number.isFinite(value))return {status:"INVALID_INPUT"};
+   let dispatched=false;
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     dispatched=true;
+     const result=await proof.updateDhcpLease(expected,binding,Object.freeze({expected:previous,value}));
+     if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
+     if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
+     if(result?.status==="OK"&&previous!==value&&result.data?.val_num===value)return {status:"OK",data:{val_num:value}};
+     if(result?.status==="UNCHANGED"&&previous===value&&result.data?.val_num===value)return {status:"UNCHANGED",data:{val_num:value}};
+     return {status:"OUTCOME_UNKNOWN"};
+   }catch{return {status:dispatched?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
+ }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+   ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

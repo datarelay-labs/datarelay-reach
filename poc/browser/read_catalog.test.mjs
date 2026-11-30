@@ -516,3 +516,18 @@ test("native DHCP update is tenant-bound, verifies readback, and never retries",
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("DHCP write adapter requires an explicit trusted opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64),parameters={expected:73,value:74};
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"system.dhcp_lease_period.update",path:"/api/system-config/dhcp_lease_period",method:"PUT"});
+   assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
+   return {status:"OK",data:{val_num:74}};
+ }};
+ assert.equal(createReadProof(page,origin).updateDhcpLease,undefined);
+ const p=createReadProof(page,origin,{allowDhcpUpdate:true});
+ assert.deepEqual(await p.updateDhcpLease("fixture",binding,parameters),{status:"OK",data:{val_num:74}});
+ page.url=()=>"https://other.invalid/";
+ await assert.rejects(p.updateDhcpLease("fixture",binding,parameters),/Wrong browser origin/);
+});
