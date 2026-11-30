@@ -480,3 +480,23 @@ shutdown cannot attest their cleanup. Targeted identity tests 5/5 and
 Rust router tests 4/4 passed using synthetic adapters and actual local SDK
 transport. No new authentication method, actual DP grant or public service
 is claimed.
+
+
+### P06 native role acceptance integration
+
+The existing designated read-only lab role evaluator is now connected to
+the native binding through an explicit trusted acceptance-only flag for
+the approved AIO and three existing designated account names. The
+evaluator requires the exact bound identity fingerprint before and after
+the read; closure or identity loss suppresses results. A private
+coordinator accepts three separate bindings, verifies the administrator
+reference first, then uses only the two admin-observed designated tenant
+references for the reader and restricted tenant checks. The summary
+contains no tenant identifiers or account fingerprint. No writes, new
+role assignments, authentication handler or public MCP operation added.
+Targeted tests cover the fixed evaluator, successful synthetic observations,
+missing/invalid admin reference, duplicate bindings, identity changes and
+closure. Actual anonymous AIO native runtime denies the role candidate
+without an authenticated binding. Positive P06 metadata checks, actual
+business-data scope and P04/P05 writes remain NOT_RUN. The normal user
+login handoff remains unimplemented.

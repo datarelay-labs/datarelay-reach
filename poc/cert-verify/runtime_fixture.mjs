@@ -55,19 +55,20 @@ try{
  await app.whenReady();
  if(process.env.ISOC_MEMORY_SESSION_FIXTURE==="1"){const report=await verifyMemorySessions();console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;return;}
  if(process.env.ISOC_NATIVE_EXECUTION_FIXTURE==="1"){
-   const b=await openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true});
+   const b=await openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,roleAcceptance:true});
    let backend;
    try{
      const certificate_verified=b.stats().verified>0,native_protected_denied=(await b.anonymousDenial()).denied===true;
      const candidates=await Promise.all([b.proof.inspectSystemCandidate("system.version"),b.proof.inspectSystemCandidate("system.info")]);
      const candidate_reads_denied=candidates.every(v=>v.status==="AUTH_REQUIRED");
+     const role_candidate_denied=(await b.proof.inspectRoleCandidate()).status==="AUTH_REQUIRED";
      backend=await openRustExecution(b,{initiallyAuthenticated:false});
      const status=await backend.invoke("auth_status");
      const read=await backend.invoke("execute_operation",{operation_id:"user.current",parameters:{}});
      const search=await backend.invoke("search_operations",{page_size:1});
      const unknown=await backend.invoke("execute_operation",{operation_id:"system.info",parameters:{}});
      await backend.close();
-     const report={certificate_verified,native_protected_denied,candidate_reads_denied,anonymous_status:status.status==="OK"&&status.authenticated===false,protected_tool_denied:read.status==="AUTH_REQUIRED",catalog_verified:search.status==="OK"&&search.pagination.total===2,unverified_denied:unknown.status==="UNVERIFIED_OPERATION",closed:!backend.active()&&(await backend.invoke("auth_status")).status==="AUTH_REQUIRED"&&(await b.proof.status()).binding_invalid===true};
+     const report={certificate_verified,native_protected_denied,candidate_reads_denied,role_candidate_denied,anonymous_status:status.status==="OK"&&status.authenticated===false,protected_tool_denied:read.status==="AUTH_REQUIRED",catalog_verified:search.status==="OK"&&search.pagination.total===2,unverified_denied:unknown.status==="UNVERIFIED_OPERATION",closed:!backend.active()&&(await backend.invoke("auth_status")).status==="AUTH_REQUIRED"&&(await b.proof.status()).binding_invalid===true};
      report.pass=Object.values(report).every(Boolean);report.credentials_submitted=false;console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;
    }finally{try{await backend?.close();}finally{await b.dispose();}}
    return;

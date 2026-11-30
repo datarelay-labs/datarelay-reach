@@ -20,7 +20,8 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
    try{const result=await fn(...args);return closing?deny():result;}catch(e){if(closing)return deny();throw e;}
   };
   return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier),
-    ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{})});
+    ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
+    ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{})});
  }
  return Object.freeze({dispose,nativeClosed,wrapProof,closing:()=>closing});
 }
