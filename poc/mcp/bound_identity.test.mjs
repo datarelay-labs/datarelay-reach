@@ -136,3 +136,15 @@ test("detection candidate retains native authorization and rejects malformed or 
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("detection.list"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"detection.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("sensor candidate revalidates aggregate rows and drops stale native results",async()=>{
+ let identity="a".repeat(64),mode="ok";
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+   assert.equal(id,"sensor.record");if(mode==="lost")identity="b".repeat(64);
+   return {status:"OK",data:{items:[{engid:"sensor-1",observed_records:mode==="bad"?-1:42,raw:"discard"}],completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"OK",data:{items:[{engid:"sensor-1",observed_records:42}],completeness:"unverified"}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"sensor.record",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});

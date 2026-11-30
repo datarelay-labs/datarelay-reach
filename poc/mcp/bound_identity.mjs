@@ -73,7 +73,7 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding);
@@ -81,6 +81,17 @@ export function bindNativeIdentity(proof,expected){
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(id==="sensor.record"){
+       const rows=v?.data?.items;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>500)return {status:"UPSTREAM_ERROR"};
+       const items=[],seen=new Set();
+       for(const row of rows){
+         if(!row||typeof row.engid!=="string"||! /^[A-Za-z0-9_.:-]{1,128}$/.test(row.engid)||seen.has(row.engid)||
+           !Number.isSafeInteger(row.observed_records)||row.observed_records<0)return {status:"UPSTREAM_ERROR"};
+         seen.add(row.engid);items.push({engid:row.engid,observed_records:row.observed_records});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
+     }
      if(id==="detection.list"){
        const rows=v?.data?.items,total=v?.data?.reported_total;
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>50||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
