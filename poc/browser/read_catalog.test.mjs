@@ -245,3 +245,41 @@ test("bound user preference candidate reads only root locale display fields",asy
    await assert.rejects(browserRead({...args,op:{...args.op,method:"PUT"}}));assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("recent event candidate sends only one fixed bounded native read query",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"event.recent",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,mode="ok",calls=0,window;
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash"){assert.equal(options.method,"GET");return response({data:"fixture-build"});}
+   if(url==="/auth/is_authenticated"){assert.equal(options.method,"GET");return response({isAuthenticated:active});}
+   if(url==="/auth/getcurrentuser"){assert.equal(options.method,"GET");return response({data:identity});}
+   assert.equal(url,args.op.path);assert.equal(options.method,"POST");assert.equal(options.credentials,"same-origin");assert.equal(options.redirect,"error");calls++;
+   const body=JSON.parse(options.body);assert.deepEqual(Object.keys(body),["query"]);
+   const q=body.query;assert.equal(q.size,50);assert.equal(q.timeout,"2s");assert.equal(q.track_total_hits,false);
+   assert.deepEqual(q._source,["timestamp","event_name","event_type","score","severity"]);
+   assert.deepEqual(q.sort,[{timestamp:{order:"desc"}}]);
+   window=q.query.constant_score.filter.bool.must[0].range.timestamp;
+   assert.equal(window.lte-window.gte,900000);assert.ok(Math.abs(Date.now()-window.lte)<5000);
+   assert.deepEqual(q.query,{constant_score:{filter:{bool:{must:[{range:{timestamp:window}}]}}}});
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   const row={_source:{timestamp:mode==="out_of_range"?window.gte-1:window.gte,event_name:"Fixture event",score:42,hidden:"discard"}};
+   return response({data:{timed_out:mode==="timeout",_shards:{failed:mode==="shard"?1:0},hits:{hits:mode==="limit"?Array.from({length:51},()=>row):[row]}}});
+ };
+ try{
+   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+   active=true;const ok=await browserRead(args);
+   assert.deepEqual(ok,{status:"OK",data:{items:[{timestamp:window.gte,event_name:"Fixture event",score:42}],window_start:window.gte,window_end:window.lte,completeness:"unverified"}});
+   for(const [m,status] of [["denied","FORBIDDEN"],["timeout","UPSTREAM_ERROR"],["shard","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["out_of_range","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
+     mode=m;assert.deepEqual(await browserRead(args),{status});
+   }
+   const count=calls;
+   for(const op of [{...args.op,path:"/api/scroll_search"},{...args.op,method:"GET"},{...args.op,body:{query:"arbitrary"}}])await assert.rejects(browserRead({...args,op}));
+   assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

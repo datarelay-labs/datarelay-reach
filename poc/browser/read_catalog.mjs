@@ -65,11 +65,11 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. No caller-controlled query or scope.
     inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":null;
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":id==="event.recent"?"/api/asset_events":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
+      return page.evaluate(browserRead,{origin,op:{id,path,method:id==="event.recent"?"POST":"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
@@ -91,14 +91,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":null;
-      if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":op?.id==="event.recent"?"/api/asset_events":null;
+      if(!path||op.path!==path||op.method!==(op.id==="event.recent"?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
-      const read=async(path,max)=>{
+      const read=async(path,max,body=null)=>{
+        if(body!==null&&path!=="/api/asset_events")throw Error("Unsupported read body");
         const controller=new AbortController();
         const timer=setTimeout(()=>controller.abort(),8000);
         try {
-          const r=await fetch(path,{method:"GET",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal});
+          const r=await fetch(path,{method:body===null?"GET":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
           if(r.status!==200) {await r.body?.cancel();return {status:r.status};}
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
           const reader=r.body.getReader();
@@ -126,7 +127,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -143,7 +144,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return hash===binding;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
-        const r=await read(path,262144);
+        // One fixed recent event query. No caller-selected index, tenant,
+        // filters, sort, script, aggregation, cursor or arbitrary DSL.
+        const end=Date.now(),start=end-15*60*1000;
+        const eventBody=op.id==="event.recent"?{query:{size:50,timeout:"2s",track_total_hits:false,
+          _source:["timestamp","event_name","event_type","score","severity"],
+          sort:[{timestamp:{order:"desc"}}],
+          query:{constant_score:{filter:{bool:{must:[{range:{timestamp:{gte:start,lte:end}}}]}}}}}}:null;
+        const r=await read(path,262144,eventBody);
         // Recheck final auth and the same account after the candidate read.
         const after=await read("/auth/is_authenticated",65536);
         if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
@@ -166,6 +174,23 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="ids.custom.exists"){
           if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{exists:d.exists}};
+        }
+        if(op.id==="event.recent"){
+          if(r.status!==200||d?.timed_out!==false||d?._shards?.failed!==0||!Array.isArray(d?.hits?.hits))return {status:"UPSTREAM_ERROR"};
+          if(d.hits.hits.length>50)return {status:"LIMIT_EXCEEDED"};
+          const items=[],text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          for(const hit of d.hits.hits){
+            const row=hit?._source;
+            if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
+            const out={timestamp:row.timestamp};
+            for(const key of ["event_name","event_type","score","severity"]){
+              if(!Object.hasOwn(row,key))continue;
+              if((key==="event_name"||key==="event_type")?!text(row[key]):!Number.isFinite(row[key])||Math.abs(row[key])>Number.MAX_SAFE_INTEGER)return {status:"UPSTREAM_ERROR"};
+              out[key]=row[key];
+            }
+            items.push(out);
+          }
+          return {status:"OK",data:{items,window_start:start,window_end:end,completeness:"unverified"}};
         }
         if(op.id==="user.preferences"){
           // Settings are returned at the root, not in a data envelope.
