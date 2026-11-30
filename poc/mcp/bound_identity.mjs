@@ -73,7 +73,7 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding);
@@ -81,6 +81,30 @@ export function bindNativeIdentity(proof,expected){
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(["case.list","report.config.list"].includes(id)){
+       const isCase=id==="case.list",rows=v?.data?.items,total=v?.data?.reported_total;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>(isCase?50:100)||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
+       const text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x),ident=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+       const items=[],seen=new Set();
+       for(const row of rows){
+         if(!row||typeof row!=="object"||Array.isArray(row)||!text(row.name))return {status:"UPSTREAM_ERROR"};
+         if(isCase){
+           if(!ident(row._id)||seen.has(row._id)||!["Escalated","New","In Progress","Resolved","Cancelled"].includes(row.status)||
+             !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
+             Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
+           seen.add(row._id);items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at});
+         }else{
+           const out={name:row.name};
+           if(Object.hasOwn(row,"_id")){if(!ident(row._id)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};seen.add(row._id);out._id=row._id;}
+           for(const key of ["processing_status","version"]){
+             if(!Object.hasOwn(row,key))continue;
+             if(!text(row[key]))return {status:"UPSTREAM_ERROR"};out[key]=row[key];
+           }
+           items.push(out);
+         }
+       }
+       return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
+     }
      if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(v.data.items)||v.data.items.length>100)return {status:"UPSTREAM_ERROR"};
      const items=[],seen=new Set(),text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
      for(const row of v.data.items){

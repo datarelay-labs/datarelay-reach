@@ -116,3 +116,43 @@ test("reviewed IDS rule existence contract is boolean only and never a write",as
    await assert.rejects(browserRead({...args,op:{...args.op,method:"POST"}}));assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("case and report candidates use reviewed response envelopes and bounded display metadata",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const paths={"case.list":"/api/cases?limit=50&include_details=false","report.config.list":"/api/report-configs"};
+ const op=id=>({id,path:paths[id],method:"GET"});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,calls=0,mode="ok";
+ const caseRow={_id:"case-1",name:"Fixture Case",status:"New",severity:"High",score:85.5,created_at:123,details:"discard"};
+ const reportRow={_id:"report-1",name:"Fixture Report",processing_status:"fixture-status",version:"fixture-version",recipients:"discard"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  assert.ok(Object.values(paths).includes(url));calls++;
+  if(mode==="forbidden")return response({},403);
+  const isCase=url===paths["case.list"],row=isCase?caseRow:reportRow;
+  const rows=mode==="limit"?Array.from({length:isCase?51:101},()=>row):mode==="malformed"?[{...row,name:7}]:mode==="duplicate"?[row,row]:[row];
+  const total=mode==="bad_total"?0:rows.length+5;
+  if(mode==="lost")active=false;
+  return response(isCase?{data:{cases:rows,total,cursor:"discard"}}:{data:rows,total,extra:"discard"});
+ };
+ try{
+  active=false;assert.deepEqual(await browserRead({...args,op:op("case.list")}),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+  active=true;
+  const {_id,name,status,severity,score,created_at}=caseRow;
+  assert.deepEqual(await browserRead({...args,op:op("case.list")}),{status:"OK",data:{items:[{_id,name,status,severity,score,created_at}],reported_total:6,completeness:"unverified"}});
+  assert.deepEqual(await browserRead({...args,op:op("report.config.list")}),{status:"OK",data:{items:[{_id:"report-1",name:"Fixture Report",processing_status:"fixture-status",version:"fixture-version"}],reported_total:6,completeness:"unverified"}});
+  for(const [m,status] of [["forbidden","FORBIDDEN"],["limit","LIMIT_EXCEEDED"],["malformed","UPSTREAM_ERROR"],["duplicate","UPSTREAM_ERROR"],["bad_total","UPSTREAM_ERROR"]]){
+   mode=m;for(const id of Object.keys(paths))assert.deepEqual(await browserRead({...args,op:op(id)}),{status});
+  }
+  mode="lost";assert.deepEqual(await browserRead({...args,op:op("case.list")}),{status:"AUTH_REQUIRED"});
+  const count=calls;await assert.rejects(browserRead({...args,op:{...op("case.list"),path:"/api/cases?limit=5000"}}));assert.equal(calls,count);
+  for(const id of Object.keys(paths))assert.throws(()=>operation(id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

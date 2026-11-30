@@ -108,3 +108,18 @@ test("IDS existence is privately projected after native proof, upload remains un
  value=1;assert.deepEqual(await p.inspectInventoryCandidate("ids.custom.exists"),{status:"UPSTREAM_ERROR"});assert.equal(calls,3);
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"ids.custom.exists",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("case and report metadata is revalidated inside the bound native adapter",async()=>{
+ let active=true,mode="ok",identity="a".repeat(64);
+ const p=bindNativeIdentity({status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>({authenticated:active,current_user_read:active,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+  if(mode==="lost")identity="b".repeat(64);
+  const row=id==="case.list"?{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123,secret:"discard"}:{name:"Report",_id:"report-1",processing_status:"fixture",secret:"discard"};
+  return {status:"OK",data:{items:[mode==="bad"?{...row,name:9}:row],reported_total:mode==="total"?0:7,completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"OK",data:{items:[{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123}],reported_total:7,completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"OK",data:{items:[{_id:"report-1",name:"Report",processing_status:"fixture"}],reported_total:7,completeness:"unverified"}});
+ for(const m of ["bad","total"]){mode=m;for(const id of ["case.list","report.config.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});}
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"AUTH_REQUIRED"});
+ identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"AUTH_REQUIRED"});
+ for(const id of ["case.list","report.config.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
