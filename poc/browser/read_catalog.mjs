@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. No caller-controlled query or scope.
     inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":id==="event.recent"?"/api/asset_events":null;
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":id==="event.recent"?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -91,7 +91,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":op?.id==="event.recent"?"/api/asset_events":null;
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":op?.id==="event.recent"?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
       if(!path||op.path!==path||op.method!==(op.id==="event.recent"?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
@@ -127,11 +127,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
         if(!authenticated)return {status:"AUTH_REQUIRED"};
+        let scopedTenant=null;
         const sameIdentity=async()=>{
           const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
           if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
@@ -141,9 +142,32 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
             new TextEncoder().encode(JSON.stringify([d.user_id,d.name,d.user_role,...scope.map(v=>v??null)])))))
             .map(x=>x.toString(16).padStart(2,"0")).join("");
-          return hash===binding;
+          if(hash!==binding)return false;
+          scopedTenant=d.user_role==="tenant"&&typeof d.cust_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.cust_id)?d.cust_id:null;
+          return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(op.id==="data.enrichment"){
+          // Own-tenant only. No model-selected tenant, tenant group, wildcard,
+          // root scope or user-supplied path. Reject any mixed-scope response.
+          const tenant=scopedTenant;
+          if(!tenant)return {status:"FORBIDDEN"};
+          const items=[];
+          for(const type of ["dns_tracking","private_ip_ranges","custom_geo"]){
+            const r=await read("/api/enrich/"+type+"?cust_id="+encodeURIComponent(tenant),262144);
+            const after=await read("/auth/is_authenticated",65536);
+            if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity()||scopedTenant!==tenant)return {status:"AUTH_REQUIRED"};
+            if(r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            const rows=r.body?.data;
+            if(r.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+            if(rows.length>100)return {status:"LIMIT_EXCEEDED"};
+            if(rows.some(row=>!row||typeof row!=="object"||Array.isArray(row)||row.cust_id!==tenant))return {status:"UPSTREAM_ERROR"};
+            items.push({type,configuration_rows:rows.length});
+          }
+          return {status:"OK",data:{items,completeness:"unverified"}};
+        }
+
         // One fixed recent event query. No caller-selected index, tenant,
         // filters, sort, script, aggregation, cursor or arbitrary DSL.
         const end=Date.now(),start=end-15*60*1000;

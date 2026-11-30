@@ -283,3 +283,37 @@ test("recent event candidate sends only one fixed bounded native read query",asy
    assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("enrichment reads only fixed types for the authenticated tenant and returns counts",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"data.enrichment",path:"/api/enrich",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
+ const types=["dns_tracking","private_ip_ranges","custom_geo"];
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let mode="ok",active=true,calls=[];
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");assert.equal(options.credentials,"same-origin");assert.equal(options.redirect,"error");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  assert.ok(types.map(t=>"/api/enrich/"+t+"?cust_id=tenant-a").includes(url));calls.push(url);
+  if(mode==="denied")return response({},403);
+  if(mode==="lost")active=false;
+  const row={cust_id:mode==="mixed"?"other":"tenant-a",detail:"discard"};
+  return response({data:mode==="limit"?Array.from({length:101},()=>row):[row]});
+ };
+ try{
+  active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls.length,0);
+  active=true;assert.deepEqual(await browserRead(args),{status:"OK",data:{items:types.map(type=>({type,configuration_rows:1})),completeness:"unverified"}});
+  assert.deepEqual(calls,types.map(t=>"/api/enrich/"+t+"?cust_id=tenant-a"));
+  for(const [m,status] of [["denied","FORBIDDEN"],["mixed","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["lost","AUTH_REQUIRED"]]){
+    mode=m;calls=[];assert.deepEqual(await browserRead(args),{status});assert.equal(calls.length,1);
+  }
+  active=true;calls=[];identity.user_role="root";
+  assert.deepEqual(await browserRead({...args,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))}),{status:"FORBIDDEN"});assert.equal(calls.length,0);
+  await assert.rejects(browserRead({...args,op:{...args.op,path:"/api/enrich/dns_tracking?cust_id=other"}}));
+  assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
