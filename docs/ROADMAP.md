@@ -7,7 +7,7 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 | 0. Bootstrap | 확정된 문서 반영, 지정 Public 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (D01 Public 유지 승인 및 실제 상태 확인) |
 | 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P02 과거 실제 정상 로그인/조회 성공; P01/P03/P08/P09/P10 부분 검증; P04~P07 실제 미검증; 웹 로그인 연동 미구현) |
 | 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | IN_PROGRESS (독립 Core 후보; 실제 인수 NOT_RUN) |
-| 3. Product Capability Expansion | 9개 영역의 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | IN_PROGRESS (Catalog 및 adapter 후보; 실제 인수 NOT_RUN) |
+| 3. Product Capability Expansion | 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, ATH 및 Custom Dashboard 생성, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | IN_PROGRESS (Catalog 및 adapter 후보; 실제 인수 NOT_RUN) |
 | 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | IN_PROGRESS (격리/전송 후보; 실제 인수 NOT_RUN) |
 | 5. Validation & Release Readiness | 정확한 후보 HEAD 전체 검증, 실사용 E2E, 독립 보안 감사, 문서 및 운영 절차 | TEST_PLAN 최종 게이트, 실제 두 배포 및 두 Client, Owner 릴리즈 승인 | NOT_STARTED |
 
@@ -44,6 +44,8 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 - 현재 HEAD, PR/CI, 결과 및 다음 작업은 해당 Issue를 기준으로 확인한다.
 - D01~D06 확정. 기존 직접 HTTP 로그인 CLI는 실제 인증 실패 후 폐기했으며 Native UI 흐름을 조사 중이다.
 - 독립 MVP 구현을 즉시 진행한다. 최종 SDK/프레임워크 및 외부 계약의 확정에는 실제 인수 증거가 필요하다. D07 Rust 방향은 유지한다.
+
+Track C includes version-specific native contracts for ATH list/detail, creation, query or correlation, conditions, schedule, supported options and approved test run/results. It also includes Custom Dashboard list/detail, creation, supported charts/widgets and layout, saved readback and native UI rendering. Both require native role/scope denial and cleanup of lab objects before integrated acceptance.
 
 ## Rust adoption tracks (D07; independent implementation)
 

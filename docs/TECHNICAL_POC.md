@@ -391,3 +391,11 @@ Stellar Cyber's 7.0.0s release notes identify a Parser Studio dry-run operation.
 [Stellar Cyber 7.0.0s release notes](https://docs.stellarcyber.ai/7.0.xs/Release-Notes/Stellar-Cyber-7.0.0-Release-Notes.htm) · [Parser Studio guide](https://docs.stellarcyber.ai/7.0.xs/Configure/LogParser/Parser-Studio-Parsers.htm)
 
 The Sensor Overview guide documents a separate IDS import workflow. It describes sensor feedback after upload and deployment, so that feedback cannot establish a validation-only contract. Review any candidate IDS validator independently of Parser Studio, including whether validation stages a rule or changes a sensor. [Stellar Cyber Sensor Overview](https://docs.stellarcyber.ai/prod-docs/7.0.x/Configure/Sensors/Sensor-List-Main.htm)
+
+## ATH and Custom Dashboard contract discovery
+
+Stellar Cyber's 7.0.xs ATH example documents interval scheduling, a named query and a consecutive-hit condition. The authorized lab investigation must identify how the native UI creates and reads back a definition, what a test run executes, and where the product returns its status and results. Confirm the effects of any configured action before running a test. [ATH example](https://docs.stellarcyber.ai/7.0.xs/Using/Respond/Automation-Example-No-Data-Sensor.htm)
+
+The 7.0.xs dashboard guide documents creating a tenant-scoped dashboard and then saving components and layout through the editor. It describes Classic and New Layout, including configurable grid columns for New Layout. Inspect creation, component save, dashboard layout save and reopened rendering separately on the lab build. Earlier Dashboard PATCH review identified an ACL operation, which provides no contract for these saves. [Working with Dashboards](https://docs.stellarcyber.ai/7.0.xs/Using/Visualizer/Visualizer-Using-Dashboards.htm)
+
+These sources establish UI workflows. Exact lab request and response schemas, permissions, scope checks, product effects and cleanup for both features remain unverified.
