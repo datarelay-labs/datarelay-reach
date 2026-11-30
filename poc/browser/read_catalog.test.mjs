@@ -186,3 +186,32 @@ test("detection list uses reviewed bounded read envelope and only display metada
   const count=calls;await assert.rejects(browserRead({...args,op:{...args.op,path:"/api/dms/v2/detections?profile_id=other"}}));assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("sensor records project bounded observation buckets, not raw nested records",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"sensor.record",path:"/api/get_sensor_record",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,mode="ok",calls=0;
+ const row={key:"sensor-1",doc_count:42,last_timestamp:{hits:{hits:[{_source:{hidden:"discard"}}]}}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,args.op.path);calls++;
+   if(mode==="forbidden")return response({},403);
+   if(mode==="lost")active=false;
+   return response({data:mode==="limit"?Array.from({length:501},()=>row):mode==="duplicate"?[row,row]:mode==="invalid"?[{...row,doc_count:-1}]:[row]});
+ };
+ try{
+   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+   active=true;assert.deepEqual(await browserRead(args),{status:"OK",data:{items:[{engid:"sensor-1",observed_records:42}],completeness:"unverified"}});
+   for(const [m,status] of [["forbidden","FORBIDDEN"],["limit","LIMIT_EXCEEDED"],["duplicate","UPSTREAM_ERROR"],["invalid","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
+     mode=m;assert.deepEqual(await browserRead(args),{status});
+   }
+   const count=calls;await assert.rejects(browserRead({...args,op:{...args.op,path:args.op.path+"?cust_id=other"}}));assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
