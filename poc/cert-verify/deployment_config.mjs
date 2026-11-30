@@ -9,8 +9,8 @@ const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).length!==fields.length||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
- if(raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>k!=="rustProfile"&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if((Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
     !Number.isSafeInteger(raw.port)||raw.port<1024||raw.port>65535||
     !Number.isSafeInteger(raw.maxSessions)||raw.maxSessions<1||raw.maxSessions>20||
     (raw.mode==="personal"&&raw.maxSessions!==1))throw invalid();
@@ -19,7 +19,7 @@ export function validateDeploymentConfig(raw){
    if(u.href!==raw.resource||u.protocol!=="https:"||u.username||u.password||u.search||u.hash||/[?#]/u.test(raw.resource)||u.pathname!=="/mcp")throw invalid();
    createRedirectPolicy(raw.redirects);
  }catch{throw invalid();}
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions});
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{})});
 }
 export async function readDeploymentConfig(path){
  let file;
@@ -45,13 +45,13 @@ async function checkPort(port){
 // mandatory trusted controller; never interpret this as login readiness.
 export async function deploymentPreflight(raw){
  const c=validateDeploymentConfig(raw);
- const [rustExecution,loopbackPortAvailable]=await Promise.all([checkRustExecution(),checkPort(c.port)]);
- return Object.freeze({mode:c.mode,port:c.port,max_sessions:c.maxSessions,rust_execution:rustExecution,loopback_port_available:loopbackPortAvailable,
+ const [rustExecution,loopbackPortAvailable]=await Promise.all([checkRustExecution(c.rustProfile),checkPort(c.port)]);
+ return Object.freeze({mode:c.mode,port:c.port,max_sessions:c.maxSessions,rust_profile:c.rustProfile??"debug",rust_execution:rustExecution,loopback_port_available:loopbackPortAvailable,
    prerequisites_ready:rustExecution&&loopbackPortAvailable,native_login_verified:false});
 }
 export async function openConfiguredNativeRuntime(raw,{controller,onDiagnostic}={}){
  const c=validateDeploymentConfig(raw);
  // The configured user-facing deployment uses the existing browser-only
  // connection consent. It never substitutes for the trusted native controller.
- return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic,browserConsent:true});
+ return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true});
 }

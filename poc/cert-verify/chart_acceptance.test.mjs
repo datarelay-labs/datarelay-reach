@@ -50,3 +50,17 @@ test("anonymous binding never calls chart evaluator; closing after dispatched wr
 test("invalid administrator reference blocks all chart actions",async()=>{
  let calls=0;const admin={proof:{inspectRoleCandidate:async()=>({...reference,targets:[refs[0],refs[0]]}),inspectChartCandidate:async()=>{calls++;}}};const reader={proof:{inspectChartCandidate:async()=>{calls++;}}};assert.equal((await verifyChartAcceptance({admin,reader,labObjectConfirmed:true})).target,"NOT_RUN");assert.equal(calls,0);
 });
+
+test("chart baseline changed since discovery blocks validation and mutation",async()=>{
+ const actions=[];
+ const admin={proof:{inspectRoleCandidate:async()=>reference,inspectChartCandidate:async(action)=>{
+   actions.push(action);
+   return action==="discover"?{status:"OK",target}:{status:"OK",name:"MCP-Test-Chart-Renamed"};
+ }}};
+ const reader={proof:{inspectChartCandidate:async()=>{throw Error("Unexpected reader action");}}};
+ const result=await verifyChartAcceptance({admin,reader,labObjectConfirmed:true});
+ assert.deepEqual(actions,["discover","read"]);
+ assert.equal(result.baseline,"TARGET_CHANGED");
+ assert.equal(result.validate_only,"NOT_RUN");
+ assert.equal(result.admin_change,"NOT_RUN");
+});

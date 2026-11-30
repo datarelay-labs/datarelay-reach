@@ -6,7 +6,7 @@ import {checkRustExecution,openRustExecution} from "./native_execution.mjs";
 function unavailable(code){const e=Error(code);e.code=code;return e;}
 export async function openNativeRuntime({resource,redirects,controller,port=0,maxSessions=1,
  approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,
- nativeLoginWaitMs=30000,nativeLoginPollMs=500,browserConsent=false,onDiagnostic=null}={}){
+ nativeLoginWaitMs=30000,nativeLoginPollMs=500,browserConsent=false,rustProfile="debug",onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
@@ -24,7 +24,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    finally{clearTimeout(timer);}
  }
  try{
-   if(!await checkRustExecution())throw unavailable("RUST_EXECUTION_UNAVAILABLE");
+   if(!await checkRustExecution(rustProfile))throw unavailable("RUST_EXECUTION_UNAVAILABLE");
    const stop=new AbortController();let timer;
    try{
      const ready=await Promise.race([Promise.resolve().then(()=>controller.ready({signal:stop.signal})),new Promise(resolve=>{timer=setTimeout(()=>{stop.abort();resolve(false);},5000);})]);
@@ -36,7 +36,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
      consentRouter:controller.consentRouter??null,
      approve:request=>controller.approve(request),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
-     createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,options);}});
+     createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});
    state="RUNNING";
    return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),stats:()=>Object.freeze({runtimeStarts}),
      // Trusted operator only: running transport does not assert a DP session.
