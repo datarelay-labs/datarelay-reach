@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. No caller-controlled query or scope.
     inspectInventory:async(id,expected,binding)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":null;
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -90,7 +90,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="candidate.user.preferences"?"/api/user-settings":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
-        op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":null;
+        op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -125,7 +126,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -165,6 +166,35 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="ids.custom.exists"){
           if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{exists:d.exists}};
+        }
+        if(["case.list","report.config.list"].includes(op.id)){
+          const isCase=op.id==="case.list",rows=isCase?d?.cases:d,total=isCase?d?.total:r.body?.total;
+          if(r.status!==200||!Array.isArray(rows)||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
+          if(rows.length>(isCase?50:100))return {status:"LIMIT_EXCEEDED"};
+          const text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          const ident=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+          const items=[],seen=new Set();
+          for(const row of rows){
+            if(!row||typeof row!=="object"||Array.isArray(row)||!text(row.name))return {status:"UPSTREAM_ERROR"};
+            if(isCase){
+              if(!ident(row._id)||seen.has(row._id)||!["Escalated","New","In Progress","Resolved","Cancelled"].includes(row.status)||
+                !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
+                Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
+              seen.add(row._id);
+              items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at});
+            }else{
+              const out={name:row.name};
+              if(Object.hasOwn(row,"_id")){if(!ident(row._id)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};seen.add(row._id);out._id=row._id;}
+              for(const key of ["processing_status","version"]){
+                if(!Object.hasOwn(row,key))continue;
+                if(!text(row[key]))return {status:"UPSTREAM_ERROR"};
+                out[key]=row[key];
+              }
+              items.push(out);
+            }
+          }
+          // Total is the upstream-reported count, not proof of a full inventory.
+          return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
         }
         if(["connector.list","parser.list"].includes(op.id)){
           if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
