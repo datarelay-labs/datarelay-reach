@@ -2,6 +2,7 @@
 // Operator approval is an injected trusted boundary, NOT a public consent form.
 // No DP passwords, cookies, OTPs or product login state are processed here.
 import {randomBytes,randomUUID,createHash} from "node:crypto";
+import {createRedirectPolicy} from "./redirect_policy.mjs";
 import {AccessDeniedError,InvalidClientMetadataError,InvalidGrantError,InvalidScopeError,InvalidRequestError,InvalidTokenError,TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 const digest=s=>createHash("sha256").update(s).digest("hex");
 const secret=()=>randomBytes(32).toString("base64url");
@@ -17,13 +18,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
  if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  ![approvalTimeoutMs,validationTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||
  !Array.isArray(allowedRedirects)||!allowedRedirects.length||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
- const redirects=new Set(allowedRedirects.map(s=>{
-   const u=new URL(s);
-   if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==s)throw Error("Exact HTTPS redirect required");
-   return s;
- }));
- const callbackAllowed=r=>redirects.has(r)||(redirects.has("https://chatgpt.com/connector_platform_oauth_redirect")&&
-   typeof r==="string"&&/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/.test(r));
+ const {callbackAllowed,registeredCallbackAllowed}=createRedirectPolicy(allowedRedirects);
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
  let closed=false,pending=0,exchanging=0;
  const pendingControllers=new Map(), exchangeFlights=new Map();
@@ -80,7 +75,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    async authorize(c,p,res){
      await reap();
      if(closed||pending>=maxGrants||grants.size+codes.size+pending+exchanging>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
-     if(!c.redirect_uris.includes(p.redirectUri)||!callbackAllowed(p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
+     if(!registeredCallbackAllowed(c.redirect_uris,p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);
      pending++;let timer;const owner=randomUUID();let issued=false;const controller=new AbortController();pendingControllers.set(owner,controller);
@@ -146,7 +141,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,callbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
+ return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();

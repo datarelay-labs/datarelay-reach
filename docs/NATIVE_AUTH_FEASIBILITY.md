@@ -523,3 +523,18 @@ and existing Chromium chart regression 7/7 passed. Actual P04/P05,
 disposable object existence, live native authorization, concurrent write
 semantics and restored state remain NOT_RUN; no CAS or crash recovery
 guarantee is claimed. Normal user-operated login remains unimplemented.
+
+### P10 native MCP client callback compatibility
+
+The development OAuth gateway previously accepted only HTTPS callback
+configuration. The candidate now accepts administrator-configured port-free
+HTTP loopback host/path templates (IPv4, IPv6 or localhost for client
+compatibility). Default HTTPS-only behavior is unchanged. Only the port
+may vary for the same explicitly configured and client-registered loopback
+host/path; unapproved host/path, query, fragment and userinfo are rejected.
+The token exchange remains bound to the exact authorization request URI,
+client, resource and S256 PKCE. HTTP loopback callbacks do not enlarge the
+MCP HTTP Origin allowlist. Prefer IP literals as described in RFC 8252
+sections 7.3 and 8.3 (https://www.rfc-editor.org/rfc/rfc8252.html).
+This is a client OAuth transport capability, not a product login mechanism.
+No public deployment or actual external client qualification is implied.
