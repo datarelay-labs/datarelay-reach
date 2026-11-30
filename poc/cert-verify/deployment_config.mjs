@@ -51,5 +51,7 @@ export async function deploymentPreflight(raw){
 }
 export async function openConfiguredNativeRuntime(raw,{controller,onDiagnostic}={}){
  const c=validateDeploymentConfig(raw);
- return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic});
+ // The configured user-facing deployment uses the existing browser-only
+ // connection consent. It never substitutes for the trusted native controller.
+ return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic,browserConsent:true});
 }

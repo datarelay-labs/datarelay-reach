@@ -24,8 +24,10 @@ actual startup must still handle bind failure. Use a nonconflicting port and
 coordinate ingress separately.
 
 The trusted server assembly can call `openConfiguredNativeRuntime` with the
-validated configuration and an actual trusted login controller. Missing or
-unready controllers remain a hard startup failure. No default controller,
+validated configuration and an actual trusted login controller. The configured
+assembly enables the existing browser connection-consent page; it cannot
+combine that page with a custom consent router. Connection approval is not
+product authentication. Missing or unready controllers remain a hard startup failure. No default controller,
 synthetic login fallback, public deployment, user client installation or
 production approval is implied. Native product login and live client acceptance
 remain outstanding.
