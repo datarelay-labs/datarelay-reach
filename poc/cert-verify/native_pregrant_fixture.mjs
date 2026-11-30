@@ -7,8 +7,8 @@ export async function verifyNativePregrant(createBinding){
  let open=0,disposed=0,anonymous=false,denial=false,verified=false,reads=0,allow=false;
  const gateway=await openNativeRuntime({resource,redirects:[redirect],maxSessions:1,approvalTimeoutMs:12000,cleanupTimeoutMs:3000,
    nativeLoginWaitMs:300,nativeLoginPollMs:100,browserConsent:true,controller:{ready:async()=>true,approve:async()=>allow,close:async()=>{},
-   prepareNativeBinding:async(_request,onClosed)=>{
-     open++;const binding=await createBinding(onClosed);
+   prepareNativeBinding:async(request,onClosed)=>{
+     open++;const binding=await createBinding(onClosed,request.signal);
      try{
        anonymous=(await binding.proof.status()).authenticated===false;
        denial=(await binding.anonymousDenial()).denied===true;

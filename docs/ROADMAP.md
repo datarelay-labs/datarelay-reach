@@ -1,15 +1,23 @@
 # Development Roadmap
 
-Phase 0 완료: Private 저장소, 문서, Engineering System, ACTIVE Work Packet 검증 완료. Phase 1 IN_PROGRESS; Phase 2~5 NOT_STARTED. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
+Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1 IN_PROGRESS; Phase 2~5 NOT_STARTED. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
 |---|---|---|---|
-| 0. Bootstrap | 확정된 문서 반영, 지정 Private 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (PR #1, D01~D06 확정, Git/채택 및 Work Packet 검증) |
-| 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P01/P09 PARTIAL) |
+| 0. Bootstrap | 확정된 문서 반영, 지정 Public 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (D01 Public 유지 승인 및 실제 상태 확인) |
+| 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P02 과거 실제 정상 로그인/조회 성공; P01/P03/P08/P09/P10 부분 검증; P04~P07 실제 미검증; 웹 로그인 연동 미구현) |
 | 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | NOT_STARTED |
 | 3. Product Capability Expansion | 9개 영역의 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | NOT_STARTED |
 | 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | NOT_STARTED |
 | 5. Validation & Release Readiness | 정확한 후보 HEAD 전체 검증, 실사용 E2E, 독립 보안 감사, 문서 및 운영 절차 | TEST_PLAN 최종 게이트, 실제 두 배포 및 두 Client, Owner 릴리즈 승인 | NOT_STARTED |
+
+## 2026-11-30 로드맵 재검증
+
+- GitHub API 및 개발서버 gh 조회: PUBLIC. 2026-11-30 Owner가 Public 유지를 명시 승인했다. D01 공개 범위 불일치 해소. 공개 미승인 내부 자료 및 비밀은 별도 보호한다.
+- Main 및 origin/main: `807f7ad6d9437e92f5b24c846d6898502a5d4e96`; 열린 PR 없음. 개발서버의 기존 미반영 구현 커밋 `8cebf06` 및 로컬 검증 커밋 `3227123` 보존.
+- 네이티브 할당 취소: 실제 Electron의 로컬 합성 HTTPS에서 시작 전/탐색 중 취소 및 창 회수 모두 PASS. 관련 lifecycle/runtime 단위 5/5 PASS. 인증된 제품 검증 및 원격 CI 미실행.
+- 사용자용 일반 웹 로그인과 서버 측 native session 연동이 미구현이며 개발 MCP endpoint HTTP 503 (TLS 검증 정상). 기존 사용자 계정 권한, 메모리 세션, 추가 클라이언트 금지 조건은 그대로 유지.
+- 다음: 공개 적합성 확인 후 보존된 변경 PR/CI 반영; 기존 설계의 신뢰된 웹 로그인 연동을 완성한 뒤 실제 P03~P08/P10 및 Phase 2~5 순서 진행. 인증된 제품 세션 없는 합성 결과를 실제 사용자 인수 증거로 승격하지 않는다.
 
 ## 구현 우선순위
 

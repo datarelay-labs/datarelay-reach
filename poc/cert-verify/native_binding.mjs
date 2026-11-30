@@ -12,16 +12,17 @@ import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeLifecycle} from "./native_lifecycle.mjs";
 
-export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,chartAcceptance=false,onClosed=()=>{}}){
+export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,chartAcceptance=false,onClosed=()=>{},signal=null}){
  const cfg=settings(origin,pin);
  if(!cfg.pin||typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-   typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof roleAcceptance!=="boolean"||typeof chartAcceptance!=="boolean"||typeof onClosed!=="function")throw Error("Trusted fixed target/account/pin required");
+   typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof roleAcceptance!=="boolean"||typeof chartAcceptance!=="boolean"||typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))throw Error("Trusted fixed target/account/pin required");
  origin=cfg.origin;
  if(roleAcceptance&&(origin!=="https://remote.isoc.ooo:6002"||!rolePlan.some(r=>r.name===account)))throw Error("Designated lab role acceptance only");
  if(chartAcceptance&&(!roleAcceptance||readOnly||!["admin","mcp-reader"].includes(account)))throw Error("Explicit designated chart acceptance required");
+ if(signal?.aborted)throw Error("Native allocation cancelled");
  const policy=createVerifier(origin,pin);
  const ses=newMemorySession();
- let closed=false,logoutResult,w,raw;
+ let closed=false,logoutResult,w,raw,allocating=true;
  const counts={verified:0,denied:0,blocked:0};
  const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
    try{await logoutOnce();}finally{
@@ -35,6 +36,16 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
      if(failed)throw Error("Native cleanup incomplete");
    }
  }});
+ // A pending factory must react to cancellation during native navigation,
+ // rather than retaining a window and capacity until upstream I/O settles.
+ // Once ownership transfers to the caller, normal binding disposal applies.
+ function cancelAllocation(){
+   if(!allocating)return;
+   void lifecycle.dispose().catch(()=>{});
+ }
+ function requireAllocation(){
+   if(signal?.aborted||lifecycle.closing())throw Error("Native allocation cancelled");
+ }
  function dispose(){return lifecycle.dispose();}
  function logoutOnce(){
    if(!logoutResult)logoutResult=(async()=>{
@@ -59,6 +70,8 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    }
  };
  try{
+ signal?.addEventListener("abort",cancelAllocation,{once:true});
+ requireAllocation();
  ses.setCertificateVerifyProc((r,cb)=>{
    const decision=policy.decision(r);
    if(decision===-2)counts.denied++;else counts.verified++;
@@ -73,6 +86,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
  ses.setPermissionCheckHandler(()=>false);
  ses.on("will-download",e=>e.preventDefault());
  await ses.setProxy({mode:"direct"});
+   requireAllocation();
    w=new BrowserWindow({show:false,width:1280,height:850,title:"Stellar Cyber native login",
      webPreferences:{session:ses,sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,webSecurity:true,devTools:false,webviewTag:false}});
    w.webContents.setWindowOpenHandler(()=>({action:"deny"}));
@@ -82,13 +96,16 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    w.on("close",e=>{if(!closed){e.preventDefault();void lifecycle.nativeClosed().catch(()=>{});}});
    w.webContents.on("render-process-gone",()=>{void lifecycle.nativeClosed().catch(()=>{});});
    await w.loadURL(origin+"/");
+   requireAllocation();
    raw=createReadProof(page,origin);
    // Anonymous initial state must be proven before any operator login.
    let initial;
    for(let i=0;i<3;i++){
+     requireAllocation();
      try{initial=await raw.status();break;}catch{if(i<2)await new Promise(r=>setTimeout(r,500));}
    }
-   if(lifecycle.closing()||initial?.authenticated!==false||counts.verified<1)throw Error("Native anonymous preflight not verified");
+   requireAllocation();
+   if(initial?.authenticated!==false||counts.verified<1)throw Error("Native anonymous preflight not verified");
    if(visible)w.show();
    const candidate=roleAcceptance?{...raw,inspectRole:(role,binding,targets)=>{
      if(role!==account)throw Error("Role mismatch");
@@ -97,7 +114,10 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
      if(role!==account)throw Error("Role mismatch");
      return page.evaluate(browserChart,{origin,digest:buildDigest,role,binding,action,custId,target,baseline});
    }}:{})}:raw;
+   requireAllocation();
+   allocating=false;
    return Object.freeze({proof:lifecycle.wrapProof(bindNativeIdentity(candidate,account)),logoutCurrent:logoutOnce,dispose,
      anonymousDenial:()=>raw.verifyLoggedOutDenial(),stats:()=>({...counts,memory_only:isMemorySession(ses)})});
  }catch(e){try{await dispose();}catch{const failure=Error("Native allocation cleanup incomplete");failure.code="NATIVE_CLEANUP_INCOMPLETE";throw failure;}throw e;}
+ finally{allocating=false;signal?.removeEventListener("abort",cancelAllocation);}
 }

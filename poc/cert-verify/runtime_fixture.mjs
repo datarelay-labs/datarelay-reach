@@ -50,6 +50,38 @@ function generate(n){
  const data=readFileSync(cert),pin="sha256//"+createHash("sha256").update(new X509Certificate(data).publicKey.export({type:"spki",format:"der"})).digest("base64");
  return {key:readFileSync(key),cert:data,pin};
 }
+// Exercise the actual native allocation against a stalled synthetic HTTPS
+// navigation. No product target, account credentials or session is involved.
+async function verifyAllocationCancellation(cert){
+ let requests=0,arrived;
+ const firstRequest=new Promise(resolve=>{arrived=resolve;});
+ const stalled=createServer({key:cert.key,cert:cert.cert},(_req,_res)=>{
+   requests++;arrived(); // Deliberately leave navigation pending.
+ });
+ await new Promise(resolve=>stalled.listen(0,"127.0.0.1",resolve));
+ const origin="https://127.0.0.1:"+stalled.address().port;
+ const before=BrowserWindow.getAllWindows().length;
+ const early=new AbortController(),active=new AbortController();
+ let timer;
+ const deadline=(p)=>Promise.race([p,new Promise((_,reject)=>{
+   timer=setTimeout(()=>reject(Error("Allocation cancellation deadline")),5000);
+ })]).finally(()=>clearTimeout(timer));
+ const open=signal=>openNativeBinding({origin,pin:cert.pin,account:"fixture-user",readOnly:true,signal});
+ const outcome=p=>p.then(async b=>{await b.dispose();return false;},e=>e.message!=="Native allocation cleanup incomplete");
+ try{
+   early.abort();
+   const preaborted=await outcome(open(early.signal))&&requests===0&&BrowserWindow.getAllWindows().length===before;
+   const pending=outcome(open(active.signal));
+   await deadline(firstRequest);
+   active.abort();
+   const in_flight=await deadline(pending);
+   const windows_released=BrowserWindow.getAllWindows().length===before;
+   return {preaborted,in_flight,windows_released,pass:preaborted&&in_flight&&windows_released};
+ }finally{
+   active.abort();stalled.closeAllConnections();
+   await new Promise(resolve=>stalled.close(resolve));
+ }
+}
 async function main(){
 try{
  await app.whenReady();
@@ -74,7 +106,7 @@ try{
    return;
  }
  if(process.env.ISOC_NATIVE_PREGRANT_FIXTURE==="1"){
-   const report=await verifyNativePregrant(onClosed=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed}));
+   const report=await verifyNativePregrant((onClosed,signal)=>openNativeBinding({origin:"https://remote.isoc.ooo:6002",pin:"sha256//S/tCRfR+wX9Nb97J9qu/TbEC1lcyWws9sH98AzwMQgg=",account:"admin",readOnly:true,onClosed,signal}));
    console.log(JSON.stringify(report));if(!report.pass)process.exitCode=1;return;
  }
  if(process.env.ISOC_RUST_PROOF_FIXTURE==="1"){
@@ -104,8 +136,9 @@ try{
  const redirect=await probe(origin,a.pin,"/redirect");
  const pass=good.success&&good.matched>0&&before>0&&!bad.success&&bad.denied>0&&mismatchNoHttp&&
    !redirect.success&&foreignRequests===0;
- const report={self_signed_match:good,self_signed_mismatch:bad,wrong_pin_no_http:mismatchNoHttp,
-   cross_port_redirect_denied:!redirect.success&&foreignRequests===0,pass};
+ const allocation_cancellation=await verifyAllocationCancellation(a);
+ const report={allocation_cancellation,self_signed_match:good,self_signed_mismatch:bad,wrong_pin_no_http:mismatchNoHttp,
+   cross_port_redirect_denied:!redirect.success&&foreignRequests===0,pass:pass&&allocation_cancellation.pass};
  // The two explicitly selected real targets are credential-free, GET/HEAD only.
  // Trusted operator configuration; no generic network probe.
  if(process.env.ISOC_CERT_REAL_TARGETS==="1"){
@@ -123,7 +156,7 @@ try{
      report.native_adapter={anonymous:auth.authenticated===false,protected_denied:denial.denied===true,certificate_verified:binding.stats().verified>0};
    }finally{await binding.dispose();}
    report.native_gateway=await verifyGatewayFixture((_id,onClosed)=>openNativeBinding({origin:dp,pin:dpPin,account:"admin",readOnly:true,onClosed}));
-   report.pass=pass&&Object.values(report.native_gateway).every(Boolean)&&Object.values(report.native_adapter).every(Boolean)&&report.aio_match.success&&report.aio_match.anonymous===true&&
+   report.pass=report.pass&&Object.values(report.native_gateway).every(Boolean)&&Object.values(report.native_adapter).every(Boolean)&&report.aio_match.success&&report.aio_match.anonymous===true&&
       report.aio_match.matched>0&&!report.aio_mismatch.success&&report.aio_mismatch.denied>0&&
       report.aio_mismatch.httpStatus===null&&report.trusted_match.normalTrust>0&&
       report.trusted_match.matched>0&&report.trusted_match.httpStatus===503&&
