@@ -582,3 +582,37 @@ test("saved-query rename adapter requires its own trusted opt-in",async()=>{
  assert.equal(proof.updateDhcpLease,undefined);
  assert.deepEqual(await proof.renameSavedQuery("fixture",binding,parameters),{status:"OK",data:{id:"q1",name:"After"}});
 });
+
+test("saved-query create posts one structured condition and verifies native readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"query.saved.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:"Fixture query",event_type:"fixture_event"}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let mode="duplicate",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"?cust_id=tenant-a")return json({data:mode==="duplicate"?[{name:"Fixture query",cust_id:"tenant-a",type:"query"}]:[]});
+   if(url===path+"/q1")return json({data:mode==="mismatch"?{...saved,cust_id:"other"}:saved});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const input=JSON.parse(options.body);
+   assert.deepEqual(input,{name:"Fixture query",cust_id:"tenant-a",conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[
+     {field:"event_type",type:"string",op:"==",value:["fixture_event"]}
+   ]}]}});
+   if(mode==="denied")return json({},403);
+   saved={...input,id:"q1",type:"query"};
+   return json({data:{id:"q1"}},201);
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,cust_id:"other"}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"q1",name:"Fixture query"}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
