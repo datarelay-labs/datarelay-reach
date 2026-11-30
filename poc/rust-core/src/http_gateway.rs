@@ -436,6 +436,13 @@ impl OwnerRouter {
             }
             Err(_) => return false,
         };
+        // This router owns the shared ledger's admission boundary. Close it
+        // before cleanup so an unattached or late factory cannot activate.
+        if let Ok(mut ledger) = self.ledger.lock() {
+            ledger.shutdown();
+        } else {
+            return false;
+        }
         let mut jobs = tokio::task::JoinSet::new();
         for (_, b) in owners {
             b.ct.cancel();
@@ -446,6 +453,9 @@ impl OwnerRouter {
         while let Some(v) = jobs.join_next().await {
             success &= matches!(v, Ok(true))
         }
-        success
+        // Removed/pruned bindings and pending allocations can still retain
+        // capacity. Their trusted owner must acknowledge cleanup; do not
+        // attest shutdown success simply because the router map is empty.
+        success && self.ledger.lock().is_ok_and(|l| l.reserved() == 0)
     }
 }

@@ -44,3 +44,20 @@ test("trusted system candidate read uses exact bound identity and never exposes 
  mode="lost";assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"AUTH_REQUIRED"});identity="a".repeat(64);assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"AUTH_REQUIRED"});assert.equal(calls,4);
  const gateway=createReadGateway(bound);assert.equal((await gateway.invoke("execute_operation",{operation_id:"system.info",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+
+test("overlapping initial proofs cannot accept different fingerprints or revive invalidated identity",async()=>{
+ const pending=[];const proof={status:async()=>({authenticated:true}),identityBinding:async(_expected,binding)=>new Promise(resolve=>pending.push({binding,resolve}))};
+ const p=bindNativeIdentity(proof,"fixture");const first=p.compareVisibleIdentifier(),second=p.compareVisibleIdentifier(),third=p.compareVisibleIdentifier();
+ assert.deepEqual(pending.map(x=>x.binding),[null,null,null]);
+ const response=binding=>({authenticated:true,identity_match:true,current_user_read:true,binding});
+ pending[0].resolve(response("a".repeat(64)));assert.equal((await first).authenticated,true);
+ pending[1].resolve(response("b".repeat(64)));assert.deepEqual(await second,{authenticated:false,binding_invalid:true});
+ pending[2].resolve(response("a".repeat(64)));assert.deepEqual(await third,{authenticated:false,binding_invalid:true});
+ assert.deepEqual(await p.status(),{authenticated:false,binding_invalid:true});assert.equal(pending.length,3);
+});
+test("overlapping same-identity initial proofs are accepted",async()=>{
+ const pending=[];const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async()=>new Promise(resolve=>pending.push(resolve))},"fixture");
+ const a=p.compareVisibleIdentifier(),b=p.compareVisibleIdentifier();for(const resolve of pending)resolve({authenticated:true,identity_match:true,current_user_read:true,binding:"a".repeat(64)});
+ assert.equal((await a).authenticated,true);assert.equal((await b).authenticated,true);
+});

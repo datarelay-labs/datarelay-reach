@@ -6,7 +6,9 @@ export function bindNativeIdentity(proof,expected){
  let binding=null,invalid=false;
  async function verify(){
    if(invalid)return {authenticated:false,binding_invalid:true};
-   const v=await proof.identityBinding(expected,binding);
+   const snapshot=binding;
+   const v=await proof.identityBinding(expected,snapshot);
+   if(invalid)return {authenticated:false,binding_invalid:true};
    if(v?.authenticated===false){
      if(binding)invalid=true;
      return {authenticated:false,...(invalid?{binding_invalid:true}:{})};
@@ -15,15 +17,18 @@ export function bindNativeIdentity(proof,expected){
      if(v?.identity_match===false||binding)invalid=true;
      return {authenticated:false,...(invalid?{binding_invalid:true}:{})};
    }
-   if(!binding){
-     if(typeof v.binding!=="string"||!/^[a-f0-9]{64}$/.test(v.binding)){invalid=true;return {authenticated:false,binding_invalid:true};}
+   // Two initial proofs may overlap. Both must agree with the exact first
+   // committed identity, not merely the originally requested username.
+   if(snapshot===null){
+     if(typeof v.binding!=="string"||!/^[a-f0-9]{64}$/.test(v.binding)|| (binding!==null&&binding!==v.binding)){invalid=true;return {authenticated:false,binding_invalid:true};}
      binding=v.binding;
-   }
+   }else if(binding!==snapshot){invalid=true;return {authenticated:false,binding_invalid:true};}
    return {authenticated:true,current_user_read:true};
  }
  async function status(){
    if(invalid)return {authenticated:false,binding_invalid:true};
    const v=await proof.status();
+   if(invalid)return {authenticated:false,binding_invalid:true};
    if(v?.authenticated===false){if(binding)invalid=true;return {authenticated:false,...(invalid?{binding_invalid:true}:{})};}
    if(v?.authenticated!==true)throw Error("Unrecognized native status");
    return await verify();
