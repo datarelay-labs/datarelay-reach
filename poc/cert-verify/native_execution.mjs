@@ -6,7 +6,9 @@ import {fileURLToPath} from "node:url";
 import {access,lstat} from "node:fs/promises";
 import {constants} from "node:fs";
 import {createProofCommands} from "./proof_commands.mjs";
-const binary=fileURLToPath(new URL("../rust-core/target/debug/native_execution",import.meta.url));
+const binaries=new Map(["debug","release"].map(profile=>[
+ profile,fileURLToPath(new URL(`../rust-core/target/${profile}/native_execution`,import.meta.url))
+]));
 const MAX_FRAME=65536;
 const fixed=new Set(["status","current_user","logout","dispose"]);
 const tools=new Set(["auth_status","authenticate","logout","search_operations","describe_operation","execute_operation"]);
@@ -14,10 +16,14 @@ const statuses=new Set(["OK","INVALID_INPUT","UNVERIFIED_OPERATION","AUTH_REQUIR
 const fail=status=>({status});
 const decoder=new TextDecoder("utf-8",{fatal:true});
 // Startup check of the fixed repository binary only, not a login check.
-export async function checkRustExecution(){
+export async function checkRustExecution(profile="debug"){
+ const binary=binaries.get(profile);
+ if(!binary)return false;
  try{const st=await lstat(binary);if(!st.isFile()||st.isSymbolicLink())return false;await access(binary,constants.X_OK);return true;}catch{return false;}
 }
-export async function openRustExecution(binding,{initiallyAuthenticated=true,onInvalidated=()=>{},callTimeoutMs=100000}={}){
+export async function openRustExecution(binding,{initiallyAuthenticated=true,onInvalidated=()=>{},callTimeoutMs=100000,profile="debug"}={}){
+ const binary=binaries.get(profile);
+ if(!await checkRustExecution(profile))throw Error("Native execution unavailable");
  if(typeof initiallyAuthenticated!=="boolean"||typeof onInvalidated!=="function"||!Number.isSafeInteger(callTimeoutMs)||callTimeoutMs<1||callTimeoutMs>120000)throw Error("Invalid trusted execution configuration");
  const commands=createProofCommands(binding);
  const child=spawn(binary,[initiallyAuthenticated?"--verified-binding":"--anonymous-fixture"],{stdio:["pipe","pipe","ignore"],env:{LANG:"C"}});

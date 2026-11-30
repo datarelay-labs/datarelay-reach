@@ -109,7 +109,8 @@ export async function exerciseChartActions(call){
    const found=await a("discover");out.target=found.status;
    if(found.status!=="OK")return out;
    target=found.target;base=await a("read");
-   if(base.status!=="OK"||base.name!==BASE){out.baseline=base.status;return out;}
+   if(base.status!=="OK"){out.baseline=base.status;return out;}
+   if(base.name!==BASE){out.baseline="TARGET_CHANGED";return out;}
    const reader=await r("read");
    if(reader.status!=="OK"||reader.name!==BASE||reader.content!==base.content){out.baseline="READER_READ_MISMATCH";return out;}
    out.baseline="PASS";

@@ -15,7 +15,7 @@ node poc/cert-verify/deployment_preflight.mjs deploy/personal.example.json
 node poc/cert-verify/deployment_preflight.mjs deploy/central.example.json
 ```
 
-It validates bounded configuration, the existing fixed Rust binary and
+It validates bounded configuration, the configured fixed Rust binary and
 point-in-time loopback port availability. It does not change another service,
 configure ingress, authenticate, or install anything. Exit 0 means only those
 prerequisites passed; exit 1 means an unavailable prerequisite; exit 2 means
@@ -55,6 +55,8 @@ From a dedicated, non-root Linux x64 build checkout:
 
 ```sh
 bash deploy/prepare-runtime.sh --offline
+# Optional backend-only build and smoke when Electron cannot run on this host.
+bash deploy/prepare-runtime.sh --offline --build-only
 ```
 
 The optional offline mode requires previously cached locked dependencies
@@ -62,11 +64,19 @@ and the pinned Electron runtime. Without that flag, preparation can fetch
 the pinned archive and dependency packages. The script reuses the existing
 Electron version/archive checks, installs the locked server SDK dependencies
 with lifecycle scripts disabled, and builds the fixed Rust execution binary
-with Cargo's locked dependency graph. It does not install Playwright or any
-end-user client, change a running service, create a public listener, or provide
-a login controller. Use a dedicated build checkout, not an active service
-directory. This builds the existing development profile; release builds and
-final packaging remain acceptance work.
+with Cargo's locked dependency graph and optimized release profile. The build
+places the executable at `poc/rust-core/target/release/native_execution`
+and exercises the inherited-stream protocol with an anonymous local fixture.
+The example configurations select this artifact via `"rustProfile":"release"`.
+Existing configurations without `rustProfile` continue to select the debug
+artifact. Preflight reports the selected profile, and a missing optimized
+binary causes startup to fail for that profile.
+
+Use a dedicated build checkout. Preparation uses the pinned Electron cache and
+the locked server dependencies in that checkout. The checkout is the private
+Linux candidate layout. Preparation starts no listener and requires no
+end-user installation. Distribution packaging and product acceptance remain
+separate gates.
 
 ## Running transport health and shutdown
 

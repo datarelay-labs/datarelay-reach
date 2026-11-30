@@ -8,9 +8,10 @@ import {join} from "node:path";
 import {validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime} from "./deployment_config.mjs";
 const base={version:1,mode:"personal",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18546,maxSessions:1};
 test("shared deployment configuration rejects unknown fields, invalid resource and capacity",()=>{
- const c=validateDeploymentConfig(base);assert.ok(Object.isFrozen(c)&&Object.isFrozen(c.redirects));
+ const c=validateDeploymentConfig(base);
+ assert.equal(validateDeploymentConfig({...base,rustProfile:"release"}).rustProfile,"release");assert.ok(Object.isFrozen(c)&&Object.isFrozen(c.redirects));
  assert.equal(validateDeploymentConfig({...base,mode:"central",maxSessions:20}).maxSessions,20);
- for(const x of [{password:"fixture"},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
+ for(const x of [{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
   assert.throws(()=>validateDeploymentConfig({...base,...x}),{code:"INVALID_DEPLOYMENT_CONFIG"});
  }
 });
@@ -43,6 +44,7 @@ test("development ingress candidate matches the dedicated runtime port and resou
  const config=validateDeploymentConfig(JSON.parse(await readFile(new URL("dev/dp.example.json",root),"utf8")));
  const ingress=await readFile(new URL("dev/dp.isoc.ooo.conf",root),"utf8");
  assert.equal(config.mode,"central");
+ assert.equal(config.rustProfile,"release");
  assert.equal(config.resource,"https://dp.isoc.ooo/mcp");
  const ports=[...ingress.matchAll(/127[.]0[.]0[.]1:([0-9]+)/g)].map(m=>Number(m[1]));
  assert.deepEqual(ports,[config.port,config.port]);
@@ -57,7 +59,11 @@ test("configured deployment requires browser consent before calling its trusted 
  const s=createServer();await new Promise(r=>s.listen(0,"127.0.0.1",r));const port=s.address().port;
  await new Promise(r=>s.close(r));
  let approvals=0,preparations=0,closed=0;
- const runtime=await openConfiguredNativeRuntime({...base,port},{controller:{
+ const rustProfile=process.env.ISOC_TEST_RUST_PROFILE??"debug";
+ const preflight=await deploymentPreflight({...base,port,rustProfile});
+ assert.equal(preflight.rust_profile,rustProfile);
+ assert.equal(preflight.rust_execution,true);
+ const runtime=await openConfiguredNativeRuntime({...base,port,rustProfile},{controller:{
    ready:async()=>true,approve:async()=>{approvals++;return false;},
    prepareNativeBinding:async()=>{preparations++;throw Error("unexpected allocation");},
    close:async()=>{closed++;}
