@@ -6,7 +6,7 @@ import {checkRustExecution,openRustExecution} from "./native_execution.mjs";
 function unavailable(code){const e=Error(code);e.code=code;return e;}
 export async function openNativeRuntime({resource,redirects,controller,port=0,maxSessions=1,
  approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,
- nativeLoginWaitMs=30000,nativeLoginPollMs=500,onDiagnostic=null}={}){
+ nativeLoginWaitMs=30000,nativeLoginPollMs=500,browserConsent=false,onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
@@ -22,7 +22,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    }finally{clearTimeout(timer);stop.abort();}
    // ready only attests controller availability. Actual native identity is
    // independently checked before issuing a code and again before token.
-   gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,onDiagnostic,
+   gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,browserConsent,onDiagnostic,
      consentRouter:controller.consentRouter??null,
      approve:request=>controller.approve(request),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),

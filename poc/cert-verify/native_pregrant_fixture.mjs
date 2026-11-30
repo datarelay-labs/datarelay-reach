@@ -6,7 +6,7 @@ export async function verifyNativePregrant(createBinding){
  const resource="https://dp.isoc.ooo/mcp",redirect="https://fixture.invalid/callback";
  let open=0,disposed=0,anonymous=false,denial=false,verified=false,reads=0,allow=false;
  const gateway=await openNativeRuntime({resource,redirects:[redirect],maxSessions:1,approvalTimeoutMs:12000,cleanupTimeoutMs:3000,
-   nativeLoginWaitMs:300,nativeLoginPollMs:100,controller:{ready:async()=>true,approve:async()=>allow,close:async()=>{},
+   nativeLoginWaitMs:300,nativeLoginPollMs:100,browserConsent:true,controller:{ready:async()=>true,approve:async()=>allow,close:async()=>{},
    prepareNativeBinding:async(_request,onClosed)=>{
      open++;const binding=await createBinding(onClosed);
      try{
@@ -22,9 +22,14 @@ export async function verifyNativePregrant(createBinding){
    if(registration.status!==201)throw Error("Fixture client registration failed");
    const client=await registration.json(),verifier=randomBytes(32).toString("base64url"),challenge=createHash("sha256").update(verifier).digest("base64url");
    const args={client_id:client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource};
-   const authorize=async()=>{const r=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual"});const location=r.headers.get("location");await r.body?.cancel();return location?new URL(location):null;};
+   const authorize=async(decision="approve")=>{
+     const page=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual"});if(page.status!==200)throw Error("Consent unavailable");
+     const html=await page.text(),request=html.match(/name="request" value="([A-Za-z0-9_-]{43})"/)?.[1];if(!request)throw Error("Consent request unavailable");
+     const r=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:new URL(resource).origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision})});
+     const location=r.headers.get("location");await r.body?.cancel();return location?new URL(location):null;
+   };
    const reject=loc=>loc?.searchParams.get("error")==="access_denied"&&!loc.searchParams.has("code");
-   const consent_denied=reject(await authorize())&&open===0;
+   const consent_denied=reject(await authorize("deny"))&&reject(await authorize())&&open===0;
    allow=true;
    const anonymous_denied=reject(await authorize())&&open===1&&disposed===1&&reads>=1;
    const mcp=await fetch(gateway.url,{headers:{Authorization:"Bearer "+randomBytes(32).toString("base64url")}});
