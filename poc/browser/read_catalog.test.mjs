@@ -201,7 +201,13 @@ test("sensor records project bounded observation buckets, not raw nested records
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
-   assert.equal(url,args.op.path);calls++;
+   calls++;
+   if(url==="/api/cluster_resources")return response({data:[
+     {_id:"node-a",status:"connected",host_conf:"discard"},
+     {_id:mode==="duplicate"?"node-a":"node-b",status:"disconnected"}
+   ]});
+   if(url==="/api/sensor-profiles/_default_policy_value")return response({data:{mt_max_file_size:mode==="invalid"?-1:42,dev_conf:"discard"}});
+   assert.equal(url,args.op.path);
    if(mode==="forbidden")return response({},403);
    if(mode==="lost")active=false;
    return response({data:mode==="limit"?Array.from({length:501},()=>row):mode==="duplicate"?[row,row]:mode==="invalid"?[{...row,doc_count:-1}]:[row]});
@@ -212,6 +218,14 @@ test("sensor records project bounded observation buckets, not raw nested records
    for(const [m,status] of [["forbidden","FORBIDDEN"],["limit","LIMIT_EXCEEDED"],["duplicate","UPSTREAM_ERROR"],["invalid","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
      mode=m;assert.deepEqual(await browserRead(args),{status});
    }
+   const defaults={...args,op:{id:"sensor.profile.defaults",path:"/api/sensor-profiles/_default_policy_value",method:"GET"}};
+   active=true;mode="ok";
+   assert.deepEqual(await browserRead(defaults),{status:"OK",data:{mt_max_file_size:42}});
+   mode="invalid";assert.deepEqual(await browserRead(defaults),{status:"UPSTREAM_ERROR"});
+   assert.throws(()=>operation(defaults.op.id));
+   const cluster={...args,op:{id:"system.cluster_health",path:"/api/cluster_resources",method:"GET"}};
+   mode="ok";assert.deepEqual(await browserRead(cluster),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
+   mode="duplicate";assert.deepEqual(await browserRead(cluster),{status:"UPSTREAM_ERROR"});
    const count=calls;await assert.rejects(browserRead({...args,op:{...args.op,path:args.op.path+"?cust_id=other"}}));assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
@@ -358,6 +372,65 @@ test("structured event search validates parameters and retains native scope",asy
    for(const [m,status] of [["below","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["denied","FORBIDDEN"],["lost","AUTH_REQUIRED"]]){
      mode=m;assert.deepEqual(await browserRead(args),{status});
    }
+   assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("phishing license usage projects only counts from the bound organization",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const path="/api/license/usage/tenants?license_type=phishing_email_users";
+ const args={origin,op:{id:"license.phishing_usage",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let org="org-a",active=true;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   assert.equal(url,path);assert.equal(options.method,"GET");
+   if(org===null)return json({},403);
+   return json({data:{org_id:org,type:"phishing_email_users",summary:{total_usage:8,enabled_tenant_count:2},tenants:[{tenant_id:"discard"}]}});
+ };
+ try{
+   assert.deepEqual(await browserRead(args),{status:"OK",data:{total_usage:8,enabled_tenant_count:2}});
+   org="other";assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   org=null;assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});
+   await assert.rejects(browserRead({...args,op:{...args.op,path:path+"&org_id=other"}}));
+   assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("receiver list uses native tenant scope and drops receiver configuration",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const path="/api/receivers";
+ const args={origin,op:{id:"receiver.list",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let tenant="tenant-a",calls=0,missing=false;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   calls++;assert.equal(options.method,"GET");
+   const row={id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected",cust_id:tenant,receiver_conf:"discard"};
+   if(url===path+"/fixture-receiver?cust_id=tenant-a")return missing?json({},404):json({data:row});
+   assert.equal(url,path+"?cust_id=tenant-a");return json({data:[row]});
+ };
+ try{
+   assert.deepEqual(await browserRead(args),{status:"OK",data:{items:[{id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected"}],completeness:"unverified"}});
+   tenant="other";assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   await assert.rejects(browserRead({...args,op:{...args.op,path:path+"?cust_id=other"}}));
+   const detail={...args,op:{...args.op,id:"receiver.detail"},parameters:{id:"fixture-receiver"}};
+   assert.deepEqual(await browserRead(detail),{status:"UPSTREAM_ERROR"});
+   tenant="tenant-a";assert.deepEqual(await browserRead(detail),{status:"OK",data:{id:"fixture-receiver",name:"Receiver",type:"fixture",connection_status:"connected"}});
+   missing=true;assert.deepEqual(await browserRead(detail),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await browserRead({...detail,parameters:{id:"../other"}}),{status:"INVALID_INPUT"});
+   assert.equal(calls,5);
    assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

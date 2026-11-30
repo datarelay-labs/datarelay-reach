@@ -90,11 +90,14 @@ test("inventory reads are trusted-only and preserve native identity and strict p
  assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
  active=true;assert.deepEqual(await p.inspectInventoryCandidate("arbitrary"),{status:"UNVERIFIED_OPERATION"});assert.equal(calls,0);
  assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"OK",data:{items:[{_id:"fixture",name:"Connector",is_collect:true}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"fixture"}),{status:"OK",data:{_id:"fixture",name:"Connector",is_collect:true}});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"missing"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"fixture",cust_id:"other"}),{status:"INVALID_INPUT"});
  assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"OK",data:{items:[{parser_name:"Parser",port:6801}],completeness:"unverified"}});
  mode="bad";for(const id of ["connector.list","parser.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});
  mode="denied";assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"FORBIDDEN"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"AUTH_REQUIRED"});
- identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,6);
+ identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,8);
  for(const id of ["connector.list","parser.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
@@ -118,9 +121,14 @@ test("case and report metadata is revalidated inside the bound native adapter",a
  }},"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"OK",data:{items:[{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123}],reported_total:7,completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"OK",data:{items:[{_id:"report-1",name:"Report",processing_status:"fixture"}],reported_total:7,completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1"}),{status:"OK",data:{_id:"report-1",name:"Report",processing_status:"fixture"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"missing"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"../report-1"}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1",cust_id:"other"}),{status:"INVALID_INPUT"});
  for(const m of ["bad","total"]){mode=m;for(const id of ["case.list","report.config.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});}
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"AUTH_REQUIRED"});
  identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1"}),{status:"AUTH_REQUIRED"});
  for(const id of ["case.list","report.config.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
@@ -140,11 +148,18 @@ test("detection candidate retains native authorization and rejects malformed or 
 test("sensor candidate revalidates aggregate rows and drops stale native results",async()=>{
  let identity="a".repeat(64),mode="ok";
  const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
-   assert.equal(id,"sensor.record");if(mode==="lost")identity="b".repeat(64);
+   if(mode==="lost")identity="b".repeat(64);
+   if(id==="system.cluster_health")return {status:"OK",data:{connected:mode==="bad"?-1:1,disconnected:1,completeness:"unverified",raw:"discard"}};
+   if(id==="sensor.profile.defaults")return {status:"OK",data:{mt_max_file_size:mode==="bad"?-1:42,raw:"discard"}};
+   assert.equal(id,"sensor.record");
    return {status:"OK",data:{items:[{engid:"sensor-1",observed_records:mode==="bad"?-1:42,raw:"discard"}],completeness:"unverified"}};
  }},"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"OK",data:{items:[{engid:"sensor-1",observed_records:42}],completeness:"unverified"}});
- mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.defaults"),{status:"OK",data:{mt_max_file_size:42}});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.defaults"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"sensor.record",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
@@ -206,4 +221,48 @@ test("structured event search snapshots inputs and verifies returned page and fi
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("event.search",params),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:params})).status,"INVALID_INPUT");
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
+
+test("native phishing license summary rejects malformed counts and strips metadata",async()=>{
+ const fingerprint="a".repeat(64);
+ let total=8;
+ const p=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(id)=>{
+     assert.equal(id,"license.phishing_usage");
+     return {status:"OK",data:{total_usage:total,enabled_tenant_count:2,tenants:["discard"]}};
+   }
+ },"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("license.phishing_usage"),{status:"OK",data:{total_usage:8,enabled_tenant_count:2}});
+ total=-1;
+ assert.deepEqual(await p.inspectInventoryCandidate("license.phishing_usage"),{status:"UPSTREAM_ERROR"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"license.phishing_usage",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
+
+test("bound receiver list validates native metadata and suppresses stale results",async()=>{
+ const fingerprint="a".repeat(64);
+ let active=true,mode="ok";
+ const row={id:"receiver-1",name:"Receiver",type:"fixture",connection_status:"connected"};
+ const p=bindNativeIdentity({
+   status:async()=>({authenticated:active}),
+   identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(id,_expected,_binding,parameters)=>{
+     if(id==="receiver.detail"){
+       assert.deepEqual(parameters,{id:row.id});
+       return mode==="missing"?{status:"NOT_OBSERVED"}:{status:"OK",data:{...row,id:mode==="other"?"other":row.id,receiver_conf:"discard"}};
+     }
+     assert.equal(id,"receiver.list");
+     if(mode==="lost")active=false;
+     return {status:"OK",data:{items:mode==="duplicate"?[row,row]:[{...row,receiver_conf:"discard"}],completeness:"unverified"}};
+   }
+ },"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"OK",data:{items:[row],completeness:"unverified"}});
+ const input={id:row.id};
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
+ mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
+ mode="other";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",{...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ mode="duplicate";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"UPSTREAM_ERROR"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"AUTH_REQUIRED"});
 });

@@ -73,8 +73,17 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id,parameters=null){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
-   let search=null,enrichmentType=null;
+   if(id==="report.config.readback"||id==="connector.readback"){
+     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+     const objectId=parameters.id;
+     if(typeof objectId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(objectId))return {status:"INVALID_INPUT"};
+     const result=await inspectInventoryCandidate(id==="connector.readback"?"connector.list":"report.config.list");
+     if(result.status!=="OK")return result;
+     const item=result.data.items.find(row=>row._id===objectId);
+     return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
+   }
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   let search=null,enrichmentType=null,receiverId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -85,6 +94,10 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
+   }else if(id==="receiver.detail"){
+     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+     receiverId=parameters.id;
+     if(typeof receiverId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(receiverId))return {status:"INVALID_INPUT"};
    }else if(id==="data.enrichment"&&parameters!==null){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"type"))return {status:"INVALID_INPUT"};
      enrichmentType=parameters.type;
@@ -92,7 +105,7 @@ export function bindNativeIdentity(proof,expected){
    }else if(parameters!==null)return {status:"INVALID_INPUT"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
-     const v=await proof.inspectInventory(id,expected,binding,enrichmentType?{type:enrichmentType}:search);
+     const v=await proof.inspectInventory(id,expected,binding,receiverId?{id:receiverId}:enrichmentType?{type:enrichmentType}:search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
@@ -125,6 +138,39 @@ export function bindNativeIdentity(proof,expected){
          items.push(out);
        }
        return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
+     }
+     if(id==="receiver.list"||receiverId){
+       if(receiverId&&v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       if(receiverId&&(v?.status!=="OK"||v.data?.id!==receiverId))return {status:"UPSTREAM_ERROR"};
+       const rows=receiverId?[v.data]:v?.data?.items;
+       if(v?.status!=="OK"||(!receiverId&&v.data?.completeness!=="unverified")||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+       const items=[],seen=new Set();
+       const text=value=>typeof value==="string"&&value.length>0&&Buffer.byteLength(value)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+       for(const row of rows){
+         if(!row||!text(row.id)||seen.has(row.id)||!text(row.name)||!text(row.type))return {status:"UPSTREAM_ERROR"};
+         seen.add(row.id);
+         const item={id:row.id,name:row.name,type:row.type};
+         if(Object.hasOwn(row,"connection_status")){
+           if(!text(row.connection_status))return {status:"UPSTREAM_ERROR"};
+           item.connection_status=row.connection_status;
+         }
+         items.push(item);
+       }
+       return {status:"OK",data:receiverId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="system.cluster_health"){
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.completeness!=="unverified"||![d.connected,d.disconnected].every(n=>Number.isSafeInteger(n)&&n>=0))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{connected:d.connected,disconnected:d.disconnected,completeness:"unverified"}};
+     }
+     if(id==="license.phishing_usage"){
+       const total=v?.data?.total_usage,enabled=v?.data?.enabled_tenant_count;
+       if(v?.status!=="OK"||!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(enabled)||enabled<0)return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{total_usage:total,enabled_tenant_count:enabled}};
+     }
+     if(id==="sensor.profile.defaults"){
+       const size=v?.data?.mt_max_file_size;
+       return v?.status==="OK"&&Number.isSafeInteger(size)&&size>=0?{status:"OK",data:{mt_max_file_size:size}}:{status:"UPSTREAM_ERROR"};
      }
      if(id==="user.preferences"){
        const d=v?.data,text=(x,max)=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);

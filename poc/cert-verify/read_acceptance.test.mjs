@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {verifyReadCandidates} from "./read_acceptance.mjs";
-const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search"];
+const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search","system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"];
 function fixture(){
  let calls=[],active=true,failAt=null;
  const outcome=id=>{calls.push(id);if(failAt===id){active=false;return {status:"AUTH_REQUIRED",data:"fixture-secret"};}
@@ -19,6 +19,7 @@ test("fixed private read batch records only observations, not product acceptance
  assert.equal(r.observations["data.enrichment.dns_tracking"],"FORBIDDEN");
  assert.equal(r.observations["data.enrichment.private_ip_ranges"],"OK");
  assert.equal(r.observations["data.enrichment.custom_geo"],"OK");
+ for(const id of ["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"])assert.equal(r.observations[id],"OK");
  assert.equal(r.product_acceptance,"NOT_RUN");assert.equal(r.role_scope,"NOT_RUN");
  assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
 });

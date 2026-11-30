@@ -65,7 +65,7 @@ export function createReadProof(page,target) {
     },
     // Reviewed read contracts. Only bounded scalar search inputs; no arbitrary DSL or scope.
     inspectInventory:async(id,expected,binding,parameters=null)=>{
-      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
+      const path=id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -90,12 +90,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="candidate.user.preferences"?"/api/user-settings":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
-        op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+        op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
       if(!path||op.path!==path||op.method!==(["event.recent","event.search"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null;
+      let search=null,receiverId=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -106,6 +106,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
            (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
         search={start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})};
+      }else if(op.id==="receiver.detail"){
+        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+        receiverId=parameters.id;
+        if(typeof receiverId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(receiverId))return {status:"INVALID_INPUT"};
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
@@ -141,12 +145,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
         if(!authenticated)return {status:"AUTH_REQUIRED"};
-        let scopedTenant=null;
+        let scopedTenant=null,scopedOrganization=null,nativeRole=null;
         const sameIdentity=async()=>{
           const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
           if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
@@ -157,6 +161,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             new TextEncoder().encode(JSON.stringify([d.user_id,d.name,d.user_role,...scope.map(v=>v??null)])))))
             .map(x=>x.toString(16).padStart(2,"0")).join("");
           if(hash!==binding)return false;
+          nativeRole=d.user_role;
+          scopedOrganization=d.org_id||"default-organization";
           scopedTenant=d.user_role==="tenant"&&typeof d.cust_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.cust_id)?d.cust_id:null;
           return true;
         };
@@ -194,7 +200,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           _source:["timestamp","event_name","event_type","score","severity"],
           sort:[{timestamp:{order:"desc"}}],
           query:{constant_score:{filter:{bool:{must}}}}}}:null;
-        const r=await read(path,262144,eventBody);
+        const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
+        const receiverTenant=receiverRead?scopedTenant:null;
+        if(receiverRead&&nativeRole==="tenant"&&!receiverTenant)return {status:"FORBIDDEN"};
+        const requestPath=receiverId?path+"/"+encodeURIComponent(receiverId):path;
+        const scopedPath=receiverTenant?requestPath+"?cust_id="+encodeURIComponent(receiverTenant):requestPath;
+        const r=await read(scopedPath,262144,eventBody);
         // Recheck final auth and the same account after the candidate read.
         const after=await read("/auth/is_authenticated",65536);
         if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
@@ -243,6 +254,46 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(r.status!==200||!locale||!text(locale.timezone,128)||!text(locale.language,32)||
              typeof locale.use24HourTime!=="boolean"||![0,1].includes(locale.startOfWeek))return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{timezone:locale.timezone,language:locale.language,use24HourTime:locale.use24HourTime,startOfWeek:locale.startOfWeek}};
+        }
+        if(receiverRead){
+          if(r.status===404&&receiverId)return {status:"NOT_OBSERVED"};
+          if(r.status!==200||(receiverId?d?.id!==receiverId:!Array.isArray(d)))return {status:"UPSTREAM_ERROR"};
+          const items=[],seen=new Set();
+          const text=value=>typeof value==="string"&&value.length>0&&new TextEncoder().encode(value).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+          for(const row of receiverId?[d]:d){
+            if(!row||!text(row.id)||seen.has(row.id)||!text(row.name)||!text(row.type)||
+               (receiverTenant&&row.cust_id!==receiverTenant))return {status:"UPSTREAM_ERROR"};
+            seen.add(row.id);
+            const item={id:row.id,name:row.name,type:row.type};
+            if(Object.hasOwn(row,"connection_status")){
+              if(!text(row.connection_status))return {status:"UPSTREAM_ERROR"};
+              item.connection_status=row.connection_status;
+            }
+            items.push(item);
+          }
+          return {status:"OK",data:receiverId?items[0]:{items,completeness:"unverified"}};
+        }
+        if(op.id==="system.cluster_health"){
+          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+          const counts={connected:0,disconnected:0};
+          const seen=new Set();
+          for(const row of d){
+            if(typeof row?._id!=="string"||!row._id||seen.has(row._id)||!["connected","disconnected"].includes(row.status))return {status:"UPSTREAM_ERROR"};
+            seen.add(row._id);
+            counts[row.status]++;
+          }
+          return {status:"OK",data:{...counts,completeness:"unverified"}};
+        }
+        if(op.id==="license.phishing_usage"){
+          const total=d?.summary?.total_usage,enabled=d?.summary?.enabled_tenant_count;
+          if(r.status!==200||d?.org_id!==scopedOrganization||d?.type!=="phishing_email_users"||
+             !Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(enabled)||enabled<0)return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{total_usage:total,enabled_tenant_count:enabled}};
+        }
+        if(op.id==="sensor.profile.defaults"){
+          const size=d?.mt_max_file_size;
+          if(r.status!==200||!Number.isSafeInteger(size)||size<0)return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{mt_max_file_size:size}};
         }
         if(op.id==="sensor.record"){
           // Native service returns terms aggregation buckets, not an inventory

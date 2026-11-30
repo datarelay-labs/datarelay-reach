@@ -9,7 +9,8 @@ const plan=Object.freeze([
   ...["dns_tracking","private_ip_ranges","custom_geo"].map(type=>[
     `data.enrichment.${type}`,"inspectInventoryCandidate","data.enrichment",Object.freeze({type})
   ]),
-  ["event.search","inspectInventoryCandidate"]
+  ["event.search","inspectInventoryCandidate"],
+  ...["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"].map(id=>[id,"inspectInventoryCandidate"])
 ].map(Object.freeze));
 const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
