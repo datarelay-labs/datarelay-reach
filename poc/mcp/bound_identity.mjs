@@ -73,11 +73,12 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id,parameters=null){
-   if(id==="report.config.readback"||id==="connector.readback"){
+   if(["report.config.readback","connector.readback","alert.view_filter.readback"].includes(id)){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      const objectId=parameters.id;
      if(typeof objectId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(objectId))return {status:"INVALID_INPUT"};
-     const result=await inspectInventoryCandidate(id==="connector.readback"?"connector.list":"report.config.list");
+     const listId=id==="connector.readback"?"connector.list":id==="alert.view_filter.readback"?"alert.view_filter.list":"report.config.list";
+     const result=await inspectInventoryCandidate(listId);
      if(result.status!=="OK")return result;
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};

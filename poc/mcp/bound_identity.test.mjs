@@ -285,6 +285,9 @@ test("bound receiver list validates native metadata and suppresses stale results
  assert.deepEqual(await p.inspectInventoryCandidate("system.dhcp_lease_period"),{status:"OK",data:{val_num:73}});
  assert.deepEqual(await p.inspectInventoryCandidate("system.notification.settings"),{status:"OK",data:{use_recipient:false,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
  assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.list"),{status:"OK",data:{items:[{_id:"filter-1",name:"Filter",context:"alerts"}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"filter-1"}),{status:"OK",data:{_id:"filter-1",name:"Filter",context:"alerts"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"unknown"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"filter-1",ownerId:"other"}),{status:"INVALID_INPUT"});
  const input={id:row.id};
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
  mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
