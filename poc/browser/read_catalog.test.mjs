@@ -539,7 +539,7 @@ test("saved-query rename sends only the name and verifies the saved definition",
    buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:"Before",name:"After"}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
- const saved={id:"q1",type:"query",name:"Before",cust_id:"tenant-a",conditions:{operator:"and"}};
+ const saved={id:"q1",type:"query",name:"Before",cust_id:"tenant-a",conditions:{operator:"and",items:["first","second"]}};
  let writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
@@ -552,7 +552,8 @@ test("saved-query rename sends only the name and verifies the saved definition",
    assert.deepEqual(JSON.parse(options.body),{name:"After"});
    if(mode==="denied")return json({},403);
    saved.name="After";
-   if(mode==="collateral")saved.conditions={operator:"or"};
+   if(mode==="collateral")saved.conditions={operator:"and",items:["second","first"]};
+   if(mode==="ok")saved.conditions={items:[...saved.conditions.items],operator:saved.conditions.operator};
    return json({});
  };
  try{

@@ -212,8 +212,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.data.name!==queryRename.expected)return {status:"CONFLICT"};
           const result={id:queryRename.id,name:queryRename.name};
           if(before.data.name===queryRename.name)return {status:"UNCHANGED",data:result};
+          const sameValue=(a,b)=>{
+            if(a===b)return true;
+            if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;
+            const keys=Object.keys(a);
+            return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&sameValue(a[key],b[key]));
+          };
           const sameDefinition=(a,b)=>a.cust_id===b.cust_id&&a.org_id===b.org_id&&
-            ["conditions","aggregations","data","metadata","tenants","tenant_grps"].every(key=>JSON.stringify(a[key])===JSON.stringify(b[key]));
+            ["conditions","aggregations","data","metadata","tenants","tenant_grps"].every(key=>sameValue(a[key],b[key]));
           const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
           try{
             const response=await fetch(queryPath,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
