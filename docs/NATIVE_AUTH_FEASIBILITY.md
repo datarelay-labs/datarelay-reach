@@ -54,7 +54,7 @@ session. Browser preflight does not establish identity or authority.
 
 If a normal UI integration is unavailable or blocked by the platform, record
 that limitation; no alternative executor or transport may be used to evade a
-denial. Do not begin the MVP until the actual PoC gate is satisfied.
+denial. Per the owner-approved 2026-11-30 ROADMAP revision, independent MVP implementation may proceed; authenticated product acceptance remains gated by actual native proof.
 
 ## Follow-up evidence
 

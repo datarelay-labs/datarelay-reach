@@ -1,27 +1,36 @@
 # Development Roadmap
 
-Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1 IN_PROGRESS; Phase 2~5 NOT_STARTED. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
+Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
 |---|---|---|---|
 | 0. Bootstrap | 확정된 문서 반영, 지정 Public 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (D01 Public 유지 승인 및 실제 상태 확인) |
 | 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P02 과거 실제 정상 로그인/조회 성공; P01/P03/P08/P09/P10 부분 검증; P04~P07 실제 미검증; 웹 로그인 연동 미구현) |
-| 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | NOT_STARTED |
-| 3. Product Capability Expansion | 9개 영역의 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | NOT_STARTED |
-| 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | NOT_STARTED |
+| 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | IN_PROGRESS (독립 Core 후보; 실제 인수 NOT_RUN) |
+| 3. Product Capability Expansion | 9개 영역의 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | IN_PROGRESS (Catalog 및 adapter 후보; 실제 인수 NOT_RUN) |
+| 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | IN_PROGRESS (격리/전송 후보; 실제 인수 NOT_RUN) |
 | 5. Validation & Release Readiness | 정확한 후보 HEAD 전체 검증, 실사용 E2E, 독립 보안 감사, 문서 및 운영 절차 | TEST_PLAN 최종 게이트, 실제 두 배포 및 두 Client, Owner 릴리즈 승인 | NOT_STARTED |
 
-## 2026-11-30 로드맵 재검증
+## 개발 실행 정책 (2026-11-30 Owner 승인)
 
-- GitHub API 및 개발서버 gh 조회: PUBLIC. 2026-11-30 Owner가 Public 유지를 명시 승인했다. D01 공개 범위 불일치 해소. 공개 미승인 내부 자료 및 비밀은 별도 보호한다.
-- Main 및 origin/main: `807f7ad6d9437e92f5b24c846d6898502a5d4e96`; 열린 PR 없음. 개발서버의 기존 미반영 구현 커밋 `8cebf06` 및 로컬 검증 커밋 `3227123` 보존.
-- 네이티브 할당 취소: 실제 Electron의 로컬 합성 HTTPS에서 시작 전/탐색 중 취소 및 창 회수 모두 PASS. 관련 lifecycle/runtime 단위 5/5 PASS. 인증된 제품 검증 및 원격 CI 미실행.
-- 사용자용 일반 웹 로그인과 서버 측 native session 연동이 미구현이며 개발 MCP endpoint HTTP 503 (TLS 검증 정상). 기존 사용자 계정 권한, 메모리 세션, 추가 클라이언트 금지 조건은 그대로 유지.
-- 다음: 공개 적합성 확인 후 보존된 변경 PR/CI 반영; 기존 설계의 신뢰된 웹 로그인 연동을 완성한 뒤 실제 P03~P08/P10 및 Phase 2~5 순서 진행. 인증된 제품 세션 없는 합성 결과를 실제 사용자 인수 증거로 승격하지 않는다.
+기존 Phase 1 선행 완료 강제는 폐기한다. 단계 번호는 통합 인수 의존성을 나타내며 독립 코드 구현을 차단하지 않는다. 실제 인증 미완료, 외부 Client 미검증, CI 대기 또는 개별 작업 완료는 전체 개발 중단 사유가 아니다.
 
-## 구현 우선순위
+- 구현 상태: NOT_STARTED / IN_PROGRESS / IMPLEMENTED. 실제 인수 상태: NOT_RUN / BLOCKED / PASS / FAIL. 합성 테스트 통과를 실제 DP 인수 PASS로 승격하지 않는다.
+- 각 트랙에서 실제 의존성이 없는 작업을 먼저 구현하고 영향 테스트, commit/push, PR/CI를 수행한다. 대기 중 다른 실행 가능한 작업을 진행하고, 각 배치 뒤 다음 작업을 선택한다.
+- Native 로그인 연동은 우선순위가 높지만 실제로 차단된 작업만 보류한다. 이전 도구 차단은 해당 범위에 한정하며 우회하지 않는다.
+- D01~D07, SECURITY, Native Authorization, 메모리 전용 세션, 정상 인증, 비밀 보호 및 실제 제품 인수 조건은 변경하지 않는다. 미검증 API는 개발 후보로 격리하고 실제 검증 전 실행 가능 Catalog에 등록하지 않는다.
+- 인증 독립 구현은 허용하되 미검증 가정을 최종 외부 계약으로 확정하지 않는다. 공통 Rust Core와 기존 SDK/adapter를 재사용하며 불필요한 별도 엔진을 추가하지 않는다.
+- 운영 배포, 고위험 변경, 릴리즈 승인 및 실제 E2E 게이트는 그대로 유지한다. 다른 프로젝트의 서비스나 포트는 임의로 변경하지 않는다.
 
-Phase 1이 끝나기 전 다중 기능 구현이나 최종 프레임워크 확정 금지. Owner D07에 따라 성능 민감 서버 Core는 Rust를 기본으로 한다. Phase 2는 수백 개 API 개별 tool 구현이 아니라 하나의 공통 실행 흐름을 먼저 입증한다. Phase 3의 API 등록은 동일 Catalog 계약으로 수행하며 불필요한 신규 서비스/Workflow 추가 금지. Phase 4의 추가 기능은 중앙형에 꼭 필요한 경계만 포함한다.
+| 실행 트랙 | 구현 상태 | 실제 인수 상태 | 다음 산출물 |
+|---|---|---|---|
+| A. Native 인증 | IN_PROGRESS | BLOCKED: 정상 웹 로그인 연동 | 정상 로그인과 서버 소유 세션의 신뢰된 연동 |
+| B. 공통 Gateway | IN_PROGRESS | NOT_RUN | 기존 Rust Core 기반 공통 실행 계약 및 개인형 설치 후보 |
+| C. 제품 기능 | IN_PROGRESS | NOT_RUN | 대표 기능별 검증 전 Catalog/adapter 후보, 제한된 공통 실행 |
+| D. 중앙 서비스 | IN_PROGRESS | NOT_RUN | 사용자별 격리, 용량 및 설치/운영 구성 후보 |
+| E. 통합 인수 | NOT_STARTED | NOT_RUN | 실제 인증, 권한, Client, 전체 E2E 및 독립 감사 |
+
+현재 확인된 Git 기준점은 main 3ce712c, PR #67~69 병합 완료다. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
 
 ## 개발 운영 방식
 
@@ -31,12 +40,12 @@ Phase 1이 끝나기 전 다중 기능 구현이나 최종 프레임워크 확�
 
 ## 현재 Work Packet
 
-- [ACTIVE Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2): Technical PoC P01~P10.
+- [ACTIVE Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2): 전체 로드맵 구현 및 통합 인수; P01~P10 실제 검증 유지.
 - 현재 HEAD, PR/CI, 결과 및 다음 작업은 해당 Issue를 기준으로 확인한다.
 - D01~D06 확정. 기존 직접 HTTP 로그인 CLI는 실제 인증 실패 후 폐기했으며 Native UI 흐름을 조사 중이다.
-- Phase 1 종료 전 MVP 구현 및 최종 SDK/프레임워크 선택을 확정하지 않는다. D07 Rust 방향은 확정한다.
+- 독립 MVP 구현을 즉시 진행한다. 최종 SDK/프레임워크 및 외부 계약의 확정에는 실제 인수 증거가 필요하다. D07 Rust 방향은 유지한다.
 
-## Rust adoption sequence (D07)
+## Rust adoption tracks (D07; independent implementation)
 
 - Phase 1: preserve native PoC and fix independent defects; verify Rust
   toolchain and benchmark harness using credential-free fixtures.
