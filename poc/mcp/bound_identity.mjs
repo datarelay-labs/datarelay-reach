@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -181,6 +181,29 @@ export function bindNativeIdentity(proof,expected){
          items.push(item);
        }
        return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="storage.external.list"){
+       const rows=v?.data?.items;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+       const items=[];
+       const text=value=>typeof value==="string"&&value.length>0&&Buffer.byteLength(value)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+       for(const row of rows){
+         if(!row||!text(row.name)||!["br","ie","cs"].includes(row.mode)||
+            !["nfs","s3","scp","azure","oci","general_s3"].includes(row.type))return {status:"UPSTREAM_ERROR"};
+         const item={name:row.name,type:row.type,mode:row.mode};
+         if(Object.hasOwn(row,"status")){
+           if(!text(row.status))return {status:"UPSTREAM_ERROR"};
+           item.status=row.status;
+         }
+         for(const key of ["disk_free_in_bytes","disk_used_in_bytes","disk_used_in_percent"]){
+           if(!Object.hasOwn(row,key))continue;
+           const value=row[key];
+           if(!Number.isFinite(value)||value< -1||(key==="disk_used_in_percent"?value>100:!Number.isSafeInteger(value)))return {status:"UPSTREAM_ERROR"};
+           item[key]=value;
+         }
+         items.push(item);
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
      }
      if(id==="system.cluster_health"){
        const d=v?.data;
