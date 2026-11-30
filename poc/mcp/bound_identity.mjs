@@ -73,7 +73,7 @@ export function bindNativeIdentity(proof,expected){
  }
  // Reviewed inventory reads, trusted in-process candidate only.
  async function inspectInventoryCandidate(id){
-   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding);
@@ -81,6 +81,17 @@ export function bindNativeIdentity(proof,expected){
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(id==="detection.list"){
+       const rows=v?.data?.items,total=v?.data?.reported_total;
+       if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>50||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
+       const items=[],seen=new Set(),text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+       for(const row of rows){
+         if(!row||typeof row.detection_id!=="string"||! /^[A-Za-z0-9_.:-]{1,128}$/.test(row.detection_id)||seen.has(row.detection_id)||
+           !text(row.name)||!["Ready","Disabled","Error"].includes(row.status)||!["RULE","3rd party"].includes(row.type))return {status:"UPSTREAM_ERROR"};
+         seen.add(row.detection_id);items.push({detection_id:row.detection_id,name:row.name,status:row.status,type:row.type});
+       }
+       return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
+     }
      if(["case.list","report.config.list"].includes(id)){
        const isCase=id==="case.list",rows=v?.data?.items,total=v?.data?.reported_total;
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length>(isCase?50:100)||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};

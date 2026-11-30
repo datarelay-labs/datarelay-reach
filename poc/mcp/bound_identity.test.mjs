@@ -123,3 +123,16 @@ test("case and report metadata is revalidated inside the bound native adapter",a
  identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"AUTH_REQUIRED"});
  for(const id of ["case.list","report.config.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("detection candidate retains native authorization and rejects malformed or stale results",async()=>{
+ let identity="a".repeat(64),mode="ok";
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async()=>{
+  if(mode==="lost")identity="b".repeat(64);
+  const row={detection_id:"fixture",name:"Detection",status:mode==="bad"?"Other":"Disabled",type:"RULE",secret:"discard"};
+  return {status:"OK",data:{items:[row],reported_total:mode==="total"?0:1,completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("detection.list"),{status:"OK",data:{items:[{detection_id:"fixture",name:"Detection",status:"Disabled",type:"RULE"}],reported_total:1,completeness:"unverified"}});
+ for(const m of ["bad","total"]){mode=m;assert.deepEqual(await p.inspectInventoryCandidate("detection.list"),{status:"UPSTREAM_ERROR"});}
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("detection.list"),{status:"AUTH_REQUIRED"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"detection.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
