@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","query.saved.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","query.saved.list","alert.watcher.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,receiverId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -139,13 +139,14 @@ export function bindNativeIdentity(proof,expected){
        }
        return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
      }
-     if(id==="query.saved.list"){
+     if(["query.saved.list","alert.watcher.list"].includes(id)){
+       const watcher=id==="alert.watcher.list";
        const rows=v?.data?.items,text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
        const items=[],seen=new Set();
        for(const row of rows){
-         if(!row||!text(row.id)||!text(row.name)||seen.has(row.id))return {status:"UPSTREAM_ERROR"};
-         seen.add(row.id);items.push({id:row.id,name:row.name});
+         if(!row||!text(row.id)||!text(row.name)||seen.has(row.id)||(watcher&&typeof row.active!=="boolean"))return {status:"UPSTREAM_ERROR"};
+         seen.add(row.id);items.push({id:row.id,name:row.name,...(watcher?{active:row.active}:{})});
        }
        return {status:"OK",data:{items,completeness:"unverified"}};
      }
