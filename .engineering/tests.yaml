@@ -117,7 +117,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs"
     invariants:
       - "actual SDK process initialization, listTools and callTool"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
@@ -127,6 +127,7 @@ scenarios:
       - "shared native and HTTP MCP read core: discovery, strict input, bounded audit, expiry and closure"
       - "trusted account binding and fixed lifecycle tools"
       - "overlapping initial native proofs must agree on the first committed fingerprint; terminal invalidation cannot be revived by a delayed proof"
+      - "trusted fixed disposable chart acceptance requires explicit lab designation, administrator-observed tenant, separate bound identities; reports unknown outcomes on interrupted writes"
       - "private designated role acceptance coordinator requires admin-observed lab references, native identity before and after, independent bindings and no identifiers in evidence"
       - "trusted-only system candidate read binds native identity before and after, strips extra fields and rejects late results; not registered as MCP tools"
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"

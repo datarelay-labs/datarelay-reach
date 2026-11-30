@@ -63,6 +63,22 @@ export function bindNativeIdentity(proof,expected){
      return {status:"OK",report:value.report,targets:value.targets??null};
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
+ // Explicit lab-only chart acceptance adapter. The private coordinator
+ // supplies fixed action names and native-discovered object references.
+ async function inspectChartCandidate(action,custId,target,baseline){
+   const write=["validate","change","deny","restore"].includes(action);
+   if(typeof proof.inspectChart!=="function"||!["discover","read","validate","change","deny","restore"].includes(action))return {status:"UNVERIFIED_OPERATION"};
+   let dispatched=false;
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     dispatched=true;
+     const value=await proof.inspectChart(expected,binding,action,custId,target,baseline);
+     if(value?.status==="AUTH_REQUIRED"||value?.status==="ROLE_MISMATCH"){invalid=true;return {status:value.status};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:write?"OUTCOME_UNKNOWN":"AUTH_REQUIRED"};
+     return value;
+   }catch{return {status:write&&dispatched?"OUTCOME_UNKNOWN":invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,
-   ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{})});
+   ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
+   ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

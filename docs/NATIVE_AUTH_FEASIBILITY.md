@@ -500,3 +500,26 @@ closure. Actual anonymous AIO native runtime denies the role candidate
 without an authenticated binding. Positive P06 metadata checks, actual
 business-data scope and P04/P05 writes remain NOT_RUN. The normal user
 login handoff remains unimplemented.
+
+
+### P04/P05 native reversible chart acceptance candidate
+
+The existing designated disposable Chart proof now has a shared private
+action coordinator and an explicit trusted native acceptance adapter.
+The latter is disabled by default, requires role-acceptance mode and the
+previously designated lab AIO/admin or reader account, and cannot run
+with a read-only native context. The acceptance batch requires explicit
+disposable lab object designation and two distinct native bindings.
+The exact test tenant is discovered from the native administrator's
+existing role proof. Only the existing fixed Chart discovery, read,
+validate-only, name-change, reader-denial and restore actions are used.
+The evaluator verifies the bound account/scope and required role before
+and after reads and immediately before and after writes. The batch
+retains baseline comparison and conflict-safe reconciliation; interrupted
+mutation is OUTCOME_UNKNOWN, not success or a reason to retry blindly.
+No public MCP operation, credential handler or live product write was
+added to the active runtime. Synthetic coordinator/evaluator tests 3/3
+and existing Chromium chart regression 7/7 passed. Actual P04/P05,
+disposable object existence, live native authorization, concurrent write
+semantics and restored state remain NOT_RUN; no CAS or crash recovery
+guarantee is claimed. Normal user-operated login remains unimplemented.
