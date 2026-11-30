@@ -426,3 +426,26 @@ runtime assembly and confirms no code or Rust execution before native login.
 The trusted browser-only product login handoff is still unimplemented;
 this component is not a substitute for that handoff. No change to the
 owner-approved architecture or any retired credential path.
+
+
+### D05 native memory partition evidence (2026-11-30)
+
+The existing Electron native binding now rejects a session before
+navigation unless the runtime reports a nonpersistent partition and a
+null storage path. Random per-binding partition names remain internal;
+no profile import or product cookie access is added. The existing cleanup
+sequence still attempts connection closure, storage and cache clearing
+even if an earlier step fails. `--memory-session` exercises the exact
+partition allocator and cleanup functions using only fictional non-secret
+markers at a reserved `.invalid` origin (no network request). Two markers
+are isolated, removing one does not remove the other, a new partition has
+neither, and cleanup removes both. The same fixture opens two independent
+read-only anonymous contexts against the previously approved AIO. Both
+report nonpersistent memory partitions and protected API denial; closing
+one does not close the other, and both subsequently reject proof after
+closure. All nine checks passed. No product cookies were inspected, no
+credentials submitted, no product settings changed. This is actual
+Electron allocation/cleanup and anonymous DP evidence, not a full proof
+of authenticated storage, memory forensics, swap/crash behavior, process
+restart or actual logged-in user isolation. Those acceptance conditions
+remain open. No alternative login mechanism or public service introduced.

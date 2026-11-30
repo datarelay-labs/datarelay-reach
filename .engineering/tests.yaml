@@ -141,6 +141,7 @@ scenarios:
       - "HTTP pending allocation deadline, disconnect/shutdown/revocation cancel; late binding disposal and held capacity"
       - "active transport shutdown/revocation bounded despite stalled adapter cleanup; immediate removal, held capacity and independent cleanup"
       - "credential-free Electron runtime actual TLS and native Gateway proof (explicit lab runtime command; not real AI-client or authenticated product acceptance)"
+      - "explicit --memory-session lab fixture: native nonpersistent partition and null storage path enforced; fictional marker isolation and cleanup; two actual anonymous AIO contexts independently closed"
     release_gate: false
 
   - id: POC-RUST-PROJECTION-001

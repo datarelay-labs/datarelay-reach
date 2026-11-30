@@ -1,7 +1,7 @@
 // Trusted Electron main-process native browser adapter. No generic eval or
 // credential inputs. Currently used only by credential-free runtime fixtures.
-import {BrowserWindow,session} from "electron";
-import {randomUUID} from "node:crypto";
+import {BrowserWindow} from "electron";
+import {newMemorySession,isMemorySession,clearMemorySession} from "./memory_session.mjs";
 import {createVerifier} from "./verifier.mjs";
 import {createReadProof,browserRead} from "../browser/read_catalog.mjs";
 import {requestCurrentSessionLogout,browserLogout} from "../browser/native_logout.mjs";
@@ -16,7 +16,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof onClosed!=="function")throw Error("Trusted fixed target/account/pin required");
  origin=cfg.origin;
  const policy=createVerifier(origin,pin);
- const ses=session.fromPartition("isoc-native-"+randomUUID(),{cache:false});
+ const ses=newMemorySession();
  let closed=false,logoutResult,w,raw;
  const counts={verified:0,denied:0,blocked:0};
  const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
@@ -25,7 +25,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
      // Attempt all cleanup steps even if one fails; do not attest disposal
      // unless every step completed.
      let failed=false;
-     for(const step of [()=>{if(w&&!w.isDestroyed())w.destroy();},()=>ses.closeAllConnections(),()=>ses.clearStorageData(),()=>ses.clearCache()]){
+     for(const step of [()=>{if(w&&!w.isDestroyed())w.destroy();},()=>clearMemorySession(ses)]){
        try{await step();}catch{failed=true;}
      }
      if(failed)throw Error("Native cleanup incomplete");
@@ -87,6 +87,6 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    if(lifecycle.closing()||initial?.authenticated!==false||counts.verified<1)throw Error("Native anonymous preflight not verified");
    if(visible)w.show();
    return Object.freeze({proof:lifecycle.wrapProof(bindNativeIdentity(raw,account)),logoutCurrent:logoutOnce,dispose,
-     anonymousDenial:()=>raw.verifyLoggedOutDenial(),stats:()=>({...counts})});
+     anonymousDenial:()=>raw.verifyLoggedOutDenial(),stats:()=>({...counts,memory_only:isMemorySession(ses)})});
  }catch(e){try{await dispose();}catch{const failure=Error("Native allocation cleanup incomplete");failure.code="NATIVE_CLEANUP_INCOMPLETE";throw failure;}throw e;}
 }
