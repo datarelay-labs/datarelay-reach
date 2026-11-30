@@ -46,7 +46,9 @@ not qualified; exit 2 means invalid configuration. It never follows redirects,
 sends credentials, emits upstream bodies, or claims authenticated DP readiness.
 
 The trusted in-process runtime handle also provides `health()` with
-RUNNING/STOPPING/STOPPED/STOP_FAILED lifecycle state. Shutdown is idempotent.
-STOPPED means the assembly close calls returned; it is not proof of remote DP
-logout or physical cleanup of all native resources. No new public health route
+RUNNING/STOPPING/STOPPED/STOP_INCOMPLETE/STOP_FAILED lifecycle state. Shutdown is idempotent.
+STOPPED requires the listener to close, transport and native reservations to be
+cleared, and the trusted controller to acknowledge cleanup. Incomplete cleanup
+returns an explicit failure; only aggregate counts are exposed to the operator.
+This is not proof of remote DP logout. No new public health route
 or user tool is installed.

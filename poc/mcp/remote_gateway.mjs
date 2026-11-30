@@ -162,7 +162,13 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    http=await openPrivateHttp({authorize:async token=>{const owner=await enrollment.authorizeToken(token);return owner&&!invalidOwners.has(owner)?owner:null;},
      createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
      allowedOrigins:[u.origin,...new Set(redirects.map(r=>new URL(r)).filter(r=>r.protocol==="https:").map(r=>r.origin))]});
-   return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),close:async()=>{
+   // Aggregate counts only, no native identifiers or upstream data.
+   function cleanupStatus(){
+     const transport=http.cleanupStatus();
+     return Object.freeze({transport,native_reservations:native.size,pending_native_preparation:preparing.size,
+       complete:transport.complete&&native.size===0&&preparing.size===0});
+   }
+   return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),cleanupStatus,close:async()=>{
      if(closed)return;closed=true;consent?.close();
      try{await enrollment.close();}finally{await http.close();await Promise.allSettled([...native.keys()].map(disposeNative));}
    }});
