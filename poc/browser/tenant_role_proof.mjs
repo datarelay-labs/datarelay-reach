@@ -1,5 +1,5 @@
 // Owner-designated lab accounts; read-only candidate, not an MCP catalog entry.
-import {settings} from "./surface_probe.mjs";
+import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 export const rolePlan=Object.freeze([
   Object.freeze({name:"admin",scope:"root",profile:"super_admin"}),
