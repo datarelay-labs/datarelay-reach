@@ -21,14 +21,29 @@ export function bindNativeIdentity(proof,expected){
    }
    return {authenticated:true,current_user_read:true};
  }
- return Object.freeze({
-   status:async()=>{
-     if(invalid)return {authenticated:false,binding_invalid:true};
-     const v=await proof.status();
-     if(v?.authenticated===false){if(binding)invalid=true;return {authenticated:false,...(invalid?{binding_invalid:true}:{})};}
-     if(v?.authenticated!==true)throw Error("Unrecognized native status");
-     return await verify();
-   },
-   compareVisibleIdentifier:()=>verify()
- });
+ async function status(){
+   if(invalid)return {authenticated:false,binding_invalid:true};
+   const v=await proof.status();
+   if(v?.authenticated===false){if(binding)invalid=true;return {authenticated:false,...(invalid?{binding_invalid:true}:{})};}
+   if(v?.authenticated!==true)throw Error("Unrecognized native status");
+   return await verify();
+ }
+ // Trusted acceptance runner only. Do not register these candidates as tools.
+ // The native evaluator checks exact build and identity again before and
+ // after the read. Keep the fingerprint in this closure, never in results.
+ async function inspectSystemCandidate(id){
+   if(!["system.version","system.info"].includes(id)||typeof proof.inspectSystem!=="function")return {status:"UNVERIFIED_OPERATION"};
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     const value=await proof.inspectSystem(id,expected,binding);
+     if(value?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
+     if(value?.status==="FORBIDDEN")return {status:"FORBIDDEN"};
+     if(value?.status!=="OK")return {status:"UPSTREAM_ERROR"};
+     if(id==="system.version"&&typeof value.data?.software_version==="string"&&/^[0-9][A-Za-z0-9._-]{0,95}$/.test(value.data.software_version))return {status:"OK",data:{software_version:value.data.software_version}};
+     if(id==="system.info"&&typeof value.data?.is_dark_site==="boolean")return {status:"OK",data:{is_dark_site:value.data.is_dark_site}};
+     return {status:"UPSTREAM_ERROR"};
+   }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
+ return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate});
 }

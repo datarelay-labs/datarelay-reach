@@ -30,3 +30,17 @@ test("wrong operator-selected account cannot become an active binding",async()=>
  assert.equal(g.state(),"EXPIRED");
  assert.equal((await g.invoke("execute_operation",{operation_id:"user.current",parameters:{}})).status,"AUTH_REQUIRED");
 });
+
+
+test("trusted system candidate read uses exact bound identity and never exposes additional fields",async()=>{
+ let active=false,identity="a".repeat(64),calls=0,mode="ok";
+ const proof={status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>active?{authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}:{authenticated:false},
+ inspectSystem:async(id,expected,binding)=>{calls++;assert.equal(expected,"fixture");assert.equal(binding,"a".repeat(64));if(mode==="lost"){identity="b".repeat(64);return {status:"OK",data:{is_dark_site:true}};}if(mode==="denied")return {status:"FORBIDDEN",detail:"fixture-hidden"};return id==="system.version"?{status:"OK",data:{software_version:"7.0.0",extra:"fixture-hidden"},extra:"fixture-hidden"}:{status:"OK",data:{is_dark_site:false,extra:"fixture-hidden"}};}};
+ const bound=bindNativeIdentity(proof,"fixture");assert.deepEqual(await bound.inspectSystemCandidate("system.version"),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+ active=true;assert.deepEqual(await bound.inspectSystemCandidate("arbitrary"),{status:"UNVERIFIED_OPERATION"});assert.equal(calls,0);
+ assert.deepEqual(await bound.inspectSystemCandidate("system.version"),{status:"OK",data:{software_version:"7.0.0"}});
+ assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"OK",data:{is_dark_site:false}});
+ mode="denied";assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"FORBIDDEN"});
+ mode="lost";assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"AUTH_REQUIRED"});identity="a".repeat(64);assert.deepEqual(await bound.inspectSystemCandidate("system.info"),{status:"AUTH_REQUIRED"});assert.equal(calls,4);
+ const gateway=createReadGateway(bound);assert.equal((await gateway.invoke("execute_operation",{operation_id:"system.info",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
