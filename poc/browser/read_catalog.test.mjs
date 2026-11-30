@@ -666,3 +666,15 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("custom dashboard create requires an independent trusted adapter opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64),parameters={name:"Fixture dashboard"};
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"dashboard.custom.create",path:"/api/custom_objects/dashboard",method:"POST"});
+   assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
+   return {status:"FORBIDDEN"};
+ }};
+ assert.equal(createReadProof(page,origin,{allowSavedQueryCreate:true}).createDashboard,undefined);
+ assert.deepEqual(await createReadProof(page,origin,{allowDashboardCreate:true}).createDashboard("fixture",binding,parameters),{status:"FORBIDDEN"});
+});

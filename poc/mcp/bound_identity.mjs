@@ -382,6 +382,18 @@ export function bindNativeIdentity(proof,expected){
      return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)&&result.name===name?{id,name}:null;
    });
  }
+ async function createDashboardCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
+      !Object.hasOwn(parameters,"name"))return {status:"INVALID_INPUT"};
+   const requestedName=parameters.name;
+   if(typeof requestedName!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(requestedName)||
+      !requestedName.trim()||Buffer.byteLength(requestedName)>256)return {status:"INVALID_INPUT"};
+   const name=requestedName.trim();
+   return dispatchWrite("createDashboard",{name},false,result=>{
+     const id=result?.id;
+     return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)&&result.name===name?{id,name}:null;
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -406,6 +418,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
    ...(typeof proof.renameSavedQuery==="function"?{renameSavedQueryCandidate}:{}),
    ...(typeof proof.createSavedQuery==="function"?{createSavedQueryCandidate}:{}),
+   ...(typeof proof.createDashboard==="function"?{createDashboardCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

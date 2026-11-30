@@ -84,3 +84,18 @@ test("native closure reports a pending saved-query create as uncertain",async()=
  assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"AUTH_REQUIRED"});
  assert.equal(calls,1);
 });
+
+test("native closure suppresses pending dashboard creation",async()=>{
+ let finish;
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof({
+   status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),
+   createDashboardCandidate:()=>new Promise(resolve=>{finish=resolve;})
+ });
+ const input={name:"Fixture dashboard"};
+ const pending=proof.createDashboardCandidate(input);
+ await lifecycle.dispose();
+ finish({status:"OK",data:{id:"a".repeat(32),name:input.name}});
+ assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.createDashboardCandidate(input),{status:"AUTH_REQUIRED"});
+});

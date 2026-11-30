@@ -400,3 +400,21 @@ test("private native writes cannot overlap preconditions on one binding",async()
  assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"CONFLICT"});
  assert.equal(calls,2);
 });
+
+test("private dashboard create validates the exact projected readback",async()=>{
+ const fingerprint="a".repeat(64),id="b".repeat(32);
+ let calls=0;
+ const proof=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createDashboard:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{name:"Fixture dashboard"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:calls===1?id:"elsewhere",name:input.name,acls:["discard"]}};
+   }
+ },"fixture");
+ assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard",acls:[]}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ assert.deepEqual(await proof.createDashboardCandidate({name:" Fixture dashboard "}),{status:"OK",data:{id,name:"Fixture dashboard"}});
+ assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard"}),{status:"OUTCOME_UNKNOWN"});
+});
