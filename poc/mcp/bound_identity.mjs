@@ -71,6 +71,37 @@ export function bindNativeIdentity(proof,expected){
      return {status:"OK",data:{items,completeness:"unverified"}};
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
+ // Reviewed inventory reads, trusted in-process candidate only.
+ async function inspectInventoryCandidate(id){
+   if(!["connector.list","parser.list","ids.custom.exists"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     const v=await proof.inspectInventory(id,expected,binding);
+     if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
+     if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
+     if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(v.data.items)||v.data.items.length>100)return {status:"UPSTREAM_ERROR"};
+     const items=[],seen=new Set(),text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+     for(const row of v.data.items){
+       if(!row||typeof row!=="object"||Array.isArray(row))return {status:"UPSTREAM_ERROR"};
+       if(id==="parser.list"){
+         if(!text(row.parser_name)||!Number.isSafeInteger(row.port)||row.port<1||row.port>65535)return {status:"UPSTREAM_ERROR"};
+         items.push({parser_name:row.parser_name,port:row.port});
+       }else{
+         if(typeof row._id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row._id)||!text(row.name)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};
+         const out={_id:row._id,name:row.name};seen.add(row._id);
+         for(const key of ["category","type","is_collect","is_respond"]){
+           if(!Object.hasOwn(row,key))continue;
+           if((key==="category"||key==="type")?!text(row[key]):typeof row[key]!=="boolean")return {status:"UPSTREAM_ERROR"};
+           out[key]=row[key];
+         }
+         items.push(out);
+       }
+     }
+     return {status:"OK",data:{items,completeness:"unverified"}};
+   }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
  // Private lab acceptance only; caller supplies admin-discovered references
  // in the same process, not model parameters or a public tool.
  async function inspectRoleCandidate(targets=null){
@@ -99,7 +130,7 @@ export function bindNativeIdentity(proof,expected){
      return value;
    }catch{return {status:write&&dispatched?"OUTCOME_UNKNOWN":invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
- return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,
+ return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

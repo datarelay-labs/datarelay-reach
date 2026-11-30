@@ -77,3 +77,34 @@ test("tenant candidate requires existing native identity and denies stale result
  identity="a".repeat(64);assert.deepEqual(await b.inspectTenantCandidate(),{status:"AUTH_REQUIRED"});assert.equal(calls,3);
  assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
+
+test("inventory reads are trusted-only and preserve native identity and strict projections",async()=>{
+ let active=false,identity="a".repeat(64),mode="ok",calls=0;
+ const p=bindNativeIdentity({status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>({authenticated:active,current_user_read:active,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,expected,binding)=>{
+  calls++;assert.equal(expected,"fixture");assert.equal(binding,"a".repeat(64));
+  if(mode==="lost")identity="b".repeat(64);
+  if(mode==="denied")return {status:"FORBIDDEN",data:"discard"};
+  const row=id==="connector.list"?{_id:"fixture",name:"Connector",is_collect:true,secret:"discard"}:{parser_name:"Parser",port:6801,secret:"discard"};
+  return {status:"OK",data:{items:[mode==="bad"?{...row,port:-1,is_collect:7}:row],completeness:"unverified"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+ active=true;assert.deepEqual(await p.inspectInventoryCandidate("arbitrary"),{status:"UNVERIFIED_OPERATION"});assert.equal(calls,0);
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"OK",data:{items:[{_id:"fixture",name:"Connector",is_collect:true}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"OK",data:{items:[{parser_name:"Parser",port:6801}],completeness:"unverified"}});
+ mode="bad";for(const id of ["connector.list","parser.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});
+ mode="denied";assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"FORBIDDEN"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"AUTH_REQUIRED"});
+ identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,6);
+ for(const id of ["connector.list","parser.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
+
+test("IDS existence is privately projected after native proof, upload remains unverified",async()=>{
+ let value=true,calls=0;
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(_expected,binding)=>({authenticated:true,current_user_read:true,identity_match:true,...(binding===null?{binding:"a".repeat(64)}:{})}),inspectInventory:async(id)=>{
+   calls++;assert.equal(id,"ids.custom.exists");return {status:"OK",data:{exists:value,extra:"discard"}};
+ }},"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("ids.custom.upload"),{status:"UNVERIFIED_OPERATION"});
+ for(const exists of [true,false]){value=exists;assert.deepEqual(await p.inspectInventoryCandidate("ids.custom.exists"),{status:"OK",data:{exists}});}
+ value=1;assert.deepEqual(await p.inspectInventoryCandidate("ids.custom.exists"),{status:"UPSTREAM_ERROR"});assert.equal(calls,3);
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"ids.custom.exists",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});

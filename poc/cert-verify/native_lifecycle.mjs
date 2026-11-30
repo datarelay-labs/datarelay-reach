@@ -22,6 +22,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
   return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier),
     ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectTenantCandidate==="function"?{inspectTenantCandidate:guard(proof.inspectTenantCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
+    ...(typeof proof.inspectInventoryCandidate==="function"?{inspectInventoryCandidate:guard(proof.inspectInventoryCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};

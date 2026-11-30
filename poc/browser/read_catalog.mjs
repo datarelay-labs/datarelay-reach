@@ -63,6 +63,14 @@ export function createReadProof(page,target) {
       return page.evaluate(browserRead,{origin,op:{id:"tenant.list",path:"/api/tenants?fields=cust_name,cust_id",method:"GET"},
         field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
+    // Reviewed read contracts. No caller-controlled query or scope.
+    inspectInventory:async(id,expected,binding)=>{
+      const path=id==="connector.list"?"/api/connectors":id==="parser.list"?"/api/cust_log/parsers":id==="ids.custom.exists"?"/api/custom-rules/exists":null;
+      if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
+        typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
+    },
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
          typeof language!=="string"||!/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(language))
@@ -81,7 +89,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="user.current"?"/auth/getcurrentuser":
         op?.id==="candidate.user.preferences"?"/api/user-settings":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
-        op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":null;
+        op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
+        op?.id==="connector.list"?"/api/connectors":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":null;
       if(!path||op.path!==path||op.method!=="GET") throw new Error("Unsupported PoC operation");
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max)=>{
@@ -116,7 +125,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -152,6 +161,34 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           // No observed pagination contract: do not assert a complete inventory.
           return {status:"OK",data:{items:rows,completeness:"unverified"}};
+        }
+        if(op.id==="ids.custom.exists"){
+          if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d)||typeof d.exists!=="boolean")return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{exists:d.exists}};
+        }
+        if(["connector.list","parser.list"].includes(op.id)){
+          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+          if(d.length>100)return {status:"LIMIT_EXCEEDED"};
+          const items=[],seen=new Set(),text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          for(const row of d){
+            if(!row||typeof row!=="object"||Array.isArray(row))return {status:"UPSTREAM_ERROR"};
+            if(op.id==="parser.list"){
+              if(!text(row.parser_name)||!Number.isSafeInteger(row.port)||row.port<1||row.port>65535)return {status:"UPSTREAM_ERROR"};
+              items.push({parser_name:row.parser_name,port:row.port});
+            }else{
+              // The source model makes connector metadata optional. Require
+              // a usable id/name in this candidate, reject invalid present fields.
+              if(typeof row._id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row._id)||!text(row.name)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};
+              const out={_id:row._id,name:row.name};seen.add(row._id);
+              for(const key of ["category","type","is_collect","is_respond"]){
+                if(!Object.hasOwn(row,key))continue;
+                if((key==="category"||key==="type")?!text(row[key]):typeof row[key]!=="boolean")return {status:"UPSTREAM_ERROR"};
+                out[key]=row[key];
+              }
+              items.push(out);
+            }
+          }
+          return {status:"OK",data:{items,completeness:"unverified"}};
         }
         if(r.status!==200||!d||typeof d!=="object"||Array.isArray(d))return {status:"UPSTREAM_ERROR"};
         if(op.id==="system.version"){

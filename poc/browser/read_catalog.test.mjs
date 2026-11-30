@@ -52,3 +52,67 @@ test("native tenant candidate projects the actual fixed list contract, never arb
   assert.equal(calls,count);assert.throws(()=>operation("tenant.list"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("reviewed connector and parser inventory candidates expose only bounded display fields",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const paths={"connector.list":"/api/connectors","parser.list":"/api/cust_log/parsers"};
+ const op=id=>({id,path:paths[id],method:"GET"});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,calls=0,mode="ok";
+ const connector={_id:"fixture-id",name:"Fixture Connector",category:"Security",type:"fixture",is_collect:true,is_respond:false,credentials:"discard",config:{secret:"discard"}};
+ const parser={parser_name:"Fixture Parser",port:6801,config:"discard"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  assert.ok(Object.values(paths).includes(url));calls++;
+  const row=url===paths["connector.list"]?connector:parser;
+  if(mode==="forbidden")return response({},403);
+  if(mode==="limit")return response({data:Array.from({length:101},()=>row)});
+  if(mode==="malformed")return response({data:[{...row,port:65536,is_collect:"true"}]});
+  if(mode==="duplicate")return response({data:[row,row]});
+  if(mode==="lost")active=false;
+  return response({data:[row]});
+ };
+ try{
+  active=false;assert.deepEqual(await browserRead({...args,op:op("connector.list")}),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
+  active=true;
+  assert.deepEqual(await browserRead({...args,op:op("connector.list")}),{status:"OK",data:{items:[{_id:"fixture-id",name:"Fixture Connector",category:"Security",type:"fixture",is_collect:true,is_respond:false}],completeness:"unverified"}});
+  assert.deepEqual(await browserRead({...args,op:op("parser.list")}),{status:"OK",data:{items:[{parser_name:"Fixture Parser",port:6801}],completeness:"unverified"}});
+  for(const [m,status] of [["forbidden","FORBIDDEN"],["limit","LIMIT_EXCEEDED"],["malformed","UPSTREAM_ERROR"]]){
+   mode=m;for(const id of Object.keys(paths))assert.deepEqual(await browserRead({...args,op:op(id)}),{status});
+  }
+  mode="duplicate";assert.deepEqual(await browserRead({...args,op:op("connector.list")}),{status:"UPSTREAM_ERROR"});
+  mode="lost";assert.deepEqual(await browserRead({...args,op:op("parser.list")}),{status:"AUTH_REQUIRED"});
+  const count=calls;await assert.rejects(browserRead({...args,op:{...op("connector.list"),path:paths["connector.list"]+"?cust_id=other"}}));assert.equal(calls,count);
+  for(const id of Object.keys(paths))assert.throws(()=>operation(id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("reviewed IDS rule existence contract is boolean only and never a write",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"ids.custom.exists",path:"/api/custom-rules/exists",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let active=true,value=true,calls=0;
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.method,"GET");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,args.op.path);calls++;return response({data:{exists:value,extra:"discard"}});
+ };
+ try{
+   for(const exists of [true,false]){value=exists;assert.deepEqual(await browserRead(args),{status:"OK",data:{exists}});}
+   value="true";assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,3);
+   await assert.rejects(browserRead({...args,op:{...args.op,method:"POST"}}));assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
