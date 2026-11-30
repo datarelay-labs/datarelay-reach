@@ -5,11 +5,13 @@ import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/serve
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
 import {waitNativeReady} from "./native_login_ready.mjs";
-export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
+import {createBrowserConsent} from "./browser_consent.mjs";
+export async function openRemoteGateway({resource,redirects,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,browserConsent=false,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
+ if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
  if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
- let http,closed=false;
+ let http,closed=false,consent;
  const native=new Map();
  const preparing=new Set(),invalidOwners=new Set();
  // Service-private, bounded metadata only. No tool exposes this buffer.
@@ -60,6 +62,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    }catch{return false;}
  }
  async function approveNative(request){
+   if(browserConsent&&!consent?.approved(request))return false;
    if(await approve(request)!==true||closed||request.signal.aborted)return false;
    const owner=request.connection_id;
    if(native.has(owner)||native.size>=maxSessions)return false;
@@ -112,6 +115,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    };
    next();
  });
+ if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed});app.use("/authorize",consent.router);}
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
  async function acquire(owner){
@@ -159,8 +163,8 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
      createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
      allowedOrigins:[u.origin,...new Set(redirects.map(r=>new URL(r).origin))]});
    return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),close:async()=>{
-     if(closed)return;closed=true;
+     if(closed)return;closed=true;consent?.close();
      try{await enrollment.close();}finally{await http.close();await Promise.allSettled([...native.keys()].map(disposeNative));}
    }});
- }catch(e){await enrollment.close();await http?.close();throw e;}
+ }catch(e){consent?.close();await enrollment.close();await http?.close();throw e;}
 }

@@ -402,3 +402,27 @@ trusted interactive host architecture must be established before real
 P04-P08/P10. Neither scope-changing installation nor authentication/security
 configuration change is authorized by this record. Do not continue adding
 unrelated core fixtures to disguise this gating dependency.
+
+
+### Browser connection consent implementation (2026-11-30)
+
+The existing design's human web connection approval is implemented as an
+optional component of the private runtime assembly, with no terminal code,
+client installation, product credential field, or product authentication
+change. The registered OAuth request is held in bounded memory for at most
+120 seconds; the page submits only a one-use random request reference and
+approve/cancel decision. Exact registered callback, origin, PKCE and scope
+validation remain mandatory. The existing trusted controller's independent
+approval and native final authentication/identity checks remain required
+before an OAuth code, and native proof is rechecked before token issuance.
+Consent alone does not confer product permission or authorize opening a
+context if the trusted controller denies. No public service activation.
+
+Actual SDK HTTP tests cover approval/cancel, replay, foreign origin,
+request substitution, expiration/capacity, native proof denial and the
+normal synthetic code/token/revoke sequence. The real fixed AIO anonymous
+pre-grant fixture now uses the same browser consent route through the private
+runtime assembly and confirms no code or Rust execution before native login.
+The trusted browser-only product login handoff is still unimplemented;
+this component is not a substitute for that handoff. No change to the
+owner-approved architecture or any retired credential path.
