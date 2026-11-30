@@ -5,7 +5,8 @@ const plan=Object.freeze([
   ["system.info","inspectSystemCandidate"],
   ["tenant.list","inspectTenantCandidate"],
   ...["connector.list","parser.list","ids.custom.exists","case.list",
-    "report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].map(id=>[id,"inspectInventoryCandidate"])
+    "report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].map(id=>[id,"inspectInventoryCandidate"]),
+  ["event.search","inspectInventoryCandidate"]
 ].map(Object.freeze));
 const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
@@ -17,6 +18,8 @@ export async function verifyReadCandidates({binding,labConfirmed=false}={}){
     role_scope:"NOT_RUN",product_acceptance:"NOT_RUN"});
   if(labConfirmed!==true||typeof binding?.proof?.status!=="function")return result();
   const p=binding.proof;
+  // One fixed nonfuture observation window; no operator-supplied query or scope.
+  const end=Date.now(),search=Object.freeze({start:end-900000,end,limit:20,offset:0,min_score:70});
   async function identity(){
     try{const r=await p.status();return r?.authenticated===true&&r.current_user_read===true?"OBSERVED":r?.authenticated===false?"AUTH_REQUIRED":"UPSTREAM_ERROR";}
     catch{return "UPSTREAM_ERROR";}
@@ -25,7 +28,7 @@ export async function verifyReadCandidates({binding,labConfirmed=false}={}){
   for(const [id,method] of plan){
     if(typeof p[method]!=="function"){observations[id]="UNVERIFIED_OPERATION";continue;}
     try{
-      const r=method==="inspectTenantCandidate"?await p[method]():await p[method](id);
+      const r=method==="inspectTenantCandidate"?await p[method]():id==="event.search"?await p[method](id,search):await p[method](id);
       observations[id]=statuses.has(r?.status)?r.status:"UPSTREAM_ERROR";
     }catch{observations[id]="UPSTREAM_ERROR";}
     // Do not keep requesting product data after a lost or uncertain binding.
