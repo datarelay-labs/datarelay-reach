@@ -251,6 +251,7 @@ test("bound receiver list validates native metadata and suppresses stale results
    status:async()=>({authenticated:active}),
    identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
    inspectInventory:async(id,_expected,_binding,parameters)=>{
+     if(id==="system.dhcp_lease_period")return {status:"OK",data:{val_num:mode==="other"?"73":73,val_str:"discard"}};
      if(id==="storage.external.list")return {status:"OK",data:{items:[{name:"Storage",type:"s3",mode:"cs",disk_used_in_percent:mode==="other"?101:12,params:{secret:"discard"}}],completeness:"unverified"}};
      if(id==="ingestion.port.list")return {status:"OK",data:{items:[{ingestion_port:mode==="other"?123:6514,parser_port:6801,tls:true,udp:false,addresses:["discard"]}],completeness:"unverified"}};
      if(id==="alert.watcher.detail"){
@@ -279,6 +280,7 @@ test("bound receiver list validates native metadata and suppresses stale results
  assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.detail",{id:"watcher-1"}),{status:"OK",data:{id:"watcher-1",name:"Watcher",active:false}});
  assert.deepEqual(await p.inspectInventoryCandidate("ingestion.port.list"),{status:"OK",data:{items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("storage.external.list"),{status:"OK",data:{items:[{name:"Storage",type:"s3",mode:"cs",disk_used_in_percent:12}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.dhcp_lease_period"),{status:"OK",data:{val_num:73}});
  const input={id:row.id};
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
  mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
@@ -288,6 +290,7 @@ test("bound receiver list validates native metadata and suppresses stale results
  assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",{...input,cust_id:"other"}),{status:"INVALID_INPUT"});
  assert.deepEqual(await p.inspectInventoryCandidate("ingestion.port.list"),{status:"UPSTREAM_ERROR"});
  assert.deepEqual(await p.inspectInventoryCandidate("storage.external.list"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.dhcp_lease_period"),{status:"UPSTREAM_ERROR"});
  mode="duplicate";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"AUTH_REQUIRED"});
 });

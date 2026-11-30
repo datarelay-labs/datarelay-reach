@@ -82,7 +82,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -181,6 +181,10 @@ export function bindNativeIdentity(proof,expected){
          items.push(item);
        }
        return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
+     }
+     if(id==="system.dhcp_lease_period"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       return v?.status==="OK"&&Number.isFinite(v.data?.val_num)?{status:"OK",data:{val_num:v.data.val_num}}:{status:"UPSTREAM_ERROR"};
      }
      if(id==="storage.external.list"){
        const rows=v?.data?.items;
