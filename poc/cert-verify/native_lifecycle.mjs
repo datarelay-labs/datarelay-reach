@@ -21,7 +21,12 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
   };
   return Object.freeze({status:guard(proof.status),compareVisibleIdentifier:guard(proof.compareVisibleIdentifier),
     ...(typeof proof.inspectSystemCandidate==="function"?{inspectSystemCandidate:guard(proof.inspectSystemCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
-    ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{})});
+    ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
+    ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
+      if(closing)return {status:"AUTH_REQUIRED"};
+      const result=await guard(proof.inspectChartCandidate,()=>({status:["validate","change","deny","restore"].includes(args[0])?"OUTCOME_UNKNOWN":"AUTH_REQUIRED"}))(...args);
+      return result;
+    }}:{})});
  }
  return Object.freeze({dispose,nativeClosed,wrapProof,closing:()=>closing});
 }

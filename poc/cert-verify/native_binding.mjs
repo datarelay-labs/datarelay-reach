@@ -4,6 +4,7 @@ import {BrowserWindow} from "electron";
 import {newMemorySession,isMemorySession,clearMemorySession} from "./memory_session.mjs";
 import {createVerifier} from "./verifier.mjs";
 import {createReadProof,browserRead,buildDigest} from "../browser/read_catalog.mjs";
+import {browserChart} from "../browser/native_chart_proof.mjs";
 import {browserRoleRead,rolePlan} from "../browser/tenant_role_proof.mjs";
 import {requestCurrentSessionLogout,browserLogout} from "../browser/native_logout.mjs";
 import {verifyNativeLogout} from "../browser/logout_proof.mjs";
@@ -11,12 +12,13 @@ import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeLifecycle} from "./native_lifecycle.mjs";
 
-export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,onClosed=()=>{}}){
+export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,chartAcceptance=false,onClosed=()=>{}}){
  const cfg=settings(origin,pin);
  if(!cfg.pin||typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-   typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof roleAcceptance!=="boolean"||typeof onClosed!=="function")throw Error("Trusted fixed target/account/pin required");
+   typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof roleAcceptance!=="boolean"||typeof chartAcceptance!=="boolean"||typeof onClosed!=="function")throw Error("Trusted fixed target/account/pin required");
  origin=cfg.origin;
  if(roleAcceptance&&(origin!=="https://remote.isoc.ooo:6002"||!rolePlan.some(r=>r.name===account)))throw Error("Designated lab role acceptance only");
+ if(chartAcceptance&&(!roleAcceptance||readOnly||!["admin","mcp-reader"].includes(account)))throw Error("Explicit designated chart acceptance required");
  const policy=createVerifier(origin,pin);
  const ses=newMemorySession();
  let closed=false,logoutResult,w,raw;
@@ -50,7 +52,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    url:()=>w&&!w.isDestroyed()?w.webContents.getURL():"",
    evaluate:async(fn,args)=>{
      if(closed||!w||w.isDestroyed()||new URL(page.url()).origin!==origin||
-       ![browserRead,browserLogout,...(roleAcceptance?[browserRoleRead]:[])].includes(fn)||(readOnly&&fn===browserLogout))throw Error("Fixed native evaluator required");
+       ![browserRead,browserLogout,...(roleAcceptance?[browserRoleRead]:[]),...(chartAcceptance?[browserChart]:[])].includes(fn)||(readOnly&&fn===browserLogout))throw Error("Fixed native evaluator required");
      // Only repository-owned functions and JSON arguments; never model code.
      const code="("+fn.toString()+")("+JSON.stringify(args)+")";
      return w.webContents.executeJavaScriptInIsolatedWorld(1001,[{code}]);
@@ -91,7 +93,10 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    const candidate=roleAcceptance?{...raw,inspectRole:(role,binding,targets)=>{
      if(role!==account)throw Error("Role mismatch");
      return page.evaluate(browserRoleRead,{origin,digest:buildDigest,role,binding,targets});
-   }}:raw;
+   },...(chartAcceptance?{inspectChart:(role,binding,action,custId,target,baseline)=>{
+     if(role!==account)throw Error("Role mismatch");
+     return page.evaluate(browserChart,{origin,digest:buildDigest,role,binding,action,custId,target,baseline});
+   }}:{})}:raw;
    return Object.freeze({proof:lifecycle.wrapProof(bindNativeIdentity(candidate,account)),logoutCurrent:logoutOnce,dispose,
      anonymousDenial:()=>raw.verifyLoggedOutDenial(),stats:()=>({...counts,memory_only:isMemorySession(ses)})});
  }catch(e){try{await dispose();}catch{const failure=Error("Native allocation cleanup incomplete");failure.code="NATIVE_CLEANUP_INCOMPLETE";throw failure;}throw e;}
