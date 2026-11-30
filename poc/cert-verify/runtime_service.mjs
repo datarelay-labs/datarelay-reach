@@ -11,7 +11,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
  const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||!redirects.length||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
- let gateway,closePromise,runtimeStarts=0;
+ let gateway,closePromise,runtimeStarts=0,state="STARTING";
  async function closeController(){await controller.close();}
  try{
    if(!await checkRustExecution())throw unavailable("RUST_EXECUTION_UNAVAILABLE");
@@ -27,8 +27,19 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
      approve:request=>controller.approve(request),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,options);}});
-   return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),stats:()=>Object.freeze({runtimeStarts}),close:()=>{
-     if(!closePromise)closePromise=(async()=>{try{await gateway.close();}finally{await closeController();}})();return closePromise;
-   }});
+   state="RUNNING";
+   return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),stats:()=>Object.freeze({runtimeStarts}),
+     // Trusted operator only: running transport does not assert a DP session.
+     health:()=>Object.freeze({state,transport_running:state==="RUNNING",native_login_verified:false}),
+     close:()=>{
+       if(!closePromise){
+         state="STOPPING";
+         closePromise=(async()=>{
+           try{try{await gateway.close();}finally{await closeController();}state="STOPPED";}
+           catch(e){state="STOP_FAILED";throw e;}
+         })();
+       }
+       return closePromise;
+     }});
  }catch(e){try{await gateway?.close();}finally{await closeController();}throw e;}
 }

@@ -163,7 +163,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
