@@ -56,7 +56,18 @@ The AI agent inspects the installed deployment, compares its current state with 
 | Detection | Profiles and preferences, supported On/Silent/Off settings, alert filters, watchlists, saved queries, custom IDS rules and ATH |
 | Presentation and actions | Dashboards, charts, scheduled reports, System Action Center rules and recipients, and supported AI settings |
 
-A customer may supply intended settings in YAML or JSON without secrets. For example, the agent can compare a customer-approved timezone with the current setting, apply an approved difference if the installed version supports that operation, and read it back. This input is for the AI-agent workflow. The gateway executes individual registered operations using its existing authorization and confirmation rules.
+A customer may supply intended settings in YAML or JSON without secrets. This example is input to the AI agent. The gateway executes individual registered operations using its existing authorization and confirmation rules.
+
+```yaml
+required_checks:
+  - system_health
+  - license_usage
+  - ingestion_status
+customer_settings:
+  global_timezone: Europe/Paris
+```
+
+The agent checks the three items, compares the approved timezone with the current value, applies a difference only through a supported native operation, and reads back the result. The example values apply to this customer request. If the deployment exposes a per-user timezone only, the agent reports the global change as unsupported through the available operations and preserves the per-user setting.
 
 The agent reports the initial state, applied changes, readback, applicable propagation and observed ingestion, detection or notification results. It records unsupported or blocked settings and distinguishes saved configuration from observed effects.
 
