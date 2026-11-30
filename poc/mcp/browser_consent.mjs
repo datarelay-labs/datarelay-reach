@@ -7,9 +7,9 @@ const keys=new Set(["client_id","redirect_uri","response_type","code_challenge",
 const opaque=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const hash=s=>createHash("sha256").update(s).digest("hex");
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;", "'":"&#39;"}[c]));
-export function createBrowserConsent({resource,lookupClient,callbackAllowed,clock=()=>Date.now(),ttlMs=120000,capacity=32}){
+export function createBrowserConsent({resource,lookupClient,callbackAllowed,registeredCallbackAllowed=(registered,requested)=>registered.includes(requested)&&callbackAllowed(requested),clock=()=>Date.now(),ttlMs=120000,capacity=32}){
  const target=new URL(resource),origin=target.origin;
- if(target.protocol!=="https:"||target.href!==resource||target.pathname!=="/mcp"||target.username||target.password||target.search||target.hash||typeof lookupClient!=="function"||typeof callbackAllowed!=="function"||typeof clock!=="function"||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>120000||!Number.isSafeInteger(capacity)||capacity<1||capacity>64)throw Error("Invalid trusted consent configuration");
+ if(target.protocol!=="https:"||target.href!==resource||target.pathname!=="/mcp"||target.username||target.password||target.search||target.hash||typeof lookupClient!=="function"||typeof callbackAllowed!=="function"||typeof registeredCallbackAllowed!=="function"||typeof clock!=="function"||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>120000||!Number.isSafeInteger(capacity)||capacity<1||capacity>64)throw Error("Invalid trusted consent configuration");
  const pending=new Map(),local=new AsyncLocalStorage();let closed=false;
  function sweep(){const now=clock();for(const [k,v] of pending)if(v.expires<=now)pending.delete(k);}
  function headers(res,callbackOrigin){res.set({"Cache-Control":"no-store","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"+(callbackOrigin?" "+callbackOrigin:"")});}
@@ -22,7 +22,7 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,cloc
    if(Object.keys(q).some(k=>!keys.has(k)||typeof q[k]!=="string"||q[k].length>2048)||typeof q.client_id!=="string"||!q.client_id||q.response_type!=="code"||q.code_challenge_method!=="S256"||!opaque(q.code_challenge)||(q.resource!==undefined&&q.resource!==resource)||(q.scope!==undefined&&q.scope!=="mcp:tools")||(q.state?.length??0)>512)return reject(res);
    let client;try{client=await lookupClient(q.client_id);}catch{return reject(res);}
    const redirect=q.redirect_uri??(client?.redirect_uris?.length===1?client.redirect_uris[0]:null);
-   if(!client||!redirect||!client.redirect_uris.includes(redirect)||!callbackAllowed(redirect))return reject(res);
+   if(!client||!redirect||!registeredCallbackAllowed(client.redirect_uris,redirect))return reject(res);
    if(closed)return reject(res,503);if(pending.size>=capacity)return reject(res,429);
    const nonce=randomBytes(32).toString("base64url"),params=Object.freeze({...q,redirect_uri:redirect});
    pending.set(hash(nonce),{params,expires:clock()+ttlMs});

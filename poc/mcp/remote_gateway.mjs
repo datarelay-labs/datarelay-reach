@@ -115,7 +115,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    };
    next();
  });
- if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed});app.use("/authorize",consent.router);}
+ if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed});app.use("/authorize",consent.router);}
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
  async function acquire(owner){
@@ -161,7 +161,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  try{
    http=await openPrivateHttp({authorize:async token=>{const owner=await enrollment.authorizeToken(token);return owner&&!invalidOwners.has(owner)?owner:null;},
      createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
-     allowedOrigins:[u.origin,...new Set(redirects.map(r=>new URL(r).origin))]});
+     allowedOrigins:[u.origin,...new Set(redirects.map(r=>new URL(r)).filter(r=>r.protocol==="https:").map(r=>r.origin))]});
    return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),close:async()=>{
      if(closed)return;closed=true;consent?.close();
      try{await enrollment.close();}finally{await http.close();await Promise.allSettled([...native.keys()].map(disposeNative));}
