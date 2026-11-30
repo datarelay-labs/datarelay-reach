@@ -10,9 +10,10 @@ const plan=Object.freeze([
     `data.enrichment.${type}`,"inspectInventoryCandidate","data.enrichment",Object.freeze({type})
   ]),
   ["event.search","inspectInventoryCandidate"],
-  ...["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"].map(id=>[id,"inspectInventoryCandidate"])
+  ...["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list",
+    "sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list"].map(id=>[id,"inspectInventoryCandidate"])
 ].map(Object.freeze));
-const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
+const statuses=new Set(["OK","NOT_OBSERVED","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
   const observations=Object.fromEntries(plan.map(([id])=>[id,"NOT_RUN"]));
   let initial="NOT_RUN",final="NOT_RUN";

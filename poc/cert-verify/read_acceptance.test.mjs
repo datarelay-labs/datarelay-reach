@@ -1,11 +1,11 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {verifyReadCandidates} from "./read_acceptance.mjs";
-const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search","system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"];
+const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search","system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list","sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list"];
 function fixture(){
  let calls=[],active=true,failAt=null;
  const outcome=id=>{calls.push(id);if(failAt===id){active=false;return {status:"AUTH_REQUIRED",data:"fixture-secret"};}
-   return {status:["parser.list","data.enrichment.dns_tracking"].includes(id)?"FORBIDDEN":id==="sensor.record"?"LIMIT_EXCEEDED":"OK",data:"fixture-secret"};};
+   return {status:["parser.list","data.enrichment.dns_tracking"].includes(id)?"FORBIDDEN":id==="sensor.record"?"LIMIT_EXCEEDED":id==="sensor.profile.template.default"?"NOT_OBSERVED":"OK",data:"fixture-secret"};};
  const proof={status:async()=>({authenticated:active,current_user_read:active}),inspectSystemCandidate:async id=>outcome(id),
    inspectTenantCandidate:async()=>outcome("tenant.list"),inspectInventoryCandidate:async (id,params)=>{if(id==="event.search"){assert.ok(Object.isFrozen(params));assert.equal(params.end-params.start,900000);assert.equal(params.limit,20);assert.equal(params.offset,0);assert.equal(params.min_score,70);assert.ok(params.end<=Date.now());}else if(id==="data.enrichment"){assert.deepEqual(Object.keys(params),["type"]);return outcome(`${id}.${params.type}`);}else assert.equal(params,undefined);return outcome(id);}};
  return {calls,binding:{proof},setActive:v=>active=v,failAt:id=>failAt=id};
@@ -20,6 +20,8 @@ test("fixed private read batch records only observations, not product acceptance
  assert.equal(r.observations["data.enrichment.private_ip_ranges"],"OK");
  assert.equal(r.observations["data.enrichment.custom_geo"],"OK");
  for(const id of ["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list"])assert.equal(r.observations[id],"OK");
+ assert.equal(r.observations["sensor.profile.template.default"],"NOT_OBSERVED");
+ for(const id of ["query.saved.list","alert.watcher.list","ingestion.port.list"])assert.equal(r.observations[id],"OK");
  assert.equal(r.product_acceptance,"NOT_RUN");assert.equal(r.role_scope,"NOT_RUN");
  assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
 });
