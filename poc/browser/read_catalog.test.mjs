@@ -3712,3 +3712,76 @@ test("log source metadata upsert checks native scope and verifies label and tags
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("asset tag updates verify native scope and distinguish delayed readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/assets",id="tenant-a_02:00:00:00:00:01";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const parameters={id,expected:["lab","telemetry"],tags:["telemetry","asset-review"]};
+ const initial={id,tenantid:"tenant-a",org_id:"org-a",tag:["telemetry","lab"],desc:"private",ip:["192.0.2.3"]};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,puts,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(options.method==="GET"){
+     assert.equal(url,path+"/"+encodeURIComponent(id));
+     if(mode==="read-denied")return response({},403);
+     if(mode==="missing")return response({},404);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   assert.equal(url,path+"/update/"+encodeURIComponent(id));
+   puts++;
+   assert.deepEqual(JSON.parse(options.body),{tag:mode==="clear"?[]:parameters.tags});
+   if(mode==="write-denied")return response({},403);
+   if(mode==="invalid-native")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="pending")stored={...stored,tag:mode==="unexpected"?["unexpected"]:
+     mode==="clear"?[]:[...parameters.tags].reverse()};
+   return response({data:{id,tag:parameters.tags}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateAssetTags,undefined);
+   assert.throws(()=>operation("asset.tags.update"));
+   assert.throws(()=>operation("asset.tags.read"));
+   const proof=createReadProof(page,origin,{allowAssetTagsUpdate:true});
+   const bound=()=>bindNativeIdentity(proof,identity.name);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["clear","OK",1],["unchanged","UNCHANGED",0],["pending","PENDING_READBACK",1],
+     ["stale","CONFLICT",0],["cross-tenant","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+     ["write-denied","FORBIDDEN",1],["invalid-native","INVALID_INPUT",1],["lost","OUTCOME_UNKNOWN",1],
+     ["unexpected","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     puts=0;
+     loggedIn=true;
+     stored=mode==="cross-tenant"?{...initial,tenantid:"tenant-b"}:mode==="stale"?{...initial,tag:["other"]}:initial;
+     const input=mode==="clear"?{...parameters,tags:[]}:mode==="unchanged"?{...parameters,tags:parameters.expected}:parameters;
+     const candidate=bound();
+     const result=await candidate.updateAssetTagsCandidate(input);
+     const data=status==="PENDING_READBACK"?{id}:{id,tags:input.tags};
+     assert.deepEqual(result,["OK","UNCHANGED","PENDING_READBACK"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(puts,count,scenario);
+     if(mode==="pending"){
+       stored={...stored,tag:input.tags};
+       assert.deepEqual(await candidate.inspectInventoryCandidate("asset.tags.read",{id}),{status:"OK",data:{id,tags:input.tags}});
+       assert.equal(puts,1);
+     }
+   }
+   puts=0;
+   loggedIn=true;
+   for(const invalid of [{...parameters,tags:["dup","dup"]},{...parameters,id:".."},
+     {...parameters,id:"a/b"},{...parameters,tenantid:"tenant-b"}])
+     assert.deepEqual(await bound().updateAssetTagsCandidate(invalid),{status:"INVALID_INPUT"});
+   assert.equal(puts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
