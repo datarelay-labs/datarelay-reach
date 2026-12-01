@@ -779,6 +779,13 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,...configuration,address_count:request.addresses.length};
    });
  }
+ async function enableTipFeedCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !["id","expected_enabled"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected_enabled}=parameters;
+   return dispatchWrite("enableTipFeed",{id,expected_enabled},expected_enabled,result=>
+     result?.id===id&&result.enabled===true&&result.ingestion==="NOT_VERIFIED"?{id,enabled:true,ingestion:"NOT_VERIFIED"}:null);
+ }
  async function updateAssetTagsCandidate(parameters){
    const keys=["id","expected","tags"];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
@@ -1147,7 +1154,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
@@ -1201,6 +1208,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.addPrivateIpRanges==="function"?{addPrivateIpRangesCandidate}:{}),
    ...(typeof proof.updateNotificationRecipients==="function"?{updateNotificationRecipientsCandidate}:{}),
    ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),
+   ...(typeof proof.enableTipFeed==="function"?{enableTipFeedCandidate}:{}),
    ...(typeof proof.updateAssetTags==="function"?{updateAssetTagsCandidate}:{}),
    ...(typeof proof.updateLogSourceMetadata==="function"?{updateLogSourceMetadataCandidate}:{}),
    ...(typeof proof.addLogSourceAddresses==="function"?{addLogSourceAddressesCandidate}:{}),

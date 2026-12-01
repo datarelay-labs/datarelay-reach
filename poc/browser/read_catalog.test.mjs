@@ -3785,3 +3785,75 @@ test("asset tag updates verify native scope and distinguish delayed readback",as
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("TIP feed enablement uses the native toggle and preserves saved configuration",async()=>{
+ const origin="https://fixture.invalid",path="/api/tips/enable_feed",id="feed-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a",feature_flags:{enableTIP2:true}};
+ const feed={name:"Configured feed",type:"Custom",connector:{type:"TAXII",url:"https://feed.example.invalid",
+   username:"lab-fixture",password:"fixture secret"}};
+ const initial={_id:id,org_id:"org-a",enabled:false,display_type:"Custom",feed};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,puts,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser"){
+     const current=mode==="tenant"?{...identity,user_role:"tenant"}:
+       mode==="unlicensed"?{...identity,feature_flags:{enableTIP2:false}}:identity;
+     return loggedIn?response({data:current}):response({},401);
+   }
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(options.method==="GET"){
+     assert.equal(url,"/api/tips/feeds");
+     if(mode==="read-denied")return response({},403);
+     if(mode==="missing")return response({data:[]});
+     return response({data:mode==="ambiguous"?[stored,stored]:[stored]});
+   }
+   assert.equal(options.method,"PUT");
+   assert.equal(url,path);
+   puts++;
+   assert.deepEqual(JSON.parse(options.body),{id,value:true});
+   if(mode==="write-denied")return response({},403);
+   if(mode==="native-invalid")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="mismatch")stored={...stored,enabled:true};
+   if(mode==="configuration")stored={...stored,feed:{...feed,connector:{...feed.connector,password:"changed"}}};
+   return response({data:{}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).enableTipFeed,undefined);
+   assert.throws(()=>operation("tip.feed.enable"));
+   const proof=createReadProof(page,origin,{allowTipFeedEnable:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).enableTipFeedCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["conflict","CONFLICT",0],["unlicensed","NOT_OBSERVED",0],
+     ["missing","NOT_OBSERVED",0],["ambiguous","CONFLICT",0],["foreign","FORBIDDEN",0],
+     ["tenant","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["reserved","FORBIDDEN",0],
+     ["unconfigured","NOT_OBSERVED",0],["write-denied","FORBIDDEN",1],["native-invalid","INVALID_INPUT",1],
+     ["lost","OUTCOME_UNKNOWN",1],["mismatch","OUTCOME_UNKNOWN",1],["configuration","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     puts=0;
+     loggedIn=true;
+     stored={...initial};
+     if(["unchanged","conflict"].includes(mode))stored.enabled=true;
+     if(mode==="foreign")stored.org_id="org-b";
+     if(mode==="reserved")stored.reserved=true;
+     if(mode==="unconfigured")stored.feed={...feed,connector:{type:"Anomali",username:"",api_token:""}};
+     const data={id,enabled:true,ingestion:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke({id,expected_enabled:mode==="unchanged"}),
+       ["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(puts,count,scenario);
+   }
+   puts=0;
+   assert.deepEqual(await invoke({id,expected_enabled:false,value:false}),{status:"INVALID_INPUT"});
+   assert.equal(puts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
