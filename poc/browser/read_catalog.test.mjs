@@ -1020,8 +1020,11 @@ test("native sensor profile creation verifies receiver ownership and saved membe
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return json({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
-   if(url==="/auth/getcurrentuser")return json({data:identity});
-   if(url==="/api/receivers"+query)return json({data:[{id:"r1",cust_id:"tenant-a"},{id:"r2",cust_id:mode==="foreign"?"other":"tenant-a"},...(mode==="ambiguous"?[{id:"r2",cust_id:"tenant-a"}]:[])]});
+   if(url==="/auth/getcurrentuser")return json({data:mode==="rebound"?{...identity,user_id:"u2"}:identity});
+   if(url==="/api/receivers"+query){
+     if(mode==="rebind")mode="rebound";
+     return json({data:[{id:"r1",cust_id:"tenant-a"},{id:"r2",cust_id:mode==="foreign"?"other":"tenant-a"},...(mode==="ambiguous"?[{id:"r2",cust_id:"tenant-a"}]:[])]});
+   }
    if(url===path+query){
      const rows=mode==="duplicate"?[{id:"old",name:parameters.name,cust_id:"tenant-a"}]:
        mode==="list"||mode==="list-foreign"?[{...saved,cust_id:mode==="list"?"tenant-a":"other",dev_conf:"discard"}]:[];
@@ -1037,6 +1040,7 @@ test("native sensor profile creation verifies receiver ownership and saved membe
  try{
    assert.deepEqual(await browserRead({...args,parameters:{...parameters,receiver_ids:["r1","r1"]}}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   mode="rebind";assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});
    mode="ambiguous";assert.deepEqual(await browserRead(args),{status:"NOT_OBSERVED"});
    mode="duplicate";assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
