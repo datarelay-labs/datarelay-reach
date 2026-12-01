@@ -1581,3 +1581,72 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    assert.throws(()=>operation("enrichment.custom_geo.coordinates.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("connector activation checks identity, tenant, unique native target and saved state",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const row={_id:"connector-1",name:"Collector & Logs",category:"asset",cust_id:"tenant-a",active:false,
+   is_collect:true,is_respond:false,type:"fixture",conf:"discard"};
+ const parameters={id:row._id,expected_active:false};
+ const query="?"+new URLSearchParams({name:row.name,category:row.category,cust_id:row.cust_id});
+ let mode,writeCount,stored,loggedIn;
+ const reset=value=>{mode=value;writeCount=0;stored={...row};loggedIn=true;};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   if(url==="/api/connectors/"+row._id){
+     assert.equal(options.method,"GET");
+     return mode==="missing"?response({},404):response({data:stored});
+   }
+   if(url==="/api/connectors"+query){
+     assert.equal(options.method,"GET");
+     return response({data:mode==="ambiguous"?[stored,{...stored,_id:"other"}]:[stored]});
+   }
+   assert.equal(url,"/api/connectors/activate"+query);
+   assert.equal(options.method,"PUT");
+   assert.equal(options.body,undefined);
+   writeCount++;
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="mismatch")stored={...stored,active:true};
+   return response({data:"success"});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).activateConnector,undefined);
+   assert.throws(()=>operation("connector.activate"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowConnectorActivate:true}),identity.name);
+   for(const [scenario,expected,writes] of [
+     ["ok","OK",1],["denied","FORBIDDEN",1],["mismatch","OUTCOME_UNKNOWN",1],
+     ["lost","OUTCOME_UNKNOWN",1],["ambiguous","CONFLICT",0],["missing","NOT_OBSERVED",0]
+   ]){
+     reset(scenario);
+     const value=await candidate().activateConnectorCandidate(parameters);
+     assert.deepEqual(value,expected==="OK"?{status:expected,data:{id:row._id,active:true}}:{status:expected});
+     assert.equal(writeCount,writes,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   assert.deepEqual(await bound.activateConnectorCandidate({...parameters,cust_id:"other"}),{status:"INVALID_INPUT"});
+   stored.cust_id="other";
+   assert.deepEqual(await bound.activateConnectorCandidate(parameters),{status:"FORBIDDEN"});
+   stored={...row,is_respond:true};
+   assert.deepEqual(await bound.activateConnectorCandidate(parameters),{status:"FORBIDDEN"});
+   stored={...row,active:true};
+   assert.deepEqual(await bound.activateConnectorCandidate(parameters),{status:"CONFLICT"});
+   assert.deepEqual(await bound.activateConnectorCandidate({...parameters,expected_active:true}),
+     {status:"UNCHANGED",data:{id:row._id,active:true}});
+   assert.equal(writeCount,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

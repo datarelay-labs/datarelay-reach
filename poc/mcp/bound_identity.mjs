@@ -757,6 +757,15 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("updateCustomGeoCoordinates",{...p},latitude===expected_latitude&&longitude===expected_longitude,result=>
      result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
  }
+ async function activateConnectorCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !Object.hasOwn(parameters,"id")||!Object.hasOwn(parameters,"expected_active")||
+      typeof parameters.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.id)||
+      typeof parameters.expected_active!=="boolean")return {status:"INVALID_INPUT"};
+   const {id,expected_active}=parameters;
+   return dispatchWrite("activateConnector",{id,expected_active},expected_active,result=>
+     result?.id===id&&result.active===true?{id,active:true}:null);
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -779,6 +788,7 @@ export function bindNativeIdentity(proof,expected){
    finally{writeInProgress=false;}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+   ...(typeof proof.activateConnector==="function"?{activateConnectorCandidate}:{}),
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
    ...(typeof proof.renameSavedQuery==="function"?{renameSavedQueryCandidate}:{}),
    ...(typeof proof.createSavedQuery==="function"?{createSavedQueryCandidate}:{}),

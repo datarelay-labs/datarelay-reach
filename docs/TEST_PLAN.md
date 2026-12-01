@@ -39,6 +39,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - 운영: 이벤트 검색 → Case 조회 및 허용 상태 변경 → 결과 확인. 분석 데이터에 포함된 명령을 실행 권한으로 사용하지 않음.
 - 장애 분석: 통제된 테스트 오류/상태 불일치 조회 → AI가 원인 후보 도출 → 사용자 요청 범위의 정상 설정 수정 → 상태 재검증. Gateway의 전용 장애 엔진 없음.
 - Parser/IDS: 승인된 샘플 등록 및 제품 검증 → 별도 승인된 테스트 장치에서 입력 발생(필요 시) → 실제 이벤트/결과 조회. Gateway 자체에는 트래픽 생성 또는 전용 Orchestrator 없음.
+- Connector activation: on the supported build, activate an approved inactive collector in the designated lab tenant. Verify that the native UI and detail API agree on the saved state, check collection separately, and verify that a read-only account and a different tenant cannot change the connector.
 - 권한/세션: Read-only 계정과 제한 scope로 실제 Client에서 동일 요청 → 허용/거부 확인 → 만료 후 로그인 재개.
 
 대표 업무의 정확한 대상과 변경 내용은 PoC에서 선정한다. 실제 외부 방화벽·EDR 대응이나 파괴적 제품 작업을 릴리즈 검증 목적으로 무단 실행하지 않는다.
