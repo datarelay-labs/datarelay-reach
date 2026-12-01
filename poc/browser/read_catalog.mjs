@@ -19,7 +19,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,allowWatchlistRename=false,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,allowDetectionProfileCreate=false,allowDetectionPreferenceUpdate=false,allowDetectionProfileRename=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,allowWatchlistRename=false,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,allowDetectionProfileCreate=false,allowDetectionPreferenceUpdate=false,allowDetectionProfileRename=false,allowBuiltinParserActivate=false}={}) {
   const origin=settings(target).origin;
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   async function read(id, field=null, expected=null, denial=false) {
@@ -171,6 +171,11 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateI
       return page.evaluate(browserRead,{origin,op:{id:"detection.preference.update",path:"/api/dms/profile_settings",method:"PUT"},
         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     }}:{}),
+    ...(allowBuiltinParserActivate===true?{activateBuiltinParser:async(expected,binding,parameters)=>{
+      if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"parser.builtin.activate",path:"/api/connector-dl/api/v1/parsers",method:"PUT"},
+        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+    }}:{}),
     ...(allowAutoTriageRename===true?{renameAutoTriage:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"auto_triage.rename",path:"/api/auto_triage_management",method:"PUT"},
@@ -241,12 +246,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         ["watchlist.create","watchlist.rename","watchlist.values.update"].includes(op?.id)?"/api/lookups":["sensor.profile.create","sensor.profile.clone","sensor.ids.networks.update","sensor.ids.networks.read"].includes(op?.id)?"/api/sifter_policies":op?.id==="chart.text.create"?"/api/custom_objects/chart":op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart"].includes(op?.id)?"/api/custom_objects/dashboard":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
-        op?.id==="detection.profile.create"?"/api/dms/profile":["detection.preference.update","detection.profile.rename"].includes(op?.id)?"/api/dms/profile_settings":op?.id==="auto_triage.rename"?"/api/auto_triage_management":op?.id==="system_action.cluster_health.create"?"/api/rules":op?.id==="log_filter.create"?"/api/logfwd_filters":op?.id==="connector.list"?"/api/connectors":op?.id==="connector.activate"?"/api/connectors/activate":["receiver.list","receiver.detail","receiver.create"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":["ingestion.port.list","log_source.create","log_source.parser.update","log_source.addresses.add"].includes(op?.id)?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
+        op?.id==="detection.profile.create"?"/api/dms/profile":["detection.preference.update","detection.profile.rename"].includes(op?.id)?"/api/dms/profile_settings":op?.id==="auto_triage.rename"?"/api/auto_triage_management":op?.id==="system_action.cluster_health.create"?"/api/rules":op?.id==="log_filter.create"?"/api/logfwd_filters":op?.id==="connector.list"?"/api/connectors":op?.id==="connector.activate"?"/api/connectors/activate":["receiver.list","receiver.detail","receiver.create"].includes(op?.id)?"/api/receivers":op?.id==="parser.builtin.activate"?"/api/connector-dl/api/v1/parsers":op?.id==="parser.list"?"/api/cust_log/parsers":["ingestion.port.list","log_source.create","log_source.parser.update","log_source.addresses.add"].includes(op?.id)?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
         op?.id==="case.list"?"/api/cases?limit=50&include_details=false":["report.config.list","report.schedule.create"].includes(op?.id)?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update","system.notification.recipients.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":op?.id==="enrichment.private_ip.add"?"/api/enrich/private_ip_ranges":op?.id==="enrichment.dns_tracking.add"?"/api/enrich/dns_tracking":["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op?.id)?"/api/enrich/custom_geo":null;
-      if(!path||op.path!==path||op.method!==(["detection.profile.rename","detection.preference.update","auto_triage.rename","sensor.ids.networks.update","system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","log_source.addresses.add","system.notification.flag.update","system.notification.recipients.update","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update","connector.activate"].includes(op.id)?"PUT":["detection.profile.create","event.recent","event.search","query.saved.test","ingestion.syslog.verify","ingestion.syslog.errors","report.schedule.create","log_filter.create","system_action.cluster_health.create","receiver.create","log_source.create","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      if(!path||op.path!==path||op.method!==(["parser.builtin.activate","detection.profile.rename","detection.preference.update","auto_triage.rename","sensor.ids.networks.update","system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","log_source.addresses.add","system.notification.flag.update","system.notification.recipients.update","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update","connector.activate"].includes(op.id)?"PUT":["detection.profile.create","event.recent","event.search","query.saved.test","ingestion.syslog.verify","ingestion.syslog.errors","report.schedule.create","log_filter.create","system_action.cluster_health.create","receiver.create","log_source.create","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,logSource=null,logSourceParser=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorActivation=null,reportSchedule=null,sensorIdsNetworks=null,logFilter=null,clusterHealthRule=null,triageRename=null,detectionProfile=null,savedQueryTest=null,syslogVerification=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,logSource=null,logSourceParser=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorActivation=null,reportSchedule=null,sensorIdsNetworks=null,logFilter=null,clusterHealthRule=null,triageRename=null,detectionProfile=null,savedQueryTest=null,syslogVerification=null,builtinParserActivation=null;
       const idsRange=value=>{
         if(typeof value!=="string")return false;
         // The deployed editor accepts an IPv4 address with an optional prefix.
@@ -350,6 +355,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !["flag","expected","value"].every(key=>Object.hasOwn(p,key))||!flags.includes(p.flag)||
            typeof p.expected!=="boolean"||typeof p.value!=="boolean")return {status:"INVALID_INPUT"};
         notificationUpdate={...p};
+      }else if(op.id==="parser.builtin.activate"){
+        const p=parameters,keys=["id","cust_id","expected"];
+        const validId=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+           !keys.every(key=>Object.hasOwn(p,key))||!validId(p.id)||!validId(p.cust_id)||p.cust_id==="all-tenants"||
+           !["inactive","active"].includes(p.expected))return {status:"INVALID_INPUT"};
+        builtinParserActivation={...p};
       }else if(op.id==="log_source.addresses.add"){
         const p=parameters,keys=["id","expected","addresses"];
         const valid=list=>Array.isArray(list)&&list.length>0&&[...list].every(normalizeSourceIp)&&
@@ -672,12 +684,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
+        const parserBulk=builtinParserActivation!==null&&body!==null&&
+          path.startsWith("/api/connector-dl/api/v1/parsers/bulk?");
         const createObject=body!==null&&((op.id==="detection.profile.create"&&detectionProfile!==null&&path==="/api/dms/profile")||(clusterHealthRule!==null&&path==="/api/rules?cust_id=all-tenants")||(logFilter!==null&&path==="/api/logfwd_filters")||(reportSchedule!==null&&path==="/api/report-configs")||(queryCreate!==null&&path==="/api/queries")||(dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||(textChart!==null&&path==="/api/custom_objects/chart")||(viewClone!==null&&!viewClone.rename&&path==="/api/view_configs")||(athCreate!==null&&athCreate.id===null&&path==="/api/alert_watchers")||(sensorProfileCreate!==null&&path==="/api/sifter_policies")||(watchlist!==null&&path==="/api/lookups")||(receiverCreate!==null&&path==="/api/receivers")||(logSource!==null&&path==="/api/logfwd_ingestion_ports"));
-        if(body!==null&&path!=="/api/asset_events"&&!((savedQueryTest!==null||syslogVerification!==null)&&path==="/api/queries/_test")&&!createObject)throw Error("Unsupported request body");
+        if(body!==null&&path!=="/api/asset_events"&&!((savedQueryTest!==null||syslogVerification!==null)&&path==="/api/queries/_test")&&!createObject&&!parserBulk)throw Error("Unsupported request body");
         const controller=new AbortController();
         const timer=setTimeout(()=>controller.abort(),8000);
         try {
-          const r=await fetch(path,{method:body===null?"GET":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+          const r=await fetch(path,{method:body===null?"GET":parserBulk?"PUT":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
           if(r.status!==200&&!(createObject&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
           const reader=r.body.getReader();
@@ -705,7 +719,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","log_filter.create","detection.profile.create","detection.profile.rename","detection.preference.update","auto_triage.rename","system_action.cluster_health.create","connector.list","connector.activate","receiver.list","receiver.detail","receiver.create","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","log_source.create","log_source.parser.update","log_source.addresses.add","query.saved.list","query.saved.detail","query.saved.test","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","report.schedule.create","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","sensor.ids.networks.update","sensor.ids.networks.read","watchlist.create","watchlist.rename","watchlist.values.update","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","log_filter.create","detection.profile.create","detection.profile.rename","detection.preference.update","auto_triage.rename","system_action.cluster_health.create","connector.list","connector.activate","receiver.list","receiver.detail","receiver.create","parser.list","parser.builtin.activate","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","log_source.create","log_source.parser.update","log_source.addresses.add","query.saved.list","query.saved.detail","query.saved.test","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","report.schedule.create","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","sensor.ids.networks.update","sensor.ids.networks.read","watchlist.create","watchlist.rename","watchlist.values.update","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -1135,6 +1149,50 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!await sameIdentity()||after.status!==200||!matches(saved)||saved.active!==true)
               return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+        }
+        if(builtinParserActivation){
+          if(nativeRole!=="root")return {status:"FORBIDDEN"};
+          const {id,cust_id,expected:baseline}=builtinParserActivation,org_id=scopedOrganization;
+          const query="?"+new URLSearchParams({org_id,cust_id});
+          const detail=path+"/"+encodeURIComponent(id)+query;
+          const prior=await read(detail,262144),parser=prior.body;
+          if(!await sameIdentity()||prior.status===401)return {status:"AUTH_REQUIRED"};
+          if(prior.status===403)return {status:"FORBIDDEN"};
+          if(prior.status===404)return {status:"NOT_OBSERVED"};
+          if(prior.status!==200||!parser||typeof parser!=="object")return {status:"UPSTREAM_ERROR"};
+          if(parser.org_id!==org_id||parser.cust_id!==cust_id||parser.type!=="built-in")return {status:"FORBIDDEN"};
+          const token=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+          const text=value=>typeof value==="string"&&!!value.trim()&&new TextEncoder().encode(value).length<=256&&
+            !/[\x00-\x1f\x7f-\x9f]/u.test(value);
+          const {mode,parser_name,version,parser_conf_id}=parser;
+          const sameParser=value=>value?.org_id===org_id&&value.cust_id===cust_id&&value.type==="built-in"&&
+            value.mode===mode&&value.parser_name===parser_name&&value.version===version&&
+            (mode==="modular"?value.parser_conf_id===parser_conf_id:value.id===id&&value.port===parser.port);
+          if(!["legacy","modular"].includes(mode)||!text(parser_name)||!text(version)||!token(parser.id)||
+             (mode==="modular"?(!token(parser_conf_id)||parser.id!==id&&id!=="modular_builtin_"+parser_conf_id):
+               parser.id!==id||!Number.isInteger(parser.port)||parser.port<1||parser.port>65535))
+            return {status:"UPSTREAM_ERROR"};
+          if(parser.status!==baseline)return {status:"CONFLICT"};
+          const data=savedId=>({id:savedId,cust_id,mode,status:"active",propagation:"NOT_VERIFIED"});
+          if(baseline==="active")return {status:"UNCHANGED",data:data(parser.id)};
+          // The built-in operation uses the installed configuration. Do not send
+          // config_json or any executable parser content returned by GET.
+          const body=[{parser_id:id,data:{org_id,cust_id,type:"built-in",mode,parser_name,version,status:"active"}}];
+          try{
+            const response=await read(path+"/bulk"+query,262144,body);
+            if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
+            if(response.status===403)return {status:"FORBIDDEN"};
+            if([400,422].includes(response.status))return {status:"INVALID_INPUT"};
+            const result=response.body,summary=result?.summary;
+            if(response.status!==200||result?.global_error!=null||summary?.total!==1||
+               summary.success_count!==1||summary.failure_count!==0||!Array.isArray(result.results)||
+               result.results.length!==1||result.results[0]?.status!=="success")return {status:"OUTCOME_UNKNOWN"};
+            const after=await read(detail,262144),saved=after.body;
+            if(!await sameIdentity()||after.status!==200||!sameParser(saved)||
+               !token(saved.id)||saved.status!=="active"||
+               (result.results[0].data?.id!==undefined&&result.results[0].data.id!==saved.id))return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:data(saved.id)};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(logSourceParser){

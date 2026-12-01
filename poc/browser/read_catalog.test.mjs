@@ -2348,3 +2348,85 @@ test("adding log source addresses preserves routing and verifies the full saved 
    else globalThis.location=oldLocation;
  }
 });
+
+test("built-in parser activation checks native success and stable identity without resending parser code",async()=>{
+ const origin="https://fixture.invalid",path="/api/connector-dl/api/v1/parsers";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const query="?org_id=org-a&cust_id=tenant-a";
+ const input={id:"modular_builtin_conf-1",cust_id:"tenant-a",expected:"inactive"};
+ const record={id:input.id,org_id:"org-a",cust_id:"tenant-a",mode:"modular",type:"built-in",
+   parser_name:"Fixture parser",version:"1.0",parser_conf_id:"conf-1",status:"inactive",config_json:{private:"discard"}};
+ let mode,writes,saved,active,expectedInput;
+ const reset=value=>{
+   mode=value;writes=0;active=true;saved={...record};expectedInput=input;
+   if(mode==="legacy"){
+     saved={...saved,id:"legacy_builtin_fixture",mode:"legacy",port:5523};
+     expectedInput={...input,id:saved.id};
+   }
+ };
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
+     {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
+   if(url===path+"/"+expectedInput.id+query){
+     assert.equal(options.method,"GET");
+     return mode==="missing"?response({},404):response(saved);
+   }
+   assert.equal(url,path+"/bulk"+query);
+   assert.equal(options.method,"PUT");
+   writes++;
+   assert.deepEqual(JSON.parse(options.body),[{parser_id:expectedInput.id,data:{
+     org_id:"org-a",cust_id:"tenant-a",type:"built-in",mode:saved.mode,parser_name:record.parser_name,version:"1.0",status:"active"
+   }}]);
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},400);
+   if(mode==="lost")active=false;
+   if(mode==="failed-item")return response({results:[{status:"failed",error:"private details"}],
+     summary:{total:1,success_count:0,failure_count:1}});
+   if(mode!=="not-active")saved={...saved,id:mode==="legacy"?saved.id:"new-parser-id",status:"active"};
+   if(mode==="wrong-config")saved.parser_conf_id="other-conf";
+   return response({results:[{status:"success",data:{id:saved.id}}],
+     summary:{total:1,success_count:1,failure_count:0}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).activateBuiltinParser,undefined);
+   assert.throws(()=>operation("parser.builtin.activate"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowBuiltinParserActivate:true}),identity.name);
+   for(const [scenario,status,count] of [["success","OK",1],["legacy","OK",1],["denied","FORBIDDEN",1],
+     ["rejected","INVALID_INPUT",1],["lost","OUTCOME_UNKNOWN",1],["failed-item","OUTCOME_UNKNOWN",1],
+     ["wrong-config","OUTCOME_UNKNOWN",1],["not-active","OUTCOME_UNKNOWN",1],["missing","NOT_OBSERVED",0],
+     ["tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().activateBuiltinParserCandidate(expectedInput),status==="OK"?{status,data:{
+       id:scenario==="legacy"?expectedInput.id:"new-parser-id",cust_id:"tenant-a",mode:scenario==="legacy"?"legacy":"modular",
+       status:"active",propagation:"NOT_VERIFIED"
+     }}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   reset("success");
+   const bound=candidate();
+   assert.equal((await bound.activateBuiltinParserCandidate({...input,config_json:{}})).status,"INVALID_INPUT");
+   assert.equal((await bound.activateBuiltinParserCandidate({...input,cust_id:"all-tenants"})).status,"INVALID_INPUT");
+   saved={...record,cust_id:"other"};
+   assert.equal((await bound.activateBuiltinParserCandidate(input)).status,"FORBIDDEN");
+   saved={...record,type:"custom"};
+   assert.equal((await bound.activateBuiltinParserCandidate(input)).status,"FORBIDDEN");
+   saved={...record,id:"active-id",status:"active"};
+   assert.equal((await bound.activateBuiltinParserCandidate(input)).status,"CONFLICT");
+   assert.deepEqual(await bound.activateBuiltinParserCandidate({...input,expected:"active"}),
+     {status:"UNCHANGED",data:{id:"active-id",cust_id:"tenant-a",mode:"modular",status:"active",propagation:"NOT_VERIFIED"}});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
