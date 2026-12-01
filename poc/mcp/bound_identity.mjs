@@ -766,6 +766,18 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,...configuration,address_count:request.addresses.length};
    });
  }
+ async function updateLogSourceMetadataCandidate(parameters){
+   const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+     Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+   const fields=value=>exact(value,["label","tags"])&&Array.isArray(value.tags);
+   if(!exact(parameters,["ip","port","expected","metadata"])||!fields(parameters.metadata)||
+      (parameters.expected!==null&&!fields(parameters.expected)))return {status:"INVALID_INPUT"};
+   const clone=value=>({...value,tags:[...value.tags]});
+   const {ip,port}=parameters,metadata=clone(parameters.metadata),expected=parameters.expected===null?null:clone(parameters.expected);
+   return dispatchWrite("updateLogSourceMetadata",{ip,port,expected,metadata},null,result=>
+     result?.ip===ip&&result.port===port&&result.label===metadata.label&&result.tag_count===metadata.tags.length&&
+     result.propagation==="NOT_VERIFIED"?{ip,port,label:result.label,tag_count:result.tag_count,propagation:"NOT_VERIFIED"}:null);
+ }
  async function addLogSourceAddressesCandidate(p){
    const keys=["id","expected","addresses"];
    if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
@@ -1112,7 +1124,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1164,6 +1176,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.addPrivateIpRanges==="function"?{addPrivateIpRangesCandidate}:{}),
    ...(typeof proof.updateNotificationRecipients==="function"?{updateNotificationRecipientsCandidate}:{}),
    ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),
+   ...(typeof proof.updateLogSourceMetadata==="function"?{updateLogSourceMetadataCandidate}:{}),
    ...(typeof proof.addLogSourceAddresses==="function"?{addLogSourceAddressesCandidate}:{}),
    ...(typeof proof.updateLogSourceParser==="function"?{updateLogSourceParserCandidate}:{}),
    ...(typeof proof.createLogSource==="function"?{createLogSourceCandidate}:{}),

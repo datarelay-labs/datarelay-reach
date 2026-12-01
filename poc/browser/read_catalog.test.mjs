@@ -3630,3 +3630,85 @@ test("saved counter creation and dashboard data rendering verify native configur
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("log source metadata upsert checks native scope and verifies label and tags",async()=>{
+ const origin="https://fixture.invalid",path="/api/enrich/log_source_tags";
+ const flag="ff-release-log-source-enrichment",tenant="tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:tenant,org_id:"org-a"};
+ const metadata={label:"Lab event source",tags:["logging","lab"]},previous={label:"Prior",tags:["logging"]};
+ const source={ip:"2001:db8::4",port:514,cust_id:tenant,org_id:"org-a",...previous};
+ const untouched={...source,ip:"",port:6514,label:"Other"};
+ const input={ip:"2001:0db8::4",port:source.port,expected:previous,metadata};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,writes,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url==="/api/feature-flag?ff="+flag){
+     assert.equal(options.method,"GET");
+     return response({flag,value:mode!=="disabled"});
+   }
+   assert.equal(url,path);
+   if(options.method==="GET"){
+     if(mode==="read-denied")return response({},403);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   writes++;
+   const creating=mode==="create";
+   const {upsert,delete:removed}=JSON.parse(options.body);
+   assert.deepEqual(removed,[]);
+   assert.deepEqual(upsert,[{ip:creating?"":source.ip,port:creating?6515:source.port,cust_id:tenant,...metadata}]);
+   if(mode==="write-denied")return response({},403);
+   if(mode==="invalid-native")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="mismatch"){
+     if(!creating)stored=stored.filter(row=>row.ip!==source.ip);
+     stored.push({...upsert[0],org_id:source.org_id});
+   }
+   if(mode==="collateral")stored.shift();
+   return response({data:{}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateLogSourceMetadata,undefined);
+   assert.throws(()=>operation("enrichment.log_source_metadata.upsert"));
+   const proof=createReadProof(page,origin,{allowLogSourceMetadataUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateLogSourceMetadataCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["update","OK",1],["create","OK",1],["unchanged","UNCHANGED",0],["disabled","NOT_OBSERVED",0],
+     ["stale","CONFLICT",0],["wildcard-overlap","CONFLICT",0],["is-present","CONFLICT",0],
+     ["foreign","OUTCOME_UNKNOWN",0],["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["invalid-native","INVALID_INPUT",1],["lost","OUTCOME_UNKNOWN",1],["mismatch","OUTCOME_UNKNOWN",1],
+     ["collateral","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     writes=0;
+     loggedIn=true;
+     stored=[untouched,mode==="foreign"?{...source,cust_id:"tenant-b"}:source];
+     const request=mode==="create"?{...input,ip:"",port:6515,expected:null}:
+       mode==="wildcard-overlap"?{...input,ip:"",expected:null}:
+       mode==="is-present"?{...input,expected:null}:
+       mode==="stale"?{...input,expected:{...previous,label:"Unexpected"}}:
+       mode==="unchanged"?{...input,metadata:previous}:input;
+     const data={ip:request.ip,port:request.port,label:request.metadata.label,tag_count:request.metadata.tags.length,
+       propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(request),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   loggedIn=true;
+   for(const request of [{...input,ip:"192.0.2.0/24"},{...input,port:0},{...input,metadata:{...metadata,tags:["bad tag"]}},
+     {...input,metadata:{...metadata,tags:Array.from({length:11},(_,index)=>String(index))}}])
+     assert.deepEqual(await invoke(request),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
