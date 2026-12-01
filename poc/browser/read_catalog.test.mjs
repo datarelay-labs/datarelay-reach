@@ -4201,3 +4201,71 @@ test("license overview projects expiration and capacity without activation data"
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("System Action Center description edit preserves the rule check and notification actions",async()=>{
+ const origin="https://fixture.invalid",id="rule-1",cust_id="all-tenants",path="/api/rules/"+id+"?cust_id="+cust_id;
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const row={id,cust_id,org_id:"org-a",name:"Lab no data rule",category:"Log Source Monitoring",type:"No data",
+   enabled:true,description:"Existing",check:{interval:300},actions:[{type:"email",recipients:["fixture@example.invalid"]}]};
+ const input={id,cust_id,expected:row.description,description:"Updated description"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,writes,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...identity,user_role:"tenant"}:identity}):
+     response({},401);
+   assert.equal(url,path);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(mode==="missing")return response({},404);
+     if(mode==="read-denied")return response({},403);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   writes++;
+   assert.deepEqual(JSON.parse(options.body),{id,description:input.description});
+   if(mode==="write-denied")return response({},403);
+   if(mode==="native-invalid")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="stale-view")stored={...stored,description:input.description};
+   if(mode==="changed-action")stored.actions=[];
+   if(mode==="changed-check")stored.check={interval:200};
+   return response({data:{id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSystemRuleDescription,undefined);
+   assert.throws(()=>operation("system_action.rule.description.update"));
+   const proof=createReadProof(page,origin,{allowSystemRuleDescriptionUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateSystemRuleDescriptionCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],["tenant","FORBIDDEN",0],
+     ["foreign","FORBIDDEN",0],["built-in","FORBIDDEN",0],["missing","NOT_OBSERVED",0],["read-denied","FORBIDDEN",0],
+     ["write-denied","FORBIDDEN",1],["native-invalid","INVALID_INPUT",1],["lost","OUTCOME_UNKNOWN",1],
+     ["stale-view","OUTCOME_UNKNOWN",1],["changed-action","OUTCOME_UNKNOWN",1],["changed-check","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     writes=0;
+     loggedIn=true;
+     stored={...row};
+     if(mode==="foreign")stored.cust_id="other";
+     if(mode==="built-in")stored.built_in=true;
+     if(mode==="stale")stored.description="Someone edited it";
+     const request=mode==="unchanged"?{...input,description:row.description}:input;
+     assert.deepEqual(await invoke(request),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id,cust_id,description:request.description}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   assert.deepEqual(await invoke({...input,enabled:false}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...input,description:"x".repeat(1025)}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});

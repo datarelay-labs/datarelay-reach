@@ -1083,6 +1083,14 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,cust_id:result.cust_id,rule_count:result.rule_count,assigned:false};
    });
  }
+ async function updateSystemRuleDescriptionCandidate(parameters){
+   const keys=["id","cust_id","expected","description"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key)&&typeof parameters[key]==="string"))return {status:"INVALID_INPUT"};
+   const {id,cust_id,expected,description}=parameters;
+   return dispatchWrite("updateSystemRuleDescription",{id,cust_id,expected,description},expected===description,result=>
+     result?.id===id&&result.cust_id===cust_id&&result.description===description?{id,cust_id,description}:null);
+ }
  async function createClusterHealthRuleCandidate(parameters){
    const keys=["name","description","enabled"];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
@@ -1214,7 +1222,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
@@ -1237,6 +1245,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.renameDetectionProfile==="function"?{renameDetectionProfileCandidate}:{}),
    ...(typeof proof.updateDetectionPreference==="function"?{updateDetectionPreferenceCandidate}:{}),
    ...(typeof proof.renameAutoTriage==="function"?{renameAutoTriageCandidate}:{}),
+   ...(typeof proof.updateSystemRuleDescription==="function"?{updateSystemRuleDescriptionCandidate}:{}),
    ...(typeof proof.createClusterHealthRule==="function"?{createClusterHealthRuleCandidate}:{}),
    ...(typeof proof.createLogFilter==="function"?{createLogFilterCandidate}:{}),
    ...(typeof proof.updateSensorLogFilters==="function"?{updateSensorLogFiltersCandidate}:{}),
