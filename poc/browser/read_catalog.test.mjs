@@ -2018,3 +2018,94 @@ test("Auto Triage rename preserves scope, credentials and operational configurat
    else globalThis.location=oldLocation;
  }
 });
+
+test("detection profile creation and preference update verify saved settings and no assignments",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const settings={suppression_timeout:12,new_detection_preference:{
+   ml:"on","3rd party":"on",rule:{tier1:"on",tier2:"on",experimental:"silent"}
+ }};
+ const profile={_id:"profile-1",name:"Lab profile",org_id:"org-a",tenants:[],settings};
+ const input={id:profile._id,preference:"experimental",expected:"silent",mode:"off"};
+ let mode,writes,saved,active;
+ const reset=value=>{mode=value;writes=0;saved=value.startsWith("create")?null:structuredClone(profile);active=true;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
+     {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
+   if(url==="/api/dms/profile"&&options.method==="GET")return response({data:saved?[saved]:[]});
+   writes++;
+   const body=JSON.parse(options.body);
+   if(options.method==="POST"){
+     assert.equal(url,"/api/dms/profile");
+     assert.deepEqual(body,{name:profile.name});
+     if(mode==="create-denied")return response({},403);
+     saved=structuredClone(profile);
+     if(mode==="create-assigned")saved.tenants=["tenant-a"];
+     return response({data:{_id:profile._id}});
+   }
+   assert.equal(url,"/api/dms/profile_settings");
+   assert.equal(options.method,"PUT");
+   assert.deepEqual(body,{_id:profile._id,profile_id:profile._id,name:profile.name,settings:{
+     ...settings,new_detection_preference:{...settings.new_detection_preference,rule:{
+       ...settings.new_detection_preference.rule,experimental:mode==="to-on"?"on":mode==="to-silent"?"silent":"off"
+     }}
+   }});
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   saved.settings=body.settings;
+   if(mode==="unexpected")saved.settings.suppression_timeout=0;
+   return response({data:{_id:profile._id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createDetectionProfile,undefined);
+   assert.equal(createReadProof(page,origin).updateDetectionPreference,undefined);
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{
+     allowDetectionProfileCreate:true,allowDetectionPreferenceUpdate:true
+   }),identity.name);
+   for(const [scenario,status] of [["create","OK"],["create-assigned","OUTCOME_UNKNOWN"],["create-denied","FORBIDDEN"]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().createDetectionProfileCandidate({name:" Lab profile "}),
+       status==="OK"?{status,data:{id:profile._id,name:profile.name,tenant_count:0}}:{status});
+     assert.equal(writes,1);
+   }
+   for(const [scenario,status,count] of [["ok","OK",1],["denied","FORBIDDEN",1],["lost","OUTCOME_UNKNOWN",1],
+     ["unexpected","OUTCOME_UNKNOWN",1],["tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().updateDetectionPreferenceCandidate(input),status==="OK"?
+       {status,data:{id:profile._id,preference:input.preference,mode:input.mode,tenant_count:0}}:{status});
+     assert.equal(writes,count);
+   }
+   for(const [scenario,requested,baseline] of [["to-on","on","silent"],["to-silent","silent","off"]]){
+     reset(scenario);
+     saved.settings.new_detection_preference.rule.experimental=baseline;
+     assert.deepEqual(await candidate().updateDetectionPreferenceCandidate({...input,expected:baseline,mode:requested}),
+       {status:"OK",data:{id:profile._id,preference:input.preference,mode:requested,tenant_count:0}});
+     assert.equal(writes,1);
+   }
+   reset("ok");
+   const bound=candidate();
+   assert.equal((await bound.createDetectionProfileCandidate({name:profile.name})).status,"CONFLICT");
+   assert.equal((await bound.updateDetectionPreferenceCandidate({...input,expected:"on"})).status,"CONFLICT");
+   assert.equal((await bound.updateDetectionPreferenceCandidate({...input,mode:"silent"})).status,"UNCHANGED");
+   assert.equal((await bound.updateDetectionPreferenceCandidate({...input,mode:"arbitrary"})).status,"INVALID_INPUT");
+   saved.tenants=["tenant-a"];
+   assert.equal((await bound.updateDetectionPreferenceCandidate(input)).status,"FORBIDDEN");
+   saved.tenants=[];
+   saved.name="Default Profile";
+   assert.equal((await bound.updateDetectionPreferenceCandidate(input)).status,"FORBIDDEN");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
