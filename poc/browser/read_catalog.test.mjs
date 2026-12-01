@@ -3248,3 +3248,80 @@ test("sensor profile log filters use native IDs and preserve other profile setti
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("DMS tenant assignment moves only selected tenants and verifies native membership",async()=>{
+ const origin="https://fixture.invalid",profiles="/api/dms/profile",roster="/api/dms/tenants";
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const request={profile_id:"destination",tenants:[
+   {tenant_id:"tenant-a",expected_profile_id:"default"},{tenant_id:"tenant-b",expected_profile_id:"destination"},
+   {tenant_id:"tenant-c",expected_profile_id:"another"}
+ ]};
+ const previous=[{tenant_id:"tenant-a",profile_id:"default"},{tenant_id:"tenant-b",profile_id:"destination"},
+   {tenant_id:"tenant-c",profile_id:"another"},{tenant_id:"untouched",profile_id:"another"}];
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,puts,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(url===profiles){
+       if(mode==="profile-missing")return response({data:[]});
+       return response({data:[{_id:"destination",org_id:"org-a",name:"Target profile"}]});
+     }
+     assert.equal(url,roster);
+     if(mode==="roster-denied")return response({},403);
+     if(mode==="ambiguous")return response({data:{tenants:[...stored,stored[0]]}});
+     if(mode==="tenant-missing")return response({data:{tenants:stored.slice(1)}});
+     return response({data:{tenants:stored}});
+   }
+   assert.equal(url,profiles);
+   assert.equal(options.method,"PUT");
+   puts++;
+   assert.deepEqual(JSON.parse(options.body),{profile_id:"destination",tenants:["tenant-a","tenant-c"]});
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   stored=stored.map(row=>{
+     if(row.tenant_id==="tenant-a")return {...row,profile_id:"destination"};
+     if(row.tenant_id==="tenant-c"&&mode!=="partial")return {...row,profile_id:"destination"};
+     if(row.tenant_id==="untouched"&&mode==="stray-update")return {...row,profile_id:"destination"};
+     return row;
+   });
+   return response({data:{}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).assignDetectionProfile,undefined);
+   assert.throws(()=>operation("detection.profile.assign_tenants"));
+   const proof=createReadProof(page,origin,{allowDetectionTenantAssignment:true});
+   const invoke=parameters=>bindNativeIdentity(proof,root.name).assignDetectionProfileCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],["tenant","FORBIDDEN",0],
+     ["profile-missing","NOT_OBSERVED",0],["tenant-missing","NOT_OBSERVED",0],["roster-denied","FORBIDDEN",0],
+     ["ambiguous","OUTCOME_UNKNOWN",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["lost","OUTCOME_UNKNOWN",1],["partial","OUTCOME_UNKNOWN",1],["stray-update","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     puts=0;
+     loggedIn=true;
+     stored=previous.map(row=>mode==="stale"&&row.tenant_id==="tenant-a"?{...row,profile_id:"moved"}:row);
+     const input=mode==="unchanged"?{...request,tenants:[request.tenants[1]]}:request;
+     const data={profile_id:request.profile_id,tenant_count:input.tenants.length,
+       changed_count:mode==="unchanged"?0:2,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(puts,count,scenario);
+   }
+   puts=0;
+   assert.deepEqual(await invoke({...request,tenants:[request.tenants[0],request.tenants[0]]}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...request,org_id:"org-b"}),{status:"INVALID_INPUT"});
+   assert.equal(puts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});

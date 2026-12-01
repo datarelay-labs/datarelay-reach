@@ -959,6 +959,18 @@ export function bindNativeIdentity(proof,expected){
      return {id,cust_id,name:next,disabled:result.disabled};
    });
  }
+ async function assignDetectionProfileCandidate(parameters){
+   const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+     Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+   if(!exact(parameters,["profile_id","tenants"])||!Array.isArray(parameters.tenants)||
+      ![...parameters.tenants].every(row=>exact(row,["tenant_id","expected_profile_id"])))
+     return {status:"INVALID_INPUT"};
+   const {profile_id}=parameters,tenants=parameters.tenants.map(row=>({...row}));
+   const changed_count=tenants.filter(row=>row.expected_profile_id!==profile_id).length,tenant_count=tenants.length;
+   return dispatchWrite("assignDetectionProfile",{profile_id,tenants},changed_count===0,result=>
+     result?.profile_id===profile_id&&result.tenant_count===tenant_count&&result.changed_count===changed_count&&
+     result.propagation==="NOT_VERIFIED"?{profile_id,tenant_count,changed_count,propagation:"NOT_VERIFIED"}:null);
+ }
  async function createDetectionProfileCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"name")||
@@ -1043,7 +1055,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1058,6 +1070,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
    ...(typeof proof.createTrafficApplication==="function"?{createTrafficApplicationCandidate}:{}),
    ...(typeof proof.activateBuiltinParser==="function"?{activateBuiltinParserCandidate}:{}),
+   ...(typeof proof.assignDetectionProfile==="function"?{assignDetectionProfileCandidate}:{}),
    ...(typeof proof.createDetectionProfile==="function"?{createDetectionProfileCandidate}:{}),
    ...(typeof proof.renameDetectionProfile==="function"?{renameDetectionProfileCandidate}:{}),
    ...(typeof proof.updateDetectionPreference==="function"?{updateDetectionPreferenceCandidate}:{}),
