@@ -41,6 +41,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - Parser/IDS: 승인된 샘플 등록 및 제품 검증 → 별도 승인된 테스트 장치에서 입력 발생(필요 시) → 실제 이벤트/결과 조회. Gateway 자체에는 트래픽 생성 또는 전용 Orchestrator 없음.
 - Connector activation: on the supported build, activate an approved inactive collector in the designated lab tenant. Verify that the native UI and detail API agree on the saved state, check collection separately, and verify that a read-only account and a different tenant cannot change the connector.
 - Scheduled reports: create a schedule from a saved dashboard in the designated lab tenant using an approved lab mailbox. Verify the dashboard, recipients, cadence, time range, local time and UTC offset in native readback. Verify delivery from the scheduler and exercise read-only and cross-tenant denial with no schedule created.
+- IDS networks: compare saved Home and External Network values with the native editor, including legacy Private and Public presets. Use a Specific list distinct from either preset and verify that saved configuration and the assigned lab sensor use exactly those ranges. The investigated 7.0 lab editor validates IPv4 with an optional prefix and rejects IPv6. Check this distinction in lab acceptance and verify that Private IP Enrichment settings remain independent.
 - 권한/세션: Read-only 계정과 제한 scope로 실제 Client에서 동일 요청 → 허용/거부 확인 → 만료 후 로그인 재개.
 
 대표 업무의 정확한 대상과 변경 내용은 PoC에서 선정한다. 실제 외부 방화벽·EDR 대응이나 파괴적 제품 작업을 릴리즈 검증 목적으로 무단 실행하지 않는다.

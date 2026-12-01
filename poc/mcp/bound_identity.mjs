@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -95,7 +95,7 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
-   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned"].includes(id)){
+   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","sensor.ids.networks.read"].includes(id)){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
      if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
@@ -110,6 +110,20 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="sensor.ids.networks.read"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const data=v?.data;
+       const project=network=>{
+         if(!["any","private","public","specific"].includes(network?.mode)||!Array.isArray(network.cidrs)||
+            (network.mode==="specific"?network.cidrs.length===0:network.cidrs.length!==0)||
+            ![...network.cidrs].every(cidr=>typeof cidr==="string"&&/^[0-9.]+(?:\/[0-9]{1,2})?$/.test(cidr)))return null;
+         return {mode:network.mode,cidrs:[...network.cidrs]};
+       };
+       const home=project(data?.networks?.home),external=project(data?.networks?.external);
+       if(v?.status!=="OK"||data?.id!==detailId||data.propagation!=="NOT_VERIFIED"||!home||!external)
+         return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{id:detailId,networks:{home,external},propagation:"NOT_VERIFIED"}};
+     }
      if(id==="sensor.profile.list"){
        const rows=v?.data?.items;
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
@@ -777,6 +791,16 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,dashboard_id:result.dashboard_id,report_frequency:result.report_frequency};
    });
  }
+ async function updateSensorIdsNetworksCandidate(parameters){
+   let request;
+   try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
+   if(!request||typeof request.id!=="string"||!request.expected||!request.networks)return {status:"INVALID_INPUT"};
+   return dispatchWrite("updateSensorIdsNetworks",request,null,result=>{
+     if(result?.id!==request.id||result.propagation!=="NOT_VERIFIED"||
+        JSON.stringify(result.networks)!==JSON.stringify(request.networks))return null;
+     return {id:request.id,networks:request.networks,propagation:"NOT_VERIFIED"};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -788,7 +812,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -799,6 +823,7 @@ export function bindNativeIdentity(proof,expected){
    finally{writeInProgress=false;}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+   ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
    ...(typeof proof.activateConnector==="function"?{activateConnectorCandidate}:{}),
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),

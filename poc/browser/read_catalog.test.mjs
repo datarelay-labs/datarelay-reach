@@ -1725,3 +1725,85 @@ test("report schedule uses an approved tenant destination and verifies saved del
    else globalThis.location=oldLocation;
  }
 });
+
+test("IDS network update uses native presets and preserves the rest of the sensor profile",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const group={HOME_NET:"[192.168.0.0\\/16,10.0.0.0\\/8,172.16.0.0\\/12]",EXTERNAL_NET:"any",OTHER_NET:"any"};
+ const conf={ipport_groups:group,ids:{payload_printable:1},enabled_modules:{module_list:["ids"]}};
+ const profile={id:"profile-1",name:"Network sensor",cust_id:"tenant-a",type:"",receiver_ids:["receiver-1"],
+   dev_conf:JSON.stringify(conf),prefilter_disable:false,mt_excl_mime:"{}",mt_sig_categories:"{}",mt_max_file_size:10};
+ const network=(mode,...cidrs)=>({mode,cidrs});
+ const parameters={id:profile.id,expected:{home:network("private"),external:network("any")},
+   networks:{home:network("specific","192.0.2.0/24","198.51.100.7"),external:network("public")}};
+ const expectedPublic="![192.168.0.0\\/16,10.0.0.0\\/8,172.16.0.0\\/12,169.254.0.0\\/16]";
+ let mode,writes,saved,signedIn;
+ const reset=value=>{mode=value;writes=0;signedIn=true;saved={...profile};};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
+   if(url==="/auth/getcurrentuser")return signedIn?response({data:identity}):response({},401);
+   if(url==="/api/sifter_policies/profile-1?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     return response({data:saved});
+   }
+   assert.equal(url,"/api/sifter_policies/profile-1");
+   assert.equal(options.method,"PUT");
+   writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{...profile,dev_conf:JSON.stringify({...conf,ipport_groups:{
+     ...group,HOME_NET:"[192.0.2.0\\/24,198.51.100.7]",EXTERNAL_NET:expectedPublic
+   }})});
+   if(mode==="denied")return response({},403);
+   saved={...body};
+   if(mode==="lost")signedIn=false;
+   if(mode==="corrupt")saved.prefilter_disable=true;
+   return response({data:{id:body.id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).updateSensorIdsNetworks,undefined);
+   assert.throws(()=>operation("sensor.ids.networks.update"));
+   const proof=createReadProof(page,origin,{allowSensorIdsNetworks:true});
+   const candidate=()=>bindNativeIdentity(proof,identity.name);
+   for(const [scenario,status] of [["ok","OK"],["denied","FORBIDDEN"],["lost","OUTCOME_UNKNOWN"],["corrupt","OUTCOME_UNKNOWN"]]){
+     reset(scenario);
+     const result=await candidate().updateSensorIdsNetworksCandidate(parameters);
+     assert.deepEqual(result,status==="OK"?{status,data:{id:profile.id,networks:parameters.networks,
+       propagation:"NOT_VERIFIED"}}:{status});
+     assert.equal(writes,1,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   const update=value=>bound.updateSensorIdsNetworksCandidate(value);
+   const inspect=()=>bound.inspectInventoryCandidate("sensor.ids.networks.read",{id:profile.id});
+   assert.deepEqual(await inspect(),{status:"OK",data:{id:profile.id,networks:parameters.expected,propagation:"NOT_VERIFIED"}});
+   saved.dev_conf=JSON.stringify({ipport_groups:{HOME_NET:"[arbitrary-token]"}});
+   assert.deepEqual(await inspect(),{status:"NOT_OBSERVED"});
+   saved.dev_conf=JSON.stringify({});
+   assert.deepEqual(await inspect(),{status:"OK",data:{id:profile.id,
+     networks:{home:network("private"),external:network("public")},propagation:"NOT_VERIFIED"}});
+   saved.dev_conf=profile.dev_conf;
+   assert.equal((await update({...parameters,expected:parameters.networks})).status,"CONFLICT");
+   assert.equal((await update({...parameters,networks:parameters.expected})).status,"UNCHANGED");
+   for(const home of [network("specific","192.0.2.0/33"),network("specific","2001:db8::/32"),
+     network("specific","192.168.0.0/16","10.0.0.0/8","172.16.0.0/12"),network("private","192.0.2.0/24")]){
+     assert.equal((await update({...parameters,networks:{...parameters.networks,home}})).status,"INVALID_INPUT");
+   }
+   saved.dev_conf=JSON.stringify({...conf,tenable:{is_linking_key_configured:true}});
+   assert.equal((await update(parameters)).status,"NOT_OBSERVED");
+   saved.cust_id="other";
+   assert.equal((await update(parameters)).status,"FORBIDDEN");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
