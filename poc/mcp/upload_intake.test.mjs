@@ -18,6 +18,7 @@ test("parser multipart is bound to deployed parser and conf filenames",async()=>
    const files=form.getAll("file");
    for(let i=0;i<files.length;i++){
      assert.equal(files[i].name,m.files[i].name);
+     assert.equal(files[i].type,i===0?"application/json":"text/plain");
      const bytes=Buffer.from(await files[i].arrayBuffer());
      assert.equal(createHash("sha256").update(bytes).digest("hex"),m.files[i].sha256);
    }
@@ -39,11 +40,23 @@ test("digest changes with bytes, metadata, tenant and file name; file ordering i
   try{assert.notEqual(digest(value),baseline);}catch(error){error.message+=` (fixture ${index})`;throw error;}
  }
 });
-test("intake rejects arbitrary file paths, malformed JSON, binary and excess size",()=>{
- for(const file of [b("../x.json","{}"),b("x/evil.json","{}"),b("x..json","{}"),b("x.rb","{}"),b("x.json","null"),b("x.json","{"),b("x.json",Buffer.from([255])),b("x.json",Buffer.alloc(1024*1024+1,32)),b("x.json","{}\u0000"),b("x.json","\ufeff{}")]){
+test("intake rejects arbitrary file paths and unrelated extensions",()=>{
+ for(const file of [b("../x.json","{}"),b("x/evil.json","{}"),b("x..json","{}"),b("x.rb","{}")]){
    assert.throws(()=>prepareUpload({...legacy(),files:[b("Fixture_parser","{}"),file]}),{code:"INVALID_UPLOAD_INTAKE"});
  }
  for(const x of [{...legacy(),files:[b("x.json","{}"),b("y.json","{}")]},{...legacy(),cust_id:"../other"},{...legacy(),route:"/arbitrary"},{...legacy(),files:[b("Fixture_parser","{}")]}])assert.throws(()=>prepareUpload(x),{code:"INVALID_UPLOAD_INTAKE"});
+});
+test("the extensionless parser must be a UTF-8 JSON object within the byte limit",()=>{
+ const bad=[
+   ["null","null"],["array","[]"],["scalar","42"],["truncated","{"],
+   ["invalid UTF-8",Buffer.from([255])],["oversize",Buffer.from("{}"+" ".repeat(1024*1024))],
+   ["NUL","{}\u0000"],["BOM","\ufeff{}"]
+ ];
+ for(const [label,contents] of bad){
+   const input=legacy();
+   input.files[0]=b(input.parser_name,contents);
+   assert.throws(()=>prepareUpload(input),{code:"INVALID_UPLOAD_INTAKE"},label);
+ }
 });
 test("parser file names must exactly match the native parser service contract",()=>{
  for(const files of [
