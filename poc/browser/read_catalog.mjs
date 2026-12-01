@@ -128,16 +128,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
       }else if(op.id==="dashboard.custom.create"){
         const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart"].includes(k))||!Object.hasOwn(p,"name")||
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart","charts"].includes(k))||!Object.hasOwn(p,"name")||
            typeof p.name!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(p.name)||
            !p.name.trim()||new TextEncoder().encode(p.name).length>256)return {status:"INVALID_INPUT"};
-        const chart=Object.hasOwn(p,"chart")?p.chart:null;
-        const positions=["col_start","col_end","row_start","row_end"];
-        if(Object.hasOwn(p,"chart")&&(!chart||Object.getPrototypeOf(chart)!==Object.prototype||
-           Reflect.ownKeys(chart).length!==5||!Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||
-           !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
-           chart.col_end<=chart.col_start||chart.row_end<=chart.row_start))return {status:"INVALID_INPUT"};
-        dashboardCreate={name:p.name.trim(),chart};
+        if(Object.hasOwn(p,"chart")&&Object.hasOwn(p,"charts"))return {status:"INVALID_INPUT"};
+        const charts=Object.hasOwn(p,"charts")?p.charts:Object.hasOwn(p,"chart")?[p.chart]:[];
+        if(!Array.isArray(charts))return {status:"INVALID_INPUT"};
+        const positions=["col_start","col_end","row_start","row_end"],seen=new Set();
+        for(const chart of charts){
+          if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||Reflect.ownKeys(chart).length!==5||
+             !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||seen.has(chart.id)||
+             !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
+             chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+          seen.add(chart.id);
+        }
+        dashboardCreate={name:p.name.trim(),charts};
       }else if(op.id==="query.saved.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
@@ -219,7 +224,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
         if(dashboardCreate){
-          const {name,chart}=dashboardCreate,tenant=scopedTenant;
+          const {name,charts:placements}=dashboardCreate,tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query="?cust_id="+encodeURIComponent(tenant);
           const existing=await read(path+query,262144);
@@ -234,7 +239,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
              row.object_type!=="dashboard"||typeof row.name!=="string"))return {status:"UPSTREAM_ERROR"};
           if(rows.some(row=>row.name===name))return {status:"CONFLICT"};
           const charts=[];
-          if(chart){
+          for(const chart of placements){
             const r=await read("/api/custom_objects/chart/"+encodeURIComponent(chart.id)+query,262144),v=r.body?.data;
             if(!await sameSession())return {status:"AUTH_REQUIRED"};
             if(r.status===403)return {status:"FORBIDDEN"};
