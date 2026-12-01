@@ -516,6 +516,23 @@ export function bindNativeIdentity(proof,expected){
        {id,name:normalizedName,active:false,...(schedule?{interval_minutes}:{})}:null;
    });
  }
+ async function assignSensorProfileCandidate(parameters){
+   const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+   const profile=x=>x&&Object.getPrototypeOf(x)===Object.prototype&&Reflect.ownKeys(x).length===2&&
+     Object.hasOwn(x,"profile_id")&&Object.hasOwn(x,"policy_group")&&validId(x.profile_id)&&
+     typeof x.policy_group==="string"&&x.policy_group.trim().length>0&&Buffer.byteLength(x.policy_group)<=256&&
+     !/[\x00-\x1f\x7f-\x9f]/u.test(x.policy_group);
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==3||
+      !["id","expected","assignment"].every(k=>Object.hasOwn(parameters,k)))return {status:"INVALID_INPUT"};
+   const {id,expected:previous,assignment}=parameters;
+   if(!validId(id)||!profile(previous)||!profile(assignment))return {status:"INVALID_INPUT"};
+   const expectedProfile=Object.freeze({...previous}),nextProfile=Object.freeze({...assignment});
+   const matches=(a,b)=>a?.profile_id===b.profile_id&&a?.policy_group===b.policy_group;
+   return dispatchWrite("assignSensorProfile",{id,expected:expectedProfile,assignment:nextProfile},matches(expectedProfile,nextProfile),result=>{
+     if(result?.engid!==id||!matches(result,nextProfile)||result.propagation!=="NOT_VERIFIED")return null;
+     return {engid:id,...nextProfile,propagation:"NOT_VERIFIED"};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -547,6 +564,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createTextChart==="function"?{createTextChartCandidate}:{}),
    ...(typeof proof.createAthDefinition==="function"?{createAthDefinitionCandidate}:{}),
    ...(typeof proof.updateAthSchedule==="function"?{updateAthScheduleCandidate}:{}),
+   ...(typeof proof.assignSensorProfile==="function"?{assignSensorProfileCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

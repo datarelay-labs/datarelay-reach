@@ -993,7 +993,13 @@ test("native sensor assignment writes one scoped device and verifies saved polic
    assert.equal(writes,0);
    assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
-   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{engid:"sensor-1",...assignment,propagation:"NOT_VERIFIED"}});
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   assert.equal(createReadProof(page,origin).assignSensorProfile,undefined);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorAssignment:true}),identity.name));
+   mode="ok";assert.deepEqual(await proof.assignSensorProfileCandidate(parameters),{status:"OK",data:{engid:"sensor-1",...assignment,propagation:"NOT_VERIFIED"}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.assignSensorProfileCandidate(parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
