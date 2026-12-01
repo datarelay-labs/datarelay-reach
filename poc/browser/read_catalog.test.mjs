@@ -4796,3 +4796,83 @@ test("case rename changes only the name of a case in the native tenant",async()=
    else globalThis.location=oldLocation;
  }
 });
+
+test("ATH manual run sends only a scoped actionless definition and checks manual history advancement",async()=>{
+ const origin="https://fixture.invalid",id="watcher-1",name="Lab watcher",queryId="query-1";
+ const history="/api/watch_status?cust_id=tenant-a",target="/api/alert_watchers/run_playbook/"+id;
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const definition={input:{search:{indices:["aella-ser-*"],reference:queryId,aggs:{},
+   time_range:{range:{write_time:{gte:"{{ctx.trigger.scheduled_time}}||-5m",lte:"{{ctx.trigger.scheduled_time}}"}}}}},
+   trigger:{schedule:{interval:"5m"}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+   actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:5},actions:{}}};
+ const watcher={_id:"native-1",id,name,active:false,default:false,cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],
+   tenant_grps:[],query_ids:[queryId],per_tenant:false,created_user:"fixture",created_timestamp:1,last_modified_timestamp:2,
+   conf:JSON.stringify(definition)};
+ const track={track_rule_id:id,track_rule_name:name,org_id:"org-a"};
+ const run={...track,start_ts:1740000000000,end_ts:1740000001250,stages:{
+   input:{summary:{status:"success",message:"private input"}},
+   action:{summary:{status:"skipped",errors:"private diagnostics"}}}};
+ const data={id,kind:"manual",start_ts:run.start_ts,end_ts:run.end_ts,stages:{input:"success",action:"skipped"},history:"ADVANCED"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/api/alert_watchers/"+id){
+     reads++;
+     if(mode==="foreign")return response({data:{...watcher,cust_id:"tenant-b"}});
+     if(mode==="active")return response({data:{...watcher,active:true}});
+     if(mode==="changed"&&reads===2)return response({data:{...watcher,last_modified_timestamp:3}});
+     if(mode==="actions")return response({data:{...watcher,conf:JSON.stringify({...definition,actions:{email:{}}})}});
+     return response({data:{...watcher,ui_only:"ignored"}});
+   }
+   if(url==="/api/queries/"+queryId)
+     return response({data:{id:queryId,name:"Fixture query",type:"query",cust_id:mode==="other-query"?"tenant-b":"tenant-a"}});
+   if(url===history){
+     if(mode==="history-denied")return response({},403);
+     if(mode==="new-history"&&!writes)return response({data:{run_history:[]}});
+     const previous={...run,start_ts:run.start_ts-100, end_ts:run.start_ts-10};
+     const last_manual=writes&&mode!=="pending"?{...run,org_id:mode==="foreign-history"?"org-b":"org-a"}:
+       mode==="old-run-completes"?{...run,stages:{}}:previous;
+     return response({data:{run_history:[{...track,last_manual}]}});
+   }
+   assert.equal(url,target);
+   assert.equal(options.method,"POST");
+   writes++;
+   const {created_timestamp,last_modified_timestamp,...expected}=watcher;
+   assert.deepEqual(JSON.parse(options.body),{...expected,data:definition,disp_status:"Inactive",last_checked:"",last_triggered:"",
+     query_id:queryId,query_name:"Fixture query",is_using_built_in_detection:false});
+   if(mode==="write-denied")return response({},403);
+   return response({data:{status:mode==="error"?500:200,response:"private diagnostic",mimetype:"text/plain"}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).runAthManual,undefined);
+   assert.throws(()=>operation("ath.run.manual"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowAthManualRun:true}),identity.name));
+   const request={id,expected_name:name};
+   for(const [scenario,status,count] of [["ok","OK",1],["new-history","OK",1],["pending","PENDING_READBACK",1],["old-run-completes","PENDING_READBACK",1],
+     ["error","EXECUTION_FAILED",1],["write-denied","FORBIDDEN",1],["foreign-history","OUTCOME_UNKNOWN",1],
+     ["history-denied","FORBIDDEN",0],["foreign","FORBIDDEN",0],["other-query","FORBIDDEN",0],
+     ["active","NOT_OBSERVED",0],["actions","NOT_OBSERVED",0],["changed","CONFLICT",0]]){
+     mode=scenario;
+     reads=writes=0;
+     assert.deepEqual(await proof.runAthManualCandidate(request),status==="OK"?{status,data}:
+       status==="PENDING_READBACK"?{status,data:{id}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   assert.deepEqual(await proof.runAthManualCandidate({...request,conf:definition}),{status:"INVALID_INPUT"});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.runAthManualCandidate(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

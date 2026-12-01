@@ -648,6 +648,22 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  function createAthDefinitionCandidate(parameters){return writeAthDefinition(parameters,false);}
+ async function runAthManualCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !["id","expected_name"].every(key=>Object.hasOwn(parameters,key))||
+      typeof parameters.id!=="string"||typeof parameters.expected_name!=="string")return {status:"INVALID_INPUT"};
+   const {id,expected_name}=parameters;
+   return dispatchWrite("runAthManual",{id,expected_name},false,result=>{
+     const {kind,start_ts,end_ts,stages,history}=result??{};
+     const allowedStages=["schedule","check","input","condition","action"];
+     if(result?.id!==id||kind!=="manual"||history!=="ADVANCED"||
+        !Number.isSafeInteger(start_ts)||start_ts<1||!Number.isSafeInteger(end_ts)||end_ts<start_ts||
+        !stages||Object.getPrototypeOf(stages)!==Object.prototype||!Object.keys(stages).length||
+        !Reflect.ownKeys(stages).every(key=>allowedStages.includes(key)&&["success","failure","partial","skipped"].includes(stages[key])))
+       return null;
+     return {id,kind,start_ts,end_ts,stages:{...stages},history};
+   });
+ }
  function updateAthScheduleCandidate(parameters){return writeAthDefinition(parameters,true);}
  async function writeAthDefinition(parameters,schedule){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==(schedule?6:4)||
@@ -1289,9 +1305,10 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["renameCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
-     if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
+     if(["runAthManual","renameCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateAssetTags","runAthManual"].includes(method)&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
+     if(method==="runAthManual"&&result?.status==="EXECUTION_FAILED")return {status:"EXECUTION_FAILED"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1341,6 +1358,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createCounterChart==="function"?{createCounterChartCandidate}:{}),
    ...(typeof proof.createTextChart==="function"?{createTextChartCandidate}:{}),
    ...(typeof proof.createAthDefinition==="function"?{createAthDefinitionCandidate}:{}),
+   ...(typeof proof.runAthManual==="function"?{runAthManualCandidate}:{}),
    ...(typeof proof.updateAthSchedule==="function"?{updateAthScheduleCandidate}:{}),
    ...(typeof proof.assignSensorProfile==="function"?{assignSensorProfileCandidate}:{}),
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
