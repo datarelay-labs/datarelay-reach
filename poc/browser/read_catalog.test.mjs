@@ -1954,3 +1954,67 @@ test("Cluster Health rule creation verifies the organization rule and configured
    else globalThis.location=oldLocation;
  }
 });
+
+test("Auto Triage rename preserves scope, credentials and operational configuration",async()=>{
+ const origin="https://fixture.invalid",path="/api/auto_triage_management";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const feature_type="auto_triage_phishing_email";
+ const parameters={id:"triage-1",cust_id:"tenant-a",expected:"Old name",name:"  New name  "};
+ const record={_id:parameters.id,org_id:"org-a",tenant_id:"tenant-a",name:"Old name",feature_type,
+   disabled:false,status:{state:"success"},conf:{workflow_id:"private-workflow"},credentials:[{credential_id:"private-id"}]};
+ let mode,saved,writes,active;
+ const reset=scenario=>{mode=scenario;saved=structuredClone(record);writes=0;active=true;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
+   if(url===path+"?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     if(mode==="missing")return response({data:[]});
+     return response({data:[mode==="cross-tenant"?{...saved,tenant_id:"other"}:saved]});
+   }
+   assert.equal(url,path+"/triage-1");
+   assert.equal(options.method,"PUT");
+   writes++;
+   assert.deepEqual(JSON.parse(options.body),{tenant_id:"tenant-a",feature_type,name:"New name",status:{}});
+   if(mode==="denied")return response({},403);
+   if(mode==="invalid-native")return response({},422);
+   if(mode==="lost")active=false;
+   saved.name="New name";
+   if(mode==="changed-conf")saved.conf.workflow_id="other-workflow";
+   if(mode==="changed-credentials")saved.credentials=[];
+   if(mode==="changed-disabled")saved.disabled=true;
+   return response({data:saved});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).renameAutoTriage,undefined);
+   assert.throws(()=>operation("auto_triage.rename"));
+   const bind=()=>bindNativeIdentity(createReadProof(page,origin,{allowAutoTriageRename:true}),identity.name);
+   for(const [scenario,status,count] of [["ok","OK",1],["denied","FORBIDDEN",1],["invalid-native","INVALID_INPUT",1],
+     ["lost","OUTCOME_UNKNOWN",1],["changed-conf","OUTCOME_UNKNOWN",1],["changed-credentials","OUTCOME_UNKNOWN",1],
+     ["changed-disabled","OUTCOME_UNKNOWN",1],["missing","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     assert.deepEqual(await bind().renameAutoTriageCandidate(parameters),status==="OK"?{status,data:{
+       id:parameters.id,cust_id:parameters.cust_id,name:"New name",disabled:false
+     }}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   reset("ok");
+   const candidate=bind();
+   assert.equal((await candidate.renameAutoTriageCandidate({...parameters,expected:"Stale name"})).status,"CONFLICT");
+   assert.equal((await candidate.renameAutoTriageCandidate({...parameters,name:"Old name"})).status,"UNCHANGED");
+   assert.equal((await candidate.renameAutoTriageCandidate({...parameters,disabled:true})).status,"INVALID_INPUT");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

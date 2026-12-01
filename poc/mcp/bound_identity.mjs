@@ -826,6 +826,18 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,enabled};
    });
  }
+ async function renameAutoTriageCandidate(parameters){
+   const keys=["id","cust_id","expected","name"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+      Reflect.ownKeys(parameters).length!==keys.length||!keys.every(key=>typeof parameters[key]==="string"&&Object.hasOwn(parameters,key)))
+     return {status:"INVALID_INPUT"};
+   const {id,cust_id,expected:previous,name}=parameters;
+   const next=name.trim();
+   return dispatchWrite("renameAutoTriage",{id,cust_id,expected:previous,name},previous===next,result=>{
+     if(result?.id!==id||result.cust_id!==cust_id||result.name!==next||typeof result.disabled!=="boolean")return null;
+     return {id,cust_id,name:next,disabled:result.disabled};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -837,7 +849,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -848,6 +860,7 @@ export function bindNativeIdentity(proof,expected){
    finally{writeInProgress=false;}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+   ...(typeof proof.renameAutoTriage==="function"?{renameAutoTriageCandidate}:{}),
    ...(typeof proof.createClusterHealthRule==="function"?{createClusterHealthRuleCandidate}:{}),
    ...(typeof proof.createLogFilter==="function"?{createLogFilterCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
