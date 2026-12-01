@@ -640,18 +640,20 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="duplicate",writes=0,saved;
+ const chart={id:"chart-1",col_start:0,col_end:2,row_start:0,row_end:3};
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return json({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/custom_objects/chart/chart-1"+scope)return json({data:{id:chart.id,name:"Fixture chart",object_type:"chart",cust_id:mode==="foreign"?"other":"tenant-a",data:{chart_type:"counter"}}});
    if(url===path+scope)return json({data:mode==="duplicate"?[{name:"Fixture dashboard",cust_id:"tenant-a",object_type:"dashboard"}]:[]});
    if(saved&&url===path+"/"+saved.id+scope)return json({data:mode==="mismatch"?{...saved,data:{...saved.data,width:1}}:saved});
    assert.equal(url,path);assert.equal(options.method,"POST");writes++;
    const input=JSON.parse(options.body);
    assert.match(input.id,/^[a-f0-9]{32}$/);
    assert.deepEqual(input,{id:input.id,name:"Fixture dashboard",object_type:"dashboard",cust_id:"tenant-a",data:{
-     id:input.id,title:"Fixture dashboard",charts:[],cust_id:0,description:null,width:1164,height:800,padding:0,custom:false,new:false
+     id:input.id,title:"Fixture dashboard",charts:mode==="chart"?[{...chart,templateID:chart.id,chart_title:"Fixture chart",chart_type:"counter",type:"custom"}]:[],cust_id:0,description:null,width:1164,height:800,padding:0,custom:mode==="chart",new:false
    }});
    if(mode==="denied")return json({},403);
    saved=input;return json({data:{id:input.id}},201);
@@ -663,7 +665,11 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";const result=await browserRead(args);
    assert.deepEqual(result,{status:"OK",data:{id:saved.id,name:"Fixture dashboard"}});
-   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+   mode="foreign";assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,chart}}),{status:"UPSTREAM_ERROR"});
+   assert.equal(writes,3);
+   mode="chart";const withChart=await browserRead({...args,parameters:{...args.parameters,chart}});
+   assert.deepEqual(withChart,{status:"OK",data:{id:saved.id,name:"Fixture dashboard"}});
+   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 

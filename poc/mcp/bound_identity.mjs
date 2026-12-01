@@ -383,13 +383,22 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function createDashboardCandidate(parameters){
-   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).some(key=>!["name","chart"].includes(key))||
       !Object.hasOwn(parameters,"name"))return {status:"INVALID_INPUT"};
    const requestedName=parameters.name;
    if(typeof requestedName!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(requestedName)||
       !requestedName.trim()||Buffer.byteLength(requestedName)>256)return {status:"INVALID_INPUT"};
    const name=requestedName.trim();
-   return dispatchWrite("createDashboard",{name},false,result=>{
+   const input={name};
+   if(Object.hasOwn(parameters,"chart")){
+     const chart=parameters.chart,positions=["col_start","col_end","row_start","row_end"];
+     if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||Reflect.ownKeys(chart).length!==5||
+        !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||
+        !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
+        chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+     input.chart=Object.freeze({id:chart.id,col_start:chart.col_start,col_end:chart.col_end,row_start:chart.row_start,row_end:chart.row_end});
+   }
+   return dispatchWrite("createDashboard",input,false,result=>{
      const id=result?.id;
      return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)&&result.name===name?{id,name}:null;
    });

@@ -128,10 +128,16 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
       }else if(op.id==="dashboard.custom.create"){
         const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"name")||
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart"].includes(k))||!Object.hasOwn(p,"name")||
            typeof p.name!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(p.name)||
            !p.name.trim()||new TextEncoder().encode(p.name).length>256)return {status:"INVALID_INPUT"};
-        dashboardCreate=p.name.trim();
+        const chart=Object.hasOwn(p,"chart")?p.chart:null;
+        const positions=["col_start","col_end","row_start","row_end"];
+        if(Object.hasOwn(p,"chart")&&(!chart||Object.getPrototypeOf(chart)!==Object.prototype||
+           Reflect.ownKeys(chart).length!==5||!Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||
+           !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
+           chart.col_end<=chart.col_start||chart.row_end<=chart.row_start))return {status:"INVALID_INPUT"};
+        dashboardCreate={name:p.name.trim(),chart};
       }else if(op.id==="query.saved.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
@@ -213,7 +219,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
         if(dashboardCreate){
-          const tenant=scopedTenant;
+          const {name,chart}=dashboardCreate,tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query="?cust_id="+encodeURIComponent(tenant);
           const existing=await read(path+query,262144);
@@ -226,20 +232,32 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const rows=existing.body?.data;
           if(existing.status!==200||!Array.isArray(rows)||rows.some(row=>row?.cust_id!==tenant||
              row.object_type!=="dashboard"||typeof row.name!=="string"))return {status:"UPSTREAM_ERROR"};
-          if(rows.some(row=>row.name===dashboardCreate))return {status:"CONFLICT"};
+          if(rows.some(row=>row.name===name))return {status:"CONFLICT"};
+          const charts=[];
+          if(chart){
+            const r=await read("/api/custom_objects/chart/"+encodeURIComponent(chart.id)+query,262144),v=r.body?.data;
+            if(!await sameSession())return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||v?.id!==chart.id||v.object_type!=="chart"||v.cust_id!==tenant||
+               typeof v.name!=="string"||!v.name||typeof v.data?.chart_type!=="string"||!v.data.chart_type)return {status:"UPSTREAM_ERROR"};
+            const {id:chartId,...position}=chart;
+            charts.push({id:chartId,templateID:chartId,chart_title:v.name,chart_type:v.data.chart_type,type:"custom",...position});
+          }
           const id=crypto.randomUUID().replaceAll("-","");
-          const data={id,title:dashboardCreate,charts:[],cust_id:0,description:null,width:1164,height:800,padding:0,custom:false,new:false};
+          const data={id,title:name,charts,cust_id:0,description:null,width:1164,height:800,padding:0,custom:charts.length>0,new:false};
           try{
-            const created=await read(path,262144,{id,name:dashboardCreate,object_type:"dashboard",cust_id:tenant,data});
+            const created=await read(path,262144,{id,name,object_type:"dashboard",cust_id:tenant,data});
             if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
             if(created.status===403)return {status:"FORBIDDEN"};
             if(![200,201].includes(created.status)||created.body?.data?.id!==id)return {status:"OUTCOME_UNKNOWN"};
             const after=await read(path+"/"+id+query,262144),saved=after.body?.data;
             if(!await sameSession()||after.status!==200||saved?.id!==id||saved.object_type!=="dashboard"||
-               saved.cust_id!==tenant||saved.name!==dashboardCreate||saved.data?.id!==id||saved.data.title!==dashboardCreate||
-               !Array.isArray(saved.data.charts)||saved.data.charts.length!==0||saved.data.width!==data.width||
+               saved.cust_id!==tenant||saved.name!==name||saved.data?.id!==id||saved.data.title!==name||
+               !Array.isArray(saved.data.charts)||saved.data.charts.length!==charts.length||
+               charts.some((entry,index)=>!Object.entries(entry).every(([key,value])=>saved.data.charts[index]?.[key]===value))||saved.data.width!==data.width||
                saved.data.height!==data.height||saved.data.padding!==data.padding)return {status:"OUTCOME_UNKNOWN"};
-            return {status:"OK",data:{id,name:dashboardCreate}};
+            return {status:"OK",data:{id,name}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(queryCreate){
