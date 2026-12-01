@@ -3998,3 +3998,86 @@ test("scheduled report time edits preserve native delivery configuration",async(
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("self-managed AI settings update submits only the selected native field",async()=>{
+ const origin="https://fixture.invalid",path="/api/ui-settings",deployment="/api/running_mode/deployment_mode";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a",profile_info:{name:"super_admin"}};
+ const prior={org_id:"org-a",enable_ai_investigator:false,enable_autosoc:false,session_timeout:120,
+   login_message:"Accès réservé",login_config:{mfa_method:"enabled",private:"discard"}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const encode=value=>Buffer.from(JSON.stringify(value),"utf8").toString("base64");
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch,previousDocument=globalThis.document;
+ let mode,setting,puts,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.document={querySelector:selector=>{
+   assert.equal(selector,'meta[name="saasEnabled"]');
+   return {getAttribute:()=>mode==="saas"?"true":"false"};
+ }};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser"){
+     const current=mode==="limited"||mode==="lost-privilege"&&puts>0?{...identity,profile_info:{name:"platform_admin"}}:
+       mode==="template"?{...identity,profile_info:{name:"custom",template:"super_admin"}}:identity;
+     return loggedIn?response({data:current}):response({},401);
+   }
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url===deployment){
+     assert.equal(options.method,"GET");
+     return mode==="deployment-missing"?response({},404):response({data:"onprem"});
+   }
+   assert.equal(url,path);
+   if(options.method==="GET"){
+     if(mode==="read-denied")return response({},403);
+     return response({data:encode(stored)});
+   }
+   assert.equal(options.method,"PUT");
+   puts++;
+   assert.deepEqual(JSON.parse(options.body),{settings:encode({[setting]:true})});
+   if(mode==="write-denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="logout")loggedIn=false;
+   if(mode!=="unchanged-readback")stored={...stored,[setting]:true};
+   if(mode==="session-change")stored.session_timeout=60;
+   return response({data:"updated"});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateOrganizationAiSetting,undefined);
+   assert.throws(()=>operation("organization.ai_setting.update"));
+   const proof=createReadProof(page,origin,{allowOrganizationAiSettings:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateOrganizationAiSettingCandidate(parameters);
+   for(const field of ["enable_ai_investigator","enable_autosoc"]){
+     setting=field;
+     for(const [scenario,status,count] of [
+       ["ok","OK",1],["template","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+       ["limited","FORBIDDEN",0],["saas","NOT_OBSERVED",0],["deployment-missing","NOT_OBSERVED",0],
+       ["absent","NOT_OBSERVED",0],["foreign","FORBIDDEN",0],["read-denied","FORBIDDEN",0],
+       ["write-denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],["logout","OUTCOME_UNKNOWN",1],
+       ["lost-privilege","OUTCOME_UNKNOWN",1],["unchanged-readback","OUTCOME_UNKNOWN",1],["session-change","OUTCOME_UNKNOWN",1]
+     ]){
+       mode=scenario;
+       puts=0;
+       loggedIn=true;
+       stored={...prior};
+       if(mode==="absent")delete stored[setting];
+       if(mode==="foreign")stored.org_id="org-b";
+       if(mode==="unchanged"||mode==="stale")stored[setting]=true;
+       const request={setting,expected:mode==="unchanged",value:true};
+       const data={setting,value:true,propagation:"NOT_VERIFIED"};
+       assert.deepEqual(await invoke(request),["OK","UNCHANGED"].includes(status)?{status,data}:{status},field+" "+scenario);
+       assert.equal(puts,count,field+" "+scenario);
+     }
+   }
+   loggedIn=true;
+   puts=0;
+   assert.deepEqual(await invoke({setting:"login_config",expected:false,value:true}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({setting,expected:false,value:true,session_timeout:3}),{status:"INVALID_INPUT"});
+   assert.equal(puts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+   if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
+ }
+});
