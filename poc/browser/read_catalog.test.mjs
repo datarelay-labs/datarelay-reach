@@ -711,6 +711,7 @@ test("dashboard chart move preserves saved content and authorization metadata",a
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const expected={col_start:0,col_end:2,row_start:0,row_end:2};
  const placement={...expected,col_start:2,col_end:4};
+ const grid={x:0,y:0,w:4,h:2},movedGrid={...grid,x:6};
  const args={origin,op:{id:"dashboard.custom.move_chart",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
    buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"d1",chart_id:"c1",expected,placement}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
@@ -726,7 +727,9 @@ test("dashboard chart move preserves saved content and authorization metadata",a
    assert.equal(url,target);
    if(options.method==="GET")return json({data:saved});
    assert.equal(options.method,"PUT");writes++;
-   const next=structuredClone(original.data);Object.assign(next.charts[0],placement);
+   const next=structuredClone(mode==="v2"?saved.data:original.data);
+   if(mode==="v2")next.charts[0].density_layouts["12"]=movedGrid;
+   else Object.assign(next.charts[0],placement);
    assert.deepEqual(JSON.parse(options.body),{name:original.name,data:next});
    if(mode==="denied")return json({},403);
    saved={...saved,data:next,acls:mode==="acl-change"?[]:saved.acls};
@@ -740,7 +743,14 @@ test("dashboard chart move preserves saved content and authorization metadata",a
    mode="acl-change";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    saved=structuredClone(original);mode="ok";
    assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"d1",chart_id:"c1",placement}});
-   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+   mode="v2";saved=structuredClone(original);
+   saved.data.version="v2";
+   saved.data.charts[0].density_layouts={"12":grid,"16":{...grid,w:6}};
+   const v2={...args,parameters:{...args.parameters,density:12,expected:grid,placement:movedGrid}};
+   assert.deepEqual(await browserRead({...v2,parameters:{...v2.parameters,placement:{...movedGrid,x:11}}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(v2),{status:"OK",data:{id:"d1",chart_id:"c1",density:12,placement:movedGrid}});
+   assert.deepEqual(saved.data.charts[0].density_layouts["16"],{...grid,w:6});
+   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 

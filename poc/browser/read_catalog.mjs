@@ -131,14 +131,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
       }else if(op.id==="dashboard.custom.move_chart"){
-        const p=parameters,keys=["col_start","col_end","row_start","row_end"];
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype)return {status:"INVALID_INPUT"};
+        const hasDensity=Object.hasOwn(p,"density"),density=hasDensity?p.density:null;
+        if(hasDensity&&![12,16,24].includes(density))return {status:"INVALID_INPUT"};
+        const keys=hasDensity?["x","y","w","h"]:["col_start","col_end","row_start","row_end"];
         const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
         const position=x=>x&&Object.getPrototypeOf(x)===Object.prototype&&Reflect.ownKeys(x).length===keys.length&&
-          keys.every(k=>Object.hasOwn(x,k)&&Number.isSafeInteger(x[k])&&x[k]>=0)&&x.col_end>x.col_start&&x.row_end>x.row_start;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==4||
+          keys.every(k=>Object.hasOwn(x,k)&&Number.isSafeInteger(x[k])&&x[k]>=0)&&(hasDensity?
+            x.w>0&&x.h>0&&x.x+x.w<=density:x.col_end>x.col_start&&x.row_end>x.row_start);
+        if(Reflect.ownKeys(p).length!==(hasDensity?5:4)||
            !["id","chart_id","expected","placement"].every(k=>Object.hasOwn(p,k))||
            !id(p.id)||!id(p.chart_id)||!position(p.expected)||!position(p.placement))return {status:"INVALID_INPUT"};
-        dashboardMove={id:p.id,chartId:p.chart_id,expected:{...p.expected},placement:{...p.placement}};
+        dashboardMove={id:p.id,chartId:p.chart_id,expected:{...p.expected},placement:{...p.placement},density};
       }else if(op.id==="dashboard.custom.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart","charts","layout"].includes(k))||!Object.hasOwn(p,"name")||
@@ -258,7 +263,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
         if(dashboardMove){
-          const {id,chartId,expected:baseline,placement}=dashboardMove,tenant=scopedTenant;
+          const {id,chartId,expected:baseline,placement,density}=dashboardMove,tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const target=path+"/"+encodeURIComponent(id)+"?cust_id="+encodeURIComponent(tenant);
           const sameSession=async()=>{
@@ -272,7 +277,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(r.status===404)return {status:"NOT_OBSERVED"};
             if(r.status!==200||d?.id!==id||d.object_type!=="dashboard"||d.cust_id!==tenant||
                typeof d.name!=="string"||!d.name.trim()||d.data?.id!==id||
-               d.data.version==="v2"||!Array.isArray(d.data.charts))return {status:"UPSTREAM_ERROR"};
+               (d.data.version==="v2")!==(density!==null)||!Array.isArray(d.data.charts))return {status:"UPSTREAM_ERROR"};
             return {status:"OK",data:d};
           };
           const before=await load();
@@ -280,10 +285,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.status!=="OK")return {status:before.status};
           const {name,data}=before.data;
           const matches=data.charts.filter(chart=>chart?.id===chartId&&chart.templateID===chartId&&chart.type==="custom");
-          if(matches.length!==1||!Object.entries(baseline).every(([key,value])=>matches[0][key]===value))return {status:"CONFLICT"};
-          const result={id,chart_id:chartId,placement};
-          if(Object.entries(placement).every(([key,value])=>matches[0][key]===value))return {status:"UNCHANGED",data:result};
-          const updated={...data,charts:data.charts.map(chart=>chart===matches[0]?{...chart,...placement}:chart)};
+          if(matches.length!==1)return {status:"CONFLICT"};
+          const chart=matches[0],current=density===null?chart:chart.density_layouts?.[density];
+          if(!Object.entries(baseline).every(([key,value])=>current?.[key]===value))return {status:"CONFLICT"};
+          const result={id,chart_id:chartId,placement,...(density===null?{}:{density})};
+          if(Object.entries(placement).every(([key,value])=>current[key]===value))return {status:"UNCHANGED",data:result};
+          const moved=density===null?{...chart,...placement}:{...chart,density_layouts:{
+            ...chart.density_layouts,[density]:{...current,...placement}
+          }};
+          const updated={...data,charts:data.charts.map(item=>item===chart?moved:item)};
           const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
             Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
           const equivalent=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));

@@ -439,19 +439,25 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function moveDashboardChartCandidate(parameters){
-   const keys=["col_start","col_end","row_start","row_end"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype)return {status:"INVALID_INPUT"};
+   const hasDensity=Object.hasOwn(parameters,"density"),density=hasDensity?parameters.density:null;
+   if(hasDensity&&![12,16,24].includes(density))return {status:"INVALID_INPUT"};
+   const keys=hasDensity?["x","y","w","h"]:["col_start","col_end","row_start","row_end"];
    const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
    const validPlacement=x=>x&&Object.getPrototypeOf(x)===Object.prototype&&Reflect.ownKeys(x).length===keys.length&&
-     keys.every(k=>Object.hasOwn(x,k)&&Number.isSafeInteger(x[k])&&x[k]>=0)&&x.col_end>x.col_start&&x.row_end>x.row_start;
-   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==4||
+     keys.every(k=>Object.hasOwn(x,k)&&Number.isSafeInteger(x[k])&&x[k]>=0)&&(hasDensity?
+       x.w>0&&x.h>0&&x.x+x.w<=density:x.col_end>x.col_start&&x.row_end>x.row_start);
+   if(Reflect.ownKeys(parameters).length!==(hasDensity?5:4)||
       !["id","chart_id","expected","placement"].every(k=>Object.hasOwn(parameters,k)))return {status:"INVALID_INPUT"};
    const {id,chart_id,expected,placement}=parameters;
    if(!validId(id)||!validId(chart_id)||!validPlacement(expected)||!validPlacement(placement))return {status:"INVALID_INPUT"};
    const before=Object.freeze({...expected}),after=Object.freeze({...placement});
    const unchanged=keys.every(key=>before[key]===after[key]);
-   return dispatchWrite("moveDashboardChart",{id,chart_id,expected:before,placement:after},unchanged,result=>{
-     if(result?.id!==id||result.chart_id!==chart_id||!keys.every(key=>result.placement?.[key]===after[key]))return null;
-     return {id,chart_id,placement:after};
+   const layout=hasDensity?{density}:{};
+   return dispatchWrite("moveDashboardChart",{id,chart_id,expected:before,placement:after,...layout},unchanged,result=>{
+     if(result?.id!==id||result.chart_id!==chart_id||result.density!==layout.density||
+        !keys.every(key=>result.placement?.[key]===after[key]))return null;
+     return {id,chart_id,placement:after,...layout};
    });
  }
  async function dispatchWrite(method,parameters,unchanged,project){
