@@ -19,7 +19,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false}={}) {
   const origin=settings(target).origin;
   async function read(id, field=null, expected=null, denial=false) {
     const op=operation(id);
@@ -95,6 +95,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
     ...(allowViewFilterRename===true?{renameViewFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.rename",path:"/api/view_configs",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+    }}:{}),
+    ...(allowAthCreate===true?{createAthDefinition:async(expected,binding,parameters)=>{
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
       const path=id==="dashboard.custom.detail"?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;

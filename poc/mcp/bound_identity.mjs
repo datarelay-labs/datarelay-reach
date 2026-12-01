@@ -486,6 +486,20 @@ export function bindNativeIdentity(proof,expected){
        result.name===name&&text(result.context)?{id:createdId,name,context:result.context}:null;
    });
  }
+ async function createAthDefinitionCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==4||
+      !["name","query_id","interval_minutes","minimum_hits"].every(k=>Object.hasOwn(parameters,k)))return {status:"INVALID_INPUT"};
+   const {name,query_id,interval_minutes,minimum_hits}=parameters;
+   if(typeof name!=="string"||!name.trim()||Buffer.byteLength(name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(name)||
+      typeof query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(query_id)||
+      !Number.isSafeInteger(interval_minutes)||interval_minutes<1||!Number.isSafeInteger(minimum_hits)||minimum_hits<1)return {status:"INVALID_INPUT"};
+   const normalizedName=name.trim();
+   return dispatchWrite("createAthDefinition",{name:normalizedName,query_id,interval_minutes,minimum_hits},false,result=>{
+     const id=result?.id;
+     return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)&&result.name===normalizedName&&result.active===false?
+       {id,name:normalizedName,active:false}:null;
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -515,6 +529,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.renameViewFilter==="function"?{renameViewFilterCandidate}:{}),
    ...(typeof proof.cloneViewFilter==="function"?{cloneViewFilterCandidate}:{}),
    ...(typeof proof.createTextChart==="function"?{createTextChartCandidate}:{}),
+   ...(typeof proof.createAthDefinition==="function"?{createAthDefinitionCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

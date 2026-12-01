@@ -929,6 +929,14 @@ test("native ATH creation verifies an inactive definition without actions",async
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="active";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
-   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   assert.equal(createReadProof(page,origin).createAthDefinition,undefined);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowAthCreate:true}),identity.name));
+   assert.deepEqual(await proof.createAthDefinitionCandidate({...parameters,active:true}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.createAthDefinitionCandidate({...parameters,name:" Lab definition "}),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createAthDefinitionCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

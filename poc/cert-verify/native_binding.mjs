@@ -21,7 +21,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
  if(chartAcceptance&&(!roleAcceptance||readOnly||!["admin","mcp-reader"].includes(account)))throw Error("Explicit designated chart acceptance required");
  // The trusted controller selects each write capability when opening a
  // dedicated lab binding. A default or read-only binding has no write proof.
- const writeKeys=["allowDhcpUpdate","allowSavedQueryRename","allowSavedQueryCreate","allowDashboardCreate","allowDashboardMove","allowTextChartCreate","allowViewFilterClone","allowViewFilterRename"];
+ const writeKeys=["allowDhcpUpdate","allowSavedQueryRename","allowSavedQueryCreate","allowDashboardCreate","allowDashboardMove","allowTextChartCreate","allowViewFilterClone","allowViewFilterRename","allowAthCreate"];
  if(writeProofOptions!==null&&(!writeProofOptions||Object.getPrototypeOf(writeProofOptions)!==Object.prototype||
     Reflect.ownKeys(writeProofOptions).some(key=>!writeKeys.includes(key)||typeof writeProofOptions[key]!=="boolean")||
     readOnly||origin!=="https://remote.isoc.ooo:6002"))throw Error("Trusted lab write binding required");
