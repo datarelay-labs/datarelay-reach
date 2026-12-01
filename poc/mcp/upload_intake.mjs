@@ -11,7 +11,8 @@ function file(input,extensions){
  if(!exact(input,["name","bytes"])||typeof input.name!=="string"||input.name.length>128||
    !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(input.name)||input.name.includes("..")||
    !Buffer.isBuffer(input.bytes)||input.bytes.length<1||input.bytes.length>MAX_FILE)invalid();
- const ext=input.name.slice(input.name.lastIndexOf("."));
+ const dot=input.name.lastIndexOf(".");
+ const ext=dot<0?"":input.name.slice(dot);
  if(!extensions.includes(ext))invalid();
  const bytes=Buffer.from(input.bytes);
  let content;
@@ -35,8 +36,10 @@ export function prepareUpload(input){
  const files=[];
  for(let index=0;index<input.files.length;index++){
    if(!Object.hasOwn(input.files,index))invalid();
-   files.push(file(input.files[index],parser?[".json",".conf"]:[".rules"]));
+   files.push(file(input.files[index],parser?["",".conf"]:[".rules"]));
  }
+ if(parser&&(!files.some(f=>f.name===input.parser_name&&f.ext==="")||
+   !files.some(f=>f.name===`${input.parser_name}.conf`&&f.ext===".conf")||files.length!==2))invalid();
  files.sort((a,b)=>a.ext.localeCompare(b.ext,"en"));
  if(new Set(files.map(f=>f.ext)).size!==files.length||files.reduce((n,f)=>n+f.bytes.length,0)>MAX_TOTAL)invalid();
  const fields=Object.freeze(parser?{cust_id:input.cust_id,parser_name:input.parser_name,version:input.version}:{});

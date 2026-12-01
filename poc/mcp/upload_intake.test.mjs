@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {prepareUpload} from "./upload_intake.mjs";
 const b=(name,s)=>({name,bytes:Buffer.from(s)});
-const legacy=()=>({kind:"parser.legacy.create",cust_id:"fixture-tenant",parser_name:"Fixture parser",version:"1",files:[b("fixture.json",'{"fixture":"opaque"}'),b("fixture.conf","# fixture only")]});
-test("parser multipart is bound to exact original bytes and reviewed fixed field names",async()=>{
+const legacy=()=>({kind:"parser.legacy.create",cust_id:"fixture-tenant",parser_name:"Fixture_parser",version:"1",files:[b("Fixture_parser",'{"fixture":"opaque"}'),b("Fixture_parser.conf","# fixture only")]});
+test("parser multipart is bound to deployed parser and conf filenames",async()=>{
  const input=legacy(),prepared=prepareUpload(input),m=prepared.manifest;
  try{
    assert.equal(m.product_validation,"NOT_RUN");assert.equal(m.write_status,"NOT_RUN");
@@ -28,13 +28,29 @@ test("digest changes with bytes, metadata, tenant and file name; file ordering i
  const original=legacy(),digest=x=>{const p=prepareUpload(x);try{return p.manifest.sha256;}finally{p.dispose();}};
  const baseline=digest(original);
  assert.equal(digest({...original,files:[...original.files].reverse()}),baseline);
- for(const v of [{...original,cust_id:"other"},{...original,parser_name:"Other"},{...original,version:"2"},{...original,files:[b("other.json",'{"fixture":"opaque"}'),original.files[1]]},{...original,files:[b("fixture.json",'{"fixture":"changed"}'),original.files[1]]}])assert.notEqual(digest(v),baseline);
+ const changed=[
+  {...original,cust_id:"other"},
+  {...original,parser_name:"Other",files:[b("Other","{}"),b("Other.conf","# fixture")]},
+  {...original,version:"2"},
+  {...original,files:[original.files[0],b("Fixture_parser.conf","# changed conf")]},
+  {...original,files:[b("Fixture_parser",'{"fixture":"changed"}'),original.files[1]]}
+ ];
+ for(const [index,value] of changed.entries()){
+  try{assert.notEqual(digest(value),baseline);}catch(error){error.message+=` (fixture ${index})`;throw error;}
+ }
 });
 test("intake rejects arbitrary file paths, malformed JSON, binary and excess size",()=>{
  for(const file of [b("../x.json","{}"),b("x/evil.json","{}"),b("x..json","{}"),b("x.rb","{}"),b("x.json","null"),b("x.json","{"),b("x.json",Buffer.from([255])),b("x.json",Buffer.alloc(1024*1024+1,32)),b("x.json","{}\u0000"),b("x.json","\ufeff{}")]){
-   assert.throws(()=>prepareUpload({...legacy(),files:[file,b("x.conf","# fixture")]}),{code:"INVALID_UPLOAD_INTAKE"});
+   assert.throws(()=>prepareUpload({...legacy(),files:[b("Fixture_parser","{}"),file]}),{code:"INVALID_UPLOAD_INTAKE"});
  }
- for(const x of [{...legacy(),files:[b("x.json","{}"),b("y.json","{}")]},{...legacy(),cust_id:"../other"},{...legacy(),route:"/arbitrary"},{...legacy(),files:[b("x.json","{}")]}])assert.throws(()=>prepareUpload(x),{code:"INVALID_UPLOAD_INTAKE"});
+ for(const x of [{...legacy(),files:[b("x.json","{}"),b("y.json","{}")]},{...legacy(),cust_id:"../other"},{...legacy(),route:"/arbitrary"},{...legacy(),files:[b("Fixture_parser","{}")]}])assert.throws(()=>prepareUpload(x),{code:"INVALID_UPLOAD_INTAKE"});
+});
+test("parser file names must exactly match the native parser service contract",()=>{
+ for(const files of [
+   [b("Other.json",'{}'),b("Fixture_parser.conf","# fixture")],
+   [b("Fixture_parser.json",'{}'),b("Fixture_parser.conf","# fixture")],
+   [b("Fixture_parser",'{}'),b("Fixture_parser.conf","# fixture"),b("extra.conf","# extra")]
+ ])assert.throws(()=>prepareUpload({...legacy(),files}),{code:"INVALID_UPLOAD_INTAKE"});
 });
 test("IDS accepts exactly one text rules artifact without claiming rule validity",async()=>{
  const p=prepareUpload({kind:"ids.custom.upload",files:[b("fixture.rules","# fictional fixture only")]});
