@@ -822,6 +822,15 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("updateCustomGeoCoordinates",{...p},latitude===expected_latitude&&longitude===expected_longitude,result=>
      result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
  }
+ async function testAdConnectorCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
+      !Object.hasOwn(parameters,"id")||typeof parameters.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.id))
+     return {status:"INVALID_INPUT"};
+   const {id}=parameters;
+   return dispatchWrite("testAdConnector",{id},false,result=>
+     result?.id===id&&["PASSED","FAILED"].includes(result.connectivity)&&result.ingestion==="NOT_VERIFIED"?
+       {id,connectivity:result.connectivity,ingestion:"NOT_VERIFIED"}:null);
+ }
  async function activateConnectorCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
       !Object.hasOwn(parameters,"id")||!Object.hasOwn(parameters,"expected_active")||
@@ -1008,6 +1017,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
+   ...(typeof proof.testAdConnector==="function"?{testAdConnectorCandidate}:{}),
    ...(typeof proof.activateConnector==="function"?{activateConnectorCandidate}:{}),
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),
    ...(typeof proof.renameSavedQuery==="function"?{renameSavedQueryCandidate}:{}),

@@ -2656,3 +2656,74 @@ test("email recipient creation uses native tenant scope and verifies the stored 
    else globalThis.location=previousLocation;
  }
 });
+
+test("AD connector test resolves the saved target and projects only connectivity",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"ad-1",name:"Directory & Logs",category:"asset",cust_id:"tenant-a",org_id:"org-a",active:true,
+   is_collect:true,is_respond:false,type:"ad",run_on:"sensor-1",conf:"private configuration"};
+ const parameters={id:row._id};
+ const detail="/api/connectors/"+row._id;
+ const target={name:row.name,category:row.category,cust_id:row.cust_id};
+ const list="/api/connectors?"+new URLSearchParams(target);
+ const run="/api/connectors/connection_test?"+new URLSearchParams({...target,type:"ad",id:row._id});
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,tests,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   assert.equal(options.method,"GET");
+   assert.equal(options.body,undefined);
+   if(url===detail){
+     if(mode==="missing")return response({},404);
+     if(mode==="wrong-tenant")return response({data:{...row,cust_id:"tenant-b"}});
+     if(mode==="wrong-type")return response({data:{...row,type:"custom"}});
+     if(mode==="changed"&&tests)return response({data:{...row,run_on:"sensor-2"}});
+     return response({data:row});
+   }
+   if(url===list){
+     if(mode==="ambiguous")return response({data:[row,{...row,_id:"ad-2"}]});
+     if(mode==="mismatch")return response({data:[{...row,run_on:"sensor-2"}]});
+     return response({data:[row]});
+   }
+   assert.equal(url,run);
+   tests++;
+   if(mode==="denied")return response({},403);
+   if(mode==="expired")loggedIn=false;
+   if(mode==="interrupted")throw Error("fixture connection interrupted");
+   const status=mode==="failed"?401:mode==="missing-result"?undefined:200;
+   return response({data:{status,log:"private LDAP response",msg:"private destination"}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).testAdConnector,undefined);
+   assert.throws(()=>operation("connector.ad.test"));
+   const proof=createReadProof(page,origin,{allowAdConnectorTest:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).testAdConnectorCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["failed","OK",1],["denied","FORBIDDEN",1],["expired","OUTCOME_UNKNOWN",1],
+     ["missing-result","OUTCOME_UNKNOWN",1],["changed","OUTCOME_UNKNOWN",1],["interrupted","OUTCOME_UNKNOWN",1],
+     ["wrong-tenant","FORBIDDEN",0],["wrong-type","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+     ["ambiguous","CONFLICT",0],["mismatch","CONFLICT",0]
+   ]){
+     mode=scenario;
+     tests=0;
+     loggedIn=true;
+     const data={id:row._id,connectivity:scenario==="failed"?"FAILED":"PASSED",ingestion:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(parameters),status==="OK"?{status,data}:{status},scenario);
+     assert.equal(tests,count,scenario);
+   }
+   tests=0;
+   assert.deepEqual(await invoke({...parameters,host:"ldap.example.invalid"}),{status:"INVALID_INPUT"});
+   assert.equal(tests,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
