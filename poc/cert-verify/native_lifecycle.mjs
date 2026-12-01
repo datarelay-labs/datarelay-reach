@@ -41,6 +41,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateWatchlistValuesCandidate==="function"?{updateWatchlistValuesCandidate:writeGuard(proof.updateWatchlistValuesCandidate)}:{}),
     ...(typeof proof.renameWatchlistCandidate==="function"?{renameWatchlistCandidate:writeGuard(proof.renameWatchlistCandidate)}:{}),
     ...(typeof proof.createWatchlistCandidate==="function"?{createWatchlistCandidate:writeGuard(proof.createWatchlistCandidate)}:{}),
+    ...(typeof proof.addPrivateIpRangesCandidate==="function"?{addPrivateIpRangesCandidate:writeGuard(proof.addPrivateIpRangesCandidate)}:{}),
     ...(typeof proof.updateNotificationRecipientsCandidate==="function"?{updateNotificationRecipientsCandidate:writeGuard(proof.updateNotificationRecipientsCandidate)}:{}),
     ...(typeof proof.updateNotificationFlagCandidate==="function"?{updateNotificationFlagCandidate:writeGuard(proof.updateNotificationFlagCandidate)}:{}),
     ...(typeof proof.updateLogSourceParserCandidate==="function"?{updateLogSourceParserCandidate:writeGuard(proof.updateLogSourceParserCandidate)}:{}),

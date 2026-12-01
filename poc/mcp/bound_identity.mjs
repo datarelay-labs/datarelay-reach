@@ -689,6 +689,22 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("updateNotificationRecipients",{expected,recipients},unchanged,result=>
      result?.recipient_count===recipients.length?{recipient_count:recipients.length}:null);
  }
+ async function addPrivateIpRangesCandidate(p){
+   const validCidr=value=>{
+     if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/.test(value))return false;
+     const octets=value.split("/")[0].split(".");
+     return octets.every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
+   };
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"cidr")||
+      !Array.isArray(p.cidr)||!p.cidr.length||new Set(p.cidr).size!==p.cidr.length||![...p.cidr].every(validCidr))
+     return {status:"INVALID_INPUT"};
+   const cidr=Object.freeze([...p.cidr]);
+   return dispatchWrite("addPrivateIpRanges",{cidr},null,(result,status)=>{
+     if(!Number.isSafeInteger(result?.range_count)||!Number.isSafeInteger(result.added_count)||
+        result.range_count<cidr.length||result.added_count<0||result.added_count>cidr.length||(status==="UNCHANGED")!==(result.added_count===0))return null;
+     return {range_count:result.range_count,added_count:result.added_count};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -700,10 +716,10 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
-     if(result?.status===(unchanged?"UNCHANGED":"OK")){
-       const data=project(result.data);
+     if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
+       const data=project(result.data,result.status);
        if(data)return {status:result.status,data};
      }
      return {status:"OUTCOME_UNKNOWN"};
@@ -725,6 +741,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.addPrivateIpRanges==="function"?{addPrivateIpRangesCandidate}:{}),
    ...(typeof proof.updateNotificationRecipients==="function"?{updateNotificationRecipientsCandidate}:{}),
    ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),
    ...(typeof proof.updateLogSourceParser==="function"?{updateLogSourceParserCandidate}:{}),
