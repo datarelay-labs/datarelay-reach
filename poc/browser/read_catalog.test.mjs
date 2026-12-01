@@ -1130,7 +1130,7 @@ test("private watchlist rename checks prior name and verifies unchanged entries"
    const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistRename:true}),identity.name));
-   assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"FORBIDDEN"});
    mode="ok";
    assert.deepEqual(await proof.renameWatchlistCandidate({...parameters,expected:"Stale name"}),{status:"CONFLICT"});
    assert.equal(writes,0);

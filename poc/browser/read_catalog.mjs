@@ -387,6 +387,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(prior.status===403)return {status:"FORBIDDEN"};
           if(prior.status===404)return {status:"NOT_OBSERVED"};
+          if(prior.status===200&&data?._id===id&&typeof data.cust_id==="string"&&data.cust_id!==tenant)
+            return {status:"FORBIDDEN"};
           if(prior.status!==200||data?._id!==id||data.cust_id!==tenant||
              !["number","string","ip","date"].includes(data.type)||!Array.isArray(data.values)||
              !data.values.length||data.values.length>2000||new Set(data.values).size!==data.values.length||
