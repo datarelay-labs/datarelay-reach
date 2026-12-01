@@ -4876,3 +4876,84 @@ test("ATH manual run sends only a scoped actionless definition and checks manual
    else globalThis.location=oldLocation;
  }
 });
+
+test("case status changes use the native resolution values and leave linked alert states unrequested",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"case-1",cust_id:"tenant-a",name:"Lab case",status:"New",severity:"Low",assignee:"analyst",
+   tags:["investigation"],size:2,ticket_id:12,version:3};
+ const request={id:row._id,expected_status:"New",expected_resolution:"",status:"Resolved",resolution:"Benign"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,stored,writes,desired;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,detail);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET")return mode==="read-denied"?response({},403):response({data:stored});
+   assert.equal(options.method,"PUT");
+   writes++;
+   const input=JSON.parse(options.body);
+   assert.deepEqual(input,desired);
+   if(mode==="write-denied")return response({},403);
+   const {update_alerts,...fields}=input;
+   stored={...stored,...fields,version:4};
+   if(mode==="wrong-status")stored.status="Cancelled";
+   if(mode==="wrong-resolution")stored.resolution="True Positive";
+   if(mode==="changed-case")stored.tags=[];
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateCaseStatus,undefined);
+   assert.throws(()=>operation("case.status.update"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCaseStatusUpdate:true}),identity.name));
+   const invoke=input=>proof.updateCaseStatusCandidate(input);
+   for(const [scenario,status,count] of [["resolve","OK",1],["cancel","OK",1],["reopen","OK",1],["escalate","OK",1],
+     ["progress","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],["stale-resolution","CONFLICT",0],
+     ["foreign","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["wrong-status","OUTCOME_UNKNOWN",1],["wrong-resolution","OUTCOME_UNKNOWN",1],["changed-case","OUTCOME_UNKNOWN",1]]){
+     mode=scenario;
+     writes=0;
+     stored={...row};
+     let input=request;
+     desired={status:"Resolved",resolution:"Benign",update_alerts:false};
+     if(mode==="cancel"){
+       input={...request,status:"Cancelled",resolution:""};
+       desired={status:"Cancelled",resolution:"",update_alerts:false};
+     }
+     if(mode==="reopen"){
+       stored={...stored,status:"Resolved",resolution:"True Positive"};
+       input={...request,expected_status:"Resolved",expected_resolution:"True Positive",status:"New",resolution:""};
+       desired={status:"New",resolution:""};
+     }
+     if(mode==="escalate"||mode==="progress"){
+       input={...request,status:mode==="escalate"?"Escalated":"In Progress",resolution:""};
+       desired={status:input.status};
+     }
+     if(mode==="unchanged")input={...request,status:"New",resolution:""};
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     if(mode==="stale")stored.status="In Progress";
+     if(mode==="stale-resolution")stored.resolution="False Positive";
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:row._id,status:input.status,resolution:input.resolution,alert_update_requested:false}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [{...request,status:"Closed"},{...request,resolution:"None"},{...request,status:"New"},
+     {...request,update_alerts:true},{...request,comment:"extra"}])
+     assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+   assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
