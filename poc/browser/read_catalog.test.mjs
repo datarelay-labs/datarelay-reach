@@ -1807,3 +1807,83 @@ test("IDS network update uses native presets and preserves the rest of the senso
    else globalThis.location=oldLocation;
  }
 });
+
+test("log filter creation resolves the tenant and source, then verifies unassigned rules",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const parameters={name:"  Lab filter  ",cust_id:"tenant-a",source:{value:"syslog",label:"Syslog"},rules:[
+   {field:"srcport",type:"number",op:"==",value:[5560]},
+   {field:"srcip",type:"ip",op:"matches",value:"2001:db8::/32"},
+   {field:"app",type:"string",op:"exists",value:null},
+   {field:"known",type:"boolean",op:"!=",value:false}
+ ]};
+ let mode,posts,stored,signedIn;
+ const reset=value=>{mode=value;posts=0;signedIn=true;stored=null;};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
+   if(url==="/auth/getcurrentuser")return signedIn?
+     response({data:mode==="tenant"?{...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
+   if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:mode==="no-tenant"?[]:[{cust_id:"tenant-a"}]});
+   if(url==="/api/log_filter_sources")return response({data:mode==="no-source"?[]:[parameters.source]});
+   if(url==="/api/logfwd_filters"){
+     assert.equal(options.method,"POST");
+     posts++;
+     const body=JSON.parse(options.body);
+     const useSource=mode!=="no-source-request";
+     assert.deepEqual({...body,content:JSON.parse(body.content)},{name:"Lab filter",cust_id:"tenant-a",content:{
+       dev_type:useSource?"syslog":"",dev_type_label:useSource?"Syslog":"",rules:{
+         srcport:{type:"number",op:"==",value:[5560]},
+         srcip:{type:"ip",op:"matches",value:"2001:db8::/32"},
+         app:{type:"string",op:"exists",value:""},
+         known:{type:"boolean",op:"!=",value:false}
+       }
+     }});
+     if(mode==="deny")return response({},403);
+     if(mode==="invalid-native")return response({},422);
+     if(mode==="lost")signedIn=false;
+     stored={...body,_id:"filter-1",in_use:mode==="assigned"?{connector:["unexpected"]}:"{}"};
+     if(mode==="modified")stored.content=JSON.stringify({...JSON.parse(body.content),rules:{}});
+     return response({data:{_id:"filter-1"}});
+   }
+   assert.equal(url,"/api/logfwd_filters/filter-1");
+   assert.equal(options.method,"GET");
+   return response({data:stored});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createLogFilter,undefined);
+   assert.throws(()=>operation("log_filter.create"));
+   const proof=createReadProof(page,origin,{allowLogFilterCreate:true});
+   const candidate=()=>bindNativeIdentity(proof,identity.name);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["no-source-request","OK",1],["deny","FORBIDDEN",1],
+     ["invalid-native","INVALID_INPUT",1],["assigned","OUTCOME_UNKNOWN",1],["modified","OUTCOME_UNKNOWN",1],
+     ["lost","OUTCOME_UNKNOWN",1],["no-tenant","NOT_OBSERVED",0],["no-source","NOT_OBSERVED",0],["tenant","FORBIDDEN",0]
+   ]){
+     reset(scenario);
+     const result=await candidate().createLogFilterCandidate(scenario==="no-source-request"?{...parameters,source:null}:parameters);
+     assert.deepEqual(result,status==="OK"?{status,data:{id:"filter-1",name:"Lab filter",
+       cust_id:"tenant-a",rule_count:4,assigned:false}}:{status});
+     assert.equal(posts,count,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   for(const rules of [[parameters.rules[0],parameters.rules[0]],
+     [{...parameters.rules[0],op:"unsupported"}],[{...parameters.rules[1],value:"2001:db8::/129"}],
+     [{...parameters.rules[0],field:"__proto__"}]])
+     assert.equal((await bound.createLogFilterCandidate({...parameters,rules})).status,"INVALID_INPUT");
+   assert.equal((await bound.createLogFilterCandidate({...parameters,attach:"sensor"})).status,"INVALID_INPUT");
+   assert.equal(posts,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
