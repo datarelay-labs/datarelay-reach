@@ -2201,3 +2201,65 @@ test("saved query test uses native execution and returns scoped match evidence o
    else globalThis.location=oldLocation;
  }
 });
+
+test("syslog verification checks the parser and normalized sample without releasing raw data",async()=>{
+ const origin="https://fixture.invalid",path="/api/queries/_test";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const end=Math.floor(Date.now()/1000)*1000,start=end-60000;
+ const parameters={source:"fixture_source",parser:"fixture_parser",event_type:"fixture_event",start,end};
+ const pairs=[["msg_origin.source",parameters.source],["msg_origin.processor.type","log_forwarder"],
+   ["msg_origin.processor.name",parameters.parser],["event_type",parameters.event_type]];
+ const nativeConditions={modifier:"or",conditions:[{modifier:"and",conditions:pairs.map(([field,value])=>
+   ({field,type:"string",op:"==",value:[value]}))}]};
+ let mode,calls,active;
+ const reset=value=>{mode=value;calls=0;active=true;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
+   assert.equal(url,path);
+   assert.equal(options.method,"POST");
+   calls++;
+   assert.deepEqual(JSON.parse(options.body),{type:"query",cust_id:identity.cust_id,data_source:["aella-syslog-*"],
+     time_range:{type:"absolute",from:start/1000,to:end/1000},conditions:nativeConditions,limit:1});
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   if(mode==="empty")return response({data:{total:0,results:[]}});
+   const row={tenantid:mode==="cross-tenant"?"other":identity.cust_id,timestamp:start,event_type:parameters.event_type,
+     msg_origin:{source:parameters.source,processor:{type:"log_forwarder",name:mode==="wrong-parser"?"other":parameters.parser}},
+     message:"original log must be discarded",...(mode==="parse-error"?{parser_err_msg:"private diagnostics"}:{})};
+   return response({data:{total:12,results:[{_source:row}]}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
+   assert.throws(()=>operation("ingestion.syslog.verify"));
+   for(const [scenario,sample] of [["match","normalized_match"],["parse-error","parser_error"],["empty","not_observed"]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.verify",parameters),
+       {status:"OK",data:{window_start:start,window_end:end,reported_total:scenario==="empty"?0:12,
+         completeness:"unverified",sample}});
+     assert.equal(calls,1);
+   }
+   for(const [scenario,status] of [["cross-tenant","UPSTREAM_ERROR"],["wrong-parser","UPSTREAM_ERROR"],
+     ["denied","FORBIDDEN"],["lost","AUTH_REQUIRED"]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.verify",parameters),{status});
+     assert.equal(calls,1);
+   }
+   reset("match");
+   assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.verify",
+     {...parameters,data_source:["other-index"]}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
