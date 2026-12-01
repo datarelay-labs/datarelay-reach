@@ -4649,3 +4649,78 @@ test("Modular Sensor buffering enables and resizes selected buffers without a cl
    else globalThis.location=oldLocation;
  }
 });
+
+test("AD connector interval edit preserves masked credentials, configuration and active scope",async()=>{
+ const origin="https://fixture.invalid",path="/api/connectors";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"connector-1",expected_minutes:5,interval_minutes:15};
+ const conf={interval:"5",ad_domain:"example.invalid",use_ssl:true};
+ const row={_id:request.id,name:"Directory logs",category:"idp",type:"ad",cust_id:"tenant-a",org_id:"org-a",active:true,
+   run_on:"sensor-1",is_collect:true,is_respond:false,modified_at:3,conf:JSON.stringify(conf),filter_list:[{id:"filter-1"}]};
+ const schema={common_fields:[{field_name:"interval",type:"number",backend_validator:"positive_integer"},
+   {field_name:"ad_domain",type:"text"},{field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"},
+   {field_name:"password",type:"password"}]};
+ const list=path+"?"+new URLSearchParams({name:row.name,category:row.category,cust_id:row.cust_id});
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,stored,writes,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(options.method==="GET"){
+     if(url===list)return response({data:mode==="ambiguous"?[stored,{...stored,_id:"other"}]:[stored]});
+     if(url===path+"/configurations")return response({data:mode==="unsupported"?{}:{idp:{ad:schema}}});
+     assert.equal(url,path+"/"+row._id);
+     reads++;
+     return mode==="read-denied"?response({},403):response({data:mode==="stale"&&reads===2?{...stored,modified_at:4}:stored});
+   }
+   assert.equal(url,path);
+   assert.equal(options.method,"PUT");
+   writes++;
+   const submitted=JSON.parse(options.body);
+   assert.deepEqual(submitted,{name:row.name,cust_id:row.cust_id,category:row.category,type:row.type,run_on:row.run_on,
+     is_collect:true,is_respond:false,filter_list:["filter-1"],advanced_setting:true,conf:JSON.stringify({...conf,interval:15})});
+   if(mode==="write-denied")return response({},403);
+   stored={...stored,conf:submitted.conf};
+   if(mode==="wrong-interval")stored.conf=JSON.stringify({...conf,interval:6});
+   if(mode==="changed-config")stored.conf=JSON.stringify({...conf,interval:15,use_ssl:false});
+   if(mode==="changed-filter")stored.filter_list=[];
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateAdInterval,undefined);
+   assert.throws(()=>operation("connector.ad.interval.update"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowAdIntervalUpdate:true}),identity.name));
+   for(const [scenario,status,count] of [["save","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["unsupported","NOT_OBSERVED",0],["ambiguous","CONFLICT",0],["unmasked","FORBIDDEN",0],["foreign","FORBIDDEN",0],
+     ["non-ad","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["wrong-interval","OUTCOME_UNKNOWN",1],["changed-config","OUTCOME_UNKNOWN",1],["changed-filter","OUTCOME_UNKNOWN",1]]){
+     mode=scenario;
+     reads=writes=0;
+     stored={...row};
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     if(mode==="non-ad")stored.type="demo";
+     if(mode==="unmasked")stored.conf=JSON.stringify({...conf,password:"fixture-only"});
+     const input=mode==="unchanged"?{...request,interval_minutes:5}:request;
+     assert.deepEqual(await proof.updateAdIntervalCandidate(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:row._id,interval_minutes:input.interval_minutes,propagation:"NOT_VERIFIED"}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [{...request,interval_minutes:0},{...request,interval_minutes:1.5},{...request,password:"fixture-only"}])
+     assert.deepEqual(await proof.updateAdIntervalCandidate(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.updateAdIntervalCandidate(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

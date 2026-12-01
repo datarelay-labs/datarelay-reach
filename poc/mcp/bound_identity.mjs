@@ -971,6 +971,17 @@ export function bindNativeIdentity(proof,expected){
      (!editLabels||labelsMatch(result.labels,parameters.labels))?
        {ip:address,latitude,longitude,...(editLabels?{labels:parameters.labels}:{})}:null);
  }
+ async function updateAdIntervalCandidate(parameters){
+   const keys=["id","expected_minutes","interval_minutes"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected_minutes,interval_minutes}=parameters;
+   if(typeof id!=="string"||![expected_minutes,interval_minutes].every(value=>Number.isSafeInteger(value)&&value>0))
+     return {status:"INVALID_INPUT"};
+   return dispatchWrite("updateAdInterval",{id,expected_minutes,interval_minutes},expected_minutes===interval_minutes,result=>
+     result?.id===id&&result.interval_minutes===interval_minutes&&result.propagation==="NOT_VERIFIED"?
+       {id,interval_minutes,propagation:"NOT_VERIFIED"}:null);
+ }
  async function updateConnectorFiltersCandidate(parameters){
    const keys=["id","expected","filter_ids"];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
@@ -1268,7 +1279,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
@@ -1305,6 +1316,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateOrganizationAiSetting==="function"?{updateOrganizationAiSettingCandidate}:{}),
    ...(typeof proof.rescheduleReport==="function"?{rescheduleReportCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
+   ...(typeof proof.updateAdInterval==="function"?{updateAdIntervalCandidate}:{}),
    ...(typeof proof.updateConnectorFilters==="function"?{updateConnectorFiltersCandidate}:{}),
    ...(typeof proof.testAdConnector==="function"?{testAdConnectorCandidate}:{}),
    ...(typeof proof.activateConnector==="function"?{activateConnectorCandidate}:{}),
