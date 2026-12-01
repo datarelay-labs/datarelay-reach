@@ -890,6 +890,17 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,dashboard_id:result.dashboard_id,report_frequency:result.report_frequency};
    });
  }
+ async function updateSensorLogForwarderCandidate(parameters){
+   const fields=["enabled","worker_count","batch_size"];
+   const hasFields=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+     Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+   if(!hasFields(parameters,["id","expected","settings"])||typeof parameters.id!=="string"||
+      !hasFields(parameters.expected,fields)||!hasFields(parameters.settings,fields))return {status:"INVALID_INPUT"};
+   const {id}=parameters,expected={...parameters.expected},settings={...parameters.settings};
+   return dispatchWrite("updateSensorLogForwarder",{id,expected,settings},null,result=>
+     result?.id===id&&result.propagation==="NOT_VERIFIED"&&hasFields(result.settings,fields)&&
+     fields.every(key=>result.settings[key]===settings[key])?{id,settings,propagation:"NOT_VERIFIED"}:null);
+ }
  async function updateSensorIdsNetworksCandidate(parameters){
    let request;
    try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
@@ -1021,7 +1032,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1042,6 +1053,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.renameAutoTriage==="function"?{renameAutoTriageCandidate}:{}),
    ...(typeof proof.createClusterHealthRule==="function"?{createClusterHealthRuleCandidate}:{}),
    ...(typeof proof.createLogFilter==="function"?{createLogFilterCandidate}:{}),
+   ...(typeof proof.updateSensorLogForwarder==="function"?{updateSensorLogForwarderCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),

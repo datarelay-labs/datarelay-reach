@@ -3074,3 +3074,91 @@ test("Data Analyzer receiver creation and reassignment use native analyzer assoc
    if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
  }
 });
+
+test("modular sensor Log Forwarder settings preserve the rest of the active profile",async()=>{
+ const origin="https://fixture.invalid",base="/api/sifter_policies/profile-1",detail=base+"?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const expected={enabled:false,worker_count:4,batch_size:100};
+ const settings={enabled:true,worker_count:8,batch_size:1000};
+ const request={id:"profile-1",expected,settings};
+ const original={enabled_modules:{module_list:["network traffic","ids"],extra:true},
+   sensor:{log_forwarder:{worker_num:4,batch_size:100,compression_enabled:1},another_setting:7},
+   ipport_groups:{HOME_NET:"any"}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Lab modular",type:"modular_sensor",
+   receiver_ids:["receiver-1"],prefilter_disable:false,mt_max_file_size:10,dev_conf:JSON.stringify(original)};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,calls,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     assert.equal(url,detail);
+     return mode==="read-denied"?response({},403):response({data:stored});
+   }
+   assert.equal(url,base);
+   assert.equal(options.method,"PUT");
+   calls++;
+   const {dev_conf,...sent}=JSON.parse(options.body),next=JSON.parse(dev_conf);
+   assert.deepEqual(sent,{id:row.id,cust_id:row.cust_id,name:row.name,type:row.type,
+     receiver_ids:row.receiver_ids,prefilter_disable:false,mt_max_file_size:10});
+   const disabling=mode==="disable";
+   const moduleList=disabling?original.enabled_modules.module_list:[...original.enabled_modules.module_list,"log forwarder"];
+   assert.deepEqual(next,{...original,enabled_modules:{...original.enabled_modules,module_list:moduleList},
+     sensor:{...original.sensor,log_forwarder:{...original.sensor.log_forwarder,
+       worker_num:disabling?8:settings.worker_count,batch_size:disabling?1000:settings.batch_size}}});
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode==="wrong-setting")next.sensor.log_forwarder.batch_size=99;
+   if(mode==="dropped-field")delete next.sensor.another_setting;
+   stored={...stored,dev_conf:JSON.stringify(next)};
+   return response({data:{id:row.id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorLogForwarder,undefined);
+   assert.throws(()=>operation("sensor.profile.log_forwarder.update"));
+   const proof=createReadProof(page,origin,{allowSensorLogForwarderUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateSensorLogForwarderCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["disable","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["standard","FORBIDDEN",0],["cross-tenant","FORBIDDEN",0],["masked","NOT_OBSERVED",0],
+     ["read-denied","FORBIDDEN",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["lost","OUTCOME_UNKNOWN",1],["wrong-setting","OUTCOME_UNKNOWN",1],["dropped-field","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     calls=0;
+     loggedIn=true;
+     stored={...row};
+     if(mode==="standard")stored.type="";
+     if(mode==="cross-tenant")stored.cust_id="other";
+     if(mode==="masked")stored.dev_conf=JSON.stringify({...original,tenable:{is_linking_key_configured:true}});
+     if(mode==="disable")stored.dev_conf=JSON.stringify({...original,
+       enabled_modules:{...original.enabled_modules,module_list:[...original.enabled_modules.module_list,"log forwarder"]},
+       sensor:{...original.sensor,log_forwarder:{...original.sensor.log_forwarder,worker_num:8,batch_size:1000}}});
+     const input=mode==="unchanged"?{...request,settings:expected}:
+       mode==="stale"?{...request,expected:{...expected,batch_size:101}}:
+       mode==="disable"?{...request,expected:settings,settings:{...settings,enabled:false}}:request;
+     const data={id:row.id,settings:input.settings,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(calls,count,scenario);
+   }
+   calls=0;
+   loggedIn=true;
+   for(const invalid of [{...settings,worker_count:33},{...settings,batch_size:1001},{...settings,batch_size:null}])
+     assert.deepEqual(await invoke({...request,settings:invalid}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const guarded=lifecycle.wrapProof(bindNativeIdentity(proof,identity.name));
+   await lifecycle.dispose();
+   assert.deepEqual(await guarded.updateSensorLogForwarderCandidate(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
