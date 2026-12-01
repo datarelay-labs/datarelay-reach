@@ -1316,3 +1316,46 @@ test("native log source creation verifies saved parser routing and tenant",async
    assert.throws(()=>operation("log_source.create"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("log source parser update preserves routing fields and verifies saved parser",async()=>{
+ const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={id:"log-1",expected_port:5523,expected_name:"AIX",parser_port:5568,parser_port_name:"Versa"};
+ const original={_id:"log-1",cust_id:"tenant-a",addresses:["192.0.2.1"],ingestion_port:514,tls:false,udp:true,
+   parser_port:parameters.expected_port,parser_port_name:parameters.expected_name};
+ let saved=original,writes=0,mode="foreign";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"?cust_id=tenant-a")return json({data:[{...saved,cust_id:mode==="foreign"?"other":"tenant-a"}]});
+   assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+   const expected={...original,parser_port:parameters.parser_port,parser_port_name:parameters.parser_port_name};
+   assert.deepEqual(JSON.parse(options.body),[expected]);
+   if(mode==="denied")return json({},403);
+   saved={...expected,addresses:mode==="mismatch"?["192.0.2.2"]:expected.addresses};
+   return json({data:[saved]});
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowLogSourceParserUpdate:true}),identity.name));
+   assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"FORBIDDEN"});
+   mode="ok";assert.deepEqual(await proof.updateLogSourceParserCandidate({...parameters,expected_port:5555}),{status:"CONFLICT"});
+   assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   saved=original;mode="ok";
+   const {expected_port,expected_name,...data}=parameters;
+   assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"OK",data});
+   assert.deepEqual(await proof.updateLogSourceParserCandidate({...data,expected_port:data.parser_port,expected_name:data.parser_port_name}),{status:"UNCHANGED",data});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,3);
+   assert.throws(()=>operation("log_source.parser.update"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

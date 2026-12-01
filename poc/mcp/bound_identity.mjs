@@ -654,6 +654,21 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,...configuration,address_count:request.addresses.length};
    });
  }
+ async function updateLogSourceParserCandidate(p){
+   const validPort=value=>Number.isInteger(value)&&value>=1&&value<=65535;
+   const validName=value=>typeof value==="string"&&value.trim()&&!/[\x00-\x1f\x7f]/u.test(value);
+   const keys=["id","expected_port","expected_name","parser_port","parser_port_name"];
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
+      !validPort(p.expected_port)||!validPort(p.parser_port)||!validName(p.expected_name)||!validName(p.parser_port_name))
+     return {status:"INVALID_INPUT"};
+   const {id,expected_port,expected_name,parser_port,parser_port_name}=p;
+   const unchanged=expected_port===parser_port&&expected_name===parser_port_name;
+   return dispatchWrite("updateLogSourceParser",{id,expected_port,expected_name,parser_port,parser_port_name},unchanged,result=>{
+     if(result?.id!==id||result.parser_port!==parser_port||result.parser_port_name!==parser_port_name)return null;
+     return {id,parser_port,parser_port_name};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -665,7 +680,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data);
@@ -690,6 +705,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.updateLogSourceParser==="function"?{updateLogSourceParserCandidate}:{}),
    ...(typeof proof.createLogSource==="function"?{createLogSourceCandidate}:{}),
    ...(typeof proof.createReceiver==="function"?{createReceiverCandidate}:{}),
    ...(typeof proof.cloneSensorProfile==="function"?{cloneSensorProfileCandidate}:{}),
