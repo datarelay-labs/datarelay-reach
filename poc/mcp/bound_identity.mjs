@@ -738,6 +738,25 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("createCustomGeoOverride",{...p},false,result=>
      result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
  }
+ async function updateCustomGeoCoordinatesCandidate(p){
+   const ip=value=>{
+     if(typeof value!=="string")return false;
+     if(/^[0-9a-f:.]+$/i.test(value)&&value.includes(":")){
+       try{return new URL("http://["+value+"]/").hostname.length>0;}catch{return false;}
+     }
+     const parts=value.split(".");
+     return parts.length===4&&parts.every(part=>/^\d{1,3}$/.test(part)&&String(Number(part))===part&&Number(part)<=255);
+   };
+   const keys=["ip","latitude","longitude","expected_latitude","expected_longitude"];
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(p,key))||!ip(p.ip)||
+      ![p.latitude,p.expected_latitude].every(v=>Number.isFinite(v)&&Math.abs(v)<=90)||
+      ![p.longitude,p.expected_longitude].every(v=>Number.isFinite(v)&&Math.abs(v)<=180))
+     return {status:"INVALID_INPUT"};
+   const {ip:address,latitude,longitude,expected_latitude,expected_longitude}=p;
+   return dispatchWrite("updateCustomGeoCoordinates",{...p},latitude===expected_latitude&&longitude===expected_longitude,result=>
+     result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -749,7 +768,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -774,6 +793,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.updateCustomGeoCoordinates==="function"?{updateCustomGeoCoordinatesCandidate}:{}),
    ...(typeof proof.createCustomGeoOverride==="function"?{createCustomGeoOverrideCandidate}:{}),
    ...(typeof proof.addDnsTrackingDomains==="function"?{addDnsTrackingDomainsCandidate}:{}),
    ...(typeof proof.addPrivateIpRanges==="function"?{addPrivateIpRangesCandidate}:{}),

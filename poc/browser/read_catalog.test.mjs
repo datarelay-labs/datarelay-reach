@@ -1542,3 +1542,42 @@ test("Custom Geo creation checks coordinates and reads back the tenant override"
    assert.throws(()=>operation("enrichment.custom_geo.create"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("Custom Geo coordinates update checks prior location and preserves metadata",async()=>{
+ const origin="https://fixture.invalid",path="/api/enrich/custom_geo";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=body=>new Response(JSON.stringify(body),{headers:{"content-type":"application/json"}});
+ const parameters={ip:"2001:db8::1",expected_latitude:10,expected_longitude:20,latitude:30,longitude:40};
+ const initial={ip:"2001:0db8::1",latitude:"10",longitude:"20",city:"Fixture",cust_id:"tenant-a",_id:"prior"};
+ let saved=initial,writes=0,mode="mismatch";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"?cust_id=tenant-a")return json({data:[saved]});
+   assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+   const body=JSON.parse(options.body),{_id,...fields}=initial;
+   assert.deepEqual(body,{upsert:[{...fields,latitude:"30",longitude:"40"}]});
+   saved={...body.upsert[0],city:mode==="mismatch"?"Unexpected":fields.city};
+   return new Response("OK",{status:200});
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCustomGeoUpdate:true}),identity.name));
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...parameters,expected_longitude:19}),{status:"CONFLICT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";saved=initial;
+   const {ip,latitude,longitude}=parameters,data={ip,latitude,longitude};
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"OK",data});
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...data,expected_latitude:latitude,expected_longitude:longitude}),{status:"UNCHANGED",data});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,2);
+   assert.throws(()=>operation("enrichment.custom_geo.coordinates.update"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
