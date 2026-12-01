@@ -2019,7 +2019,7 @@ test("Auto Triage rename preserves scope, credentials and operational configurat
  }
 });
 
-test("detection profile creation and preference update verify saved settings and no assignments",async()=>{
+test("detection profile writes verify settings and preserve tenant assignments",async()=>{
  const origin="https://fixture.invalid";
  const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
  const sha=value=>createHash("sha256").update(value).digest("hex");
@@ -2029,7 +2029,13 @@ test("detection profile creation and preference update verify saved settings and
  const profile={_id:"profile-1",name:"Lab profile",org_id:"org-a",tenants:[],settings};
  const input={id:profile._id,preference:"experimental",expected:"silent",mode:"off"};
  let mode,writes,saved,active;
- const reset=value=>{mode=value;writes=0;saved=value.startsWith("create")?null:structuredClone(profile);active=true;};
+ const reset=value=>{
+   mode=value;
+   writes=0;
+   saved=value.startsWith("create")?null:structuredClone(profile);
+   if(value.startsWith("rename"))saved.tenants=["tenant-b","tenant-a"];
+   active=true;
+ };
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
@@ -2053,6 +2059,14 @@ test("detection profile creation and preference update verify saved settings and
    }
    assert.equal(url,"/api/dms/profile_settings");
    assert.equal(options.method,"PUT");
+   if(mode.startsWith("rename")){
+     assert.deepEqual(body,{_id:profile._id,profile_id:profile._id,name:"Renamed profile",settings});
+     if(mode==="rename-conflict")return response({},409);
+     saved.name=body.name;
+     if(mode==="rename-assignment-changed")saved.tenants=[];
+     else saved.tenants.reverse();
+     return response({data:{_id:profile._id}});
+   }
    assert.deepEqual(body,{_id:profile._id,profile_id:profile._id,name:profile.name,settings:{
      ...settings,new_detection_preference:{...settings.new_detection_preference,rule:{
        ...settings.new_detection_preference.rule,experimental:mode==="to-on"?"on":mode==="to-silent"?"silent":"off"
@@ -2068,8 +2082,9 @@ test("detection profile creation and preference update verify saved settings and
    const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
    assert.equal(createReadProof(page,origin).createDetectionProfile,undefined);
    assert.equal(createReadProof(page,origin).updateDetectionPreference,undefined);
+   assert.equal(createReadProof(page,origin).renameDetectionProfile,undefined);
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{
-     allowDetectionProfileCreate:true,allowDetectionPreferenceUpdate:true
+     allowDetectionProfileCreate:true,allowDetectionPreferenceUpdate:true,allowDetectionProfileRename:true
    }),identity.name);
    for(const [scenario,status] of [["create","OK"],["create-assigned","OUTCOME_UNKNOWN"],["create-denied","FORBIDDEN"]]){
      reset(scenario);
@@ -2091,8 +2106,18 @@ test("detection profile creation and preference update verify saved settings and
        {status:"OK",data:{id:profile._id,preference:input.preference,mode:requested,tenant_count:0}});
      assert.equal(writes,1);
    }
+   const rename={id:profile._id,expected:profile.name,name:" Renamed profile "};
+   for(const [scenario,status] of [["rename","OK"],["rename-conflict","CONFLICT"],["rename-assignment-changed","OUTCOME_UNKNOWN"]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().renameDetectionProfileCandidate(rename),status==="OK"?
+       {status,data:{id:profile._id,name:"Renamed profile",tenant_count:2}}:{status});
+     assert.equal(writes,1);
+   }
    reset("ok");
    const bound=candidate();
+   assert.equal((await bound.renameDetectionProfileCandidate({...rename,expected:"stale"})).status,"CONFLICT");
+   assert.equal((await bound.renameDetectionProfileCandidate({...rename,name:profile.name})).status,"UNCHANGED");
+   assert.equal((await bound.renameDetectionProfileCandidate({...rename,name:"Default Profile"})).status,"INVALID_INPUT");
    assert.equal((await bound.createDetectionProfileCandidate({name:profile.name})).status,"CONFLICT");
    assert.equal((await bound.updateDetectionPreferenceCandidate({...input,expected:"on"})).status,"CONFLICT");
    assert.equal((await bound.updateDetectionPreferenceCandidate({...input,mode:"silent"})).status,"UNCHANGED");
@@ -2101,6 +2126,7 @@ test("detection profile creation and preference update verify saved settings and
    assert.equal((await bound.updateDetectionPreferenceCandidate(input)).status,"FORBIDDEN");
    saved.tenants=[];
    saved.name="Default Profile";
+   assert.equal((await bound.renameDetectionProfileCandidate(rename)).status,"FORBIDDEN");
    assert.equal((await bound.updateDetectionPreferenceCandidate(input)).status,"FORBIDDEN");
    assert.equal(writes,0);
  }finally{
