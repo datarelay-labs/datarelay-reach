@@ -912,7 +912,15 @@ test("native ATH creation verifies an inactive definition without actions",async
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/queries/q1")return json({data:{id:"q1",type:"query",cust_id:mode==="foreign"?"other":"tenant-a"}});
    if(url===path+"?cust_id=tenant-a")return json({data:mode==="duplicate"?[{name:parameters.name}]:[]});
-   if(url===path+"/ath-1")return json({data:mode==="active"?{...saved,active:true}:saved});
+   if(url===path+"/ath-1"&&options.method==="GET")return json({data:mode==="active"?{...saved,active:true}:saved});
+   if(url===path+"/ath-1"){
+     assert.equal(options.method,"PUT");writes++;
+     const update=JSON.parse(options.body),conf=JSON.parse(update.conf);
+     assert.equal(update.active,false);assert.deepEqual(conf.actions,{});
+     assert.deepEqual(conf.trigger.schedule,{interval:"8m"});
+     assert.equal(conf.metadata.interval.value,8);
+     saved={...saved,...update};return json({});
+   }
    assert.equal(url,path);assert.equal(options.method,"POST");writes++;
    const input=JSON.parse(options.body),conf=JSON.parse(input.conf);
    assert.equal(input.active,false);assert.deepEqual(input.tenants,["tenant-a"]);
@@ -937,6 +945,10 @@ test("native ATH creation verifies an inactive definition without actions",async
    assert.deepEqual(await proof.createAthDefinitionCandidate({...parameters,name:" Lab definition "}),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
    await lifecycle.dispose();
    assert.deepEqual(await proof.createAthDefinitionCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
+   const schedule={...args,op:{id:"ath.definition.schedule",path,method:"PUT"},parameters:{...parameters,id:"ath-1",expected_minutes:5,interval_minutes:8}};
+   mode="active";assert.deepEqual(await browserRead(schedule),{status:"CONFLICT"});assert.equal(writes,4);
+   mode="ok";assert.deepEqual(await browserRead(schedule),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,interval_minutes:8}});
+   assert.deepEqual(await browserRead(schedule),{status:"CONFLICT"});
+   assert.equal(writes,5);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
