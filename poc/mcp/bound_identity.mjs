@@ -948,6 +948,20 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,app_id:result.app_id,app_name:result.app_name,cust_id:result.cust_id,proto:result.proto,assigned:false};
    });
  }
+ function createTrafficGroupCandidate(parameters){return writeTrafficGroup(parameters,false);}
+ function updateTrafficGroupCandidate(parameters){return writeTrafficGroup(parameters,true);}
+ async function writeTrafficGroup(parameters,updating){
+   let request;
+   try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
+   if(!request||typeof request.name!=="string"||typeof request.cust_id!=="string"||!Array.isArray(request.apps))
+     return {status:"INVALID_INPUT"};
+   return dispatchWrite(updating?"updateTrafficGroup":"createTrafficGroup",request,updating?null:false,result=>{
+     if(typeof result?.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(result.id)||updating&&result.id!==request.id||
+        result.name!==request.name.trim()||result.cust_id!==request.cust_id||
+        result.app_count!==request.apps.length||result.assigned!==false)return null;
+     return {id:result.id,name:result.name,cust_id:result.cust_id,app_count:result.app_count,assigned:false};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -959,7 +973,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -970,6 +984,8 @@ export function bindNativeIdentity(proof,expected){
    finally{writeInProgress=false;}
  }
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+   ...(typeof proof.createTrafficGroup==="function"?{createTrafficGroupCandidate}:{}),
+   ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
    ...(typeof proof.createTrafficApplication==="function"?{createTrafficApplicationCandidate}:{}),
    ...(typeof proof.activateBuiltinParser==="function"?{activateBuiltinParserCandidate}:{}),
    ...(typeof proof.createDetectionProfile==="function"?{createDetectionProfileCandidate}:{}),

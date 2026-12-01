@@ -2497,3 +2497,88 @@ test("custom traffic application creation verifies native criteria and no assign
    else globalThis.location=oldLocation;
  }
 });
+
+test("traffic group creation and updates verify tenant-visible applications and complete membership",async()=>{
+ const origin="https://fixture.invalid",path="/api/traffic_filter_tags",scope="?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const input={name:" New group ",cust_id:"tenant-a",apps:["1","20027"]};
+ const original={_id:"group-1",name:"Old group",cust_id:"tenant-a",org_id:"org-a",system:false,apps:["1"],in_use:[]};
+ const update={...input,id:original._id,expected:{name:original.name,apps:original.apps}};
+ let mode,writes,stored,active;
+ const reset=value=>{
+   mode=value;writes=0;active=true;
+   stored=value.startsWith("update")?structuredClone(original):null;
+   if(mode==="update-assigned")stored.in_use=["sensor-profile"];
+   if(mode==="update-cross-tenant")stored.cust_id="other";
+ };
+ const response=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
+     {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
+   if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:mode==="missing-tenant"?[]:[{cust_id:"tenant-a"}]});
+   if(url==="/api/app_list"+scope){
+     assert.equal(options.method,"GET");
+     return response({data:mode==="missing-app"?{"1":"HTTP"}:{"1":"HTTP","20027":"Custom app"}});
+   }
+   if(url===path+"/"+original._id+scope&&options.method==="GET")return stored?response({data:stored}):response({},404);
+   if(mode.startsWith("update")){
+     assert.equal(url,path+"/"+original._id+scope);
+     assert.equal(options.method,"PUT");
+   }else{
+     assert.equal(url,path);
+     assert.equal(options.method,"POST");
+   }
+   writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{...input,name:"New group"});
+   if(mode==="denied"||mode==="update-denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")active=false;
+   stored={...original,...body,apps:[...body.apps].reverse()};
+   if(mode==="incomplete")stored.apps.pop();
+   if(mode==="update-unexpected-usage")stored.in_use=["sensor-profile"];
+   return response({data:{_id:original._id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createTrafficGroup,undefined);
+   assert.equal(createReadProof(page,origin).updateTrafficGroup,undefined);
+   assert.throws(()=>operation("traffic.group.create"));
+   assert.throws(()=>operation("traffic.group.update"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{
+     allowTrafficGroupCreate:true,allowTrafficGroupUpdate:true
+   }),identity.name);
+   const expected={id:original._id,name:"New group",cust_id:"tenant-a",app_count:2,assigned:false};
+   for(const [scenario,status,count] of [["create","OK",1],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["lost","OUTCOME_UNKNOWN",1],["incomplete","OUTCOME_UNKNOWN",1],["missing-app","NOT_OBSERVED",0],
+     ["missing-tenant","NOT_OBSERVED",0],["tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().createTrafficGroupCandidate(input),status==="OK"?{status,data:expected}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   for(const [scenario,status,count] of [["update","OK",1],["update-denied","FORBIDDEN",1],
+     ["update-unexpected-usage","OUTCOME_UNKNOWN",1],["update-assigned","FORBIDDEN",0],["update-cross-tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().updateTrafficGroupCandidate(update),status==="OK"?{status,data:expected}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   reset("update");
+   const bound=candidate();
+   assert.equal((await bound.updateTrafficGroupCandidate({...update,expected:{...update.expected,name:"stale"}})).status,"CONFLICT");
+   assert.equal((await bound.updateTrafficGroupCandidate({...update,name:original.name,apps:original.apps})).status,"UNCHANGED");
+   assert.equal((await bound.createTrafficGroupCandidate({...input,apps:["1","1"]})).status,"INVALID_INPUT");
+   assert.equal((await bound.createTrafficGroupCandidate({...input,attach:"sensor-profile"})).status,"INVALID_INPUT");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
