@@ -41,6 +41,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateWatchlistValuesCandidate==="function"?{updateWatchlistValuesCandidate:writeGuard(proof.updateWatchlistValuesCandidate)}:{}),
     ...(typeof proof.renameWatchlistCandidate==="function"?{renameWatchlistCandidate:writeGuard(proof.renameWatchlistCandidate)}:{}),
     ...(typeof proof.createWatchlistCandidate==="function"?{createWatchlistCandidate:writeGuard(proof.createWatchlistCandidate)}:{}),
+    ...(typeof proof.createReceiverCandidate==="function"?{createReceiverCandidate:writeGuard(proof.createReceiverCandidate)}:{}),
     ...(typeof proof.cloneSensorProfileCandidate==="function"?{cloneSensorProfileCandidate:writeGuard(proof.cloneSensorProfileCandidate)}:{}),
     ...(typeof proof.createSensorProfileCandidate==="function"?{createSensorProfileCandidate:writeGuard(proof.createSensorProfileCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),

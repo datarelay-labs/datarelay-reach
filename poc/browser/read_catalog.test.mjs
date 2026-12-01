@@ -1234,3 +1234,45 @@ test("native sensor profile clone verifies visible configuration and blocks a ma
    assert.throws(()=>operation("sensor.profile.clone"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("receiver create requires native root and verifies saved destination",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers";
+ const root={name:"fixture",user_id:"u1",user_role:"root"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={name:"Lab receiver",type:"json",host:"receiver.example",port:8889,transport:"https"};
+ let mode="tenant",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:mode==="tenant"?{...root,user_role:"tenant",cust_id:"tenant-a"}:root});
+   if(url===path+"/new-receiver")return json({data:{...saved,port:mode==="mismatch"?8888:saved.port}});
+   assert.equal(url,path);
+   if(options.method==="GET")return json({data:mode==="duplicate"?[{id:"prior",name:parameters.name}]:[]});
+   assert.equal(options.method,"POST");writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{name:parameters.name,type:"json",ip:parameters.host,port:parameters.port,trans_media:"https"});
+   if(mode==="denied")return json({},403);
+   saved={id:"new-receiver",...body};
+   return json({data:saved},201);
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const newProof=()=>bindNativeIdentity(createReadProof(page,origin,{allowReceiverCreate:true}),root.name);
+   assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
+   mode="duplicate";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"CONFLICT"});
+   assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(newProof());
+   assert.deepEqual(await proof.createReceiverCandidate(parameters),{status:"OK",data:{id:"new-receiver",...parameters}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createReceiverCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,3);
+   assert.throws(()=>operation("receiver.create"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
