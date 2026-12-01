@@ -890,6 +890,17 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,dashboard_id:result.dashboard_id,report_frequency:result.report_frequency};
    });
  }
+ async function updateSensorLogFiltersCandidate(parameters){
+   const keys=["id","expected","filter_ids"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key))||!Array.isArray(parameters.expected)||!Array.isArray(parameters.filter_ids))
+     return {status:"INVALID_INPUT"};
+   const {id}=parameters,expected=[...parameters.expected],filter_ids=[...parameters.filter_ids];
+   return dispatchWrite("updateSensorLogFilters",{id,expected,filter_ids},null,result=>
+     result?.id===id&&result.propagation==="NOT_VERIFIED"&&Array.isArray(result.filter_ids)&&
+     result.filter_ids.length===filter_ids.length&&filter_ids.every((filter,index)=>result.filter_ids[index]===filter)?
+       {id,filter_ids,propagation:"NOT_VERIFIED"}:null);
+ }
  async function updateSensorLogForwarderCandidate(parameters){
    const fields=["enabled","worker_count","batch_size"];
    const hasFields=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -1032,7 +1043,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1053,6 +1064,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.renameAutoTriage==="function"?{renameAutoTriageCandidate}:{}),
    ...(typeof proof.createClusterHealthRule==="function"?{createClusterHealthRuleCandidate}:{}),
    ...(typeof proof.createLogFilter==="function"?{createLogFilterCandidate}:{}),
+   ...(typeof proof.updateSensorLogFilters==="function"?{updateSensorLogFiltersCandidate}:{}),
    ...(typeof proof.updateSensorLogForwarder==="function"?{updateSensorLogForwarderCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),

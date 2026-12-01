@@ -3162,3 +3162,89 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("sensor profile log filters use native IDs and preserve other profile settings",async()=>{
+ const origin="https://fixture.invalid",path="/api/sifter_policies/profile-1",detail=path+"?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"profile-1",expected:["first"],filter_ids:["second","global-filter"]};
+ const initial={enabled_modules:{module_list:["log forwarder","ids"]},
+   sensor:{log_forwarder:{filter_list:["first"],worker_num:4,batch_size:100},other_setting:2},
+   ipport_groups:{HOME_NET:"any"}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Log profile",type:"modular_sensor",
+   receiver_ids:["receiver-1"],prefilter_disable:false,modified_at:4,dev_conf:JSON.stringify(initial)};
+ const records=[{_id:"second",cust_id:"tenant-a",org_id:"org-a",content:'{"dev_type":"syslog"}'},
+   {_id:"global-filter",cust_id:"all-tenants",org_id:"org-a",content:'{"dev_type":""}'}];
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,calls,stored,reads,inventoryReads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(url==="/api/logfwd_filters?cust_id=tenant-a"){
+       inventoryReads++;
+       if(mode==="inventory-denied")return response({},403);
+       if(mode==="unavailable")return response({data:records.slice(1)});
+       if(mode==="ambiguous")return response({data:[...records,records[0]]});
+       if(mode==="foreign")return response({data:[{...records[0],cust_id:"tenant-b"},records[1]]});
+       if(mode==="foreign-global")return response({data:[records[0],{...records[1],org_id:"org-b"}]});
+       return response({data:records});
+     }
+     assert.equal(url,detail);
+     reads++;
+     return response({data:mode==="stale"&&reads===2?{...stored,modified_at:5}:stored});
+   }
+   assert.equal(url,path);
+   assert.equal(options.method,"PUT");
+   calls++;
+   const {dev_conf,...fields}=JSON.parse(options.body),updated=JSON.parse(dev_conf);
+   assert.deepEqual(fields,{id:row.id,cust_id:row.cust_id,name:row.name,type:stored.type,
+     receiver_ids:row.receiver_ids,prefilter_disable:false});
+   const config=JSON.parse(stored.dev_conf);
+   assert.deepEqual(updated,{...config,sensor:{...config.sensor,log_forwarder:{...config.sensor.log_forwarder,
+     filter_list:mode==="clear"?[]:request.filter_ids}}});
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="wrong-order")updated.sensor.log_forwarder.filter_list.reverse();
+   if(mode==="dropped-field")delete updated.sensor.other_setting;
+   stored={...stored,dev_conf:JSON.stringify(updated)};
+   return response({data:{id:row.id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorLogFilters,undefined);
+   assert.throws(()=>operation("sensor.profile.log_filters.update"));
+   const proof=createReadProof(page,origin,{allowSensorLogFiltersUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateSensorLogFiltersCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["standard","OK",1],["clear","OK",1],["unchanged","UNCHANGED",0],
+     ["baseline","CONFLICT",0],["stale","CONFLICT",0],["disabled","CONFLICT",0],["wrong-profile","FORBIDDEN",0],
+     ["inventory-denied","FORBIDDEN",0],["unavailable","NOT_OBSERVED",0],["ambiguous","CONFLICT",0],
+     ["foreign","FORBIDDEN",0],["foreign-global","FORBIDDEN",0],["denied","FORBIDDEN",1],
+     ["rejected","INVALID_INPUT",1],["wrong-order","OUTCOME_UNKNOWN",1],["dropped-field","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     calls=reads=inventoryReads=0;
+     stored={...row};
+     if(mode==="standard")stored={...stored,type:"",dev_conf:JSON.stringify({...initial,enabled_modules:{module_list:[]}})};
+     if(mode==="wrong-profile")stored.type="linux_agent";
+     if(mode==="disabled")stored.dev_conf=JSON.stringify({...initial,enabled_modules:{module_list:["ids"]}});
+     const input=mode==="clear"?{...request,filter_ids:[]}:mode==="unchanged"?{...request,filter_ids:request.expected}:
+       mode==="baseline"?{...request,expected:[]}:request;
+     const data={id:row.id,filter_ids:input.filter_ids,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(calls,count,scenario);
+     if(["clear","unchanged","disabled","wrong-profile","baseline"].includes(mode))assert.equal(inventoryReads,0,scenario);
+   }
+   calls=0;
+   assert.deepEqual(await invoke({...request,filter_ids:["second","second"]}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
