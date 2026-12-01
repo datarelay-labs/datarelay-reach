@@ -959,6 +959,16 @@ export function bindNativeIdentity(proof,expected){
      return {id,cust_id,name:next,disabled:result.disabled};
    });
  }
+ async function updateAlertSuppressionCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype)return {status:"INVALID_INPUT"};
+   const keys=["scope","expected_hours","hours",...(parameters.scope==="profile"?["profile_id"]:[])];
+   if(Reflect.ownKeys(parameters).length!==keys.length||!keys.every(key=>Object.hasOwn(parameters,key)))
+     return {status:"INVALID_INPUT"};
+   const request={...parameters},{scope,profile_id,hours,expected_hours}=request;
+   return dispatchWrite("updateAlertSuppression",request,expected_hours===hours,result=>
+     result?.scope===scope&&result.profile_id===profile_id&&result.hours===hours&&result.propagation==="NOT_VERIFIED"?
+       {scope,...(scope==="profile"?{profile_id}:{}),hours,propagation:"NOT_VERIFIED"}:null);
+ }
  async function assignDetectionProfileCandidate(parameters){
    const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
      Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
@@ -1055,7 +1065,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1070,6 +1080,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
    ...(typeof proof.createTrafficApplication==="function"?{createTrafficApplicationCandidate}:{}),
    ...(typeof proof.activateBuiltinParser==="function"?{activateBuiltinParserCandidate}:{}),
+   ...(typeof proof.updateAlertSuppression==="function"?{updateAlertSuppressionCandidate}:{}),
    ...(typeof proof.assignDetectionProfile==="function"?{assignDetectionProfileCandidate}:{}),
    ...(typeof proof.createDetectionProfile==="function"?{createDetectionProfileCandidate}:{}),
    ...(typeof proof.renameDetectionProfile==="function"?{renameDetectionProfileCandidate}:{}),

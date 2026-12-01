@@ -3325,3 +3325,90 @@ test("DMS tenant assignment moves only selected tenants and verifies native memb
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("alert suppression selects the deployed native scope and verifies saved settings",async()=>{
+ const origin="https://fixture.invalid",globalPath="/api/dms/v2/detections/global-settings";
+ const profilePath="/api/dms/profile",profileWrite="/api/dms/profile_settings";
+ const flag="ff-release-profile-based-alert-timeout-suppression-v1";
+ const flagPath="/api/feature-flag?ff="+flag;
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const defaultProfile={_id:"default",name:"Default Profile",org_id:"org-a",tenants:["tenant-a","tenant-b"],
+   settings:{new_detection_preference:{ml:"on"},another_setting:true}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,perProfile,calls,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(url===flagPath){
+       if(mode==="flag-denied")return response({},403);
+       const value=mode==="missing-flag"?"unavailable":mode==="other-mode"||mode==="flipped"&&calls>0?!perProfile:perProfile;
+       return response({flag,value});
+     }
+     assert.equal(url,perProfile?profilePath:globalPath);
+     if(mode==="read-denied")return response({},403);
+     return response({data:perProfile?(mode==="missing-profile"?[]:[stored]):stored});
+   }
+   assert.equal(options.method,"PUT");
+   assert.equal(url,perProfile?profileWrite:globalPath);
+   calls++;
+   const body=JSON.parse(options.body),hours=mode==="disable"?0:8;
+   if(perProfile){
+     assert.deepEqual(body,{_id:defaultProfile._id,profile_id:defaultProfile._id,name:defaultProfile.name,
+       settings:{...defaultProfile.settings,suppression_timeout:hours}});
+   }else assert.deepEqual(body,{alert_suppression:hours});
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="stale-readback")stored=perProfile?{...stored,settings:body.settings}:{...stored,...body};
+   if(mode==="lost-setting")delete stored.settings.another_setting;
+   if(mode==="lost-tenant")stored.tenants=[];
+   return response({data:{}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateAlertSuppression,undefined);
+   assert.throws(()=>operation("detection.alert_suppression.update"));
+   const proof=createReadProof(page,origin,{allowAlertSuppressionUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,root.name).updateAlertSuppressionCandidate(parameters);
+   for(const scope of ["profile","organization"]){
+     perProfile=scope==="profile";
+     const target={scope,...(perProfile?{profile_id:defaultProfile._id}:{})};
+     const data={...target,hours:8,propagation:"NOT_VERIFIED"};
+     const scenarios=[
+       ["ok","OK",1],["disable","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+       ["other-mode","NOT_OBSERVED",0],["missing-flag","NOT_OBSERVED",0],["tenant","FORBIDDEN",0],
+       ["flag-denied","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["denied","FORBIDDEN",1],
+       ["rejected","INVALID_INPUT",1],["stale-readback","OUTCOME_UNKNOWN",1],["lost","OUTCOME_UNKNOWN",1],
+       ["flipped","OUTCOME_UNKNOWN",1]
+     ];
+     if(perProfile)scenarios.push(["missing-profile","NOT_OBSERVED",0],["lost-setting","OUTCOME_UNKNOWN",1],
+       ["lost-tenant","OUTCOME_UNKNOWN",1]);
+     for(const [scenario,status,count] of scenarios){
+       mode=scenario;
+       calls=0;
+       loggedIn=true;
+       const current=mode==="unchanged"?8:mode==="disable"?24:mode==="stale"?6:0;
+       stored=perProfile?{...defaultProfile,settings:{...defaultProfile.settings,...(current?{suppression_timeout:current}:{})}}:
+         {org_id:root.org_id,alert_suppression:current};
+       const hours=mode==="disable"?0:8,expected_hours=mode==="disable"?24:mode==="unchanged"?8:0;
+       const result=await invoke({...target,hours,expected_hours});
+       assert.deepEqual(result,["OK","UNCHANGED"].includes(status)?{status,data:{...data,hours}}:{status},scope+" "+scenario);
+       assert.equal(calls,count,scope+" "+scenario);
+     }
+   }
+   calls=0;
+   const invalid={scope:"organization",hours:25,expected_hours:0};
+   assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...invalid,hours:8,profile_id:"default"}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
