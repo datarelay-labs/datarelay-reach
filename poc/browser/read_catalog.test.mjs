@@ -1379,7 +1379,9 @@ test("native notification update verifies one flag and retains recipients",async
    const body=JSON.parse(options.body);
    assert.equal(body.key,"system_notification");assert.equal(body.cust_id,"all-tenants");
    const updated=JSON.parse(body.val_str);
-   assert.deepEqual(updated,{...prior,configuration:{...prior.configuration,license_expiring:true}});
+   const expected=mode==="recipient"?{...prior,recipient:{...prior.recipient,use_recipient:false}}:
+     {...prior,configuration:{...prior.configuration,license_expiring:true}};
+   assert.deepEqual(updated,expected);
    if(mode==="denied")return json({},403);
    saved=mode==="mismatch"?{...updated,recipient:{use_recipient:false}}:updated;
    return json({data:{}});
@@ -1397,9 +1399,12 @@ test("native notification update verifies one flag and retains recipients",async
    const data={flag:parameters.flag,value:true};
    assert.deepEqual(await proof.updateNotificationFlagCandidate(parameters),{status:"OK",data});
    assert.deepEqual(await proof.updateNotificationFlagCandidate({...parameters,expected:true}),{status:"UNCHANGED",data});
+   mode="recipient";saved=prior;
+   assert.deepEqual(await proof.updateNotificationFlagCandidate({flag:"use_recipient",expected:true,value:false}),
+     {status:"OK",data:{flag:"use_recipient",value:false}});
    await lifecycle.dispose();
    assert.deepEqual(await proof.updateNotificationFlagCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,3);
+   assert.equal(writes,4);
    assert.throws(()=>operation("system.notification.flag.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

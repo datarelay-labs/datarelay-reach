@@ -670,7 +670,7 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function updateNotificationFlagCandidate(p){
-   const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
+   const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit","use_recipient"];
    if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
       !["flag","expected","value"].every(key=>Object.hasOwn(p,key))||!flags.includes(p.flag)||
       typeof p.expected!=="boolean"||typeof p.value!=="boolean")return {status:"INVALID_INPUT"};

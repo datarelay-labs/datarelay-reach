@@ -204,7 +204,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         notificationUpdate={expected:[...p.expected],recipients:[...p.recipients]};
       }else if(op.id==="system.notification.flag.update"){
         const p=parameters;
-        const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
+        const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit","use_recipient"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
            !["flag","expected","value"].every(key=>Object.hasOwn(p,key))||!flags.includes(p.flag)||
            typeof p.expected!=="boolean"||typeof p.value!=="boolean")return {status:"INVALID_INPUT"};
@@ -486,11 +486,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(equal(current,recipients))return {status:"UNCHANGED",data};
             updated={...settings,recipient:{...settings.recipient,recipients:isList?recipients:recipients.join(",")}};
           }else{
-            if(typeof settings?.configuration?.[flag]!=="boolean")return {status:"UPSTREAM_ERROR"};
-            if(settings.configuration[flag]!==expectedValue)return {status:"CONFLICT"};
+            const section=flag==="use_recipient"?"recipient":"configuration";
+            const current=settings?.[section]?.[flag];
+            if(typeof current!=="boolean")return {status:"UPSTREAM_ERROR"};
+            if(current!==expectedValue)return {status:"CONFLICT"};
             data={flag,value};
             if(value===expectedValue)return {status:"UNCHANGED",data};
-            updated={...settings,configuration:{...settings.configuration,[flag]:value}};
+            updated={...settings,[section]:{...settings[section],[flag]:value}};
           }
           const canonical=item=>{
             if(Array.isArray(item))return item.map(canonical);
