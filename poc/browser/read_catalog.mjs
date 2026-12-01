@@ -718,6 +718,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
         // Match the deployed Modular Sensor editor's keys, encodings and validators.
         const tuning={
+          metadata_summarization:{native:"dpi",requires:["classify_enabled","metadata_enabled"],
+            fields:{enabled:["metadata_summarization_enabled"]}},
           packet_deduplication:{native:"dedupe",fields:{enabled:["dedupe_enabled"],window_ms:["timewindow",1,1000]}},
           stream_slicing:{native:"stream_slicing",fields:{enabled:["stream_slicing_enabled"],
             max_size_bytes:["stream_slicing_max_size",2048,4294967295]}},
@@ -2642,9 +2644,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             desired={...conf};
             let changed=false;
             for(const [section,next] of Object.entries(forwarding)){
-              const {native,fields}=sensorNetworkTuning.tuning[section];
+              const {native,fields,requires=[]}=sensorNetworkTuning.tuning[section];
               const stored=conf[native]??{};
-              if(Object.getPrototypeOf(stored)!==Object.prototype)return {status:"NOT_OBSERVED"};
+              if(Object.getPrototypeOf(stored)!==Object.prototype||
+                 requires.some(key=>Object.hasOwn(stored,key)&&![0,1].includes(stored[key])))return {status:"NOT_OBSERVED"};
+              if(requires.some(key=>stored[key]!==1))return {status:"CONFLICT"};
               const replacement={...stored};
               let sectionChanged=false;
               for(const [key,[field,min]] of Object.entries(fields)){

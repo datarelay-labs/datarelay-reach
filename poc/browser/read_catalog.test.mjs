@@ -4393,8 +4393,9 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
  const scan={portscan_enabled:1,time:30,threshold:2000,report_interval:10,portscan_memory_limit:15,other:true};
  const flood={flood_enabled:1,flood_threshold_src:1000,flood_threshold_dst:10000,flood_expire_time:60,
    flood_report_interval:120,flood_memory_limit:3,flood_tcp_syn_only:1};
+ const dpi={classify_enabled:1,metadata_enabled:1,metadata_list_type:"include",metadata_level:2,smb_reduction_enabled:1};
  const original={enabled_modules:{module_list:["ids","network traffic"]},dedupe:{dedupe_enabled:0,timewindow:5,other:42},
-   scan,flood,sensor:{log_forwarder:{worker_num:4}}};
+   scan,flood,dpi,sensor:{log_forwarder:{worker_num:4}}};
  const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Modular lab",type:"modular_sensor",
    receiver_ids:["receiver-1"],prefilter_disable:false,dev_conf:JSON.stringify(original)};
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
@@ -4421,6 +4422,7 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
    if(mode==="write-denied")return response({},403);
    if(mode==="mismatch")delete next.dedupe.other;
    if(mode==="detection-mismatch")next.flood.flood_tcp_syn_only=1;
+   if(mode==="metadata-mismatch")next.dpi.metadata_enabled=0;
    stored={...stored,dev_conf:JSON.stringify(next)};
    return response({});
  };
@@ -4508,6 +4510,24 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
      assert.deepEqual(await invoke({...detections,settings:{...detections.settings,...invalid}}),{status:"INVALID_INPUT"});
    }
    assert.equal(writes,0);
+   const metadata={id:row.id,expected:{metadata_summarization:{enabled:false}},settings:{metadata_summarization:{enabled:true}}};
+   for(const [scenario,status,count] of [["metadata-save","OK",1],["metadata-off","OK",1],
+     ["metadata-mismatch","OUTCOME_UNKNOWN",1],["identification-disabled","CONFLICT",0],["metadata-disabled","CONFLICT",0],
+     ["metadata-flag-unknown","NOT_OBSERVED",0],["write-denied","FORBIDDEN",1]]){
+     mode=scenario;
+     writes=0;
+     const initial=structuredClone(original);
+     if(mode==="identification-disabled")initial.dpi.classify_enabled=0;
+     if(mode==="metadata-disabled")initial.dpi.metadata_enabled=0;
+     if(mode==="metadata-flag-unknown")initial.dpi.metadata_enabled="1";
+     if(mode==="metadata-off")initial.dpi.metadata_summarization_enabled=1;
+     stored={...row,dev_conf:JSON.stringify(initial)};
+     const input=mode==="metadata-off"?{...metadata,expected:metadata.settings,settings:metadata.expected}:metadata;
+     desired={...initial,dpi:{...initial.dpi,metadata_summarization_enabled:Number(input.settings.metadata_summarization.enabled)}};
+     assert.deepEqual(await invoke(input),status==="OK"?{status,data:{id:row.id,settings:input.settings,propagation:"NOT_VERIFIED"}}:
+       {status},scenario);
+     assert.equal(writes,count,scenario);
+   }
    await lifecycle.dispose();
    assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});
  }finally{
