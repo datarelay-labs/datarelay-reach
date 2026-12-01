@@ -19,7 +19,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,allowNotificationFlagUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,allowWatchlistRename=false,allowWatchlistValuesUpdate=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,allowWatchlistRename=false,allowWatchlistValuesUpdate=false}={}) {
   const origin=settings(target).origin;
   async function read(id, field=null, expected=null, denial=false) {
     const op=operation(id);
@@ -144,6 +144,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowNotifica
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"system.notification.flag.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     }}:{}),
+    ...(allowNotificationRecipientsUpdate===true?{updateNotificationRecipients:async(expected,binding,parameters)=>{
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"system.notification.recipients.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+    }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
       const path=id==="dashboard.custom.detail"?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="sensor.profile.assigned"?"/api/devices":id==="sensor.profile.list"?"/api/sifter_policies":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
@@ -171,11 +175,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail","receiver.create"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":["ingestion.port.list","log_source.create","log_source.parser.update"].includes(op?.id)?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","system.notification.flag.update"].includes(op.id)?"PUT":["event.recent","event.search","receiver.create","log_source.create","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update","system.notification.recipients.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","system.notification.flag.update","system.notification.recipients.update"].includes(op.id)?"PUT":["event.recent","event.search","receiver.create","log_source.create","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,logSource=null,logSourceParser=null,notificationFlag=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,logSource=null,logSourceParser=null,notificationUpdate=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -190,13 +194,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="system.notification.recipients.update"){
+        const p=parameters;
+        const valid=entries=>Array.isArray(entries)&&new Set(entries).size===entries.length&&
+          [...entries].every(value=>typeof value==="string"&&/^[^\s,@\x00-\x1f\x7f-\x9f]+@[^\s,@\x00-\x1f\x7f-\x9f]+$/u.test(value));
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+           !["expected","recipients"].every(key=>Object.hasOwn(p,key))||!valid(p.expected)||!valid(p.recipients))
+          return {status:"INVALID_INPUT"};
+        notificationUpdate={expected:[...p.expected],recipients:[...p.recipients]};
       }else if(op.id==="system.notification.flag.update"){
         const p=parameters;
         const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
            !["flag","expected","value"].every(key=>Object.hasOwn(p,key))||!flags.includes(p.flag)||
            typeof p.expected!=="boolean"||typeof p.value!=="boolean")return {status:"INVALID_INPUT"};
-        notificationFlag={...p};
+        notificationUpdate={...p};
       }else if(op.id==="log_source.parser.update"){
         const p=parameters;
         const validPort=value=>Number.isInteger(value)&&value>=1&&value<=65535;
@@ -423,7 +435,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","receiver.create","parser.list","ingestion.port.list","log_source.create","log_source.parser.update","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","watchlist.create","watchlist.rename","watchlist.values.update","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","receiver.create","parser.list","ingestion.port.list","log_source.create","log_source.parser.update","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","watchlist.create","watchlist.rename","watchlist.values.update","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -446,7 +458,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
-        if(notificationFlag){
+        if(notificationUpdate){
           const tenant=nativeRole==="root"?"all-tenants":scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const key="system_notification",target=path+"?cust_id="+encodeURIComponent(tenant);
@@ -460,12 +472,26 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(prior.status===403)return {status:"FORBIDDEN"};
           if(prior.status===404)return {status:"NOT_OBSERVED"};
-          const {flag,expected:expectedValue,value}=notificationFlag;
-          if(typeof settings?.configuration?.[flag]!=="boolean")return {status:"UPSTREAM_ERROR"};
-          if(settings.configuration[flag]!==expectedValue)return {status:"CONFLICT"};
-          const data={flag,value};
-          if(value===expectedValue)return {status:"UNCHANGED",data};
-          const updated={...settings,configuration:{...settings.configuration,[flag]:value}};
+          const {flag,expected:expectedValue,value,recipients}=notificationUpdate;
+          let updated,data;
+          if(recipients){
+            const existing=settings?.recipient?.recipients;
+            const isList=Array.isArray(existing);
+            const current=isList?existing:typeof existing==="string"?
+              existing.split(",").map(entry=>entry.trim()).filter(Boolean):null;
+            if(!current||!current.every(entry=>typeof entry==="string"))return {status:"UPSTREAM_ERROR"};
+            const equal=(left,right)=>left.length===right.length&&left.every((entry,index)=>entry===right[index]);
+            if(!equal(current,expectedValue))return {status:"CONFLICT"};
+            data={recipient_count:recipients.length};
+            if(equal(current,recipients))return {status:"UNCHANGED",data};
+            updated={...settings,recipient:{...settings.recipient,recipients:isList?recipients:recipients.join(",")}};
+          }else{
+            if(typeof settings?.configuration?.[flag]!=="boolean")return {status:"UPSTREAM_ERROR"};
+            if(settings.configuration[flag]!==expectedValue)return {status:"CONFLICT"};
+            data={flag,value};
+            if(value===expectedValue)return {status:"UNCHANGED",data};
+            updated={...settings,configuration:{...settings.configuration,[flag]:value}};
+          }
           const canonical=item=>{
             if(Array.isArray(item))return item.map(canonical);
             if(item&&typeof item==="object")return Object.fromEntries(Object.keys(item).sort().map(name=>[name,canonical(item[name])]));

@@ -678,6 +678,17 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("updateNotificationFlag",{flag,expected,value},expected===value,result=>
      result?.flag===flag&&result.value===value?{flag,value}:null);
  }
+ async function updateNotificationRecipientsCandidate(p){
+   const valid=entries=>Array.isArray(entries)&&new Set(entries).size===entries.length&&
+     [...entries].every(value=>typeof value==="string"&&/^[^\s,@\x00-\x1f\x7f-\x9f]+@[^\s,@\x00-\x1f\x7f-\x9f]+$/u.test(value));
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+      !["expected","recipients"].every(key=>Object.hasOwn(p,key))||!valid(p.expected)||!valid(p.recipients))
+     return {status:"INVALID_INPUT"};
+   const expected=Object.freeze([...p.expected]),recipients=Object.freeze([...p.recipients]);
+   const unchanged=expected.length===recipients.length&&expected.every((entry,index)=>entry===recipients[index]);
+   return dispatchWrite("updateNotificationRecipients",{expected,recipients},unchanged,result=>
+     result?.recipient_count===recipients.length?{recipient_count:recipients.length}:null);
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -689,7 +700,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data);
@@ -714,6 +725,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.updateNotificationRecipients==="function"?{updateNotificationRecipientsCandidate}:{}),
    ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),
    ...(typeof proof.updateLogSourceParser==="function"?{updateLogSourceParserCandidate}:{}),
    ...(typeof proof.createLogSource==="function"?{createLogSourceCandidate}:{}),

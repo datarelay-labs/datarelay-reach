@@ -1403,3 +1403,49 @@ test("native notification update verifies one flag and retains recipients",async
    assert.throws(()=>operation("system.notification.flag.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("notification recipient update preserves native representation and verifies saved recipients",async()=>{
+ const origin="https://fixture.invalid",path="/api/system-config/system_notification";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={expected:["old@example.invalid"],recipients:["new@example.invalid","next@example.invalid"]};
+ const config={license_expired:true},arrayMode={configuration:config,recipient:{use_recipient:true,recipients:parameters.expected}};
+ let saved=arrayMode,writes=0,mode="denied";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"?cust_id=tenant-a")return json({data:{key:"system_notification",cust_id:"tenant-a",val_str:JSON.stringify(saved)}});
+   assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+   const body=JSON.parse(options.body),updated=JSON.parse(body.val_str);
+   assert.equal(body.cust_id,"tenant-a");
+   const expected=mode==="string"?parameters.recipients.join(","):parameters.recipients;
+   assert.deepEqual(updated,{configuration:config,recipient:{use_recipient:true,recipients:expected}});
+   if(mode==="denied")return json({},403);
+   saved=mode==="mismatch"?{...updated,configuration:{license_expired:false}}:updated;
+   return json({data:{}});
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowNotificationRecipientsUpdate:true}),identity.name));
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate({...parameters,recipients:["invalid"]}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate({...parameters,expected:[]}),{status:"CONFLICT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate(parameters),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof.updateNotificationRecipientsCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";saved=arrayMode;
+   const result={status:"OK",data:{recipient_count:2}};
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate(parameters),result);
+   mode="string";saved={...arrayMode,recipient:{...arrayMode.recipient,recipients:parameters.expected[0]}};
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate(parameters),result);
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate({...parameters,expected:parameters.recipients}),{...result,status:"UNCHANGED"});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.updateNotificationRecipientsCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,4);
+   assert.throws(()=>operation("system.notification.recipients.update"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
