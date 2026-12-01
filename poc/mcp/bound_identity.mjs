@@ -383,7 +383,7 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function createDashboardCandidate(parameters){
-   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).some(key=>!["name","chart","charts"].includes(key))||
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).some(key=>!["name","chart","charts","layout"].includes(key))||
       !Object.hasOwn(parameters,"name"))return {status:"INVALID_INPUT"};
    const requestedName=parameters.name;
    if(typeof requestedName!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(requestedName)||
@@ -394,17 +394,37 @@ export function bindNativeIdentity(proof,expected){
    if(hasChart&&hasCharts)return {status:"INVALID_INPUT"};
    const charts=hasCharts?parameters.charts:hasChart?[parameters.chart]:[];
    if(!Array.isArray(charts))return {status:"INVALID_INPUT"};
-   const snapshots=[],seen=new Set(),positions=["col_start","col_end","row_start","row_end"];
+   const layout=Object.hasOwn(parameters,"layout")?parameters.layout:"classic";
+   if(layout!=="classic"&&layout!=="v2")return {status:"INVALID_INPUT"};
+   const snapshots=[],seen=new Set();
+   const positions=["col_start","col_end","row_start","row_end"],densities=["12","16","24"];
    for(const chart of charts){
-     if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||Reflect.ownKeys(chart).length!==5||
-        !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||seen.has(chart.id)||
-        !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
-        chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+     if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||
+        !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||seen.has(chart.id))return {status:"INVALID_INPUT"};
+     if(layout==="classic"){
+       if(Reflect.ownKeys(chart).length!==5||
+          !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
+          chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+       snapshots.push(Object.freeze({id:chart.id,col_start:chart.col_start,col_end:chart.col_end,row_start:chart.row_start,row_end:chart.row_end}));
+     }else{
+       const grids=chart.density_layouts;
+       if(Reflect.ownKeys(chart).length!==2||!Object.hasOwn(chart,"density_layouts")||!grids||
+          Object.getPrototypeOf(grids)!==Object.prototype||Reflect.ownKeys(grids).length!==densities.length)return {status:"INVALID_INPUT"};
+       const density_layouts={};
+       for(const width of densities){
+         const grid=Object.hasOwn(grids,width)?grids[width]:null;
+         if(!grid||Object.getPrototypeOf(grid)!==Object.prototype||Reflect.ownKeys(grid).length!==4||
+            !["x","y","w","h"].every(k=>Object.hasOwn(grid,k)&&Number.isSafeInteger(grid[k]))||
+            grid.x<0||grid.y<0||grid.w<=0||grid.h<=0||grid.x+grid.w>Number(width))return {status:"INVALID_INPUT"};
+         density_layouts[width]=Object.freeze({x:grid.x,y:grid.y,w:grid.w,h:grid.h});
+       }
+       snapshots.push(Object.freeze({id:chart.id,density_layouts:Object.freeze(density_layouts)}));
+     }
      seen.add(chart.id);
-     snapshots.push(Object.freeze({id:chart.id,col_start:chart.col_start,col_end:chart.col_end,row_start:chart.row_start,row_end:chart.row_end}));
    }
    if(hasChart)input.chart=snapshots[0];
    if(hasCharts)input.charts=Object.freeze(snapshots);
+   if(Object.hasOwn(parameters,"layout"))input.layout=layout;
    return dispatchWrite("createDashboard",input,false,result=>{
      const id=result?.id;
      return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)&&result.name===name?{id,name}:null;

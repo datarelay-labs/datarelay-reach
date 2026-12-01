@@ -128,21 +128,42 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
       }else if(op.id==="dashboard.custom.create"){
         const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart","charts"].includes(k))||!Object.hasOwn(p,"name")||
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart","charts","layout"].includes(k))||!Object.hasOwn(p,"name")||
            typeof p.name!=="string"||!/^[\p{L}\p{N}_ .():&/\-]+$/u.test(p.name)||
            !p.name.trim()||new TextEncoder().encode(p.name).length>256)return {status:"INVALID_INPUT"};
         if(Object.hasOwn(p,"chart")&&Object.hasOwn(p,"charts"))return {status:"INVALID_INPUT"};
         const charts=Object.hasOwn(p,"charts")?p.charts:Object.hasOwn(p,"chart")?[p.chart]:[];
         if(!Array.isArray(charts))return {status:"INVALID_INPUT"};
-        const positions=["col_start","col_end","row_start","row_end"],seen=new Set();
+
+        const layout=Object.hasOwn(p,"layout")?p.layout:"classic";
+        if(layout!=="classic"&&layout!=="v2")return {status:"INVALID_INPUT"};
+        const snapshots=[],seen=new Set();
+        const positions=["col_start","col_end","row_start","row_end"],densities=["12","16","24"];
         for(const chart of charts){
-          if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||Reflect.ownKeys(chart).length!==5||
-             !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||seen.has(chart.id)||
-             !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
-             chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+          if(!chart||Object.getPrototypeOf(chart)!==Object.prototype||
+             !Object.hasOwn(chart,"id")||typeof chart.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(chart.id)||seen.has(chart.id))return {status:"INVALID_INPUT"};
+          if(layout==="classic"){
+            if(Reflect.ownKeys(chart).length!==5||
+               !positions.every(k=>Object.hasOwn(chart,k)&&Number.isSafeInteger(chart[k])&&chart[k]>=0)||
+               chart.col_end<=chart.col_start||chart.row_end<=chart.row_start)return {status:"INVALID_INPUT"};
+            snapshots.push(Object.freeze({id:chart.id,col_start:chart.col_start,col_end:chart.col_end,row_start:chart.row_start,row_end:chart.row_end}));
+          }else{
+            const grids=chart.density_layouts;
+            if(Reflect.ownKeys(chart).length!==2||!Object.hasOwn(chart,"density_layouts")||!grids||
+               Object.getPrototypeOf(grids)!==Object.prototype||Reflect.ownKeys(grids).length!==densities.length)return {status:"INVALID_INPUT"};
+            const density_layouts={};
+            for(const width of densities){
+              const grid=Object.hasOwn(grids,width)?grids[width]:null;
+              if(!grid||Object.getPrototypeOf(grid)!==Object.prototype||Reflect.ownKeys(grid).length!==4||
+                 !["x","y","w","h"].every(k=>Object.hasOwn(grid,k)&&Number.isSafeInteger(grid[k]))||
+                 grid.x<0||grid.y<0||grid.w<=0||grid.h<=0||grid.x+grid.w>Number(width))return {status:"INVALID_INPUT"};
+              density_layouts[width]=Object.freeze({x:grid.x,y:grid.y,w:grid.w,h:grid.h});
+            }
+            snapshots.push(Object.freeze({id:chart.id,density_layouts:Object.freeze(density_layouts)}));
+          }
           seen.add(chart.id);
         }
-        dashboardCreate={name:p.name.trim(),charts};
+        dashboardCreate={name:p.name.trim(),charts:snapshots,layout};
       }else if(op.id==="query.saved.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
@@ -224,7 +245,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
         if(dashboardCreate){
-          const {name,charts:placements}=dashboardCreate,tenant=scopedTenant;
+          const {name,charts:placements,layout}=dashboardCreate,tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query="?cust_id="+encodeURIComponent(tenant);
           const existing=await read(path+query,262144);
@@ -250,7 +271,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             charts.push({id:chartId,templateID:chartId,chart_title:v.name,chart_type:v.data.chart_type,type:"custom",...position});
           }
           const id=crypto.randomUUID().replaceAll("-","");
-          const data={id,title:name,charts,cust_id:0,description:null,width:1164,height:800,padding:0,custom:charts.length>0,new:false};
+          const data={id,title:name,charts,...(layout==="v2"?{version:"v2"}:{}),cust_id:0,description:null,width:1164,height:800,padding:0,custom:charts.length>0,new:false};
           try{
             const created=await read(path,262144,{id,name,object_type:"dashboard",cust_id:tenant,data});
             if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
@@ -259,8 +280,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const after=await read(path+"/"+id+query,262144),saved=after.body?.data;
             if(!await sameSession()||after.status!==200||saved?.id!==id||saved.object_type!=="dashboard"||
                saved.cust_id!==tenant||saved.name!==name||saved.data?.id!==id||saved.data.title!==name||
-               !Array.isArray(saved.data.charts)||saved.data.charts.length!==charts.length||
-               charts.some((entry,index)=>!Object.entries(entry).every(([key,value])=>saved.data.charts[index]?.[key]===value))||saved.data.width!==data.width||
+               (layout==="v2"&&saved.data.version!=="v2")||!Array.isArray(saved.data.charts)||saved.data.charts.length!==charts.length||
+               charts.some((entry,index)=>!Object.entries(entry).every(([key,value])=>key==="density_layouts"?Object.entries(value).every(([width,grid])=>Object.entries(grid).every(([axis,coordinate])=>saved.data.charts[index]?.density_layouts?.[width]?.[axis]===coordinate)):saved.data.charts[index]?.[key]===value))||saved.data.width!==data.width||
                saved.data.height!==data.height||saved.data.padding!==data.padding)return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data:{id,name}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
