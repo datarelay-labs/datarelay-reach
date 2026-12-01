@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -383,6 +383,19 @@ export function bindNativeIdentity(proof,expected){
        const d=v?.data;
        if(v?.status!=="OK"||d?.completeness!=="unverified"||![d.connected,d.disconnected].every(n=>Number.isSafeInteger(n)&&n>=0))return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{connected:d.connected,disconnected:d.disconnected,completeness:"unverified"}};
+     }
+     if(id==="license.overview"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data,states=["valid","expiring","expired","stopped"];
+       const count=value=>Number.isSafeInteger(value)&&value>=0;
+       if(v?.status!=="OK"||!states.includes(d?.platform_status)||
+          !["free_tier","qa","trial","production"].includes(d.edition)||
+          (d.expiration!==null&&!Number.isSafeInteger(d.expiration))||
+          (d.purchased_sensors!==null&&!count(d.purchased_sensors)))return {status:"UPSTREAM_ERROR"};
+       const keys=[...states,"unknown"],counts=d.add_on_status_counts;
+       if(!counts||!keys.every(key=>count(counts[key])))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{platform_status:d.platform_status,edition:d.edition,expiration:d.expiration,
+         purchased_sensors:d.purchased_sensors,add_on_status_counts:Object.fromEntries(keys.map(key=>[key,counts[key]]))}};
      }
      if(id==="license.phishing_usage"){
        const total=v?.data?.total_usage,enabled=v?.data?.enabled_tenant_count;

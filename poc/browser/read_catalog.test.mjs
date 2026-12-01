@@ -4147,3 +4147,57 @@ test("self-managed timezone saves the native UTC lag and verifies dedicated read
    if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
  }
 });
+
+test("license overview projects expiration and capacity without activation data",async()=>{
+ const origin="https://fixture.invalid";
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const license={org_id:"org-a",name:"Private account",expiration_state:"1001",expiration:"2027-06-30",
+   is_trial:true,sensor_license:[{count:5,key:"private"},{count:2}],activation_key:"secret fixture",
+   addon_licenses:[{expiration_state:1000,name:"Private product"},{expiration_state:1003},{expiration_state:7000}]};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="tenant"?{...root,user_role:"tenant"}:root});
+   assert.equal(url,"/api/license");
+   assert.equal(options.method,"GET");
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   reads++;
+   if(mode==="denied")return response({},403);
+   if(mode==="missing")return response({},404);
+   if(mode==="foreign")return response({data:{...license,org_id:"other"}});
+   if(mode==="unknown")return response({data:{...license,expiration_state:3000}});
+   if(mode==="bad-sensor")return response({data:{...license,sensor_license:[{count:-1}]}});
+   return response({data:mode==="minimal"?{expiration_state:1000}:license});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("license.overview"));
+   const proof=createReadProof(page,origin);
+   const inspect=parameters=>bindNativeIdentity(proof,root.name).inspectInventoryCandidate("license.overview",parameters);
+   const expected={platform_status:"expiring",edition:"trial",expiration:Date.parse(license.expiration),
+     purchased_sensors:7,add_on_status_counts:{valid:1,expiring:0,expired:0,stopped:1,unknown:1}};
+   const minimal={platform_status:"valid",edition:"production",expiration:null,purchased_sensors:null,
+     add_on_status_counts:{valid:0,expiring:0,expired:0,stopped:0,unknown:0}};
+   for(const [scenario,status,count,data] of [
+     ["ok","OK",1,expected],["minimal","OK",1,minimal],["tenant","FORBIDDEN",0],
+     ["denied","FORBIDDEN",1],["foreign","FORBIDDEN",1],["unknown","NOT_OBSERVED",1],
+     ["missing","NOT_OBSERVED",1],["bad-sensor","UPSTREAM_ERROR",1]
+   ]){
+     mode=scenario;
+     reads=0;
+     assert.deepEqual(await inspect(),status==="OK"?{status,data}:{status},scenario);
+     assert.equal(reads,count,scenario);
+   }
+   reads=0;
+   assert.deepEqual(await inspect({cust_id:"other"}),{status:"INVALID_INPUT"});
+   assert.equal(reads,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
