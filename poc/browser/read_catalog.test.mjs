@@ -4081,3 +4081,69 @@ test("self-managed AI settings update submits only the selected native field",as
    if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
  }
 });
+
+test("self-managed timezone saves the native UTC lag and verifies dedicated readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/ui-settings";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a",profile_info:{name:"super_admin"}};
+ const encode=value=>Buffer.from(JSON.stringify(value),"utf8").toString("base64");
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch,previousDocument=globalThis.document;
+ let mode,writes,stored,projectionReads;
+ globalThis.location={origin};
+ globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   if(url==="/api/running_mode/deployment_mode")return response({data:"onprem"});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url===path+"/time-zone"){
+     assert.equal(options.method,"GET");
+     projectionReads++;
+     return response({data:{lag:mode==="stale-view"?360:stored.lag}});
+   }
+   assert.equal(url,path);
+   if(options.method==="GET")return response({data:encode(stored)});
+   assert.equal(options.method,"PUT");
+   writes++;
+   const lag=mode==="zero"?0:-345;
+   assert.deepEqual(JSON.parse(options.body),{settings:encode({lag})});
+   if(mode==="denied")return response({},403);
+   stored={...stored,lag,...(mode==="changed-ai"?{enable_ai_investigator:false}:{})};
+   return response({data:"updated"});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSystemTimezone,undefined);
+   assert.throws(()=>operation("system.timezone.update"));
+   const proof=createReadProof(page,origin,{allowSystemTimezoneUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateSystemTimezoneCandidate(parameters);
+   for(const [scenario,status,count,readCount] of [
+     ["ok","OK",1,1],["first","OK",1,1],["zero","OK",1,1],["unchanged","UNCHANGED",0,0],
+     ["stale","CONFLICT",0,0],["saas","NOT_OBSERVED",0,0],["denied","FORBIDDEN",1,0],
+     ["stale-view","OUTCOME_UNKNOWN",1,1],["changed-ai","OUTCOME_UNKNOWN",1,0]
+   ]){
+     mode=scenario;
+     writes=projectionReads=0;
+     stored={org_id:"org-a",lag:mode==="stale"?300:mode==="unchanged"?-345:360,
+       enable_ai_investigator:true,login_config:{mfa_method:"enabled"}};
+     if(mode==="first")delete stored.lag;
+     const offset=mode==="zero"?0:345;
+     const expected_offset_minutes=mode==="first"?null:mode==="unchanged"?345:-360;
+     const data={utc_offset_minutes:offset,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke({expected_offset_minutes,utc_offset_minutes:offset}),
+       ["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(writes,count,scenario);
+     assert.equal(projectionReads,readCount,scenario);
+   }
+   writes=0;
+   assert.deepEqual(await invoke({expected_offset_minutes:-360,utc_offset_minutes:15}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({expected_offset_minutes:-360,utc_offset_minutes:"345"}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+   if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
+ }
+});
