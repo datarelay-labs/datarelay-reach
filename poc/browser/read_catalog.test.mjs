@@ -1525,7 +1525,8 @@ test("Custom Geo creation checks coordinates and reads back the tenant override"
    if(url===path+"?cust_id=tenant-a")return json({data:saved});
    assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
    const [body]=JSON.parse(options.body).upsert;
-   assert.deepEqual(body,{...parameters,cust_id:"tenant-a",latitude:"0",longitude:"-40",countryName:"",countryCode:"",region:""});
+   const country=mode==="country"?{countryName:"Åland",countryCode:"AX "}:{countryName:"",countryCode:""};
+   assert.deepEqual(body,{...parameters,cust_id:"tenant-a",latitude:"0",longitude:"-40",...country,region:""});
    if(mode==="denied")return json({},403);
    saved=[{...body,ip:"2001:0db8::1",city:mode==="mismatch"?"Other":body.city}];
    return new Response("OK",{status:200});
@@ -1542,9 +1543,14 @@ test("Custom Geo creation checks coordinates and reads back the tenant override"
    const {ip,latitude,longitude}=parameters;
    assert.deepEqual(await proof.createCustomGeoOverrideCandidate(parameters),{status:"OK",data:{ip,latitude,longitude}});
    assert.deepEqual(await proof.createCustomGeoOverrideCandidate(parameters),{status:"CONFLICT"});
+   saved=[];
+   mode="country";
+   for(const invalid of [{countryName:"Atlantis"},{countryName:"Canada",countryCode:"US"},{countryCode:"CA"}])
+     assert.deepEqual(await proof.createCustomGeoOverrideCandidate({...parameters,...invalid}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.createCustomGeoOverrideCandidate({...parameters,countryName:"Åland"}),{status:"OK",data:{ip,latitude,longitude}});
    await lifecycle.dispose();
    assert.deepEqual(await proof.createCustomGeoOverrideCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,3);
+   assert.equal(writes,4);
    assert.throws(()=>operation("enrichment.custom_geo.create"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
@@ -1568,11 +1574,16 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    const body=JSON.parse(options.body),{_id,...fields}=initial;
    if(mode.startsWith("labels")){
      assert.deepEqual(body,{upsert:[{...fields,city:"",region:"Ontario"}]});
+   }else if(mode.startsWith("country")){
+     const country=mode==="country-clear"?{countryName:"",countryCode:""}:
+       {countryName:"Cocos [Keeling] Islands",countryCode:"CC"};
+     assert.deepEqual(body,{upsert:[{...fields,...country}]});
    }else assert.deepEqual(body,{upsert:[{...fields,latitude:"30",longitude:"40"}]});
    if(mode==="labels-denied")return new Response(null,{status:403});
    saved={...body.upsert[0]};
    if(mode==="mismatch")saved.city="Unexpected";
    if(mode==="labels-mismatch")saved.longitude="41";
+   if(mode==="country-mismatch")saved.countryCode="CA";
    return new Response("OK",{status:200});
  };
  try{
@@ -1607,9 +1618,26 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    saved=initial;
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(labeled),{status:"OK",data:labeledData});
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...labeled,expected_labels:labeled.labels}),{status:"UNCHANGED",data:labeledData});
+   const countryEdit={...labeled,labels:{countryName:"Cocos [Keeling] Islands"},expected_labels:{countryName:"Canada"}};
+   const countryData={...labeledData,labels:countryEdit.labels};
+   for(const [scenario,status] of [["country-save","OK"],["country-mismatch","OUTCOME_UNKNOWN"],["country-clear","OK"]]){
+     mode=scenario;
+     saved=initial;
+     const input=mode==="country-clear"?{...countryEdit,labels:{countryName:""}}:countryEdit;
+     assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(input),
+       status==="OK"?{status,data:{...countryData,labels:input.labels}}:{status});
+   }
+   mode="country-save";
+   saved=initial;
+   for(const [labels,expected_labels,status] of [
+     [{countryName:"Atlantis"},{countryName:"Canada"},"INVALID_INPUT"],
+     [{countryName:"Cocos [Keeling] Islands"},{countryName:"France"},"CONFLICT"],
+     [{countryName:"Canada"},{countryName:"Canada"},"UNCHANGED"]
+   ])assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...countryEdit,labels,expected_labels}),
+     status==="UNCHANGED"?{status,data:{...countryData,labels}}:{status});
    await lifecycle.dispose();
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,5);
+   assert.equal(writes,8);
    assert.throws(()=>operation("enrichment.custom_geo.coordinates.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

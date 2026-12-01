@@ -933,8 +933,7 @@ export function bindNativeIdentity(proof,expected){
    if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(key=>!fields.includes(key))||
       !fields.slice(0,3).every(key=>Object.hasOwn(p,key))||!ip(p.ip)||
       !Number.isFinite(p.latitude)||Math.abs(p.latitude)>90||!Number.isFinite(p.longitude)||Math.abs(p.longitude)>180||
-      fields.slice(3).some(key=>Object.hasOwn(p,key)&&(typeof p[key]!=="string"||/[\x00-\x1f\x7f]/u.test(p[key])))||
-      (p.countryCode&&!/^[A-Z]{2}$/.test(p.countryCode)))return {status:"INVALID_INPUT"};
+      fields.slice(3).some(key=>Object.hasOwn(p,key)&&(typeof p[key]!=="string"||/[\x00-\x1f\x7f]/u.test(p[key]))))return {status:"INVALID_INPUT"};
    const {ip:address,latitude,longitude}=p;
    return dispatchWrite("createCustomGeoOverride",{...p},false,result=>
      result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
@@ -957,7 +956,7 @@ export function bindNativeIdentity(proof,expected){
      return {status:"INVALID_INPUT"};
    const {ip:address,latitude,longitude,expected_latitude,expected_longitude,labels,expected_labels}=p;
    const validLabels=value=>value&&Object.getPrototypeOf(value)===Object.prototype&&
-     Reflect.ownKeys(value).length>0&&Reflect.ownKeys(value).every(key=>["city","region"].includes(key)&&
+     Reflect.ownKeys(value).length>0&&Reflect.ownKeys(value).every(key=>["city","region","countryName"].includes(key)&&
        typeof value[key]==="string"&&!/[\x00-\x1f\x7f]/u.test(value[key]));
    const editLabels=Object.hasOwn(p,"labels")||Object.hasOwn(p,"expected_labels");
    if(editLabels&&(!validLabels(labels)||!validLabels(expected_labels)||Object.keys(labels).length!==Object.keys(expected_labels).length||

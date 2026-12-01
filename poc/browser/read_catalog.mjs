@@ -3,6 +3,8 @@ import {readFileSync} from "node:fs";
 import {settings} from "./target_settings.mjs";
 
 const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
+const countryOptions=JSON.parse(readFileSync(new URL("./custom_geo_countries.json",import.meta.url),"utf8")).countries;
+const countryCodes=Object.freeze(Object.fromEntries(Object.entries(countryOptions).map(([code,name])=>[name,code])));
 const fixed=Object.freeze({"auth.status":"/auth/is_authenticated","user.current":"/auth/getcurrentuser"});
 if(raw.status!=="poc-only"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||
    raw.operations.length!==2||new Set(raw.operations.map(x=>x.id)).size!==2||
@@ -325,11 +327,11 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateI
     }}:{}),
     ...(allowCustomGeoCreate===true?{createCustomGeoOverride:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"enrichment.custom_geo.create",path:"/api/enrich/custom_geo",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"enrichment.custom_geo.create",path:"/api/enrich/custom_geo",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,countryCodes});
     }}:{}),
     ...(allowCustomGeoUpdate===true?{updateCustomGeoCoordinates:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"enrichment.custom_geo.coordinates.update",path:"/api/enrich/custom_geo",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"enrichment.custom_geo.coordinates.update",path:"/api/enrich/custom_geo",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,countryCodes});
     }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
       const path=["query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"/api/queries/_test":id==="license.overview"?"/api/license":id==="tip.feed.status"?"/api/tips/feeds":id==="asset.tags.read"?"/api/assets":id==="ath.run.history"?"/api/watch_status":id==="dashboard.counter.render"?"/api/dashboard/chart-data":id==="dashboard.custom.detail"?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="sensor.profile.assigned"?"/api/devices":["sensor.profile.list","sensor.ids.networks.read"].includes(id)?"/api/sifter_policies":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
@@ -351,7 +353,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateI
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[]}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={}}) {
       const path=["query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors"].includes(op?.id)?"/api/queries/_test":op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":["organization.ai_setting.update","system.timezone.update"].includes(op?.id)?"/api/ui-settings":op?.id==="tip.feed.enable"?"/api/tips/enable_feed":op?.id==="license.overview"?"/api/license":op?.id==="tip.feed.status"?"/api/tips/feeds":["asset.tags.read","asset.tags.update"].includes(op?.id)?"/api/assets":op?.id==="ath.run.history"?"/api/watch_status":op?.id==="dashboard.counter.render"?"/api/dashboard/chart-data":
         ["watchlist.create","watchlist.rename","watchlist.values.update"].includes(op?.id)?"/api/lookups":["sensor.profile.create","sensor.profile.clone","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.ids.networks.update","sensor.ids.networks.read"].includes(op?.id)?"/api/sifter_policies":["chart.text.create","chart.counter.create"].includes(op?.id)?"/api/custom_objects/chart":op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart"].includes(op?.id)?"/api/custom_objects/dashboard":
@@ -428,10 +430,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const labelFields=["countryName","countryCode","city","region"];
         const fields=updating?[...coordinates,"expected_latitude","expected_longitude","labels","expected_labels"]:
           [...coordinates,...labelFields];
-        const validLabel=(key,value)=>typeof value==="string"&&!/[\x00-\x1f\x7f]/u.test(value)&&
-          (key!=="countryCode"||value===""||/^[A-Z]{2}$/.test(value));
+        const validLabel=value=>typeof value==="string"&&!/[\x00-\x1f\x7f]/u.test(value);
         const validLabels=labels=>labels&&Object.getPrototypeOf(labels)===Object.prototype&&
-          Reflect.ownKeys(labels).length>0&&Reflect.ownKeys(labels).every(key=>["city","region"].includes(key)&&validLabel(key,labels[key]));
+          Reflect.ownKeys(labels).length>0&&Reflect.ownKeys(labels).every(key=>["city","region","countryName"].includes(key)&&validLabel(labels[key]));
+        const codeFor=name=>name===""?"":Object.hasOwn(countryCodes,name)?countryCodes[name]:undefined;
         const ip=value=>{
           if(typeof value!=="string")return false;
           if(/^[0-9a-f:.]+$/i.test(value)&&value.includes(":")){
@@ -444,14 +446,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !fields.slice(0,3).every(key=>Object.hasOwn(p,key))||!ip(p.ip)||
            !Number.isFinite(p.latitude)||Math.abs(p.latitude)>90||!Number.isFinite(p.longitude)||Math.abs(p.longitude)>180||
            (updating?(!Number.isFinite(p.expected_latitude)||Math.abs(p.expected_latitude)>90||!Number.isFinite(p.expected_longitude)||Math.abs(p.expected_longitude)>180):
-             labelFields.some(key=>Object.hasOwn(p,key)&&!validLabel(key,p[key]))))return {status:"INVALID_INPUT"};
+             labelFields.some(key=>Object.hasOwn(p,key)&&!validLabel(p[key]))))return {status:"INVALID_INPUT"};
         const {expected_latitude,expected_longitude,labels,expected_labels,...desired}=p;
         if(updating){
           if(Object.hasOwn(p,"labels")||Object.hasOwn(p,"expected_labels")){
             if(!validLabels(labels)||!validLabels(expected_labels)||Object.keys(labels).length!==Object.keys(expected_labels).length||
                !Object.keys(labels).every(key=>Object.hasOwn(expected_labels,key)))return {status:"INVALID_INPUT"};
           }
-          expectedGeo={latitude:expected_latitude,longitude:expected_longitude,labels,expectedLabels:expected_labels};
+          const countryCode=labels&&Object.hasOwn(labels,"countryName")?codeFor(labels.countryName):undefined;
+          if(labels&&Object.hasOwn(labels,"countryName")&&countryCode===undefined)return {status:"INVALID_INPUT"};
+          expectedGeo={latitude:expected_latitude,longitude:expected_longitude,labels,expectedLabels:expected_labels,countryCode};
+        }else{
+          const code=codeFor(desired.countryName??"");
+          if(code===undefined||(Object.hasOwn(desired,"countryCode")&&desired.countryCode!==code))return {status:"INVALID_INPUT"};
+          desired.countryCode=code;
         }
         customGeo={countryName:"",countryCode:"",city:"",region:"",...desired,latitude:String(p.latitude),longitude:String(p.longitude)};
       }else if(op.id==="enrichment.log_source_metadata.upsert"){
@@ -1170,9 +1178,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const asCoordinate=value=>typeof value==="number"||typeof value==="string"&&value.trim()?Number(value):NaN;
             if(asCoordinate(stored.latitude)!==expectedGeo.latitude||asCoordinate(stored.longitude)!==expectedGeo.longitude)
               return {status:"CONFLICT"};
-            const {labels,expectedLabels}=expectedGeo;
+            const {labels,expectedLabels,countryCode}=expectedGeo;
             const changes=Object.entries(labels??{});
-            if(changes.some(([key])=>(stored[key]??"")!==expectedLabels[key]))return {status:"CONFLICT"};
+            if(changes.some(([key])=>(stored[key]??"")!==expectedLabels[key])||
+               (countryCode!==undefined&&labels.countryName===expectedLabels.countryName&&(stored.countryCode??"")!==countryCode))
+              return {status:"CONFLICT"};
             if(labels)data.labels=labels;
             if(data.latitude===expectedGeo.latitude&&data.longitude===expectedGeo.longitude&&
                changes.every(([key,value])=>value===expectedLabels[key]))return {status:"UNCHANGED",data};
@@ -1185,6 +1195,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               customGeo[field]=stored[field];
             }
             Object.assign(customGeo,labels);
+            if(countryCode!==undefined)customGeo.countryCode=countryCode;
           }else if(matching.length)return {status:"CONFLICT"};
           try{
             const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
