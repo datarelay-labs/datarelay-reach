@@ -1074,11 +1074,13 @@ export function bindNativeIdentity(proof,expected){
        {id,filter_ids,propagation:"NOT_VERIFIED"}:null);
  }
  async function updateSensorLogForwarderCandidate(parameters){
-   const fields=["enabled","worker_count","batch_size"];
+   const base=["enabled","worker_count","batch_size"],switches=["compression_enabled","raw_log_capture"];
    const hasFields=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
      Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
    if(!hasFields(parameters,["id","expected","settings"])||typeof parameters.id!=="string"||
-      !hasFields(parameters.expected,fields)||!hasFields(parameters.settings,fields))return {status:"INVALID_INPUT"};
+      !parameters.settings||typeof parameters.settings!=="object")return {status:"INVALID_INPUT"};
+   const fields=[...base,...switches.filter(key=>Object.hasOwn(parameters.settings,key))];
+   if(!hasFields(parameters.expected,fields)||!hasFields(parameters.settings,fields))return {status:"INVALID_INPUT"};
    const {id}=parameters,expected={...parameters.expected},settings={...parameters.settings};
    return dispatchWrite("updateSensorLogForwarder",{id,expected,settings},null,result=>
      result?.id===id&&result.propagation==="NOT_VERIFIED"&&hasFields(result.settings,fields)&&

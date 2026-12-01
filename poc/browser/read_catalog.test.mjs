@@ -3107,6 +3107,8 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
  const expected={enabled:false,worker_count:4,batch_size:100};
  const settings={enabled:true,worker_count:8,batch_size:1000};
  const request={id:"profile-1",expected,settings};
+ const withSwitches={...request,expected:{...expected,compression_enabled:true,raw_log_capture:false},
+   settings:{...settings,compression_enabled:false,raw_log_capture:true}};
  const original={enabled_modules:{module_list:["network traffic","ids"],extra:true},
    sensor:{log_forwarder:{worker_num:4,batch_size:100,compression_enabled:1},another_setting:7},
    ipport_groups:{HOME_NET:"any"}};
@@ -3136,11 +3138,13 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
    const moduleList=disabling?original.enabled_modules.module_list:[...original.enabled_modules.module_list,"log forwarder"];
    assert.deepEqual(next,{...original,enabled_modules:{...original.enabled_modules,module_list:moduleList},
      sensor:{...original.sensor,log_forwarder:{...original.sensor.log_forwarder,
-       worker_num:disabling?8:settings.worker_count,batch_size:disabling?1000:settings.batch_size}}});
+       worker_num:disabling?8:settings.worker_count,batch_size:disabling?1000:settings.batch_size,
+       ...(mode.startsWith("switch-")?{compression_enabled:0,raw_log_capture:1}:{})}}});
    if(mode==="denied")return response({},403);
    if(mode==="rejected")return response({},422);
    if(mode==="lost")loggedIn=false;
    if(mode==="wrong-setting")next.sensor.log_forwarder.batch_size=99;
+   if(mode==="switch-readback")next.sensor.log_forwarder.raw_log_capture=0;
    if(mode==="dropped-field")delete next.sensor.another_setting;
    stored={...stored,dev_conf:JSON.stringify(next)};
    return response({data:{id:row.id}});
@@ -3152,7 +3156,8 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
    const proof=createReadProof(page,origin,{allowSensorLogForwarderUpdate:true});
    const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateSensorLogForwarderCandidate(parameters);
    for(const [scenario,status,count] of [
-     ["ok","OK",1],["disable","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["ok","OK",1],["switch-save","OK",1],["switch-readback","OUTCOME_UNKNOWN",1],
+     ["switch-stale","CONFLICT",0],["switch-unknown","NOT_OBSERVED",0],["disable","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
      ["standard","FORBIDDEN",0],["cross-tenant","FORBIDDEN",0],["masked","NOT_OBSERVED",0],
      ["read-denied","FORBIDDEN",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
      ["lost","OUTCOME_UNKNOWN",1],["wrong-setting","OUTCOME_UNKNOWN",1],["dropped-field","OUTCOME_UNKNOWN",1]
@@ -3163,13 +3168,20 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
      stored={...row};
      if(mode==="standard")stored.type="";
      if(mode==="cross-tenant")stored.cust_id="other";
+     if(mode==="switch-unknown"){
+       const conf=structuredClone(original);
+       conf.sensor.log_forwarder.raw_log_capture=true;
+       stored.dev_conf=JSON.stringify(conf);
+     }
      if(mode==="masked")stored.dev_conf=JSON.stringify({...original,tenable:{is_linking_key_configured:true}});
      if(mode==="disable")stored.dev_conf=JSON.stringify({...original,
        enabled_modules:{...original.enabled_modules,module_list:[...original.enabled_modules.module_list,"log forwarder"]},
        sensor:{...original.sensor,log_forwarder:{...original.sensor.log_forwarder,worker_num:8,batch_size:1000}}});
      const input=mode==="unchanged"?{...request,settings:expected}:
        mode==="stale"?{...request,expected:{...expected,batch_size:101}}:
-       mode==="disable"?{...request,expected:settings,settings:{...settings,enabled:false}}:request;
+       mode==="disable"?{...request,expected:settings,settings:{...settings,enabled:false}}:
+       mode==="switch-stale"?{...withSwitches,expected:{...withSwitches.expected,compression_enabled:false}}:
+       mode.startsWith("switch-")?withSwitches:request;
      const data={id:row.id,settings:input.settings,propagation:"NOT_VERIFIED"};
      assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
      assert.equal(calls,count,scenario);
@@ -3178,6 +3190,8 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
    loggedIn=true;
    for(const invalid of [{...settings,worker_count:33},{...settings,batch_size:1001},{...settings,batch_size:null}])
      assert.deepEqual(await invoke({...request,settings:invalid}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...withSwitches,settings:{...withSwitches.settings,raw_log_capture:1}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...withSwitches,expected}),{status:"INVALID_INPUT"});
    assert.equal(calls,0);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const guarded=lifecycle.wrapProof(bindNativeIdentity(proof,identity.name));

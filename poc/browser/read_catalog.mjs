@@ -712,10 +712,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
           Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
         const integer=value=>Number.isSafeInteger(value)&&value>0;
-        const settings=value=>exact(value,["enabled","worker_count","batch_size"])&&typeof value.enabled==="boolean"&&
-          [value.worker_count,value.batch_size].every(number=>number===null||integer(number));
+        const base=["enabled","worker_count","batch_size"],switches=["compression_enabled","raw_log_capture"];
+        const settings=value=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+          base.every(key=>Object.hasOwn(value,key))&&Reflect.ownKeys(value).every(key=>[...base,...switches].includes(key))&&
+          typeof value.enabled==="boolean"&&[value.worker_count,value.batch_size].every(number=>number===null||integer(number))&&
+          switches.every(key=>!Object.hasOwn(value,key)||typeof value[key]==="boolean");
         if(!exact(p,["id","expected","settings"])||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
-           !settings(p.expected)||!settings(p.settings))return {status:"INVALID_INPUT"};
+           !settings(p.expected)||!settings(p.settings)||
+           !switches.every(key=>Object.hasOwn(p.expected,key)===Object.hasOwn(p.settings,key)))return {status:"INVALID_INPUT"};
         const {enabled,worker_count,batch_size}=p.settings;
         if((enabled&&(worker_count===null||batch_size===null))||worker_count>32||batch_size>1000)
           return {status:"INVALID_INPUT"};
@@ -2599,6 +2603,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const key="log forwarder";
             const current={enabled:modules.includes(key),worker_count:logForwarder.worker_num??null,
               batch_size:logForwarder.batch_size??null};
+            const switchFields=["compression_enabled","raw_log_capture"].filter(field=>Object.hasOwn(forwarding,field));
+            for(const field of switchFields){
+              if(Object.hasOwn(logForwarder,field)&&![0,1].includes(logForwarder[field]))return {status:"NOT_OBSERVED"};
+              current[field]=logForwarder[field]===1;
+            }
             const equals=value=>Object.keys(current).every(field=>current[field]===value[field]);
             if(!equals(baseline))return {status:"CONFLICT"};
             data={id,settings:forwarding,propagation:"NOT_VERIFIED"};
@@ -2608,6 +2617,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(current[input]===forwarding[input])continue;
               if(forwarding[input]===null)delete next[field];
               else next[field]=forwarding[input];
+            }
+            for(const field of switchFields){
+              if(current[field]!==forwarding[field])next[field]=forwarding[field]?1:0;
             }
             const moduleList=current.enabled===forwarding.enabled?modules:forwarding.enabled?
               [...modules,key]:modules.filter(value=>value!==key);
