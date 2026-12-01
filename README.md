@@ -4,6 +4,9 @@
 
 사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
 
+## Current direction — Owner Revision 11 (2026-12-02)
+Browser First, API Optimized: provide authenticated DP Web UI navigation and native evidence capture alongside existing Internal API operations. Prefer structured API search/aggregation for large data; use browser for actual UI and otherwise supported product workflows. ChatGPT/Claude investigate, select evidence and compose reports using user-provided templates; the Gateway is not a document generator. Stellar Cyber only for this release; reusable adapter seam, no separate product. See ROADMAP for execution order, DESIGN for tool boundaries and TEST_PLAN for actual two-client PNG-to-document acceptance.
+
 ## 문서 구성 및 권위
 
 | 문서 | 역할 |

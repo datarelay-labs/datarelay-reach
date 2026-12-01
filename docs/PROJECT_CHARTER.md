@@ -4,11 +4,11 @@
 
 ## 1. 제품 정의
 
-**Stellar Cyber ISOC MCP**는 Stellar Cyber SE와 승인된 파트너 엔지니어가 정상적으로 로그인한 Stellar Cyber 사용자 계정의 권한을 AI Client(ChatGPT, Claude 등)가 활용할 수 있도록 연결하는 경량 MCP Gateway이다. 공식 Public API 기반 접근의 기능 제약을 보완하기 위해 Web UI가 정상적으로 사용하는 Internal API를 중심으로 지원한다. Public API는 필요하고 인증 방식이 적합한 경우 보완적으로 사용한다.
+**Stellar Cyber ISOC MCP**는 Stellar Cyber SE와 승인된 파트너 엔지니어가 정상적으로 로그인한 Stellar Cyber 사용자 계정의 권한을 AI Client(ChatGPT, Claude 등)가 활용할 수 있도록 연결하는 경량 MCP Gateway이다. 공식 Public API 기반 접근의 기능 제약을 보완하기 위해 Web UI가 정상적으로 사용하는 Internal API와 사용자 세션에 바인딩된 Browser Automation을 함께 지원한다. 대량 데이터 검색·집계에는 API를 우선 사용하고 실제 화면 탐색·증적은 Browser를 사용한다. Public API는 필요하고 인증 방식이 적합한 경우 보완적으로 사용한다.
 
 목표: Maximum Capability, Native Authorization, Minimal Security Guardrails.
 
-AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정한다. Gateway는 안전한 API 탐색·요청·응답·세션 관리만 담당한다. Stellar Cyber가 제품 기능과 권한 판단을 담당한다. 새로운 통합 관리 제품을 만들지 않는다.
+AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정한다. Gateway는 안전한 API 탐색·요청·응답, 브라우저 탐색·조작·캡처, 원본 파일 전달 및 세션 관리만 담당한다. Stellar Cyber가 제품 기능과 권한 판단을 담당한다. 새로운 통합 관리 제품을 만들지 않는다.
 
 ## 2. 범위
 
@@ -26,7 +26,7 @@ AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정
 
 - Owner: 제품 범위, 고객 데이터 사용 승인, 테스트 대상 및 고위험 작업 승인, 최종 릴리즈 판단.
 - AI Agent: 사용자가 요청한 업무 계획·분석, Catalog 탐색, 작업 수행 및 결과 해석.
-- Gateway: 세션/대상 바인딩, API Adapter, Catalog, 입력·출력 검증, 위험 확인, 감사.
+- Gateway: 세션/대상 바인딩, API Adapter, Catalog, Browser Adapter, Artifact Delivery, 입력·출력 검증, 위험 확인, 감사.
 - DP: Native Authentication/Authorization, RBAC, Privilege Profile, User/Tenant/Organization Scope, 제품 동작 및 데이터의 최종 권위.
 
 ## 5. 단계와 완료 기준
@@ -40,6 +40,9 @@ AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정
 - 개인형·중앙형 및 ChatGPT·Claude 실제 연결과 대표 구축·운영·장애 처리 업무를 검증한다.
 - 검증된 API를 Core 변경 없이 추가할 수 있는 구조를 입증한다.
 - Engineering System의 정확한 HEAD 검증, 사용자 인수, 독립 보안 감사, 릴리즈 승인을 완료한다.
+
+- 실제 DP Alert/Case/연관 Alert/Timeline 및 기타 접근 가능한 화면을 탐색하고 고해상도 원본 PNG를 제공한다. ChatGPT와 Claude에서 각각 해당 PNG를 PPTX와 DOCX에 삽입하고 원본 해시 일치를 검증한다.
+- 기존 API 후보와 승인된 구축/운영 범위는 보존하고 실제 지원되는 UI 또는 API로 검증한다. 별도 보고서/AI 분석 엔진, 다른 제품 지원 및 별도 저장소는 현 릴리즈 범위 밖이다.
 
 ## 6. 전제와 제한
 

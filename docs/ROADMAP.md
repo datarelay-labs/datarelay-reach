@@ -1,5 +1,20 @@
 # Development Roadmap
 
+## Current execution order — D08 / Owner Revision 11
+Browser First, API Optimized. Older numbered phases remain acceptance obligations, not the current implementation priority. Preserve all existing API work, including draft PR #92 and uncommitted changes; no competing product implementation. Claude coordinates Codex; ChatGPT owns documents and bounded feasibility verification.
+
+| Priority | Deliverable | Exit evidence | Current evidence |
+|---|---|---|---|
+| P0 | Minimal Playwright reuse and feasibility | B01, B02 and B03: actual Alert-to-PNG-to-document vertical slice; compare supported clients before architecture freeze | Synthetic Chromium capture PASS; tiny manual Base64-to-PPTX/DOCX hash PASS; automatic transfer and native login NOT verified |
+| P1 | Existing native login/session and bounded browser adapter | Real same-user UI navigation, Alert/Case/related Alert/Timeline/Dashboard/Sensor, viewport/element capture | NOT_RUN live; login controller dependency |
+| P2 | Original artifact delivery | Actual ChatGPT + Claude, each PPTX + DOCX, matching embedded PNG bytes; authorization, TTL/cleanup | NOT_RUN automatic |
+| P3 | Hybrid API/UI, security and isolation | Structured search/aggregation, same scoped object; read-only and role/tenant/TLS/lifecycle/effect enforcement | Existing candidate fixtures only |
+| P4 | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92, unaccepted |
+| P5 | Personal/central delivery and final qualification | Exact candidate CI, full actual two-client/DP acceptance, independent security audit and separate release approval | NOT_RUN |
+
+P0 requires the smallest missing normal login and artifact transport slice, not whole-product development. If a particular live step is blocked, independently executable fixture/transport work may proceed; do not mark the live gate PASS. After P0, expand in P1–P5 order while retaining existing security rules from first action. Scope is Stellar Cyber only; future reusable adapter seam, no other products, no report generation or extra LLM.
+
+
 Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
@@ -30,7 +45,7 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 | D. 중앙 서비스 | IN_PROGRESS | NOT_RUN | 사용자별 격리, 용량 및 설치/운영 구성 후보 |
 | E. 통합 인수 | NOT_STARTED | NOT_RUN | 실제 인증, 권한, Client, 전체 E2E 및 독립 감사 |
 
-현재 확인된 Git 기준점은 main 3ce712c, PR #67~69 병합 완료다. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
+2026-12-02 확인 기준: main 99652a6; draft PR #92 branch 340b456 with existing uncommitted work; no real product acceptance. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
 
 ## 개발 운영 방식
 

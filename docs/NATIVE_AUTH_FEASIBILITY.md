@@ -4,6 +4,8 @@
 
 Status: investigation, not a production architecture or release decision.
 
+D08 update: browser control is now a bounded product capability *after* trusted human login, not an authentication bypass. Earlier historical references to no general browser control remain applicable to unrestricted control; reviewed browser navigation/capture is in scope. Current actual DP binding remains unverified; do not revive retired login transports. See TECHNICAL_POC B01–B04.
+
 ## Actual observations
 
 - Owner: native root Web UI login succeeds; direct /home entry and retired HTTP

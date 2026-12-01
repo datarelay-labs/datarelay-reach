@@ -2,6 +2,14 @@
 
 **Current disposition:** historical PoC evidence below; interactive SSH/VNC, terminal-code enrollment and private socket launchers are retired. Do not execute historical instructions. Continue with trusted web authentication under DESIGN/PRODUCT_SPEC. Historical passes do not constitute current product acceptance.
 
+## Priority feasibility slice (D08, before architecture freeze)
+B01: pinned Playwright native runtime in isolated synthetic fixture: accessibility snapshot, click and changed visible state, viewport and element capture at device scale; record dimensions/bytes/hash.
+B02: native user completes normal trusted web sign-in to the authorized lab DP; verify same user/session; AI navigates Alert list, detail, Case, associated Alert/Timeline, capture permitted view, then normal logout. No credential relay or prior retired SSH/VNC.
+B03: use a small synthetic PNG first to test the original binary route into ChatGPT/Claude authoring environments. Then actual authorized DP PNG of report-quality resolution: original file available in each client, generate PPTX and DOCX, extract embedded bytes and compare SHA-256; no manual copying for acceptance. MCP image preview or raw Base64 is insufficient.
+B04: repeat within native role/tenant scope, verify stale and foreign references, high-risk effect denial, logout/expiry cleanup, TLS/destination and resource limits. Do not change real product state during the minimal read-only slice.
+
+2026-12-02 evidence (synthetic only): existing Chromium/Playwright 1.63.0 executed on development host. Accessibility snapshot and click showed synthetic Alert A-1; full PNG 360x180, 5197 bytes, SHA-256 43433181d4761b6a047d3b945ed77766ec8cd5e6b8c165e1fb149e40b8869488; DataRelay download returned Base64. Earlier credential-free Playwright fixture verified viewport and element capture at 2x (1600x1200 / 640x240). Separate compact 160x90 PNG 342 bytes, SHA-256 a81f53ec672cc843434cd0d5aa6c8d0c37f4f1818929b8a29bddfba36e3d1f55 was reconstructed via assistant transcription (first attempt hash mismatch, second exact) and embedded unchanged in local ChatGPT PPTX/DOCX; archive media hashes and renders checked. This proves byte-preserving document embedding, not automatic artifact materialization, product MCP support or live DP capture. No real account used. Development MCP probe HTTP 503, TLS valid; root/login 404; trusted native controller not ready. B02, automatic B03, actual Claude and B04 remain NOT_RUN/BLOCKED as applicable. No customer data in this evidence. Proceed with minimal missing controller/transfer implementation via Claude/Codex; user participation only at a verified trusted login surface.
+
 ## 1. 가설 및 현재 증거
 
 상태: PoC 진행 중. 실제 Native UI 로그인·현재 사용자 조회·로그아웃은 Owner가 실행한 PoC에서 확인했다. MCP Gateway와 일반 업무 API 권한은 미검증. 최초 대상은 D03에서 확정한 기존 AT Secu AIO 7.0.0.
