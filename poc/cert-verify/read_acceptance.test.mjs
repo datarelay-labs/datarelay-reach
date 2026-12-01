@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {verifyReadCandidates} from "./read_acceptance.mjs";
-const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search","system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list","sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list","storage.external.list","system.dhcp_lease_period","system.notification.settings"];
+const ids=["system.version","system.info","tenant.list","connector.list","parser.list","ids.custom.exists","case.list","report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment.dns_tracking","data.enrichment.private_ip_ranges","data.enrichment.custom_geo","event.search","system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list","sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.list","alert.view_filter.list"];
 function fixture(){
  let calls=[],active=true,failAt=null;
  const outcome=id=>{calls.push(id);if(failAt===id){active=false;return {status:"AUTH_REQUIRED",data:"fixture-secret"};}
@@ -25,6 +25,8 @@ test("fixed private read batch records only observations, not product acceptance
  assert.equal(r.observations["storage.external.list"],"FORBIDDEN");
  assert.equal(r.observations["system.dhcp_lease_period"],"NOT_OBSERVED");
  assert.equal(r.observations["system.notification.settings"],"OK");
+ assert.equal(r.observations["sensor.profile.list"],"OK");
+ assert.equal(r.observations["alert.view_filter.list"],"OK");
  assert.equal(r.product_acceptance,"NOT_RUN");assert.equal(r.role_scope,"NOT_RUN");
  assert.doesNotMatch(JSON.stringify(r),/fixture-secret/);
 });
