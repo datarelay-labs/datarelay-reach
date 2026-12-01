@@ -765,3 +765,37 @@ test("dashboard chart move requires an independent trusted opt-in",async()=>{
  assert.equal(createReadProof(page,origin,{allowDashboardCreate:true}).moveDashboardChart,undefined);
  assert.deepEqual(await createReadProof(page,origin,{allowDashboardMove:true}).moveDashboardChart("fixture",binding,{}),{status:"FORBIDDEN"});
 });
+
+test("native text chart creation verifies stored title and plain text without replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/custom_objects/chart";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const parameters={title:"Fixture text",text:"First line\nSecond line"};
+ const args={origin,op:{id:"chart.text.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let saved,writes=0,mode="denied";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(saved&&url===path+"/"+saved.id+"?cust_id=tenant-a")return json({data:mode==="mismatch"?{...saved,cust_id:"other"}:saved});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const input=JSON.parse(options.body);
+   assert.match(input.id,/^[a-f0-9]{32}$/);
+   assert.deepEqual(input,{id:input.id,name:"Text Chart",object_type:"chart",cust_id:"tenant-a",data:{chart_type:"text",config:parameters}});
+   if(mode==="denied")return json({},403);
+   saved=input;return json({data:{id:input.id}},201);
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...parameters,text:"<b>markup</b>"}}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";const result=await browserRead(args);
+   assert.deepEqual(result,{status:"OK",data:{id:saved.id,title:parameters.title}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
