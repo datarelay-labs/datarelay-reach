@@ -675,19 +675,23 @@ export function bindNativeIdentity(proof,expected){
  async function updateReceiverEndpointCandidate(parameters){
    const hasFields=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
      Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
-   const endpointKeys=["host","port","transport"];
+   const endpointKeys=value=>value&&Object.hasOwn(value,"data_analyzer")?["data_analyzer","transport"]:
+     ["host","port","transport"];
    if(!hasFields(parameters,["id","expected","endpoint"])||typeof parameters.id!=="string"||
-      !hasFields(parameters.endpoint,endpointKeys)||!hasFields(parameters.expected,endpointKeys))
+      !hasFields(parameters.endpoint,endpointKeys(parameters.endpoint))||
+      !hasFields(parameters.expected,endpointKeys(parameters.expected)))
      return {status:"INVALID_INPUT"};
    const {id}=parameters,endpoint={...parameters.endpoint},expected={...parameters.expected};
    return dispatchWrite("updateReceiverEndpoint",{id,endpoint,expected},null,result=>
-     result?.id===id&&result.propagation==="NOT_VERIFIED"&&result.endpoint?.host===endpoint.host&&
-     result.endpoint?.port===endpoint.port&&result.endpoint?.transport===endpoint.transport?
-       {id,endpoint:{host:endpoint.host,port:endpoint.port,transport:endpoint.transport},propagation:"NOT_VERIFIED"}:null);
+     result?.id===id&&result.propagation==="NOT_VERIFIED"&&hasFields(result.endpoint,endpointKeys(endpoint))&&
+     Object.entries(endpoint).every(([key,value])=>result.endpoint[key]===value)?
+       {id,endpoint,propagation:"NOT_VERIFIED"}:null);
  }
  async function createReceiverCandidate(parameters){
    const packet=parameters?.type==="packet";
-   const keys=["name","type","host","port","transport",...(packet?["engine_id","vxlan1_id"]:[])];
+   const managed=parameters?.type==="json"&&Object.hasOwn(parameters,"data_analyzer");
+   const keys=["name","type","transport",...(managed?["data_analyzer"]:["host","port"]),
+     ...(packet?["engine_id","vxlan1_id"]:[])];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
       !keys.every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
    const request={...parameters};

@@ -2881,7 +2881,7 @@ test("JSON receiver endpoint update uses native transport configuration and veri
    const proof=createReadProof(page,origin,{allowReceiverEndpointUpdate:true});
    const invoke=parameters=>bindNativeIdentity(proof,root.name).updateReceiverEndpointCandidate(parameters);
    for(const [scenario,status,count] of [
-     ["ok","OK",1],["unchanged","UNCHANGED",0],["conflict","CONFLICT",0],["managed","FORBIDDEN",0],
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["conflict","CONFLICT",0],["managed","CONFLICT",0],
      ["packet","FORBIDDEN",0],["tenant","FORBIDDEN",0],["saas","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
      ["read-denied","FORBIDDEN",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
      ["wrong-transport","OUTCOME_UNKNOWN",1],["dropped-field","OUTCOME_UNKNOWN",1],
@@ -2982,6 +2982,92 @@ test("packet receiver uses a supported native sensor and verifies saved VXLAN se
      {...request,upload_pwd:"fictional"},{...request,cust_id:"tenant-b"}])
      assert.deepEqual(await invoke(input),{status:"INVALID_INPUT"});
    assert.equal(posts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+   if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
+ }
+});
+
+test("Data Analyzer receiver creation and reassignment use native analyzer associations",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers";
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const selected="DA Master B",endpoint={data_analyzer:selected,transport:"https"};
+ const source={id:"receiver-1",name:"Existing receiver",type:"json",cust_id:"tenant-a",org_id:"org-a",
+   dr_name:"DA Master A",ip:"192.0.2.1",receiver_conf:'{"transport":"http","retained_option":true}'};
+ const desired={name:"New receiver",type:"json",...endpoint};
+ const update={id:source.id,expected:{data_analyzer:source.dr_name,transport:"http"},endpoint};
+ const analyzer={dr_name:selected,ip_address:"192.0.2.2",org_id:"org-a"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch,previousDocument=globalThis.document;
+ let mode,writing,stored,calls,detailCalls;
+ globalThis.location={origin};
+ globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:root});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(options.method==="GET"){
+     if(url==="/api/data_refinery"){
+       if(mode==="denied")return response({},403);
+       if(mode==="missing")return response({data:[]});
+       if(mode==="ambiguous")return response({data:[analyzer,analyzer]});
+       if(mode==="foreign")return response({data:[{...analyzer,org_id:"org-b"}]});
+       return response({data:[analyzer]});
+     }
+     if(url===path)return response({data:[]});
+     assert.equal(url,path+"/"+(writing==="create"?"new-1":source.id));
+     detailCalls++;
+     if(writing==="update"&&mode==="stale"&&detailCalls===2)return response({data:{...stored,dr_name:"DA Master C"}});
+     return response({data:stored});
+   }
+   calls++;
+   const body=JSON.parse(options.body);
+   if(writing==="create"){
+     assert.equal(url,path);
+     assert.equal(options.method,"POST");
+     assert.deepEqual(body,{name:desired.name,type:"json",dr_name:selected,receiver_conf:'{"transport":"https"}'});
+     stored={...body,id:"new-1"};
+   }else{
+     assert.equal(url,path+"/"+source.id);
+     assert.equal(options.method,"PUT");
+     assert.deepEqual(body,{cust_id:source.cust_id,type:"json",dr_name:selected,
+       receiver_conf:'{"transport":"https","retained_option":true}'});
+     stored={...source,...body,ip:analyzer.ip_address};
+   }
+   if(mode==="wrong-name")stored.dr_name=source.dr_name;
+   if(mode==="wrong-address")stored.ip="192.0.2.3";
+   return response({data:{id:stored.id}},writing==="create"?201:200);
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const proof=createReadProof(page,origin,{allowReceiverCreate:true,allowReceiverEndpointUpdate:true});
+   for(const action of ["create","update"]){
+     writing=action;
+     for(const [scenario,status,count] of [
+       ["ok","OK",1],["saas","FORBIDDEN",0],["denied","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+       ["ambiguous","CONFLICT",0],["foreign","FORBIDDEN",0],["wrong-name","OUTCOME_UNKNOWN",1],
+       ["wrong-address","OUTCOME_UNKNOWN",1],...(action==="update"?[["stale","CONFLICT",0]]:[])
+     ]){
+       mode=scenario;
+       calls=detailCalls=0;
+       stored=action==="update"?{...source}:null;
+       const bound=bindNativeIdentity(proof,root.name);
+       const result=action==="create"?await bound.createReceiverCandidate(desired):await bound.updateReceiverEndpointCandidate(update);
+       const data=action==="create"?{id:"new-1",...desired}:{id:source.id,endpoint,propagation:"NOT_VERIFIED"};
+       assert.deepEqual(result,status==="OK"?{status,data}:{status},action+" "+scenario);
+       assert.equal(calls,count,action+" "+scenario);
+     }
+   }
+   mode="ok";
+   calls=0;
+   const bound=bindNativeIdentity(proof,root.name);
+   assert.deepEqual(await bound.createReceiverCandidate({...desired,host:"other.example.invalid"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await bound.updateReceiverEndpointCandidate({...update,endpoint:{...endpoint,port:1234}}),
+     {status:"INVALID_INPUT"});
+   assert.equal(calls,0);
  }finally{
    globalThis.fetch=previousFetch;
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;

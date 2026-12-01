@@ -612,21 +612,27 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }else if(op.id==="receiver.endpoint.update"){
         const plain=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
           Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
-        const endpoint=value=>plain(value,["host","port","transport"])&&typeof value.host==="string"&&
-          /^[A-Za-z0-9.:%_-]+$/.test(value.host)&&Number.isInteger(value.port)&&value.port>=1&&value.port<=65535&&
-          ["http","https"].includes(value.transport);
+        const endpoint=value=>["http","https"].includes(value?.transport)&&
+          (plain(value,["data_analyzer","transport"])?typeof value.data_analyzer==="string"&&
+             value.data_analyzer.trim()===value.data_analyzer&&value.data_analyzer.length>0&&
+             !/[\x00-\x1f\x7f]/u.test(value.data_analyzer):
+           plain(value,["host","port","transport"])&&typeof value.host==="string"&&
+             /^[A-Za-z0-9.:%_-]+$/.test(value.host)&&Number.isInteger(value.port)&&value.port>=1&&value.port<=65535);
         const p=parameters;
         if(!plain(p,["id","expected","endpoint"])||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            !endpoint(p.expected)||!endpoint(p.endpoint))return {status:"INVALID_INPUT"};
         receiverEndpoint=p;
       }else if(op.id==="receiver.create"){
-        const p=parameters,packet=p?.type==="packet";
-        const keys=["name","type","host","port","transport",...(packet?["engine_id","vxlan1_id"]:[])];
+        const p=parameters,packet=p?.type==="packet",managed=p?.type==="json"&&Object.hasOwn(p,"data_analyzer");
+        const keys=["name","type","transport",...(managed?["data_analyzer"]:["host","port"]),
+          ...(packet?["engine_id","vxlan1_id"]:[])];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
            !keys.every(key=>Object.hasOwn(p,key))||
            typeof p.name!=="string"||!p.name.trim()||!/^[ -~]+$/.test(p.name)||
-           typeof p.host!=="string"||!p.host||!/^[A-Za-z0-9.:%_-]+$/.test(p.host)||
-           !Number.isInteger(p.port)||p.port<1||p.port>65535||
+           (managed?(typeof p.data_analyzer!=="string"||!p.data_analyzer||
+             p.data_analyzer.trim()!==p.data_analyzer||/[\x00-\x1f\x7f]/u.test(p.data_analyzer)):
+             (typeof p.host!=="string"||!p.host||!/^[A-Za-z0-9.:%_-]+$/.test(p.host)||
+              !Number.isInteger(p.port)||p.port<1||p.port>65535))||
            (packet?(p.transport!=="vxlan"||typeof p.engine_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.engine_id)||
              !Number.isInteger(p.vxlan1_id)||p.vxlan1_id<1||p.vxlan1_id>16777215):
              (p.type!=="json"||!["http","https"].includes(p.transport))))
@@ -1626,6 +1632,24 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         const receiverEditsSupported=()=>typeof document!=="undefined"&&
           document.querySelector('meta[name="saasEnabled"]')?.getAttribute("data-value")!=="true";
+        const lookupAnalyzer=async name=>{
+          const result=await read("/api/data_refinery",1048576);
+          if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
+          if(result.status===403)return {status:"FORBIDDEN"};
+          if(result.status===404)return {status:"NOT_OBSERVED"};
+          if(result.status!==200||!Array.isArray(result.body?.data))return {status:"UPSTREAM_ERROR"};
+          const matches=result.body.data.filter(row=>row?.dr_name===name);
+          if(matches.length!==1)return {status:matches.length?"CONFLICT":"NOT_OBSERVED"};
+          const [analyzer]=matches;
+          if(analyzer.org_id!==undefined&&analyzer.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+          if(typeof analyzer.ip_address!=="string"||!analyzer.ip_address.trim())return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",address:analyzer.ip_address};
+        };
+        const receiverDestination=(row,endpoint,analyzerAddress=null)=>{
+          if(!endpoint.data_analyzer)return !row.dr_name&&(row.ip??row.recv_ip)===endpoint.host&&row.port===endpoint.port;
+          const address=row.ip??row.recv_ip;
+          return row.dr_name===endpoint.data_analyzer&&(!analyzerAddress||!address||address===analyzerAddress);
+        };
         if(receiverEndpoint){
           if(nativeRole!=="root"||!receiverEditsSupported())return {status:"FORBIDDEN"};
           const {id,expected:baseline,endpoint}=receiverEndpoint;
@@ -1636,21 +1660,34 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(initial.status===404)return {status:"NOT_OBSERVED"};
           if(initial.status!==200||row?.id!==id||typeof row.name!=="string"||
              typeof row.cust_id!=="string")return {status:"UPSTREAM_ERROR"};
-          if(row.type!=="json"||row.dr_name||
+          if(row.type!=="json"||
              (row.org_id!==undefined&&row.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
           const conf=receiverConf(row);
           if(!conf)return {status:"UPSTREAM_ERROR"};
-          const matchesEndpoint=(entry,config,values)=>
-            (entry.ip??entry.recv_ip)===values.host&&entry.port===values.port&&config?.transport===values.transport;
+          const matchesEndpoint=(entry,config,values,address)=>
+            receiverDestination(entry,values,address)&&config?.transport===values.transport;
           if(!matchesEndpoint(row,conf,baseline))return {status:"CONFLICT"};
           const data={id,endpoint,propagation:"NOT_VERIFIED"};
-          if(matchesEndpoint(row,conf,endpoint))return {status:"UNCHANGED",data};
+          let address=null;
+          if(endpoint.data_analyzer){
+            const analyzer=await lookupAnalyzer(endpoint.data_analyzer);
+            if(analyzer.status!=="OK")return {status:analyzer.status};
+            address=analyzer.address;
+            const latest=await read(target,262144),current=latest.body?.data;
+            if(!await sameIdentity()||latest.status===401)return {status:"AUTH_REQUIRED"};
+            if(latest.status===403)return {status:"FORBIDDEN"};
+            if(latest.status!==200||current?.id!==id||current.cust_id!==row.cust_id||current.org_id!==row.org_id||
+               current.type!==row.type||current.name!==row.name||current.receiver_conf!==row.receiver_conf||
+               !matchesEndpoint(current,conf,baseline))return {status:"CONFLICT"};
+          }
+          if(matchesEndpoint(row,conf,endpoint,address))return {status:"UNCHANGED",data};
           const nextConf={...conf,transport:endpoint.transport};
+          const destination=endpoint.data_analyzer?{dr_name:endpoint.data_analyzer}:
+            {dr_name:"",ip:endpoint.host,port:endpoint.port};
           try{
             const response=await fetch(target,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
               signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json"},
-              body:JSON.stringify({cust_id:row.cust_id,type:"json",dr_name:"",ip:endpoint.host,port:endpoint.port,
-                receiver_conf:JSON.stringify(nextConf)})});
+              body:JSON.stringify({cust_id:row.cust_id,type:"json",...destination,receiver_conf:JSON.stringify(nextConf)})});
             await response.body?.cancel();
             if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
             if(response.status===403)return {status:"FORBIDDEN"};
@@ -1659,8 +1696,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
             const verified=await read(target,262144),saved=verified.body?.data,savedConf=receiverConf(saved);
             if(!await sameIdentity()||verified.status!==200||saved?.id!==id||saved.name!==row.name||
-               saved.cust_id!==row.cust_id||saved.org_id!==row.org_id||saved.type!=="json"||saved.dr_name||
-               !matchesEndpoint(saved,savedConf,endpoint)||Object.keys(savedConf).length!==Object.keys(nextConf).length||
+               saved.cust_id!==row.cust_id||saved.org_id!==row.org_id||saved.type!=="json"||
+               !matchesEndpoint(saved,savedConf,endpoint,address)||Object.keys(savedConf).length!==Object.keys(nextConf).length||
                Object.entries(nextConf).some(([key,value])=>JSON.stringify(savedConf[key])!==JSON.stringify(value)))
               return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data};
@@ -1668,9 +1705,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(receiverCreate){
           if(nativeRole!=="root"||!receiverEditsSupported())return {status:"FORBIDDEN"};
-          const {name,type,host,port,transport,engine_id,vxlan1_id}=receiverCreate;
+          const {name,type,host,port,transport,engine_id,vxlan1_id,data_analyzer}=receiverCreate;
           const configuration={transport};
-          const body={name,type,ip:host,port,dr_name:""};
+          const body={name,type,...(data_analyzer?{dr_name:data_analyzer}:{ip:host,port,dr_name:""})};
+          let address=null;
+          if(data_analyzer){
+            const analyzer=await lookupAnalyzer(data_analyzer);
+            if(analyzer.status!=="OK")return {status:analyzer.status};
+            address=analyzer.address;
+          }
           if(type==="packet"){
             const sensors=await read("/api/devices",1048576);
             if(!await sameIdentity()||sensors.status===401)return {status:"AUTH_REQUIRED"};
@@ -1715,7 +1758,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                prior.body.data.some(row=>row?.id===id))return {status:"OUTCOME_UNKNOWN"};
             const result=await read(path+"/"+encodeURIComponent(id),262144),saved=result.body?.data,savedConf=receiverConf(saved);
             if(!await sameIdentity()||result.status!==200||saved?.id!==id||saved.name!==name||saved.type!==type||
-               (saved.ip??saved.recv_ip)!==host||saved.port!==port||
+               !receiverDestination(saved,receiverCreate,address)||
                (body.cust_id!==undefined&&saved.cust_id!==body.cust_id)||
                (saved.org_id!==undefined&&saved.org_id!==scopedOrganization)||
                Object.entries(configuration).some(([key,value])=>savedConf?.[key]!==value))
