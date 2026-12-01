@@ -50,13 +50,14 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - Syslog parser verification: query a known lab event by tenant, parser, source, normalized event type and time window. Separately query for records with a parser error field using the same parser and source scope, including records without a normalized event type. Compare both samples with the native UI. A blank error field is distinct from an observed parser error, and the reported totals do not prove completeness.
 - Log source addresses: add an approved source address to an explicit list and verify that the full address set, parser, port and protocol survive native readback. Check a stale baseline and native denial, then observe ingestion on the newly routed address. Verify IPv4 and IPv6 independently where supported.
 - Built-in parser activation: activate one approved inactive parser in a concrete lab tenant. Verify the native item result and saved status, including stable configuration identity if activation changes a modular parser's ID. Exercise native read-only denial. Verify deployment and actual sensor parsing separately from saved status.
+- Custom traffic applications: create an unassigned definition in a concrete lab tenant with native Root scope. Verify the assigned app ID, protocol, saved match criteria and empty usage list. Exercise native read-only denial. Verify native IPv4 and IPv6 support before certifying address matching for either family.
 
 ### Current branch evidence
 
 - **Synthetic and fixture evidence only:** Track C candidates for receiver and sensor profile creation, cloning and assignment, IDS networks, log sources and parser routing, connector activation, enrichment updates, notification settings, log filters and saved queries, detection profiles and preferences, watchlists and alert filters, ATH definitions and schedules, dashboard and chart creation, report schedules, the Cluster Health rule, Auto Triage rename, and Syslog parser verification.
 - **Live lab:** The deployed source and UI have been inspected for version-specific contracts. Authenticated execution, readback, propagation and native denials for the operations above remain **NOT RUN** in the lab for this branch.
 - **Full User E2E:** **NOT RUN**. Local regression and fixture results are separate evidence.
-- **Local regression:** Python, JavaScript, Chromium and Playwright fixtures, and Rust passed at `be577c8`. The later Syslog error observation, log source address addition, and built-in parser activation have focused fixture evidence. The canceled Electron runtime fixture was excluded.
+- **Local regression:** Python, JavaScript, Chromium and Playwright fixtures, and Rust passed at `be577c8`. The later Syslog error observation, log source address addition, built-in parser activation, and custom traffic application creation have focused fixture evidence. The canceled Electron runtime fixture was excluded.
 - 권한/세션: Read-only 계정과 제한 scope로 실제 Client에서 동일 요청 → 허용/거부 확인 → 만료 후 로그인 재개.
 
 대표 업무의 정확한 대상과 변경 내용은 PoC에서 선정한다. 실제 외부 방화벽·EDR 대응이나 파괴적 제품 작업을 릴리즈 검증 목적으로 무단 실행하지 않는다.

@@ -2430,3 +2430,70 @@ test("built-in parser activation checks native success and stable identity witho
    else globalThis.location=oldLocation;
  }
 });
+
+test("custom traffic application creation verifies native criteria and no assignments",async()=>{
+ const origin="https://fixture.invalid",path="/api/user_apps";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const http={app_name:" Test app ",cust_id:"tenant-a",proto:"https",attribute:"common_name",
+   operate:"ends_with",pattern:"example.invalid",is_src:false,src_ip:"any",dst_ip:"any",dst_port:"any"};
+ const transport={app_name:"Test app",cust_id:"tenant-a",proto:"udp",is_src:false,
+   src_ip:"192.0.2.0/24",dst_ip:"any",dst_port:"1514"};
+ let mode,writes,saved,input;
+ const reset=value=>{mode=value;writes=0;saved=null;input=mode==="udp"?transport:http;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="tenant"?
+     {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity});
+   if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:mode==="missing-tenant"?[]:[{cust_id:"tenant-a"}]});
+   if(url===path+"?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     return response({data:mode==="duplicate"?[{app_name:"Test app",cust_id:"tenant-a"}]:[]});
+   }
+   if(url===path){
+     assert.equal(options.method,"POST");
+     writes++;
+     const body=JSON.parse(options.body);
+     assert.deepEqual(body,{...input,app_name:"Test app"});
+     if(mode==="denial")return response({},403);
+     if(mode==="invalid")return response({},422);
+     saved={...body,_id:"app-1",app_id:20027,org_id:"org-a",in_use:[]};
+     if(mode==="assigned")saved.in_use=["unexpected group"];
+     if(mode==="drift")saved.pattern="changed";
+     return response({data:{_id:saved._id}});
+   }
+   assert.equal(url,path+"/app-1?cust_id=tenant-a");
+   assert.equal(options.method,"GET");
+   return response({data:saved});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createTrafficApplication,undefined);
+   assert.throws(()=>operation("traffic.application.create"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowTrafficApplicationCreate:true}),identity.name);
+   for(const [scenario,status,count] of [["https","OK",1],["udp","OK",1],["denial","FORBIDDEN",1],
+     ["invalid","INVALID_INPUT",1],["assigned","OUTCOME_UNKNOWN",1],["drift","OUTCOME_UNKNOWN",1],
+     ["duplicate","CONFLICT",0],["tenant","FORBIDDEN",0],["missing-tenant","NOT_OBSERVED",0]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().createTrafficApplicationCandidate(input),status==="OK"?
+       {status,data:{id:"app-1",app_id:20027,app_name:"Test app",cust_id:"tenant-a",proto:input.proto,assigned:false}}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   reset("https");
+   const bound=candidate();
+   for(const invalid of [{...http,attribute:"uri"},{...http,dst_port:"443"},{...http,attach:"sensor-1"},
+     {...transport,dst_port:"65536"},{...transport,src_ip:"192.0.2.0/33"}])
+     assert.equal((await bound.createTrafficApplicationCandidate(invalid)).status,"INVALID_INPUT");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
