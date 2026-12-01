@@ -2283,3 +2283,68 @@ test("syslog verification checks the parser and normalized sample without releas
    else globalThis.location=oldLocation;
  }
 });
+
+test("adding log source addresses preserves routing and verifies the full saved address set",async()=>{
+ const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const row={_id:"source-1",cust_id:"tenant-a",addresses:["192.0.2.2","2001:db8::1"],ingestion_port:514,
+   tls:false,udp:true,parser_port:5523,parser_port_name:"AIX"};
+ const input={id:row._id,expected:["2001:0db8:0:0:0:0:0:1","192.0.2.2"],addresses:["192.0.2.3"]};
+ let mode,writes,saved,active;
+ const reset=value=>{mode=value;writes=0;saved=structuredClone(row);active=true;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
+   if(url===path+"?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     return response({data:[saved]});
+   }
+   assert.equal(url,path);
+   assert.equal(options.method,"PUT");
+   writes++;
+   const payload=JSON.parse(options.body);
+   assert.deepEqual(payload,[{...row,addresses:[...row.addresses,"192.0.2.3"]}]);
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   saved={...payload[0],addresses:["192.0.2.3","2001:0db8::1","192.0.2.2"]};
+   if(mode==="route-changed")saved.parser_port++;
+   if(mode==="missing-address")saved.addresses.pop();
+   return response({data:[saved]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).addLogSourceAddresses,undefined);
+   assert.throws(()=>operation("log_source.addresses.add"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowLogSourceAddressesAdd:true}),identity.name);
+   for(const [scenario,status] of [["ok","OK"],["denied","FORBIDDEN"],["lost","OUTCOME_UNKNOWN"],
+     ["route-changed","OUTCOME_UNKNOWN"],["missing-address","OUTCOME_UNKNOWN"]]){
+     reset(scenario);
+     assert.deepEqual(await candidate().addLogSourceAddressesCandidate(input),status==="OK"?
+       {status,data:{id:row._id,address_count:3,added_count:1}}:{status});
+     assert.equal(writes,1,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   assert.deepEqual(await bound.addLogSourceAddressesCandidate({...input,addresses:["2001:0db8::1"]}),
+     {status:"UNCHANGED",data:{id:row._id,address_count:2,added_count:0}});
+   assert.equal((await bound.addLogSourceAddressesCandidate({...input,expected:["192.0.2.2"]})).status,"CONFLICT");
+   for(const addresses of [["Any"],["192.0.2.0/24"],["2001:db8::1","2001:0db8::1"]])
+     assert.equal((await bound.addLogSourceAddressesCandidate({...input,addresses})).status,"INVALID_INPUT");
+   saved.addresses=["Any"];
+   assert.equal((await bound.addLogSourceAddressesCandidate(input)).status,"CONFLICT");
+   saved.cust_id="other";
+   assert.equal((await bound.addLogSourceAddressesCandidate(input)).status,"FORBIDDEN");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
