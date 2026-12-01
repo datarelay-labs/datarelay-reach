@@ -4383,3 +4383,97 @@ test("email recipient timezone edits preserve the native destination and tenant"
    else globalThis.location=previousLocation;
  }
 });
+
+test("Modular Sensor network tuning checks native flags, ranges and complete profile readback",async()=>{
+ const origin="https://fixture.invalid",base="/api/sifter_policies/profile-1",detail=base+"?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const expected={packet_deduplication:{enabled:false,window_ms:5},stream_slicing:{enabled:false,max_size_bytes:null}};
+ const settings={packet_deduplication:{enabled:true,window_ms:1000},stream_slicing:{enabled:true,max_size_bytes:4294967295}};
+ const request={id:"profile-1",expected,settings};
+ const original={enabled_modules:{module_list:["ids","network traffic"]},dedupe:{dedupe_enabled:0,timewindow:5,other:42},
+   sensor:{log_forwarder:{worker_num:4}}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Modular lab",type:"modular_sensor",
+   receiver_ids:["receiver-1"],prefilter_disable:false,dev_conf:JSON.stringify(original)};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let stored,mode,writes,desired;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     assert.equal(url,detail);
+     return mode==="read-denied"?response({},403):response({data:stored});
+   }
+   assert.equal(url,base);
+   assert.equal(options.method,"PUT");
+   writes++;
+   const {dev_conf,...body}=JSON.parse(options.body),{dev_conf:prior,org_id,...metadata}=row;
+   assert.deepEqual(body,metadata);
+   const next=JSON.parse(dev_conf);
+   assert.deepEqual(next,desired);
+   if(mode==="write-denied")return response({},403);
+   if(mode==="mismatch")delete next.dedupe.other;
+   stored={...stored,dev_conf:JSON.stringify(next)};
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorNetworkTuning,undefined);
+   assert.throws(()=>operation("sensor.profile.network_tuning.update"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorNetworkTuning:true}),identity.name));
+   const invoke=parameters=>proof.updateSensorNetworkTuningCandidate(parameters);
+   const data={id:row.id,settings,propagation:"NOT_VERIFIED"};
+   for(const [scenario,status,count] of [
+     ["save","OK",1],["legacy-flag","OK",1],["dedupe-only","OK",1],["unchanged","UNCHANGED",0],
+     ["stale","CONFLICT",0],["inactive","CONFLICT",0],["standard","FORBIDDEN",0],["foreign","FORBIDDEN",0],
+     ["unknown-flag","NOT_OBSERVED",0],["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["mismatch","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     writes=0;
+     const initial=structuredClone(original);
+     if(mode==="inactive"||mode==="legacy-flag")initial.enabled_modules.module_list=["ids"];
+     if(mode==="legacy-flag")initial.network_traffic_setting={network_traffic_enabled:1};
+     if(mode==="unknown-flag")initial.dedupe.dedupe_enabled=true;
+     stored={...row,dev_conf:JSON.stringify(initial)};
+     if(mode==="standard")stored.type="";
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     desired={...initial,dedupe:{...initial.dedupe,dedupe_enabled:1,timewindow:1000}};
+     if(mode!=="dedupe-only")desired.stream_slicing={stream_slicing_enabled:1,stream_slicing_max_size:4294967295};
+     const input=mode==="unchanged"?{...request,settings:expected}:mode==="stale"?
+       {...request,expected:{...expected,packet_deduplication:{enabled:false,window_ms:6}}}:mode==="dedupe-only"?
+         {...request,expected:{packet_deduplication:expected.packet_deduplication},settings:{packet_deduplication:settings.packet_deduplication}}:request;
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data:{...data,settings:input.settings}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   mode="disable";
+   stored={...row,dev_conf:JSON.stringify({...original,dedupe:{...original.dedupe,dedupe_enabled:1,timewindow:1000},
+     stream_slicing:{stream_slicing_enabled:1,stream_slicing_max_size:4294967295}})};
+   desired={...original,dedupe:{...original.dedupe,timewindow:1000},stream_slicing:{stream_slicing_enabled:0}};
+   writes=0;
+   const disabled={packet_deduplication:{enabled:false,window_ms:1000},stream_slicing:{enabled:false,max_size_bytes:null}};
+   assert.deepEqual(await invoke({...request,expected:settings,settings:disabled}),
+     {status:"OK",data:{...data,settings:disabled}});
+   assert.equal(writes,1);
+   writes=0;
+   for(const invalid of [
+     {...request,expected:{}},
+     {...request,settings:{...settings,stream_slicing:{enabled:true,max_size_bytes:2047}}},
+     {...request,settings:{...settings,stream_slicing:{enabled:true,max_size_bytes:4294967296}}},
+     {...request,settings:{...settings,packet_deduplication:{enabled:true,window_ms:1001}}},
+     {...request,settings:{...settings,packet_deduplication:{enabled:true,window_ms:null}}}
+   ])assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+   assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
