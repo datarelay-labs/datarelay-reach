@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -102,6 +102,11 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,start:p.start,end:p.end});
+   }else if(id==="tip.feed.status"){
+     const p=parameters;
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(key=>!["id","since"].includes(key))||
+        !Object.hasOwn(p,"id"))return {status:"INVALID_INPUT"};
+     search=Object.freeze({...p});
    }else if(id==="asset.tags.read"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"id"))
@@ -152,6 +157,20 @@ export function bindNativeIdentity(proof,expected){
           d.completeness!=="unverified")return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{window_start:search.start,window_end:search.end,reported_total:d.reported_total,
          completeness:"unverified",sample:d.sample}};
+     }
+     if(id==="tip.feed.status"){
+       if(["NOT_OBSERVED","INVALID_INPUT"].includes(v?.status))return {status:v.status};
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.id!==search.id||typeof d.enabled!=="boolean"||
+          !["success","disabled","error","unavailable"].includes(d.feed_status)||
+          (d.last_ingestion!==null&&(!Number.isSafeInteger(d.last_ingestion)||d.last_ingestion<1)))
+         return {status:"UPSTREAM_ERROR"};
+       const {since}=search;
+       const result={id:d.id,enabled:d.enabled,feed_status:d.feed_status,last_ingestion:d.last_ingestion};
+       if(since===undefined)return {status:"OK",data:result};
+       const ingestion_after_since=d.last_ingestion!==null&&d.last_ingestion>since?"OBSERVED":"NOT_OBSERVED";
+       return d.since===since&&d.ingestion_after_since===ingestion_after_since?
+         {status:"OK",data:{...result,since,ingestion_after_since}}:{status:"UPSTREAM_ERROR"};
      }
      if(id==="asset.tags.read"){
        if(["NOT_OBSERVED","INVALID_INPUT"].includes(v?.status))return {status:v.status};

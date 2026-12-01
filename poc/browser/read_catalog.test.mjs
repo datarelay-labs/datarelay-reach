@@ -3857,3 +3857,68 @@ test("TIP feed enablement uses the native toggle and preserves saved configurati
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("TIP feed status returns observed ingestion time without exposing feed secrets",async()=>{
+ const origin="https://fixture.invalid",id="feed-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a",feature_flags:{enableTIP2:true}};
+ const instant="2026-01-15T08:24:00-05:00",observed=Date.parse(instant);
+ const row={_id:id,org_id:"org-a",enabled:true,feed:{connector:{password:"never publish"}},
+   status:{status:"Running",last_ingestion:instant,status_msg:"private endpoint diagnostics"}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser"){
+     const current=mode==="unlicensed"?{...identity,feature_flags:{enableTIP2:false}}:
+       mode==="tenant"?{...identity,user_role:"tenant"}:identity;
+     return response({data:current});
+   }
+   assert.equal(url,"/api/tips/feeds");
+   assert.equal(options.method,"GET");
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   reads++;
+   if(mode==="denied")return response({},403);
+   if(mode==="missing")return response({data:[]});
+   const entry=mode==="foreign"?{...row,org_id:"org-b"}:mode==="disabled"?{...row,enabled:false,
+     status:{status:"Disabled",last_ingestion:null}}:mode==="error"?{...row,status:{status:"Stopped",last_ingestion:"unparseable"}}:
+     mode==="no-status"?{...row,status:undefined}:row;
+   return response({data:[entry]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("tip.feed.status"));
+   const proof=createReadProof(page,origin);
+   const inspect=parameters=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("tip.feed.status",parameters);
+   const success={id,enabled:true,feed_status:"success",last_ingestion:observed};
+   mode="ok";
+   assert.deepEqual(await inspect({id}),{status:"OK",data:success});
+   for(const [scenario,status,count,data] of [
+     ["ok","OK",1,success],["disabled","OK",1,{id,enabled:false,feed_status:"disabled",last_ingestion:null}],
+     ["error","OK",1,{id,enabled:true,feed_status:"error",last_ingestion:null}],
+     ["no-status","OK",1,{id,enabled:true,feed_status:"unavailable",last_ingestion:null}],
+     ["unlicensed","NOT_OBSERVED",0],["tenant","FORBIDDEN",0],["foreign","FORBIDDEN",1],
+     ["denied","FORBIDDEN",1],["missing","NOT_OBSERVED",1]
+   ]){
+     mode=scenario;
+     reads=0;
+     const since=observed-1;
+     assert.deepEqual(await inspect({id,since}),status==="OK"?{status,data:{...data,since,
+       ingestion_after_since:scenario==="ok"?"OBSERVED":"NOT_OBSERVED"}}:{status},scenario);
+     assert.equal(reads,count,scenario);
+   }
+   mode="ok";
+   assert.deepEqual(await inspect({id,since:observed}),{status:"OK",
+     data:{...success,since:observed,ingestion_after_since:"NOT_OBSERVED"}});
+   reads=0;
+   assert.deepEqual(await inspect({id,since:Date.now()+60000}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await inspect({id,org_id:"org-b"}),{status:"INVALID_INPUT"});
+   assert.equal(reads,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
