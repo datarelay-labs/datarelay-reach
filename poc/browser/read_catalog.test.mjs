@@ -821,3 +821,38 @@ test("text chart creation requires a separate trusted adapter opt-in",async()=>{
  const proof=createReadProof(page,origin,{allowTextChartCreate:true});
  assert.deepEqual(await proof.createTextChart("fixture",binding,parameters),{status:"FORBIDDEN"});
 });
+
+test("view-filter clone uses the bound account inventory and verifies the saved copy",async()=>{
+ const origin="https://fixture.invalid",path="/api/view_configs";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const source={_id:"source",ownerId:"u1",name:"Original",type:"table",context:"alerts",config:{visible:["name"]}};
+ let mode="foreign",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   assert.equal(url,path);
+   if(options.method==="GET")return json({data:mode==="foreign"?[{...source,ownerId:"other"}]:[source,...(saved?[saved]:[])]});
+   assert.equal(options.method,"POST");writes++;
+   assert.deepEqual(JSON.parse(options.body),{name:"Copy",type:"table",context:"alerts",config:source.config,is_clone:true});
+   if(mode==="denied")return json({},403);
+   saved={...source,_id:"copy",name:"Copy",config:mode==="mismatch"?{}:source.config};
+   return json({data:{_id:"copy"}},201);
+ };
+ const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:digest})};
+ const proof=bindNativeIdentity(createReadProof(page,origin,{allowViewFilterClone:true}),identity.name);
+ const input={id:"source",name:"Copy"};
+ try{
+   assert.deepEqual(await proof.cloneViewFilterCandidate({...input,ownerId:"other"}),{status:"INVALID_INPUT"});
+   assert.notEqual((await proof.cloneViewFilterCandidate(input)).status,"OK");assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await proof.cloneViewFilterCandidate(input),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof.cloneViewFilterCandidate(input),{status:"OUTCOME_UNKNOWN"});
+   saved=undefined;mode="ok";
+   assert.deepEqual(await proof.cloneViewFilterCandidate(input),{status:"OK",data:{id:"copy",name:"Copy",context:"alerts"}});
+   assert.deepEqual(await proof.cloneViewFilterCandidate(input),{status:"CONFLICT"});assert.equal(writes,3);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

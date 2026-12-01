@@ -32,6 +32,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.createSavedQueryCandidate==="function"?{createSavedQueryCandidate:writeGuard(proof.createSavedQueryCandidate)}:{}),
     ...(typeof proof.createDashboardCandidate==="function"?{createDashboardCandidate:writeGuard(proof.createDashboardCandidate)}:{}),
     ...(typeof proof.moveDashboardChartCandidate==="function"?{moveDashboardChartCandidate:writeGuard(proof.moveDashboardChartCandidate)}:{}),
+    ...(typeof proof.cloneViewFilterCandidate==="function"?{cloneViewFilterCandidate:writeGuard(proof.cloneViewFilterCandidate)}:{}),
     ...(typeof proof.createTextChartCandidate==="function"?{createTextChartCandidate:writeGuard(proof.createTextChartCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
