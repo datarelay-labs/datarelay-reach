@@ -669,6 +669,15 @@ export function bindNativeIdentity(proof,expected){
      return {id,parser_port,parser_port_name};
    });
  }
+ async function updateNotificationFlagCandidate(p){
+   const flags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
+      !["flag","expected","value"].every(key=>Object.hasOwn(p,key))||!flags.includes(p.flag)||
+      typeof p.expected!=="boolean"||typeof p.value!=="boolean")return {status:"INVALID_INPUT"};
+   const {flag,expected,value}=p;
+   return dispatchWrite("updateNotificationFlag",{flag,expected,value},expected===value,result=>
+     result?.flag===flag&&result.value===value?{flag,value}:null);
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -680,7 +689,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data);
@@ -705,6 +714,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),
    ...(typeof proof.updateLogSourceParser==="function"?{updateLogSourceParserCandidate}:{}),
    ...(typeof proof.createLogSource==="function"?{createLogSourceCandidate}:{}),
    ...(typeof proof.createReceiver==="function"?{createReceiverCandidate}:{}),
