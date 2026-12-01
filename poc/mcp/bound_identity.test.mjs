@@ -447,3 +447,23 @@ test("private dashboard chart move snapshots the requested placement and checks 
  assert.deepEqual(await pending,{status:"OK",data:{id:"d1",chart_id:"c1",placement}});
  assert.deepEqual(await p.moveDashboardChartCandidate({...input,placement}),{status:"OUTCOME_UNKNOWN"});
 });
+
+test("private text chart creation validates input and emits only verified metadata",async()=>{
+ const fingerprint="a".repeat(64),id="b".repeat(32);
+ let calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createTextChart:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{title:"Fixture text",text:"Line one\nLine two"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id,title:calls===1?input.title:"other",text:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,createTextChart:undefined},"fixture").createTextChartCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture"),input={title:"Fixture text",text:"Line one\nLine two"};
+ assert.deepEqual(await p.createTextChartCandidate({...input,text:"<b>markup</b>"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ assert.deepEqual(await p.createTextChartCandidate(input),{status:"OK",data:{id,title:input.title}});
+ assert.deepEqual(await p.createTextChartCandidate(input),{status:"OUTCOME_UNKNOWN"});
+});

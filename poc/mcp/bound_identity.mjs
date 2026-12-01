@@ -460,6 +460,18 @@ export function bindNativeIdentity(proof,expected){
      return {id,chart_id,placement:after,...layout};
    });
  }
+ async function createTextChartCandidate(parameters){
+   const plain=(v,max)=>typeof v==="string"&&v.trim().length>0&&Buffer.byteLength(v)<=max&&
+     !/[<>&\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(v);
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !Object.hasOwn(parameters,"title")||!Object.hasOwn(parameters,"text"))return {status:"INVALID_INPUT"};
+   const {title,text}=parameters;
+   if(!plain(title,256)||!plain(text,262144)||/[\r\n]/u.test(title))return {status:"INVALID_INPUT"};
+   return dispatchWrite("createTextChart",{title,text},false,result=>{
+     const id=result?.id;
+     return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)&&result.title===title?{id,title}:null;
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -486,6 +498,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createSavedQuery==="function"?{createSavedQueryCandidate}:{}),
    ...(typeof proof.createDashboard==="function"?{createDashboardCandidate}:{}),
    ...(typeof proof.moveDashboardChart==="function"?{moveDashboardChartCandidate}:{}),
+   ...(typeof proof.createTextChart==="function"?{createTextChartCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }

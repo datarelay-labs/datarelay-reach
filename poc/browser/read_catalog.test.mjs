@@ -799,3 +799,16 @@ test("native text chart creation verifies stored title and plain text without re
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("text chart creation requires a separate trusted adapter opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64),parameters={title:"Fixture",text:"Plain text"};
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"chart.text.create",path:"/api/custom_objects/chart",method:"POST"});
+   assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
+   return {status:"FORBIDDEN"};
+ }};
+ assert.equal(createReadProof(page,origin,{allowDashboardCreate:true}).createTextChart,undefined);
+ const proof=createReadProof(page,origin,{allowTextChartCreate:true});
+ assert.deepEqual(await proof.createTextChart("fixture",binding,parameters),{status:"FORBIDDEN"});
+});
