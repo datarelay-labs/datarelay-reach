@@ -987,6 +987,15 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name:result.name,type:"email"};
    });
  }
+ async function rescheduleReportCandidate(parameters){
+   const keys=["id","expected_send_time","send_time"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected_send_time,send_time}=parameters;
+   return dispatchWrite("rescheduleReport",{id,expected_send_time,send_time},expected_send_time===send_time,result=>
+     result?.id===id&&result.send_time===send_time&&result.delivery==="NOT_VERIFIED"?
+       {id,send_time,delivery:"NOT_VERIFIED"}:null);
+ }
  async function createReportScheduleCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       !Array.isArray(parameters.recipients)||typeof parameters.name!=="string")return {status:"INVALID_INPUT"};
@@ -1173,7 +1182,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
@@ -1202,6 +1211,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateSensorLogForwarder==="function"?{updateSensorLogForwarderCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),
+   ...(typeof proof.rescheduleReport==="function"?{rescheduleReportCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
    ...(typeof proof.updateConnectorFilters==="function"?{updateConnectorFiltersCandidate}:{}),
    ...(typeof proof.testAdConnector==="function"?{testAdConnectorCandidate}:{}),

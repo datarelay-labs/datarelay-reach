@@ -51,6 +51,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateNotificationRecipientsCandidate==="function"?{updateNotificationRecipientsCandidate:writeGuard(proof.updateNotificationRecipientsCandidate)}:{}),
     ...(typeof proof.updateNotificationFlagCandidate==="function"?{updateNotificationFlagCandidate:writeGuard(proof.updateNotificationFlagCandidate)}:{}),
     ...(typeof proof.enableTipFeedCandidate==="function"?{enableTipFeedCandidate:writeGuard(proof.enableTipFeedCandidate)}:{}),
+    ...(typeof proof.rescheduleReportCandidate==="function"?{rescheduleReportCandidate:writeGuard(proof.rescheduleReportCandidate)}:{}),
     ...(typeof proof.updateAssetTagsCandidate==="function"?{updateAssetTagsCandidate:writeGuard(proof.updateAssetTagsCandidate)}:{}),
     ...(typeof proof.updateLogSourceMetadataCandidate==="function"?{updateLogSourceMetadataCandidate:writeGuard(proof.updateLogSourceMetadataCandidate)}:{}),
     ...(typeof proof.updateLogSourceParserCandidate==="function"?{updateLogSourceParserCandidate:writeGuard(proof.updateLogSourceParserCandidate)}:{}),

@@ -3922,3 +3922,79 @@ test("TIP feed status returns observed ingestion time without exposing feed secr
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("scheduled report time edits preserve native delivery configuration",async()=>{
+ const origin="https://fixture.invalid",path="/api/report-configs/report-1";
+ const tenant="tenant-a",address="lab@example.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:tenant,org_id:"org-a"};
+ const report={_id:"report-1",org_id:"org-a",cust_id:tenant,object_list:"REPORT",object_data_list:"custom_dashboard-1",
+   object_template_name:"Original dashboard",name:"Lab report",asset_tag:"",query_id:null,receiver_email:address,
+   report_frequency:"weekly",report_time_range:"1w",page_orientation:"d",table_size:"100",send_csv:false,send_time:7.25,
+   utc_offset:60,week_day:"Wednesday",timezone:{label:"Europe/Paris",value:"Europe/Paris"},theme:null,
+   processing_status:"fixture-private",modified_by:"ignored"};
+ const input={id:report._id,expected_send_time:7.25,send_time:12.5};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,puts,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(url,path);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(mode==="missing")return response({},404);
+     if(mode==="read-denied")return response({},403);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   puts++;
+   const body=JSON.parse(options.body),{_id,org_id,processing_status,modified_by,...configuration}=report;
+   assert.deepEqual(body,{...configuration,send_time:input.send_time,schedule_type:"schedule"});
+   if(mode==="write-denied")return response({},403);
+   if(mode==="native-invalid")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="not-saved")stored={...stored,...body};
+   if(mode==="changed-recipient")stored.receiver_email="other@example.invalid";
+   if(mode==="changed-layout")stored.page_orientation="p";
+   return response({data:{_id:report._id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).rescheduleReport,undefined);
+   assert.throws(()=>operation("report.schedule.reschedule"));
+   const proof=createReadProof(page,origin,{approvedReportDestinations:[{cust_id:tenant,email:address}]});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).rescheduleReportCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],["unapproved","FORBIDDEN",0],
+     ["cross-tenant","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+     ["run-now","NOT_OBSERVED",0],["v2","NOT_OBSERVED",0],["group","NOT_OBSERVED",0],
+     ["write-denied","FORBIDDEN",1],["native-invalid","INVALID_INPUT",1],["lost","OUTCOME_UNKNOWN",1],
+     ["not-saved","OUTCOME_UNKNOWN",1],["changed-recipient","OUTCOME_UNKNOWN",1],["changed-layout","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     puts=0;
+     loggedIn=true;
+     stored={...report};
+     if(mode==="stale")stored.send_time=9;
+     if(mode==="unapproved")stored.receiver_email="other@example.invalid";
+     if(mode==="cross-tenant")stored.cust_id="tenant-b";
+     if(mode==="run-now")stored.schedule_type="run-now";
+     if(mode==="v2")stored.version="v2";
+     if(mode==="group")stored.tenant_grps=["group-a"];
+     const request=mode==="unchanged"?{...input,send_time:input.expected_send_time}:input;
+     const data={id:report._id,send_time:request.send_time,delivery:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(request),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(puts,count,scenario);
+   }
+   puts=0;
+   for(const request of [{...input,send_time:12.1},{...input,schedule_type:"run-now"},{...input,receiver_email:address}])
+     assert.deepEqual(await invoke(request),{status:"INVALID_INPUT"});
+   assert.equal(puts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
