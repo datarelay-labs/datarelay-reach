@@ -1061,3 +1061,44 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private watchlist creation verifies typed tenant readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/lookups";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={name:"Fixture watchlist",type:"number",values:[1,2]};
+ let mode="ok",saved,writes=0;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"/watch-1")return json({data:{...saved,cust_id:mode==="foreign"?"tenant-b":saved.cust_id,values:mode==="mismatch"?[1,1]:[2,1]}});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{...parameters,cust_id:"tenant-a"});
+   if(mode==="denied")return json({},403);
+   if(mode==="invalid")return json({},422);
+   saved={_id:"watch-1",...body};return json({data:{_id:saved._id}},201);
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   assert.equal(createReadProof(page,origin).createWatchlist,undefined);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistCreate:true}),identity.name));
+   assert.deepEqual(await proof.createWatchlistCandidate({...parameters,values:[1,"2"]}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.createWatchlistCandidate({...parameters,cust_id:"tenant-b"}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await proof.createWatchlistCandidate(parameters),{status:"OK",data:{id:"watch-1",name:parameters.name,type:"number",value_count:2}});
+   for(const [next,status] of [["foreign","OUTCOME_UNKNOWN"],["mismatch","OUTCOME_UNKNOWN"],["denied","FORBIDDEN"],["invalid","INVALID_INPUT"]]){
+     mode=next;
+     assert.deepEqual(await proof.createWatchlistCandidate(parameters),{status});
+   }
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createWatchlistCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,5);
+   assert.throws(()=>operation("watchlist.create"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
