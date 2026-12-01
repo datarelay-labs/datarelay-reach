@@ -4390,8 +4390,11 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
  const expected={packet_deduplication:{enabled:false,window_ms:5},stream_slicing:{enabled:false,max_size_bytes:null}};
  const settings={packet_deduplication:{enabled:true,window_ms:1000},stream_slicing:{enabled:true,max_size_bytes:4294967295}};
  const request={id:"profile-1",expected,settings};
+ const scan={portscan_enabled:1,time:30,threshold:2000,report_interval:10,portscan_memory_limit:15,other:true};
+ const flood={flood_enabled:1,flood_threshold_src:1000,flood_threshold_dst:10000,flood_expire_time:60,
+   flood_report_interval:120,flood_memory_limit:3,flood_tcp_syn_only:1};
  const original={enabled_modules:{module_list:["ids","network traffic"]},dedupe:{dedupe_enabled:0,timewindow:5,other:42},
-   sensor:{log_forwarder:{worker_num:4}}};
+   scan,flood,sensor:{log_forwarder:{worker_num:4}}};
  const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Modular lab",type:"modular_sensor",
    receiver_ids:["receiver-1"],prefilter_disable:false,dev_conf:JSON.stringify(original)};
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
@@ -4417,6 +4420,7 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
    assert.deepEqual(next,desired);
    if(mode==="write-denied")return response({},403);
    if(mode==="mismatch")delete next.dedupe.other;
+   if(mode==="detection-mismatch")next.flood.flood_tcp_syn_only=1;
    stored={...stored,dev_conf:JSON.stringify(next)};
    return response({});
  };
@@ -4468,6 +4472,41 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
      {...request,settings:{...settings,packet_deduplication:{enabled:true,window_ms:1001}}},
      {...request,settings:{...settings,packet_deduplication:{enabled:true,window_ms:null}}}
    ])assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   const detections={id:row.id,
+     expected:{
+       handshake_failure:{enabled:true,time_seconds:30,threshold:2000,report_interval_seconds:10,memory_limit_percent:15},
+       flood_detection:{enabled:true,source_threshold:1000,destination_threshold:10000,expire_time_seconds:60,
+         report_interval_seconds:120,memory_limit_percent:3,tcp_syn_only:true}
+     },
+     settings:{
+       handshake_failure:{enabled:false,time_seconds:30,threshold:4294967296,report_interval_seconds:10,memory_limit_percent:15},
+       flood_detection:{enabled:true,source_threshold:1000,destination_threshold:4294967295,expire_time_seconds:60,
+         report_interval_seconds:1,memory_limit_percent:10,tcp_syn_only:false}
+     }};
+   const detectionData={id:row.id,settings:detections.settings,propagation:"NOT_VERIFIED"};
+   for(const [scenario,status,count] of [["detection-save","OK",1],["detection-mismatch","OUTCOME_UNKNOWN",1],
+     ["detection-stale","CONFLICT",0],["write-denied","FORBIDDEN",1]]){
+     mode=scenario;
+     writes=0;
+     stored={...row};
+     if(mode==="detection-stale")
+       stored.dev_conf=JSON.stringify({...original,scan:{...scan,report_interval:11}});
+     desired={...original,scan:{...scan,portscan_enabled:0,threshold:4294967296},
+       flood:{...flood,flood_threshold_dst:4294967295,flood_report_interval:1,flood_memory_limit:10,flood_tcp_syn_only:0}};
+     assert.deepEqual(await invoke(detections),status==="OK"?{status,data:detectionData}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [
+     {handshake_failure:{...detections.settings.handshake_failure,report_interval_seconds:61}},
+     {handshake_failure:{...detections.settings.handshake_failure,threshold:4294967297}},
+     {flood_detection:{...detections.settings.flood_detection,destination_threshold:4294967296}},
+     {flood_detection:{...detections.settings.flood_detection,tcp_syn_only:0}},
+     {flood_detection:{...detections.settings.flood_detection,memory_limit_percent:null}}
+   ]){
+     assert.deepEqual(await invoke({...detections,settings:{...detections.settings,...invalid}}),{status:"INVALID_INPUT"});
+   }
    assert.equal(writes,0);
    await lifecycle.dispose();
    assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});

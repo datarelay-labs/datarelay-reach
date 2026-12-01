@@ -716,10 +716,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const p=parameters;
         const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
           Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+        // Match the deployed Modular Sensor editor's keys, encodings and validators.
         const tuning={
-          packet_deduplication:{native:"dedupe",flag:"dedupe_enabled",key:"window_ms",value:"timewindow",min:1,max:1000},
-          stream_slicing:{native:"stream_slicing",flag:"stream_slicing_enabled",key:"max_size_bytes",
-            value:"stream_slicing_max_size",min:2048,max:4294967295}
+          packet_deduplication:{native:"dedupe",fields:{enabled:["dedupe_enabled"],window_ms:["timewindow",1,1000]}},
+          stream_slicing:{native:"stream_slicing",fields:{enabled:["stream_slicing_enabled"],
+            max_size_bytes:["stream_slicing_max_size",2048,4294967295]}},
+          handshake_failure:{native:"scan",fields:{enabled:["portscan_enabled"],time_seconds:["time",1,86400],
+            threshold:["threshold",1,4294967296],report_interval_seconds:["report_interval",10,60],
+            memory_limit_percent:["portscan_memory_limit",10,30]}},
+          flood_detection:{native:"flood",fields:{enabled:["flood_enabled"],
+            source_threshold:["flood_threshold_src",1,4294967295],destination_threshold:["flood_threshold_dst",1,4294967295],
+            expire_time_seconds:["flood_expire_time",1,86400],report_interval_seconds:["flood_report_interval",1,86400],
+            memory_limit_percent:["flood_memory_limit",2,10],tcp_syn_only:["flood_tcp_syn_only"]}}
         };
         if(!exact(p,["id","expected","settings"])||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            !p.settings||Object.getPrototypeOf(p.settings)!==Object.prototype)return {status:"INVALID_INPUT"};
@@ -727,10 +735,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!sections.length||!exact(p.expected,sections)||!sections.every(section=>Object.hasOwn(tuning,section)))
           return {status:"INVALID_INPUT"};
         for(const section of sections){
-          const {key,min,max}=tuning[section],before=p.expected[section],next=p.settings[section];
-          if(![before,next].every(value=>exact(value,["enabled",key])&&typeof value.enabled==="boolean"&&
-             (value[key]===null||Number.isSafeInteger(value[key])))||
-             (next[key]===null?next.enabled:next[key]<min||next[key]>max))return {status:"INVALID_INPUT"};
+          const fields=tuning[section].fields,before=p.expected[section],next=p.settings[section];
+          if(!exact(before,Object.keys(fields))||!exact(next,Object.keys(fields)))return {status:"INVALID_INPUT"};
+          for(const [key,[,min,max]] of Object.entries(fields)){
+            if(min===undefined){
+              if(typeof before[key]!=="boolean"||typeof next[key]!=="boolean")return {status:"INVALID_INPUT"};
+            }else if((before[key]!==null&&!Number.isSafeInteger(before[key]))||
+              (next[key]===null?next.enabled:!Number.isSafeInteger(next[key])||next[key]<min||next[key]>max))
+              return {status:"INVALID_INPUT"};
+          }
         }
         sensorNetworkTuning={...p,tuning};
       }else if(op.id==="sensor.profile.log_forwarder.update"){
@@ -2629,22 +2642,27 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             desired={...conf};
             let changed=false;
             for(const [section,next] of Object.entries(forwarding)){
-              const {native,flag,key,value}=sensorNetworkTuning.tuning[section];
+              const {native,fields}=sensorNetworkTuning.tuning[section];
               const stored=conf[native]??{};
-              if(Object.getPrototypeOf(stored)!==Object.prototype||
-                 (Object.hasOwn(stored,flag)&&![0,1].includes(stored[flag]))||
-                 (stored[value]!=null&&!Number.isSafeInteger(stored[value])))return {status:"NOT_OBSERVED"};
-              const enabled=stored[flag]===1,amount=stored[value]??null;
-              if(enabled!==baseline[section].enabled||amount!==baseline[section][key])return {status:"CONFLICT"};
-              if(enabled===next.enabled&&amount===next[key])continue;
+              if(Object.getPrototypeOf(stored)!==Object.prototype)return {status:"NOT_OBSERVED"};
               const replacement={...stored};
-              if(enabled!==next.enabled)replacement[flag]=next.enabled?1:0;
-              if(amount!==next[key]){
-                if(next[key]===null)delete replacement[value];
-                else replacement[value]=next[key];
+              let sectionChanged=false;
+              for(const [key,[field,min]] of Object.entries(fields)){
+                const observed=stored[field];
+                const flag=min===undefined;
+                if(flag?(Object.hasOwn(stored,field)&&![0,1].includes(observed)):
+                  (observed!=null&&!Number.isSafeInteger(observed)))return {status:"NOT_OBSERVED"};
+                const current=flag?observed===1:observed??null;
+                if(current!==baseline[section][key])return {status:"CONFLICT"};
+                if(current===next[key])continue;
+                if(next[key]===null)delete replacement[field];
+                else replacement[field]=flag?Number(next[key]):next[key];
+                sectionChanged=true;
               }
-              desired[native]=replacement;
-              changed=true;
+              if(sectionChanged){
+                desired[native]=replacement;
+                changed=true;
+              }
             }
             data={id,settings:forwarding,propagation:"NOT_VERIFIED"};
             if(!changed)return {status:"UNCHANGED",data};
