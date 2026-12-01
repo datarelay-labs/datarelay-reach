@@ -704,3 +704,42 @@ test("custom dashboard create requires an independent trusted adapter opt-in",as
  assert.equal(createReadProof(page,origin,{allowSavedQueryCreate:true}).createDashboard,undefined);
  assert.deepEqual(await createReadProof(page,origin,{allowDashboardCreate:true}).createDashboard("fixture",binding,parameters),{status:"FORBIDDEN"});
 });
+
+test("dashboard chart move preserves saved content and authorization metadata",async()=>{
+ const origin="https://fixture.invalid",path="/api/custom_objects/dashboard",target=path+"/d1?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const expected={col_start:0,col_end:2,row_start:0,row_end:2};
+ const placement={...expected,col_start:2,col_end:4};
+ const args={origin,op:{id:"dashboard.custom.move_chart",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"d1",chart_id:"c1",expected,placement}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const original={id:"d1",object_type:"dashboard",cust_id:"tenant-a",name:"Dashboard",acls:[{subject_type:"user"}],
+   data:{id:"d1",title:"Dashboard",height:800,charts:[{id:"c1",templateID:"c1",type:"custom",...expected},{id:"c2",templateID:"c2",type:"custom"}]}};
+ let saved=structuredClone(original),mode="denied",writes=0;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   assert.equal(url,target);
+   if(options.method==="GET")return json({data:saved});
+   assert.equal(options.method,"PUT");writes++;
+   const next=structuredClone(original.data);Object.assign(next.charts[0],placement);
+   assert.deepEqual(JSON.parse(options.body),{name:original.name,data:next});
+   if(mode==="denied")return json({},403);
+   saved={...saved,data:next,acls:mode==="acl-change"?[]:saved.acls};
+   return json({});
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,expected:placement}}),{status:"CONFLICT"});
+   assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,placement:expected}}),{status:"UNCHANGED",data:{id:"d1",chart_id:"c1",placement:expected}});
+   assert.equal(writes,0);
+   assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="acl-change";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   saved=structuredClone(original);mode="ok";
+   assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"d1",chart_id:"c1",placement}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

@@ -103,15 +103,15 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
-        op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail"].includes(op?.id)?"/api/custom_objects/dashboard":
+        op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart"].includes(op?.id)?"/api/custom_objects/dashboard":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
         op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":op?.id==="alert.view_filter.list"?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -126,6 +126,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="dashboard.custom.move_chart"){
+        const p=parameters,keys=["col_start","col_end","row_start","row_end"];
+        const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+        const position=x=>x&&Object.getPrototypeOf(x)===Object.prototype&&Reflect.ownKeys(x).length===keys.length&&
+          keys.every(k=>Object.hasOwn(x,k)&&Number.isSafeInteger(x[k])&&x[k]>=0)&&x.col_end>x.col_start&&x.row_end>x.row_start;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==4||
+           !["id","chart_id","expected","placement"].every(k=>Object.hasOwn(p,k))||
+           !id(p.id)||!id(p.chart_id)||!position(p.expected)||!position(p.placement))return {status:"INVALID_INPUT"};
+        dashboardMove={id:p.id,chartId:p.chart_id,expected:{...p.expected},placement:{...p.placement}};
       }else if(op.id==="dashboard.custom.create"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!["name","chart","charts","layout"].includes(k))||!Object.hasOwn(p,"name")||
@@ -221,7 +230,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -244,6 +253,52 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(dashboardMove){
+          const {id,chartId,expected:baseline,placement}=dashboardMove,tenant=scopedTenant;
+          if(!tenant)return {status:"FORBIDDEN"};
+          const target=path+"/"+encodeURIComponent(id)+"?cust_id="+encodeURIComponent(tenant);
+          const sameSession=async()=>{
+            const r=await read("/auth/is_authenticated",65536);
+            return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
+          };
+          const load=async()=>{
+            const r=await read(target,262144),d=r.body?.data;
+            if(r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||d?.id!==id||d.object_type!=="dashboard"||d.cust_id!==tenant||
+               typeof d.name!=="string"||!d.name.trim()||d.data?.id!==id||
+               d.data.version==="v2"||!Array.isArray(d.data.charts))return {status:"UPSTREAM_ERROR"};
+            return {status:"OK",data:d};
+          };
+          const before=await load();
+          if(!await sameSession())return {status:"AUTH_REQUIRED"};
+          if(before.status!=="OK")return {status:before.status};
+          const {name,data}=before.data;
+          const matches=data.charts.filter(chart=>chart?.id===chartId&&chart.templateID===chartId&&chart.type==="custom");
+          if(matches.length!==1||!Object.entries(baseline).every(([key,value])=>matches[0][key]===value))return {status:"CONFLICT"};
+          const result={id,chart_id:chartId,placement};
+          if(Object.entries(placement).every(([key,value])=>matches[0][key]===value))return {status:"UNCHANGED",data:result};
+          const updated={...data,charts:data.charts.map(chart=>chart===matches[0]?{...chart,...placement}:chart)};
+          const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+            Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+          const equivalent=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+          const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+          try{
+            const response=await fetch(target,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+              headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({name,data:updated})});
+            await response.body?.cancel();
+            if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
+            if(response.status===403)return {status:"FORBIDDEN"};
+            if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
+            const after=await load();
+            if(!await sameSession()||after.status!=="OK"||after.data.name!==name||!equivalent(after.data.data,updated)||
+               !equivalent(after.data.acls,before.data.acls)||!equivalent(after.data.permissions,before.data.permissions))
+              return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:result};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+          finally{clearTimeout(timer);}
+        }
         if(dashboardCreate){
           const {name,charts:placements,layout}=dashboardCreate,tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
