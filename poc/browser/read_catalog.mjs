@@ -620,15 +620,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !endpoint(p.expected)||!endpoint(p.endpoint))return {status:"INVALID_INPUT"};
         receiverEndpoint=p;
       }else if(op.id==="receiver.create"){
-        const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==5||
-           !["name","type","host","port","transport"].every(key=>Object.hasOwn(p,key))||
+        const p=parameters,packet=p?.type==="packet";
+        const keys=["name","type","host","port","transport",...(packet?["engine_id","vxlan1_id"]:[])];
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+           !keys.every(key=>Object.hasOwn(p,key))||
            typeof p.name!=="string"||!p.name.trim()||!/^[ -~]+$/.test(p.name)||
            typeof p.host!=="string"||!p.host||!/^[A-Za-z0-9.:%_-]+$/.test(p.host)||
            !Number.isInteger(p.port)||p.port<1||p.port>65535||
-           !(p.type==="json"&&["http","https"].includes(p.transport)||p.type==="packet"&&p.transport==="vxlan"))
+           (packet?(p.transport!=="vxlan"||typeof p.engine_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.engine_id)||
+             !Number.isInteger(p.vxlan1_id)||p.vxlan1_id<1||p.vxlan1_id>16777215):
+             (p.type!=="json"||!["http","https"].includes(p.transport))))
           return {status:"INVALID_INPUT"};
-        receiverCreate={name:p.name,type:p.type,ip:p.host,port:p.port,trans_media:p.transport};
+        receiverCreate={...p};
       }else if(op.id==="watchlist.values.update"){
         const p=parameters;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==4||
@@ -1665,28 +1668,59 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(receiverCreate){
           if(nativeRole!=="root"||!receiverEditsSupported())return {status:"FORBIDDEN"};
+          const {name,type,host,port,transport,engine_id,vxlan1_id}=receiverCreate;
+          const configuration={transport};
+          const body={name,type,ip:host,port,dr_name:""};
+          if(type==="packet"){
+            const sensors=await read("/api/devices",1048576);
+            if(!await sameIdentity()||sensors.status===401)return {status:"AUTH_REQUIRED"};
+            if(sensors.status===403)return {status:"FORBIDDEN"};
+            if(sensors.status!==200||!Array.isArray(sensors.body?.data))return {status:"UPSTREAM_ERROR"};
+            const targets=sensors.body.data.filter(sensor=>sensor?.engid===engine_id);
+            if(targets.length!==1)return {status:targets.length?"CONFLICT":"NOT_OBSERVED"};
+            const [sensor]=targets;
+            // The release documentation supports legacy Security Sensors for VXLAN.
+            if(sensor.feature!=="sds"||(sensor.org_id!==undefined&&sensor.org_id!==scopedOrganization))
+              return {status:"FORBIDDEN"};
+            const normalize=value=>{
+              if(typeof value!=="string")return null;
+              if(value.includes(":")){
+                try{return new URL("http://["+value+"]/").hostname;}catch{return null;}
+              }
+              return value.toLowerCase().replace(/\.$/,"");
+            };
+            const destination=normalize(host);
+            if(!destination||![sensor.hostname,sensor.ip_address].some(value=>normalize(value)===destination))
+              return {status:"CONFLICT"};
+            if(sensor.cust_id!==undefined){
+              if(typeof sensor.cust_id!=="string")return {status:"UPSTREAM_ERROR"};
+              body.cust_id=sensor.cust_id;
+            }
+            Object.assign(configuration,{local_file:false,engine_id,vxlan1_id});
+          }
+          body.receiver_conf=JSON.stringify(configuration);
           const prior=await read(path,262144);
-          if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+          if(!await sameIdentity()||prior.status===401)return {status:"AUTH_REQUIRED"};
           if(prior.status===403)return {status:"FORBIDDEN"};
           if(prior.status!==200||!Array.isArray(prior.body?.data))return {status:"UPSTREAM_ERROR"};
-          if(prior.body.data.some(row=>row?.name===receiverCreate.name))return {status:"CONFLICT"};
+          if(prior.body.data.some(row=>row?.name===name))return {status:"CONFLICT"};
           try{
-            const {name,type,ip,port,trans_media}=receiverCreate;
-            const body=type==="json"?{name,type,ip,port,dr_name:"",receiver_conf:JSON.stringify({transport:trans_media})}:
-              receiverCreate;
             const created=await read(path,262144,body);
             if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
             if(created.status===403)return {status:"FORBIDDEN"};
+            if(created.status===409)return {status:"CONFLICT"};
             if(created.status===422)return {status:"INVALID_INPUT"};
             const id=created.body?.data?.id;
             if(![200,201].includes(created.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||
                prior.body.data.some(row=>row?.id===id))return {status:"OUTCOME_UNKNOWN"};
-            const result=await read(path+"/"+encodeURIComponent(id),262144),saved=result.body?.data;
-            const transport=type==="json"?receiverConf(saved)?.transport:saved?.trans_media;
+            const result=await read(path+"/"+encodeURIComponent(id),262144),saved=result.body?.data,savedConf=receiverConf(saved);
             if(!await sameIdentity()||result.status!==200||saved?.id!==id||saved.name!==name||saved.type!==type||
-               (saved.ip??saved.recv_ip)!==ip||saved.port!==port||transport!==trans_media)
+               (saved.ip??saved.recv_ip)!==host||saved.port!==port||
+               (body.cust_id!==undefined&&saved.cust_id!==body.cust_id)||
+               (saved.org_id!==undefined&&saved.org_id!==scopedOrganization)||
+               Object.entries(configuration).some(([key,value])=>savedConf?.[key]!==value))
               return {status:"OUTCOME_UNKNOWN"};
-            return {status:"OK",data:{id,name,type,host:ip,port,transport:trans_media}};
+            return {status:"OK",data:{id,...receiverCreate}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(watchlistUpdate){

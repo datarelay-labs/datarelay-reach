@@ -2912,3 +2912,79 @@ test("JSON receiver endpoint update uses native transport configuration and veri
    if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
  }
 });
+
+test("packet receiver uses a supported native sensor and verifies saved VXLAN settings",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers";
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const request={name:"Packet receiver",type:"packet",host:"Sensor.Example.invalid.",port:4789,
+   transport:"vxlan",engine_id:"sensor-1",vxlan1_id:200};
+ const device={engid:"sensor-1",hostname:"sensor.example.invalid",ip_address:"192.0.2.10",feature:"sds",
+   cust_id:"tenant-a",org_id:"org-a"};
+ const expectedConf={transport:"vxlan",local_file:false,engine_id:request.engine_id,vxlan1_id:request.vxlan1_id};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch,previousDocument=globalThis.document;
+ let mode,posts,stored;
+ globalThis.location={origin};
+ globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:root});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/api/devices"){
+     assert.equal(options.method,"GET");
+     if(mode==="inventory-denied")return response({},403);
+     if(mode==="missing")return response({data:[]});
+     if(mode==="ambiguous")return response({data:[device,{...device,cust_id:"other"}]});
+     if(mode==="modular")return response({data:[{...device,feature:"modular"}]});
+     if(mode==="wrong-org")return response({data:[{...device,org_id:"org-b"}]});
+     return response({data:[device]});
+   }
+   if(url===path+"/packet-1"){
+     assert.equal(options.method,"GET");
+     return response({data:stored});
+   }
+   assert.equal(url,path);
+   if(options.method==="GET")return response({data:[]});
+   assert.equal(options.method,"POST");
+   posts++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{name:request.name,type:"packet",ip:request.host,port:request.port,
+     cust_id:device.cust_id,dr_name:"",receiver_conf:JSON.stringify(expectedConf)});
+   if(mode==="write-denied")return response({},403);
+   stored={...body,id:"packet-1",org_id:"org-a"};
+   if(mode==="wrong-vni")stored.receiver_conf=JSON.stringify({...expectedConf,vxlan1_id:1});
+   if(mode==="wrong-engine")stored.receiver_conf=JSON.stringify({...expectedConf,engine_id:"other"});
+   if(mode==="wrong-scope")stored.cust_id="tenant-b";
+   return response({data:{id:stored.id}},201);
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const proof=createReadProof(page,origin,{allowReceiverCreate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,root.name).createReceiverCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["missing","NOT_OBSERVED",0],["ambiguous","CONFLICT",0],["modular","FORBIDDEN",0],
+     ["wrong-org","FORBIDDEN",0],["wrong-host","CONFLICT",0],["saas","FORBIDDEN",0],
+     ["inventory-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["wrong-vni","OUTCOME_UNKNOWN",1],["wrong-engine","OUTCOME_UNKNOWN",1],["wrong-scope","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     posts=0;
+     stored=null;
+     const input=mode==="wrong-host"?{...request,host:"unrelated.example.invalid"}:request;
+     assert.deepEqual(await invoke(input),status==="OK"?{status,data:{id:"packet-1",...request}}:{status},scenario);
+     assert.equal(posts,count,scenario);
+   }
+   posts=0;
+   const {engine_id,...incomplete}=request;
+   for(const input of [incomplete,{...request,vxlan1_id:0},{...request,vxlan1_id:16777216},
+     {...request,upload_pwd:"fictional"},{...request,cust_id:"tenant-b"}])
+     assert.deepEqual(await invoke(input),{status:"INVALID_INPUT"});
+   assert.equal(posts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+   if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
+ }
+});

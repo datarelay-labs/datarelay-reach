@@ -686,17 +686,15 @@ export function bindNativeIdentity(proof,expected){
        {id,endpoint:{host:endpoint.host,port:endpoint.port,transport:endpoint.transport},propagation:"NOT_VERIFIED"}:null);
  }
  async function createReceiverCandidate(parameters){
-   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==5||
-      !["name","type","host","port","transport"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
-   const {name,type,host,port,transport}=parameters;
-   if(typeof name!=="string"||!name.trim()||!/^[ -~]+$/.test(name)||typeof host!=="string"||!host||
-      !/^[A-Za-z0-9.:%_-]+$/.test(host)||!Number.isInteger(port)||port<1||port>65535||
-      !(type==="json"&&["http","https"].includes(transport)||type==="packet"&&transport==="vxlan"))
-     return {status:"INVALID_INPUT"};
-   return dispatchWrite("createReceiver",{name,type,host,port,transport},false,result=>{
+   const packet=parameters?.type==="packet";
+   const keys=["name","type","host","port","transport",...(packet?["engine_id","vxlan1_id"]:[])];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const request={...parameters};
+   return dispatchWrite("createReceiver",request,false,result=>{
      if(typeof result?.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(result.id)||
-        result.name!==name||result.type!==type||result.host!==host||result.port!==port||result.transport!==transport)return null;
-     return {id:result.id,name,type,host,port,transport};
+        keys.some(key=>result[key]!==request[key]))return null;
+     return {id:result.id,...request};
    });
  }
  async function createLogSourceCandidate(p){
