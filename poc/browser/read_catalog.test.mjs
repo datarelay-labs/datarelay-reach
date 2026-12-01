@@ -1022,7 +1022,11 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/receivers"+query)return json({data:[{id:"r1",cust_id:"tenant-a"},{id:"r2",cust_id:mode==="foreign"?"other":"tenant-a"}]});
-   if(url===path+query)return json({data:mode==="duplicate"?[{id:"old",name:parameters.name,cust_id:"tenant-a"}]:[]});
+   if(url===path+query){
+     const rows=mode==="duplicate"?[{id:"old",name:parameters.name,cust_id:"tenant-a"}]:
+       mode==="list"||mode==="list-foreign"?[{...saved,cust_id:mode==="list"?"tenant-a":"other",dev_conf:"discard"}]:[];
+     return json({data:rows});
+   }
    if(url===path+"/profile-1"+query)return json({data:{...saved,receiver_ids:mode==="mismatch"?["r1"]:["r2","r1"]}});
    assert.equal(url,path);assert.equal(options.method,"POST");writes++;
    const body=JSON.parse(options.body);
@@ -1041,6 +1045,11 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorProfileCreate:true}),identity.name));
    mode="ok";assert.deepEqual(await proof.createSensorProfileCandidate(parameters),{status:"OK",data:{id:"profile-1",...parameters}});
+   mode="list";
+   assert.deepEqual(await proof.inspectInventoryCandidate("sensor.profile.list"),{status:"OK",data:{
+     items:[{id:"profile-1",name:parameters.name,type:"",receiver_count:2}],completeness:"unverified"
+   }});
+   mode="list-foreign";assert.deepEqual(await proof.inspectInventoryCandidate("sensor.profile.list"),{status:"UPSTREAM_ERROR"});
    await lifecycle.dispose();
    assert.deepEqual(await proof.createSensorProfileCandidate(parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
