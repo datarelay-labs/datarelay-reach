@@ -822,6 +822,19 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("updateCustomGeoCoordinates",{...p},latitude===expected_latitude&&longitude===expected_longitude,result=>
      result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
  }
+ async function updateConnectorFiltersCandidate(parameters){
+   const keys=["id","expected","filter_ids"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key))||!Array.isArray(parameters.expected)||!Array.isArray(parameters.filter_ids))
+     return {status:"INVALID_INPUT"};
+   const {id,expected,filter_ids}=parameters;
+   const selection=[...filter_ids];
+   return dispatchWrite("updateConnectorFilters",{id,expected:[...expected],filter_ids:selection},null,result=>{
+     if(result?.id!==id||result.propagation!=="NOT_VERIFIED"||!Array.isArray(result.filter_ids)||
+        result.filter_ids.length!==selection.length||!selection.every((value,index)=>result.filter_ids[index]===value))return null;
+     return {id,filter_ids:selection,propagation:"NOT_VERIFIED"};
+   });
+ }
  async function testAdConnectorCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
       !Object.hasOwn(parameters,"id")||typeof parameters.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.id))
@@ -993,7 +1006,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -1017,6 +1030,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
+   ...(typeof proof.updateConnectorFilters==="function"?{updateConnectorFiltersCandidate}:{}),
    ...(typeof proof.testAdConnector==="function"?{testAdConnectorCandidate}:{}),
    ...(typeof proof.activateConnector==="function"?{activateConnectorCandidate}:{}),
    ...(typeof proof.updateDhcpLease==="function"?{updateDhcpLeaseCandidate}:{}),

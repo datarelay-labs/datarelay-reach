@@ -2727,3 +2727,98 @@ test("AD connector test resolves the saved target and projects only connectivity
    else globalThis.location=oldLocation;
  }
 });
+
+test("connector log filter update preserves saved configuration and verifies native assignments",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"connector-1",expected:["filter-1"],filter_ids:["filter-1","filter-2"]};
+ const row={_id:request.id,name:"Directory logs",category:"asset",type:"ad",cust_id:"tenant-a",org_id:"org-a",
+   active:true,run_on:"sensor-1",is_collect:true,is_respond:false,modified_at:3,
+   conf:JSON.stringify({domain:"example.invalid",tls:true}),filter_list:[{id:"filter-1",label:"First filter"}]};
+ const schema={common_fields:[{field_name:"domain",type:"text",children:[
+   {field_name:"tls",type:"boolean",dependency:"advanced_setting"},
+   {field_name:"password",type:"password"}
+ ]}]};
+ const filters=request.filter_ids.map(_id=>({_id,cust_id:"tenant-a",org_id:"org-a",content:'{"dev_type":"","rules":{}}'}));
+ const path="/api/connectors",list=path+"?"+new URLSearchParams({name:row.name,category:row.category,cust_id:row.cust_id});
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,stored,updates,details,loggedIn;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(options.method==="GET"){
+     if(url===list)return response({data:mode==="ambiguous"?[stored,{...stored,_id:"other"}]:[stored]});
+     if(url===path+"/"+row._id){
+       details++;
+       return response({data:mode==="stale"&&details===2?{...stored,modified_at:4}:stored});
+     }
+     if(url===path+"/configurations"){
+       if(mode==="unsupported")return response({data:{}});
+       if(mode==="disabled-setting")return response({data:{asset:{ad:{common_fields:[
+         {field_name:"domain",type:"text"},
+         {field_name:"tls",type:"boolean",dependency:"parent_value",parent_field:"domain",parent_value:"elsewhere"}
+       ]}}}});
+       return response({data:{asset:{ad:schema}}});
+     }
+     assert.equal(url,"/api/logfwd_filters?cust_id=tenant-a");
+     if(mode==="wrong-tenant")return response({data:[filters[0],{...filters[1],cust_id:"tenant-b"}]});
+     if(mode==="wrong-source")return response({data:[filters[0],{...filters[1],content:'{"dev_type":"syslog"}'}]});
+     return response({data:filters});
+   }
+   assert.equal(url,path);
+   assert.equal(options.method,"PUT");
+   updates++;
+   const submitted=JSON.parse(options.body);
+   assert.deepEqual(submitted,{
+     cust_id:row.cust_id,name:row.name,category:row.category,type:row.type,run_on:row.run_on,
+     is_collect:row.is_collect,is_respond:row.is_respond,conf:row.conf,advanced_setting:true,
+     filter_list:mode==="clear"?[]:request.filter_ids
+   });
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   if(mode!=="wrong-readback")stored={...stored,filter_list:submitted.filter_list.map(id=>({id,label:id}))};
+   if(mode==="changed-config")stored.conf='{"domain":"elsewhere","tls":true}';
+   return response({data:{conf:"ignored"}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateConnectorFilters,undefined);
+   assert.throws(()=>operation("connector.filters.update"));
+   const proof=createReadProof(page,origin,{allowConnectorFiltersUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateConnectorFiltersCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["clear","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["baseline","CONFLICT",0],["ambiguous","CONFLICT",0],["unsupported","NOT_OBSERVED",0],
+     ["disabled-setting","CONFLICT",0],["secret","FORBIDDEN",0],["wrong-tenant","FORBIDDEN",0],
+     ["wrong-source","INVALID_INPUT",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["wrong-readback","OUTCOME_UNKNOWN",1],["changed-config","OUTCOME_UNKNOWN",1],["lost","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     updates=details=0;
+     loggedIn=true;
+     stored={...row};
+     if(mode==="secret")stored.conf=JSON.stringify({domain:"example.invalid",tls:true,password:"masked"});
+     const input=mode==="clear"?{...request,filter_ids:[]}:mode==="unchanged"?{...request,filter_ids:request.expected}:
+       mode==="baseline"?{...request,expected:[]}:request;
+     const data={id:row._id,filter_ids:input.filter_ids,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(updates,count,scenario);
+   }
+   loggedIn=true;
+   updates=0;
+   for(const input of [{...request,conf:{}},{...request,filter_ids:["filter-1","filter-1"]}]){
+     assert.deepEqual(await invoke(input),{status:"INVALID_INPUT"});
+   }
+   assert.equal(updates,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;
+   else globalThis.location=previousLocation;
+ }
+});
