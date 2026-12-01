@@ -265,10 +265,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!await sameSession())return {status:"AUTH_REQUIRED"};
             if(r.status===403)return {status:"FORBIDDEN"};
             if(r.status===404)return {status:"NOT_OBSERVED"};
+            const types=[v?.chart_type,v?.data?.chart_type,v?.data?.config?.chart_type].filter(type=>type!==undefined);
+            const chartType=types[0];
             if(r.status!==200||v?.id!==chart.id||v.object_type!=="chart"||v.cust_id!==tenant||
-               typeof v.name!=="string"||!v.name||typeof v.data?.chart_type!=="string"||!v.data.chart_type)return {status:"UPSTREAM_ERROR"};
+               typeof v.name!=="string"||!v.name||typeof chartType!=="string"||!chartType||
+               types.some(type=>type!==chartType))return {status:"UPSTREAM_ERROR"};
             const {id:chartId,...position}=chart;
-            charts.push({id:chartId,templateID:chartId,chart_title:v.name,chart_type:v.data.chart_type,type:"custom",...position});
+            charts.push({id:chartId,templateID:chartId,chart_title:v.name,chart_type:chartType,type:"custom",...position});
           }
           const id=crypto.randomUUID().replaceAll("-","");
           const data={id,title:name,charts,...(layout==="v2"?{version:"v2"}:{}),cust_id:0,description:null,width:1164,height:800,padding:0,custom:charts.length>0,new:false};

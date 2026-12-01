@@ -650,7 +650,7 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/custom_objects/chart/chart-1"+scope)return json({data:{id:chart.id,name:"Fixture chart",object_type:"chart",cust_id:mode==="foreign"?"other":"tenant-a",data:{chart_type:"counter"}}});
-   if(url==="/api/custom_objects/chart/chart-2"+scope)return json({data:{id:second.id,name:"Fixture chart",object_type:"chart",cust_id:mode==="second-foreign"?"other":"tenant-a",data:{chart_type:"counter"}}});
+   if(url==="/api/custom_objects/chart/chart-2"+scope)return json({data:{id:second.id,name:"Fixture chart",object_type:"chart",cust_id:mode==="second-foreign"?"other":"tenant-a",data:{config:{chart_type:"counter"},...(mode==="conflicting-chart-type"?{chart_type:"line"}:{})}}});
    if(url===path+scope)return json({data:mode==="duplicate"?[{name:"Fixture dashboard",cust_id:"tenant-a",object_type:"dashboard"}]:[]});
    if(saved&&url===path+"/"+saved.id+scope)return json({data:mode==="mismatch"?{...saved,data:{...saved.data,width:1}}:mode==="v2-mismatch"?{...saved,data:{...saved.data,charts:[{...saved.data.charts[0],density_layouts:{}}]}}:saved});
    assert.equal(url,path);assert.equal(options.method,"POST");writes++;
@@ -677,6 +677,7 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
    const multiple={...args,parameters:{...args.parameters,charts:[chart,second]}};
    assert.deepEqual(await browserRead({...multiple,parameters:{...args.parameters,charts:[chart,chart]}}),{status:"INVALID_INPUT"});
    mode="second-foreign";assert.deepEqual(await browserRead(multiple),{status:"UPSTREAM_ERROR"});
+   mode="conflicting-chart-type";assert.deepEqual(await browserRead(multiple),{status:"UPSTREAM_ERROR"});
    assert.equal(writes,4);
    mode="multi";const withMultiple=await browserRead(multiple);
    assert.deepEqual(withMultiple,{status:"OK",data:{id:saved.id,name:"Fixture dashboard"}});
