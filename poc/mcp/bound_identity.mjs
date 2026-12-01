@@ -705,6 +705,20 @@ export function bindNativeIdentity(proof,expected){
      return {range_count:result.range_count,added_count:result.added_count};
    });
  }
+ async function addDnsTrackingDomainsCandidate(p){
+   const validDomain=value=>typeof value==="string"&&value.length>0&&value.replace(/\.$/,"").length<=253&&
+     value.replace(/\.$/,"").split(".").every(label=>/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"domains")||
+      !Array.isArray(p.domains)||!p.domains.length||new Set(p.domains).size!==p.domains.length||![...p.domains].every(validDomain))
+     return {status:"INVALID_INPUT"};
+   const domains=Object.freeze([...p.domains]);
+   return dispatchWrite("addDnsTrackingDomains",{domains},null,(result,status)=>{
+     if(!Number.isSafeInteger(result?.domain_count)||!Number.isSafeInteger(result.added_count)||
+        result.domain_count<domains.length||result.added_count<0||result.added_count>domains.length||
+        (status==="UNCHANGED")!==(result.added_count===0))return null;
+     return {domain_count:result.domain_count,added_count:result.added_count};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -716,7 +730,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data,result.status);
@@ -741,6 +755,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.addDnsTrackingDomains==="function"?{addDnsTrackingDomainsCandidate}:{}),
    ...(typeof proof.addPrivateIpRanges==="function"?{addPrivateIpRangesCandidate}:{}),
    ...(typeof proof.updateNotificationRecipients==="function"?{updateNotificationRecipientsCandidate}:{}),
    ...(typeof proof.updateNotificationFlag==="function"?{updateNotificationFlagCandidate}:{}),

@@ -1455,42 +1455,50 @@ test("notification recipient update preserves native representation and verifies
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
-test("private IP enrichment adds ranges and verifies the complete saved tenant list",async()=>{
- const origin="https://fixture.invalid",path="/api/enrich/private_ip_ranges";
+for(const fixture of [
+ {type:"private_ip_ranges",field:"cidr",count:"range_count",op:"enrichment.private_ip.add",
+   option:"allowPrivateIpAdd",method:"addPrivateIpRangesCandidate",existing:"198.51.100.0/24",entry:"192.0.2.0/24",invalid:"192.0.2.256/24"},
+ {type:"dns_tracking",field:"domains",count:"domain_count",op:"enrichment.dns_tracking.add",
+   option:"allowDnsTrackingAdd",method:"addDnsTrackingDomainsCandidate",existing:"old.example",entry:"new.example",invalid:"https://new.example"},
+]){
+test(`${fixture.type} verifies the complete saved tenant list`,async()=>{
+ const {type,field,count,op,option,method}=fixture;
+ const origin="https://fixture.invalid",path="/api/enrich/"+type;
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
- const parameters={cidr:["192.0.2.0/24"]};
- const existing=["198.51.100.0/24"];
+ const parameters={[field]:[fixture.entry]};
+ const existing=[fixture.existing];
  let saved=existing,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return json({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
-   if(url===path+"?cust_id=tenant-a")return json({data:[{cust_id:"tenant-a",cidr:saved}]});
+   if(url===path+"?cust_id=tenant-a")return json({data:[{cust_id:"tenant-a",[field]:saved}]});
    assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
    const body=JSON.parse(options.body);
-   assert.deepEqual(body,{upsert:[{cust_id:"tenant-a",cidr:[...existing,...parameters.cidr]}]});
+   assert.deepEqual(body,{upsert:[{cust_id:"tenant-a",[field]:[...existing,...parameters[field]]}]});
    if(mode==="denied")return json({},403);
-   saved=mode==="mismatch"?parameters.cidr:[...body.upsert[0].cidr].reverse();
+   saved=mode==="mismatch"?parameters[field]:[...body.upsert[0][field]].reverse();
    return new Response("OK",{status:200});
  };
  try{
    const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
-   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowPrivateIpAdd:true}),identity.name));
-   assert.deepEqual(await proof.addPrivateIpRangesCandidate({cidr:["192.0.2.256/24"]}),{status:"INVALID_INPUT"});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{[option]:true}),identity.name));
+   assert.deepEqual(await proof[method]({[field]:[fixture.invalid]}),{status:"INVALID_INPUT"});
    assert.equal(writes,0);
-   assert.deepEqual(await proof.addPrivateIpRangesCandidate(parameters),{status:"FORBIDDEN"});
-   mode="mismatch";assert.deepEqual(await proof.addPrivateIpRangesCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   assert.deepEqual(await proof[method](parameters),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof[method](parameters),{status:"OUTCOME_UNKNOWN"});
    mode="ok";saved=existing;
-   assert.deepEqual(await proof.addPrivateIpRangesCandidate(parameters),{status:"OK",data:{range_count:2,added_count:1}});
-   assert.deepEqual(await proof.addPrivateIpRangesCandidate(parameters),{status:"UNCHANGED",data:{range_count:2,added_count:0}});
+   assert.deepEqual(await proof[method](parameters),{status:"OK",data:{[count]:2,added_count:1}});
+   assert.deepEqual(await proof[method](parameters),{status:"UNCHANGED",data:{[count]:2,added_count:0}});
    await lifecycle.dispose();
-   assert.deepEqual(await proof.addPrivateIpRangesCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await proof[method](parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,3);
-   assert.throws(()=>operation("enrichment.private_ip.add"));
+   assert.throws(()=>operation(op));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+}
