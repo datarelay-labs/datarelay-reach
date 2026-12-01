@@ -1239,11 +1239,12 @@ test("receiver create requires native root and verifies saved destination",async
  const origin="https://fixture.invalid",path="/api/receivers";
  const root={name:"fixture",user_id:"u1",user_role:"root"};
  const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
- const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location,oldDocument=globalThis.document;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={name:"Lab receiver",type:"json",host:"receiver.example",port:8889,transport:"https"};
  let mode="tenant",writes=0,saved;
  globalThis.location={origin};
+ globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return json({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
@@ -1253,7 +1254,7 @@ test("receiver create requires native root and verifies saved destination",async
    if(options.method==="GET")return json({data:mode==="duplicate"?[{id:"prior",name:parameters.name}]:[]});
    assert.equal(options.method,"POST");writes++;
    const body=JSON.parse(options.body);
-   assert.deepEqual(body,{name:parameters.name,type:"json",ip:parameters.host,port:parameters.port,trans_media:"https"});
+   assert.deepEqual(body,{name:parameters.name,type:"json",ip:parameters.host,port:parameters.port,dr_name:"",receiver_conf:'{"transport":"https"}'});
    if(mode==="denied")return json({},403);
    saved={id:"new-receiver",...body};
    return json({data:saved},201);
@@ -1262,6 +1263,7 @@ test("receiver create requires native root and verifies saved destination",async
    const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
    const newProof=()=>bindNativeIdentity(createReadProof(page,origin,{allowReceiverCreate:true}),root.name);
    assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
+   mode="saas";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
    mode="duplicate";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"CONFLICT"});
    assert.equal(writes,0);
    mode="denied";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
@@ -1274,7 +1276,11 @@ test("receiver create requires native root and verifies saved destination",async
    assert.deepEqual(await proof.createReceiverCandidate(parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,3);
    assert.throws(()=>operation("receiver.create"));
- }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;
+   if(oldDocument===undefined)delete globalThis.document;else globalThis.document=oldDocument;
+ }
 });
 
 test("native log source creation verifies saved parser routing and tenant",async()=>{
@@ -2820,5 +2826,89 @@ test("connector log filter update preserves saved configuration and verifies nat
    globalThis.fetch=previousFetch;
    if(previousLocation===undefined)delete globalThis.location;
    else globalThis.location=previousLocation;
+ }
+});
+
+test("JSON receiver endpoint update uses native transport configuration and verifies readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers/receiver-1";
+ const root={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const request={id:"receiver-1",expected:{host:"old.example.invalid",port:8088,transport:"http"},
+   endpoint:{host:"new.example.invalid",port:8889,transport:"https"}};
+ const conf={transport:"http",retained_option:"preserve"};
+ const row={id:request.id,name:"Collector receiver",cust_id:"customer-a",org_id:"org-a",
+   type:"json",dr_name:"",ip:request.expected.host,port:request.expected.port,receiver_conf:JSON.stringify(conf)};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch,previousDocument=globalThis.document;
+ let mode,writes,stored,loggedIn;
+ globalThis.location={origin};
+ globalThis.document={querySelector:selector=>{
+   assert.equal(selector,'meta[name="saasEnabled"]');
+   return {getAttribute:attribute=>{
+     assert.equal(attribute,"data-value");
+     return mode==="saas"?"true":"false";
+   }};
+ }};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
+   assert.equal(url,path);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(mode==="missing")return response({},404);
+     if(mode==="read-denied")return response({},403);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   writes++;
+   const body=JSON.parse(options.body),{host,port,transport}=request.endpoint;
+   assert.deepEqual(body,{cust_id:"customer-a",type:"json",dr_name:"",ip:host,port,
+     receiver_conf:JSON.stringify({...conf,transport})});
+   if(mode==="denied")return response({},403);
+   if(mode==="rejected")return response({},422);
+   if(mode==="lost")loggedIn=false;
+   stored={...stored,...body};
+   if(mode==="wrong-transport")stored.receiver_conf=JSON.stringify(conf);
+   if(mode==="dropped-field")stored.receiver_conf=JSON.stringify({transport});
+   if(mode==="wrong-tenant")stored.cust_id="other";
+   return response({data:{id:stored.id}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateReceiverEndpoint,undefined);
+   assert.throws(()=>operation("receiver.endpoint.update"));
+   const proof=createReadProof(page,origin,{allowReceiverEndpointUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,root.name).updateReceiverEndpointCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["unchanged","UNCHANGED",0],["conflict","CONFLICT",0],["managed","FORBIDDEN",0],
+     ["packet","FORBIDDEN",0],["tenant","FORBIDDEN",0],["saas","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+     ["read-denied","FORBIDDEN",0],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["wrong-transport","OUTCOME_UNKNOWN",1],["dropped-field","OUTCOME_UNKNOWN",1],
+     ["wrong-tenant","OUTCOME_UNKNOWN",1],["lost","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     writes=0;
+     loggedIn=true;
+     stored={...row};
+     if(mode==="managed")stored.dr_name="managed";
+     if(mode==="packet")stored.type="packet";
+     if(mode==="conflict")stored.port=1234;
+     const input=mode==="unchanged"?{...request,endpoint:request.expected}:request;
+     const data={id:row.id,endpoint:input.endpoint,propagation:"NOT_VERIFIED"};
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?{status,data}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   loggedIn=true;
+   writes=0;
+   for(const input of [
+     {...request,cust_id:"customer-b"},{...request,endpoint:{...request.endpoint,port:0}},
+     {...request,endpoint:{...request.endpoint,host:"https://example.invalid"}}
+   ])assert.deepEqual(await invoke(input),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+   if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;
  }
 });

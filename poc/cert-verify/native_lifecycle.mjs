@@ -49,6 +49,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateNotificationFlagCandidate==="function"?{updateNotificationFlagCandidate:writeGuard(proof.updateNotificationFlagCandidate)}:{}),
     ...(typeof proof.updateLogSourceParserCandidate==="function"?{updateLogSourceParserCandidate:writeGuard(proof.updateLogSourceParserCandidate)}:{}),
     ...(typeof proof.createLogSourceCandidate==="function"?{createLogSourceCandidate:writeGuard(proof.createLogSourceCandidate)}:{}),
+    ...(typeof proof.updateReceiverEndpointCandidate==="function"?{updateReceiverEndpointCandidate:writeGuard(proof.updateReceiverEndpointCandidate)}:{}),
     ...(typeof proof.createReceiverCandidate==="function"?{createReceiverCandidate:writeGuard(proof.createReceiverCandidate)}:{}),
     ...(typeof proof.cloneSensorProfileCandidate==="function"?{cloneSensorProfileCandidate:writeGuard(proof.cloneSensorProfileCandidate)}:{}),
     ...(typeof proof.createSensorProfileCandidate==="function"?{createSensorProfileCandidate:writeGuard(proof.createSensorProfileCandidate)}:{}),
