@@ -743,3 +743,15 @@ test("dashboard chart move preserves saved content and authorization metadata",a
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("dashboard chart move requires an independent trusted opt-in",async()=>{
+ const origin="https://fixture.invalid",binding="a".repeat(64);
+ const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   assert.deepEqual(args.op,{id:"dashboard.custom.move_chart",path:"/api/custom_objects/dashboard",method:"PUT"});
+   assert.equal(args.binding,binding);
+   return {status:"FORBIDDEN"};
+ }};
+ assert.equal(createReadProof(page,origin,{allowDashboardCreate:true}).moveDashboardChart,undefined);
+ assert.deepEqual(await createReadProof(page,origin,{allowDashboardMove:true}).moveDashboardChart("fixture",binding,{}),{status:"FORBIDDEN"});
+});

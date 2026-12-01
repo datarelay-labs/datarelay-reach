@@ -423,3 +423,27 @@ test("private dashboard create validates the exact projected readback",async()=>
  assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard"}),{status:"OUTCOME_UNKNOWN"});
  assert.deepEqual(await proof.inspectInventoryCandidate("dashboard.custom.detail",{id}),{status:"OK",data:{id,name:"Fixture dashboard",chart_count:1,layout:"v2"}});
 });
+
+test("private dashboard chart move snapshots the requested placement and checks readback",async()=>{
+ const fingerprint="a".repeat(64);
+ const expected={col_start:0,col_end:2,row_start:0,row_end:2};
+ const placement={...expected,col_start:2,col_end:4};
+ let calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   moveDashboardChart:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{id:"d1",chart_id:"c1",expected,placement});
+     assert.ok(Object.isFrozen(input.placement));
+     return {status:"OK",data:{id:"d1",chart_id:"c1",placement:calls===1?input.placement:expected,acls:["discard"]}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,moveDashboardChart:undefined},"fixture").moveDashboardChartCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture"),input={id:"d1",chart_id:"c1",expected,placement:{...placement}};
+ assert.deepEqual(await p.moveDashboardChartCandidate({...input,placement:{...placement,col_end:2}}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=p.moveDashboardChartCandidate(input);input.placement.col_end=9;
+ assert.deepEqual(await pending,{status:"OK",data:{id:"d1",chart_id:"c1",placement}});
+ assert.deepEqual(await p.moveDashboardChartCandidate({...input,placement}),{status:"OUTCOME_UNKNOWN"});
+});
