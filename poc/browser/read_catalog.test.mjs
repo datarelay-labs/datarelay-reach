@@ -204,6 +204,7 @@ test("sensor records project bounded observation buckets, not raw nested records
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    calls++;
+   if(url==="/api/devices/sensor-1")return response({data:{engid:mode==="wrong-id"?"other":"sensor-1",sifter_policy_id:"profile-1",sifter_policy:"group-1",conf:"discard"}});
    if(url==="/api/cluster_resources")return response({data:[
      {_id:"node-a",status:"connected",host_conf:"discard"},
      {_id:mode==="duplicate"?"node-a":"node-b",status:"disconnected"}
@@ -233,6 +234,9 @@ test("sensor records project bounded observation buckets, not raw nested records
    const cluster={...args,op:{id:"system.cluster_health",path:"/api/cluster_resources",method:"GET"}};
    mode="ok";assert.deepEqual(await browserRead(cluster),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
    mode="duplicate";assert.deepEqual(await browserRead(cluster),{status:"UPSTREAM_ERROR"});
+   const assigned={...args,op:{id:"sensor.profile.assigned",path:"/api/devices",method:"GET"},parameters:{id:"sensor-1"}};
+   mode="ok";assert.deepEqual(await browserRead(assigned),{status:"OK",data:{engid:"sensor-1",profile_id:"profile-1",policy_group:"group-1"}});
+   mode="wrong-id";assert.deepEqual(await browserRead(assigned),{status:"UPSTREAM_ERROR"});
    const count=calls;await assert.rejects(browserRead({...args,op:{...args.op,path:args.op.path+"?cust_id=other"}}));assert.equal(calls,count);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

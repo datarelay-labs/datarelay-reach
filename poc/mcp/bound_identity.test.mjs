@@ -147,8 +147,12 @@ test("detection candidate retains native authorization and rejects malformed or 
 
 test("sensor candidate revalidates aggregate rows and drops stale native results",async()=>{
  let identity="a".repeat(64),mode="ok";
- const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,_expected,_binding,parameters)=>{
    if(mode==="lost")identity="b".repeat(64);
+   if(id==="sensor.profile.assigned"){
+     assert.deepEqual(parameters,{id:"sensor-1"});
+     return {status:"OK",data:{engid:mode==="bad"?"other":"sensor-1",profile_id:"profile-1",policy_group:"group-1",conf:"discard"}};
+   }
    if(id==="system.cluster_health")return {status:"OK",data:{connected:mode==="bad"?-1:1,disconnected:1,completeness:"unverified",raw:"discard"}};
    if(id==="sensor.profile.template.default")return mode==="missing"?{status:"NOT_OBSERVED"}:{status:"OK",data:{version:"1",release:"r1",volume_level:"normal",raw:"discard"}};
    if(id==="sensor.profile.defaults")return {status:"OK",data:{mt_max_file_size:mode==="bad"?-1:42,raw:"discard"}};
@@ -160,7 +164,9 @@ test("sensor candidate revalidates aggregate rows and drops stale native results
  assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.template.default"),{status:"OK",data:{version:"1",release:"r1",volume_level:"normal"}});
  mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.template.default"),{status:"NOT_OBSERVED"});
- mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.assigned",{id:"sensor-1"}),{status:"OK",data:{engid:"sensor-1",profile_id:"profile-1",policy_group:"group-1"}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.assigned",{id:"sensor-1"}),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"UPSTREAM_ERROR"});
  assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
  assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.defaults"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"AUTH_REQUIRED"});
