@@ -415,8 +415,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const p=parameters;
         const updating=op.id==="enrichment.custom_geo.coordinates.update";
         const coordinates=["ip","latitude","longitude"];
-        const fields=updating?[...coordinates,"expected_latitude","expected_longitude"]:
-          [...coordinates,"countryName","countryCode","city","region"];
+        const labelFields=["countryName","countryCode","city","region"];
+        const fields=updating?[...coordinates,"expected_latitude","expected_longitude","labels","expected_labels"]:
+          [...coordinates,...labelFields];
+        const validLabel=(key,value)=>typeof value==="string"&&!/[\x00-\x1f\x7f]/u.test(value)&&
+          (key!=="countryCode"||value===""||/^[A-Z]{2}$/.test(value));
+        const validLabels=labels=>labels&&Object.getPrototypeOf(labels)===Object.prototype&&
+          Reflect.ownKeys(labels).length>0&&Reflect.ownKeys(labels).every(key=>["city","region"].includes(key)&&validLabel(key,labels[key]));
         const ip=value=>{
           if(typeof value!=="string")return false;
           if(/^[0-9a-f:.]+$/i.test(value)&&value.includes(":")){
@@ -429,10 +434,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !fields.slice(0,3).every(key=>Object.hasOwn(p,key))||!ip(p.ip)||
            !Number.isFinite(p.latitude)||Math.abs(p.latitude)>90||!Number.isFinite(p.longitude)||Math.abs(p.longitude)>180||
            (updating?(!Number.isFinite(p.expected_latitude)||Math.abs(p.expected_latitude)>90||!Number.isFinite(p.expected_longitude)||Math.abs(p.expected_longitude)>180):
-             fields.slice(3).some(key=>Object.hasOwn(p,key)&&(typeof p[key]!=="string"||/[\x00-\x1f\x7f]/u.test(p[key]))))||
-           (p.countryCode&&!/^[A-Z]{2}$/.test(p.countryCode)))return {status:"INVALID_INPUT"};
-        const {expected_latitude,expected_longitude,...desired}=p;
-        if(updating)expectedGeo={latitude:expected_latitude,longitude:expected_longitude};
+             labelFields.some(key=>Object.hasOwn(p,key)&&!validLabel(key,p[key]))))return {status:"INVALID_INPUT"};
+        const {expected_latitude,expected_longitude,labels,expected_labels,...desired}=p;
+        if(updating){
+          if(Object.hasOwn(p,"labels")||Object.hasOwn(p,"expected_labels")){
+            if(!validLabels(labels)||!validLabels(expected_labels)||Object.keys(labels).length!==Object.keys(expected_labels).length||
+               !Object.keys(labels).every(key=>Object.hasOwn(expected_labels,key)))return {status:"INVALID_INPUT"};
+          }
+          expectedGeo={latitude:expected_latitude,longitude:expected_longitude,labels,expectedLabels:expected_labels};
+        }
         customGeo={countryName:"",countryCode:"",city:"",region:"",...desired,latitude:String(p.latitude),longitude:String(p.longitude)};
       }else if(op.id==="enrichment.log_source_metadata.upsert"){
         const p=parameters;
@@ -1090,7 +1100,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const asCoordinate=value=>typeof value==="number"||typeof value==="string"&&value.trim()?Number(value):NaN;
             if(asCoordinate(stored.latitude)!==expectedGeo.latitude||asCoordinate(stored.longitude)!==expectedGeo.longitude)
               return {status:"CONFLICT"};
-            if(data.latitude===expectedGeo.latitude&&data.longitude===expectedGeo.longitude)return {status:"UNCHANGED",data};
+            const {labels,expectedLabels}=expectedGeo;
+            const changes=Object.entries(labels??{});
+            if(changes.some(([key])=>(stored[key]??"")!==expectedLabels[key]))return {status:"CONFLICT"};
+            if(labels)data.labels=labels;
+            if(data.latitude===expectedGeo.latitude&&data.longitude===expectedGeo.longitude&&
+               changes.every(([key,value])=>value===expectedLabels[key]))return {status:"UNCHANGED",data};
             if(Object.keys(stored).some(key=>!Object.hasOwn(customGeo,key)&&!["_id","org_id","cust_id"].includes(key)))
               return {status:"OUTCOME_UNKNOWN"};
             customGeo.ip=stored.ip;
@@ -1099,6 +1114,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(typeof stored[field]!=="string")return {status:"OUTCOME_UNKNOWN"};
               customGeo[field]=stored[field];
             }
+            Object.assign(customGeo,labels);
           }else if(matching.length)return {status:"CONFLICT"};
           try{
             const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",

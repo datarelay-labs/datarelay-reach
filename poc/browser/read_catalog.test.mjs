@@ -1556,7 +1556,7 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=body=>new Response(JSON.stringify(body),{headers:{"content-type":"application/json"}});
  const parameters={ip:"2001:db8::1",expected_latitude:10,expected_longitude:20,latitude:30,longitude:40};
- const initial={ip:"2001:0db8::1",latitude:"10",longitude:"20",city:"Fixture",cust_id:"tenant-a",_id:"prior"};
+ const initial={ip:"2001:0db8::1",latitude:"10",longitude:"20",city:"Fixture",countryName:"Canada",countryCode:"CA",cust_id:"tenant-a",_id:"prior"};
  let saved=initial,writes=0,mode="mismatch";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
@@ -1566,8 +1566,13 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    if(url===path+"?cust_id=tenant-a")return json({data:[saved]});
    assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
    const body=JSON.parse(options.body),{_id,...fields}=initial;
-   assert.deepEqual(body,{upsert:[{...fields,latitude:"30",longitude:"40"}]});
-   saved={...body.upsert[0],city:mode==="mismatch"?"Unexpected":fields.city};
+   if(mode.startsWith("labels")){
+     assert.deepEqual(body,{upsert:[{...fields,city:"",region:"Ontario"}]});
+   }else assert.deepEqual(body,{upsert:[{...fields,latitude:"30",longitude:"40"}]});
+   if(mode==="labels-denied")return new Response(null,{status:403});
+   saved={...body.upsert[0]};
+   if(mode==="mismatch")saved.city="Unexpected";
+   if(mode==="labels-mismatch")saved.longitude="41";
    return new Response("OK",{status:200});
  };
  try{
@@ -1581,9 +1586,30 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    const {ip,latitude,longitude}=parameters,data={ip,latitude,longitude};
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"OK",data});
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...data,expected_latitude:latitude,expected_longitude:longitude}),{status:"UNCHANGED",data});
+   const labeled={ip,latitude:10,longitude:20,expected_latitude:10,expected_longitude:20,
+     labels:{city:"",region:"Ontario"},expected_labels:{city:"Fixture",region:""}};
+   const labeledData={ip,latitude:10,longitude:20,labels:labeled.labels};
+   mode="labels";
+   saved=initial;
+   for(const invalid of [
+     {...labeled,expected_labels:{city:"Fixture"}},
+     {...labeled,labels:{city:"\u0000",region:"Ontario"}},
+     {...labeled,labels:{...labeled.labels,countryCode:"US"}},
+     {...labeled,labels:undefined}
+   ])assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(invalid),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...labeled,expected_labels:{city:"Other",region:""}}),{status:"CONFLICT"});
+   assert.equal(writes,2);
+   mode="labels-denied";
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(labeled),{status:"FORBIDDEN"});
+   mode="labels-mismatch";
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(labeled),{status:"OUTCOME_UNKNOWN"});
+   mode="labels";
+   saved=initial;
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(labeled),{status:"OK",data:labeledData});
+   assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...labeled,expected_labels:labeled.labels}),{status:"UNCHANGED",data:labeledData});
    await lifecycle.dispose();
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,2);
+   assert.equal(writes,5);
    assert.throws(()=>operation("enrichment.custom_geo.coordinates.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

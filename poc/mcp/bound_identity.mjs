@@ -949,14 +949,28 @@ export function bindNativeIdentity(proof,expected){
      return parts.length===4&&parts.every(part=>/^\d{1,3}$/.test(part)&&String(Number(part))===part&&Number(part)<=255);
    };
    const keys=["ip","latitude","longitude","expected_latitude","expected_longitude"];
-   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||
+      Reflect.ownKeys(p).some(key=>![...keys,"labels","expected_labels"].includes(key))||
       !keys.every(key=>Object.hasOwn(p,key))||!ip(p.ip)||
       ![p.latitude,p.expected_latitude].every(v=>Number.isFinite(v)&&Math.abs(v)<=90)||
       ![p.longitude,p.expected_longitude].every(v=>Number.isFinite(v)&&Math.abs(v)<=180))
      return {status:"INVALID_INPUT"};
-   const {ip:address,latitude,longitude,expected_latitude,expected_longitude}=p;
-   return dispatchWrite("updateCustomGeoCoordinates",{...p},latitude===expected_latitude&&longitude===expected_longitude,result=>
-     result?.ip===address&&result.latitude===latitude&&result.longitude===longitude?{ip:address,latitude,longitude}:null);
+   const {ip:address,latitude,longitude,expected_latitude,expected_longitude,labels,expected_labels}=p;
+   const validLabels=value=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+     Reflect.ownKeys(value).length>0&&Reflect.ownKeys(value).every(key=>["city","region"].includes(key)&&
+       typeof value[key]==="string"&&!/[\x00-\x1f\x7f]/u.test(value[key]));
+   const editLabels=Object.hasOwn(p,"labels")||Object.hasOwn(p,"expected_labels");
+   if(editLabels&&(!validLabels(labels)||!validLabels(expected_labels)||Object.keys(labels).length!==Object.keys(expected_labels).length||
+      !Object.keys(labels).every(key=>Object.hasOwn(expected_labels,key))))return {status:"INVALID_INPUT"};
+   const labelsMatch=(actual,requested)=>actual&&Object.getPrototypeOf(actual)===Object.prototype&&
+     Reflect.ownKeys(actual).length===Object.keys(requested).length&&
+     Object.entries(requested).every(([key,value])=>Object.hasOwn(actual,key)&&actual[key]===value);
+   const parameters=editLabels?{...p,labels:{...labels},expected_labels:{...expected_labels}}:{...p};
+   const unchanged=latitude===expected_latitude&&longitude===expected_longitude&&(!editLabels||labelsMatch(expected_labels,labels));
+   return dispatchWrite("updateCustomGeoCoordinates",parameters,unchanged,result=>
+     result?.ip===address&&result.latitude===latitude&&result.longitude===longitude&&
+     (!editLabels||labelsMatch(result.labels,parameters.labels))?
+       {ip:address,latitude,longitude,...(editLabels?{labels:parameters.labels}:{})}:null);
  }
  async function updateConnectorFiltersCandidate(parameters){
    const keys=["id","expected","filter_ids"];
