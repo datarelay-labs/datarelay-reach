@@ -347,6 +347,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!matches(before.device,baseline))return {status:"CONFLICT"};
           const data={engid:id,...assignment,propagation:"NOT_VERIFIED"};
           if(matches(before.device,assignment))return {status:"UNCHANGED",data};
+          const profile=await read("/api/sifter_policies/"+encodeURIComponent(assignment.profile_id)+
+            "?cust_id="+encodeURIComponent(tenant),262144);
+          if(!await sameSession())return {status:"AUTH_REQUIRED"};
+          if(profile.status===403)return {status:"FORBIDDEN"};
+          if(profile.status===404)return {status:"NOT_OBSERVED"};
+          const destination=profile.body?.data;
+          if(profile.status!==200||destination?.id!==assignment.profile_id||destination.cust_id!==tenant||
+             (destination.org_id!==undefined&&destination.org_id!==scopedOrganization))return {status:"UPSTREAM_ERROR"};
           const hostname=before.device.hostname;
           if(typeof hostname!=="string"||!hostname||new TextEncoder().encode(hostname).length>256||
              /[\x00-\x1f\x7f-\x9f]/u.test(hostname))return {status:"UPSTREAM_ERROR"};

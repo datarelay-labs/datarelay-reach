@@ -977,6 +977,7 @@ test("native sensor assignment writes one scoped device and verifies saved polic
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/devices/sensor-1")return json({data:{engid:"sensor-1",hostname:"fixture-sensor",cust_id:mode==="foreign"?"other":"tenant-a",
      sifter_policy_id:saved.profile_id,sifter_policy:saved.policy_group}});
+   if(url==="/api/sifter_policies/new?cust_id=tenant-a")return json({data:{id:"new",cust_id:mode==="foreign-profile"?"other":"tenant-a",dev_conf:"discard"}});
    assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
    assert.deepEqual(JSON.parse(options.body),{policy_grp:"group-new",entities:[{engid:"sensor-1",name:"fixture-sensor",data:{
      cust_id:"tenant-a",sifter_policy_id:"new",sifter_policy:"group-new"
@@ -987,6 +988,7 @@ test("native sensor assignment writes one scoped device and verifies saved polic
  };
  try{
    assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   mode="foreign-profile";assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
    mode="denied";
    assert.deepEqual(await browserRead({...args,parameters:{...parameters,expected:assignment}}),{status:"CONFLICT"});
    assert.deepEqual(await browserRead({...args,parameters:{...parameters,assignment:expected}}),{status:"UNCHANGED",data:{engid:"sensor-1",...expected,propagation:"NOT_VERIFIED"}});
