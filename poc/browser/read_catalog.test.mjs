@@ -3412,3 +3412,127 @@ test("alert suppression selects the deployed native scope and verifies saved set
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("ATH preview evaluates only the saved query and hit threshold through the native query test",async()=>{
+ const origin="https://fixture.invalid",watch="/api/alert_watchers/watcher-1",query="/api/queries/query-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const start=Date.UTC(2025,0,1),end=start+60000,parameters={id:"watcher-1",start,end};
+ const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
+ const definition={input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},time_range:{range:{}}}},
+   condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},actions:{configured:{email:{}}}};
+ const watcher={id:parameters.id,name:"Lab rule",cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],
+   tenant_grps:[],conf:JSON.stringify(definition)};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,tests;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url===watch){
+     assert.equal(options.method,"GET");
+     if(mode==="foreign")return response({data:{...watcher,tenants:["tenant-a","tenant-b"]}});
+     if(mode==="group")return response({data:{...watcher,tenant_grps:["group-a"]}});
+     if(mode==="missing")return response({},404);
+     if(mode==="unsupported"||mode==="changed"&&tests)
+       return response({data:{...watcher,conf:JSON.stringify({...definition,condition:{always:{}}})}});
+     return response({data:watcher});
+   }
+   if(url===query){
+     assert.equal(options.method,"GET");
+     return response({data:{id:"query-1",type:"query",cust_id:mode==="foreign-query"?"tenant-b":"tenant-a",
+       org_id:"org-a",conditions}});
+   }
+   assert.equal(url,"/api/queries/_test");
+   assert.equal(options.method,"POST");
+   tests++;
+   assert.deepEqual(JSON.parse(options.body),{type:"query",cust_id:"tenant-a",data_source:["aella-ser-*"],
+     time_range:{type:"absolute",from:start/1000,to:end/1000},conditions,limit:1});
+   if(mode==="denied")return response({},403);
+   const total=mode==="none"?0:mode==="below"?1:3;
+   return response({data:{total,results:total?[{_source:{tenantid:mode==="wrong-hit"?"tenant-b":"tenant-a",
+     event_type:"fixture-event",timestamp:start,secrets:"discard"}}]:[]}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("ath.query.preview"));
+   const proof=createReadProof(page,origin);
+   const invoke=()=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.query.preview",parameters);
+   for(const [scenario,status,count,total] of [
+     ["ok","OK",1,3],["below","OK",1,1],["none","OK",1,0],["foreign","FORBIDDEN",0],["group","FORBIDDEN",0],
+     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["foreign-query","FORBIDDEN",0],
+     ["changed","NOT_OBSERVED",1],["denied","FORBIDDEN",1],["wrong-hit","UPSTREAM_ERROR",1]
+   ]){
+     mode=scenario;
+     tests=0;
+     const data={id:parameters.id,window_start:start,window_end:end,reported_total:total,match_observed:total>0,
+       completeness:"unverified",minimum_hits:2,threshold_met:total>=2};
+     assert.deepEqual(await invoke(),status==="OK"?{status,data}:{status},scenario);
+     assert.equal(tests,count,scenario);
+   }
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});
+
+test("ATH run history projects only scoped native manual or scheduled stage results",async()=>{
+ const origin="https://fixture.invalid",id="watcher-1",name="Lab watcher";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const watcher={id,name,cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],tenant_grps:[]};
+ const row={track_rule_id:id,track_rule_name:name,org_id:"org-a"};
+ const run={...row,start_ts:1740000000000,end_ts:1740000001250,stages:{
+   input:{summary:{status:"success",message:"private input",total_hits:9}},
+   condition:{summary:{status:"skipped",errors:"private diagnostics"}},
+   action:{summary:{status:"skipped",message:"private address"}}
+ }};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.method,"GET");
+   if(url==="/api/alert_watchers/"+id){
+     return response({data:mode==="foreign-watcher"?{...watcher,cust_id:"tenant-b"}:watcher});
+   }
+   assert.equal(url,"/api/watch_status?cust_id=tenant-a");
+   if(mode==="denied")return response({},403);
+   const manual=mode==="foreign-run"?{...run,org_id:"org-b"}:mode==="missing-manual"?undefined:
+     mode==="broken-run"?{...run,end_ts:run.start_ts-1}:run;
+   const record={...row,history:[{...run,start_ts:run.start_ts-10}],last_manual:manual};
+   const run_history=mode==="no-history"?[]:mode==="wrong-id"?[{...record,track_rule_id:"other"}]:
+     mode==="ambiguous"?[record,record]:[record];
+   return response({data:{run_history,watch_status:[{private:"discard"}]}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("ath.run.history"));
+   const proof=createReadProof(page,origin);
+   const invoke=kind=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.run.history",{id,kind});
+   for(const [scenario,status] of [
+     ["ok","OK"],["foreign-watcher","FORBIDDEN"],["foreign-run","FORBIDDEN"],["denied","FORBIDDEN"],
+     ["no-history","NOT_OBSERVED"],["wrong-id","NOT_OBSERVED"],["missing-manual","NOT_OBSERVED"],
+     ["ambiguous","UPSTREAM_ERROR"],["broken-run","UPSTREAM_ERROR"]
+   ]){
+     mode=scenario;
+     const data={id,kind:"manual",start_ts:run.start_ts,end_ts:run.end_ts,
+       stages:{input:"success",condition:"skipped",action:"skipped"}};
+     assert.deepEqual(await invoke("manual"),status==="OK"?{status,data}:{status},scenario);
+   }
+   mode="ok";
+   assert.deepEqual(await invoke("scheduled"),{status:"OK",data:{id,kind:"scheduled",start_ts:run.start_ts-10,
+     end_ts:run.end_ts,stages:{input:"success",condition:"skipped",action:"skipped"}}});
+   assert.deepEqual(await invoke("arbitrary"),{status:"INVALID_INPUT"});
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});

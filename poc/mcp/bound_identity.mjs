@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -95,13 +95,19 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({...p});
-   }else if(id==="query.saved.test"){
+   }else if(["query.saved.test","ath.query.preview"].includes(id)){
      const p=parameters,keys=["id","start","end"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
         !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,start:p.start,end:p.end});
+   }else if(id==="ath.run.history"){
+     const p=parameters;
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+        !["id","kind"].every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
+        !["manual","scheduled"].includes(p.kind))return {status:"INVALID_INPUT"};
+     search=Object.freeze({id:p.id,kind:p.kind});
    }else if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -137,14 +143,33 @@ export function bindNativeIdentity(proof,expected){
        return {status:"OK",data:{window_start:search.start,window_end:search.end,reported_total:d.reported_total,
          completeness:"unverified",sample:d.sample}};
      }
-     if(id==="query.saved.test"){
+     if(id==="ath.run.history"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.id!==search.id||d.kind!==search.kind||
+          !Number.isSafeInteger(d.start_ts)||d.start_ts<1||!Number.isSafeInteger(d.end_ts)||d.end_ts<d.start_ts||
+          !d.stages||Object.getPrototypeOf(d.stages)!==Object.prototype)return {status:"UPSTREAM_ERROR"};
+       const stages={};
+       for(const stage of ["schedule","check","input","condition","action"]){
+         if(!Object.hasOwn(d.stages,stage))continue;
+         if(!["success","failure","partial","skipped"].includes(d.stages[stage]))return {status:"UPSTREAM_ERROR"};
+         stages[stage]=d.stages[stage];
+       }
+       if(!Object.keys(stages).length)return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{id:d.id,kind:d.kind,start_ts:d.start_ts,end_ts:d.end_ts,stages}};
+     }
+     if(["query.saved.test","ath.query.preview"].includes(id)){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
        const d=v?.data;
        if(v?.status!=="OK"||d?.id!==search.id||d.window_start!==search.start||d.window_end!==search.end||
           !Number.isSafeInteger(d.reported_total)||d.reported_total<0||d.match_observed!==(d.reported_total>0)||
           d.completeness!=="unverified")return {status:"UPSTREAM_ERROR"};
+       const preview=id==="ath.query.preview";
+       if(preview&&(!Number.isSafeInteger(d.minimum_hits)||d.minimum_hits<1||
+          d.threshold_met!==(d.reported_total>=d.minimum_hits)))return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{id:search.id,window_start:search.start,window_end:search.end,
-         reported_total:d.reported_total,match_observed:d.match_observed,completeness:"unverified"}};
+         reported_total:d.reported_total,match_observed:d.match_observed,completeness:"unverified",
+         ...(preview?{minimum_hits:d.minimum_hits,threshold_met:d.threshold_met}:{})}};
      }
      if(id==="sensor.ids.networks.read"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
