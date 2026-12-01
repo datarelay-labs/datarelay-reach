@@ -1102,3 +1102,47 @@ test("private watchlist creation verifies typed tenant readback",async()=>{
    assert.throws(()=>operation("watchlist.create"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private watchlist rename checks prior name and verifies unchanged entries",async()=>{
+ const origin="https://fixture.invalid",target="/api/lookups/watch-1";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={id:"watch-1",expected:"Old name",name:"New name"};
+ const initial={_id:parameters.id,name:parameters.expected,type:"number",values:[1,2],cust_id:"tenant-a"};
+ let saved=initial,writes=0,mode="foreign";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   assert.equal(url,target);
+   if(options.method==="GET")return json({data:mode==="foreign"?{...saved,cust_id:"tenant-b"}:saved});
+   assert.equal(options.method,"PUT");writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{name:parameters.name,type:"number",values:[1,2],cust_id:"tenant-a"});
+   if(mode==="denied")return json({},403);
+   saved={_id:parameters.id,...body,values:mode==="mismatch"?[1,3]:[2,1]};
+   return json({data:saved});
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistRename:true}),identity.name));
+   assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";
+   assert.deepEqual(await proof.renameWatchlistCandidate({...parameters,expected:"Stale name"}),{status:"CONFLICT"});
+   assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   saved=initial;mode="ok";
+   const data={id:parameters.id,name:parameters.name,type:"number",value_count:2};
+   assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"OK",data});
+   assert.deepEqual(await proof.renameWatchlistCandidate({...parameters,expected:parameters.name}),{status:"UNCHANGED",data});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,3);
+   assert.throws(()=>operation("watchlist.rename"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

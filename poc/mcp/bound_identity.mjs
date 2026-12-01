@@ -579,6 +579,19 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name,type,value_count:entries.length};
    });
  }
+ async function renameWatchlistCandidate(parameters){
+   const validName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.()-]+$/.test(value);
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==3||
+      !["id","expected","name"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected,name}=parameters;
+   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!validName(expected)||!validName(name))
+     return {status:"INVALID_INPUT"};
+   return dispatchWrite("renameWatchlist",{id,expected,name},expected===name,result=>{
+     if(result?.id!==id||result.name!==name||!["number","string","ip","date"].includes(result.type)||
+        !Number.isSafeInteger(result.value_count)||result.value_count<0)return null;
+     return {id,name,type:result.type,value_count:result.value_count};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -590,7 +603,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(method==="createWatchlist"&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data);
@@ -612,6 +625,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createAthDefinition==="function"?{createAthDefinitionCandidate}:{}),
    ...(typeof proof.updateAthSchedule==="function"?{updateAthScheduleCandidate}:{}),
    ...(typeof proof.assignSensorProfile==="function"?{assignSensorProfileCandidate}:{}),
+   ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
    ...(typeof proof.createSensorProfile==="function"?{createSensorProfileCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
