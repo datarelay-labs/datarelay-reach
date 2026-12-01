@@ -4536,3 +4536,88 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
    else globalThis.location=oldLocation;
  }
 });
+
+test("Modular Sensor buffering enables and resizes selected buffers without a cleanup request",async()=>{
+ const origin="https://fixture.invalid",base="/api/sifter_policies/profile-1",detail=base+"?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"profile-1",expected:{log_forwarder:{enabled:false,size_mb:null},
+   network_traffic:{enabled:true,size_mb:1024},sandbox:{enabled:false,size_mb:2048}},
+   sizes:{log_forwarder:1024,network_traffic:32768,sandbox:2048}};
+ const original={enabled_modules:{module_list:["ids","log forwarder","sandbox"]},network_traffic_setting:{network_traffic_enabled:1},
+   sensor:{log_forwarder:{raw_log_capture:1},metadata_buffer:{
+     traffic_metadata_buffer:{metadata_buffer_enabled:1,traffic_metadata_size:1024,other:42},
+     maltrace_metadata_buffer:{metadata_buffer_enabled:0,maltrace_buffer_size:2048},other:true}}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Lab",type:"modular_sensor",
+   receiver_ids:["receiver-1"],dev_conf:JSON.stringify(original)};
+ const desired={...original,sensor:{...original.sensor,metadata_buffer:{...original.sensor.metadata_buffer,
+   log_forwarder_metadata_buffer:{metadata_buffer_enabled:1,log_forwarder_metadata_size:1024},
+   traffic_metadata_buffer:{metadata_buffer_enabled:1,traffic_metadata_size:32768,other:42},
+   maltrace_metadata_buffer:{metadata_buffer_enabled:1,maltrace_buffer_size:2048}}}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let stored,mode,writes;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     assert.equal(url,detail);
+     return mode==="read-denied"?response({},403):response({data:stored});
+   }
+   assert.equal(url,base);
+   assert.equal(options.method,"PUT");
+   writes++;
+   const {dev_conf,...body}=JSON.parse(options.body);
+   assert.deepEqual(body,{id:row.id,cust_id:row.cust_id,name:row.name,type:row.type,receiver_ids:row.receiver_ids});
+   const next=JSON.parse(dev_conf);
+   assert.deepEqual(next,desired);
+   if(mode==="write-denied")return response({},403);
+   if(mode==="mismatch")delete next.sensor.metadata_buffer.other;
+   stored={...stored,dev_conf:JSON.stringify(next)};
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorBuffers,undefined);
+   assert.throws(()=>operation("sensor.profile.buffering.update"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorBufferUpdate:true}),identity.name));
+   const invoke=input=>proof.updateSensorBuffersCandidate(input);
+   for(const [scenario,status,count] of [["save","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["missing-module","CONFLICT",0],["cleanup","CONFLICT",0],["malformed","NOT_OBSERVED",0],
+     ["foreign","FORBIDDEN",0],["standard","FORBIDDEN",0],["read-denied","FORBIDDEN",0],
+     ["write-denied","FORBIDDEN",1],["mismatch","OUTCOME_UNKNOWN",1]]){
+     mode=scenario;
+     writes=0;
+     const initial=structuredClone(mode==="unchanged"?desired:original);
+     if(mode==="missing-module")initial.enabled_modules.module_list.splice(1,1);
+     if(mode==="cleanup")initial.network_traffic_setting.clean_buffer=true;
+     if(mode==="malformed")initial.sensor.metadata_buffer.traffic_metadata_buffer.metadata_buffer_enabled=true;
+     if(mode==="stale")initial.sensor.metadata_buffer.traffic_metadata_buffer.traffic_metadata_size=4096;
+     stored={...row,dev_conf:JSON.stringify(initial)};
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     if(mode==="standard")stored.type="";
+     const input=mode==="unchanged"?{...request,expected:Object.fromEntries(Object.entries(request.sizes).map(([key,size])=>
+       [key,{enabled:true,size_mb:size}]))}:request;
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:row.id,sizes:request.sizes,propagation:"NOT_VERIFIED"}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [
+     {...request,sizes:{...request.sizes,sandbox:0}},{...request,sizes:{...request.sizes,network_traffic:32769}},
+     {...request,sizes:{...request.sizes,log_forwarder:false}},{...request,sizes:{...request.sizes,log_forwarder:1024.5}},
+     {...request,sizes:{...request.sizes,other:1024}},{...request,clean_buffer:true}
+   ])assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+   assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
