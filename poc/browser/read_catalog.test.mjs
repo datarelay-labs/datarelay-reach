@@ -4724,3 +4724,75 @@ test("AD connector interval edit preserves masked credentials, configuration and
    else globalThis.location=oldLocation;
  }
 });
+
+test("case rename changes only the name of a case in the native tenant",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"case-1",expected_name:"Old name",name:"  Reviewed case  "};
+ const row={_id:request.id,cust_id:"tenant-a",name:request.expected_name,status:"New",severity:"Low",
+   assignee:"analyst",tags:["investigation"],size:2,ticket_id:12,version:3};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,stored,writes,role;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
+   assert.equal(url,detail);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     if(mode==="missing")return response({},404);
+     if(mode==="read-denied")return response({},403);
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   assert.deepEqual(JSON.parse(options.body),{name:request.name.trim()});
+   writes++;
+   if(mode==="write-denied")return response({},403);
+   if(mode==="write-conflict")return response({},409);
+   stored={...stored,name:request.name.trim(),version:4};
+   if(mode==="wrong-name")stored.name="Other";
+   if(mode==="changed-status")stored.status="Resolved";
+   if(mode==="changed-scope")stored.cust_id="tenant-b";
+   if(mode==="session-change")role="partner";
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).renameCase,undefined);
+   assert.throws(()=>operation("case.rename"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=createReadProof(page,origin,{allowCaseRename:true});
+   const invoke=input=>lifecycle.wrapProof(bindNativeIdentity(proof,identity.name)).renameCaseCandidate(input);
+   for(const [scenario,status,count] of [["save","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["foreign","FORBIDDEN",0],["other-org","FORBIDDEN",0],["missing","NOT_OBSERVED",0],["read-denied","FORBIDDEN",0],
+     ["write-denied","FORBIDDEN",1],["write-conflict","CONFLICT",1],["wrong-name","OUTCOME_UNKNOWN",1],
+     ["changed-status","OUTCOME_UNKNOWN",1],["changed-scope","OUTCOME_UNKNOWN",1],["session-change","OUTCOME_UNKNOWN",1]]){
+     mode=scenario;
+     writes=0;
+     role="tenant";
+     stored={...row};
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     if(mode==="other-org")stored.org_id="org-b";
+     if(mode==="stale")stored.name="Already changed";
+     const input=mode==="unchanged"?{...request,name:request.expected_name}:request;
+     assert.deepEqual(await invoke(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:row._id,name:input.name.trim()}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   role="tenant";
+   writes=0;
+   for(const invalid of [{...request,name:" "},{...request,name:"x".repeat(201)},
+     {...request,id:"../other"},{...request,name:"Invalid\nname"},{...request,update_alerts:true}])
+     assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+   assert.deepEqual(await invoke(request),{status:"AUTH_REQUIRED"});
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
