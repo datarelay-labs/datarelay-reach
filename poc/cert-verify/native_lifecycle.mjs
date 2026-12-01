@@ -38,6 +38,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.createAthDefinitionCandidate==="function"?{createAthDefinitionCandidate:writeGuard(proof.createAthDefinitionCandidate)}:{}),
     ...(typeof proof.updateAthScheduleCandidate==="function"?{updateAthScheduleCandidate:writeGuard(proof.updateAthScheduleCandidate)}:{}),
     ...(typeof proof.assignSensorProfileCandidate==="function"?{assignSensorProfileCandidate:writeGuard(proof.assignSensorProfileCandidate)}:{}),
+    ...(typeof proof.createSensorProfileCandidate==="function"?{createSensorProfileCandidate:writeGuard(proof.createSensorProfileCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};

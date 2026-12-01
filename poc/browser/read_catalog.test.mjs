@@ -1036,7 +1036,13 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    mode="duplicate";assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
-   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"profile-1",...parameters}});
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   assert.equal(createReadProof(page,origin,{allowSensorAssignment:true}).createSensorProfile,undefined);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorProfileCreate:true}),identity.name));
+   mode="ok";assert.deepEqual(await proof.createSensorProfileCandidate(parameters),{status:"OK",data:{id:"profile-1",...parameters}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createSensorProfileCandidate(parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

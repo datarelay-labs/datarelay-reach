@@ -533,6 +533,22 @@ export function bindNativeIdentity(proof,expected){
      return {engid:id,...nextProfile,propagation:"NOT_VERIFIED"};
    });
  }
+ async function createSensorProfileCandidate(parameters){
+   const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !Object.hasOwn(parameters,"name")||!Object.hasOwn(parameters,"receiver_ids"))return {status:"INVALID_INPUT"};
+   const {name,receiver_ids}=parameters;
+   if(typeof name!=="string"||!/^[A-Za-z0-9 _.():&-]+$/.test(name)||!name.trim()||Buffer.byteLength(name)>256||
+      !Array.isArray(receiver_ids)||!receiver_ids.length)return {status:"INVALID_INPUT"};
+   const ids=Object.freeze([...receiver_ids]);
+   if(!ids.every(validId)||new Set(ids).size!==ids.length)return {status:"INVALID_INPUT"};
+   return dispatchWrite("createSensorProfile",{name,receiver_ids:ids},false,result=>{
+     const stored=result?.receiver_ids;
+     if(!validId(result?.id)||result.name!==name||!Array.isArray(stored)||stored.length!==ids.length||
+        new Set(stored).size!==ids.length||!ids.every(id=>stored.includes(id)))return null;
+     return {id:result.id,name,receiver_ids:ids};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -565,6 +581,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createAthDefinition==="function"?{createAthDefinitionCandidate}:{}),
    ...(typeof proof.updateAthSchedule==="function"?{updateAthScheduleCandidate}:{}),
    ...(typeof proof.assignSensorProfile==="function"?{assignSensorProfileCandidate}:{}),
+   ...(typeof proof.createSensorProfile==="function"?{createSensorProfileCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
 }
