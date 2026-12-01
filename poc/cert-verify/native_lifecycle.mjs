@@ -36,6 +36,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.cloneViewFilterCandidate==="function"?{cloneViewFilterCandidate:writeGuard(proof.cloneViewFilterCandidate)}:{}),
     ...(typeof proof.createTextChartCandidate==="function"?{createTextChartCandidate:writeGuard(proof.createTextChartCandidate)}:{}),
     ...(typeof proof.createAthDefinitionCandidate==="function"?{createAthDefinitionCandidate:writeGuard(proof.createAthDefinitionCandidate)}:{}),
+    ...(typeof proof.updateAthScheduleCandidate==="function"?{updateAthScheduleCandidate:writeGuard(proof.updateAthScheduleCandidate)}:{}),
     ...(typeof proof.inspectRoleCandidate==="function"?{inspectRoleCandidate:guard(proof.inspectRoleCandidate,()=>({status:"AUTH_REQUIRED"}))}:{}),
     ...(typeof proof.inspectChartCandidate==="function"?{inspectChartCandidate:async(...args)=>{
       if(closing)return {status:"AUTH_REQUIRED"};

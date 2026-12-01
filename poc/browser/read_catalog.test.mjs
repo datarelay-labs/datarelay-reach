@@ -939,16 +939,18 @@ test("native ATH creation verifies an inactive definition without actions",async
    mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
    const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
    assert.equal(createReadProof(page,origin).createAthDefinition,undefined);
+   assert.equal(createReadProof(page,origin,{allowAthCreate:true}).updateAthSchedule,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
-   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowAthCreate:true}),identity.name));
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowAthCreate:true,allowAthSchedule:true}),identity.name));
    assert.deepEqual(await proof.createAthDefinitionCandidate({...parameters,active:true}),{status:"INVALID_INPUT"});
    assert.deepEqual(await proof.createAthDefinitionCandidate({...parameters,name:" Lab definition "}),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
-   await lifecycle.dispose();
-   assert.deepEqual(await proof.createAthDefinitionCandidate(parameters),{status:"AUTH_REQUIRED"});
    const schedule={...args,op:{id:"ath.definition.schedule",path,method:"PUT"},parameters:{...parameters,id:"ath-1",expected_minutes:5,interval_minutes:8}};
    mode="active";assert.deepEqual(await browserRead(schedule),{status:"CONFLICT"});assert.equal(writes,4);
-   mode="ok";assert.deepEqual(await browserRead(schedule),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,interval_minutes:8}});
+   mode="ok";assert.deepEqual(await proof.updateAthScheduleCandidate(schedule.parameters),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,interval_minutes:8}});
    assert.deepEqual(await browserRead(schedule),{status:"CONFLICT"});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.updateAthScheduleCandidate(schedule.parameters),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await proof.createAthDefinitionCandidate(parameters),{status:"AUTH_REQUIRED"});
    assert.equal(writes,5);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
