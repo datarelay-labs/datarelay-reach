@@ -3536,3 +3536,97 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("saved counter creation and dashboard data rendering verify native configuration and scope",async()=>{
+ const origin="https://fixture.invalid",chartPath="/api/custom_objects/chart",renderPath="/api/dashboard/chart-data";
+ const tenant="tenant-a",scope="?cust_id="+tenant,dashboardId="dashboard-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:tenant,org_id:"org-a"};
+ const start=Date.UTC(2025,0,1),end=start+60000;
+ const config={title:"Lab alerts",filter_by_event_status:false};
+ const data={chart_type:"counter",config:{index:"aella-ser-*",title:config.title,isSplit:false,isInline:false,
+   value_field:"doc_count",disableFilters:["event_status"]},aggs:[]};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,stored,saves,renders;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url===chartPath){
+     assert.equal(options.method,"POST");
+     saves++;
+     const object=JSON.parse(options.body);
+     assert.match(object.id,/^counter_[a-f0-9]{32}$/);
+     assert.deepEqual(object,{id:object.id,cust_id:tenant,name:config.title,object_type:"chart",data});
+     if(mode==="save-denied")return response({},403);
+     stored=object;
+     if(mode==="bad-save")stored.data.config.index="other-*";
+     return response({data:{id:object.id}},201);
+   }
+   if(url===chartPath+"/"+stored.id+scope){
+     assert.equal(options.method,"GET");
+     if(mode==="chart-denied")return response({},403);
+     return response({data:mode==="foreign-chart"?{...stored,cust_id:"tenant-b"}:stored});
+   }
+   if(url==="/api/custom_objects/dashboard/"+dashboardId+scope){
+     assert.equal(options.method,"GET");
+     const widget={templateID:mode==="unattached"?"other":stored.id,type:"custom",chart_type:"counter",
+       col_start:2,col_end:6,row_start:3,row_end:5,density_layouts:{12:{x:1,y:0,w:3,h:1}}};
+     return response({data:{id:dashboardId,object_type:"dashboard",cust_id:mode==="foreign-dashboard"?"tenant-b":tenant,
+       data:{id:dashboardId,version:mode==="v2"?"v2":undefined,charts:[widget]}}});
+   }
+   assert.equal(url,renderPath);
+   assert.equal(options.method,"POST");
+   renders++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{chart_id:stored.id,dashboard_id:dashboardId,cust_id:tenant,chart_dashboard_type:"custom",
+     dimensions:mode==="v2"?{x:1,y:0,w:3,h:1}:{x:2,y:3,w:4,h:2},
+     filters:{timeObj:{type:"absolute",from:start,to:end}},output_params:{data:true}});
+   if(mode==="render-denied")return response({},403);
+   if(mode==="unsupported")return response({},501);
+   return response({tracking:{dashboard_id:dashboardId,chart_id:mode==="tracking"?"other":stored.id},
+     data:{value:mode==="zero"?0:mode==="invalid-count"?"17":17,raw:"discard"}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).createCounterChart,undefined);
+   assert.throws(()=>operation("chart.counter.create"));
+   assert.throws(()=>operation("dashboard.counter.render"));
+   const proof=createReadProof(page,origin,{allowCounterChartCreate:true});
+   const bound=()=>bindNativeIdentity(proof,identity.name);
+   for(const [scenario,status] of [["save-denied","FORBIDDEN"],["bad-save","OUTCOME_UNKNOWN"],["ok","OK"]]){
+     mode=scenario;
+     saves=0;
+     const result=await bound().createCounterChartCandidate(config);
+     assert.deepEqual(result,status==="OK"?{status,data:{id:stored.id,title:config.title,chart_type:"counter"}}:{status});
+     assert.equal(saves,1);
+   }
+   const input={chart_id:stored.id,dashboard_id:dashboardId,start,end};
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["zero","OK",1],["v2","OK",1],["unattached","NOT_OBSERVED",0],
+     ["foreign-dashboard","FORBIDDEN",0],["foreign-chart","FORBIDDEN",0],["chart-denied","FORBIDDEN",0],
+     ["render-denied","FORBIDDEN",1],["unsupported","NOT_OBSERVED",1],["tracking","UPSTREAM_ERROR",1],
+     ["invalid-count","UPSTREAM_ERROR",1]
+   ]){
+     mode=scenario;
+     renders=0;
+     const parameters=mode==="v2"?{...input,density:12}:input;
+     const result=await bound().inspectInventoryCandidate("dashboard.counter.render",parameters);
+     assert.deepEqual(result,status==="OK"?{status,data:{chart_id:stored.id,dashboard_id:dashboardId,
+       value:mode==="zero"?0:17,window_start:start,window_end:end}}:{status},scenario);
+     assert.equal(renders,count,scenario);
+   }
+   renders=0;
+   assert.deepEqual(await bound().inspectInventoryCandidate("dashboard.counter.render",{...input,cust_id:"tenant-b"}),
+     {status:"INVALID_INPUT"});
+   mode="v2";
+   assert.deepEqual(await bound().inspectInventoryCandidate("dashboard.counter.render",input),{status:"INVALID_INPUT"});
+   assert.equal(renders,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
+ }
+});

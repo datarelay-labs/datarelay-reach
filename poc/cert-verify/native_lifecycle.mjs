@@ -34,6 +34,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.moveDashboardChartCandidate==="function"?{moveDashboardChartCandidate:writeGuard(proof.moveDashboardChartCandidate)}:{}),
     ...(typeof proof.renameViewFilterCandidate==="function"?{renameViewFilterCandidate:writeGuard(proof.renameViewFilterCandidate)}:{}),
     ...(typeof proof.cloneViewFilterCandidate==="function"?{cloneViewFilterCandidate:writeGuard(proof.cloneViewFilterCandidate)}:{}),
+    ...(typeof proof.createCounterChartCandidate==="function"?{createCounterChartCandidate:writeGuard(proof.createCounterChartCandidate)}:{}),
     ...(typeof proof.createTextChartCandidate==="function"?{createTextChartCandidate:writeGuard(proof.createTextChartCandidate)}:{}),
     ...(typeof proof.createAthDefinitionCandidate==="function"?{createAthDefinitionCandidate:writeGuard(proof.createAthDefinitionCandidate)}:{}),
     ...(typeof proof.updateAthScheduleCandidate==="function"?{updateAthScheduleCandidate:writeGuard(proof.updateAthScheduleCandidate)}:{}),
