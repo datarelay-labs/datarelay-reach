@@ -636,6 +636,24 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,name,type,host,port,transport};
    });
  }
+ async function createLogSourceCandidate(p){
+   const keys=["addresses","ingestion_port","parser_port","parser_port_name","tls","udp"];
+   if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(p,key))||!Array.isArray(p.addresses)||!p.addresses.length||
+      ![...p.addresses].every(value=>typeof value==="string"&&value.trim()&&!/[\s\x00-\x1f\x7f]/u.test(value))||
+      new Set(p.addresses).size!==p.addresses.length||
+      ![514,6514,443].includes(p.ingestion_port)||!Number.isInteger(p.parser_port)||p.parser_port<1||p.parser_port>65535||
+      typeof p.parser_port_name!=="string"||!p.parser_port_name.trim()||/[\x00-\x1f\x7f]/u.test(p.parser_port_name)||
+      typeof p.tls!=="boolean"||typeof p.udp!=="boolean"||
+      (p.ingestion_port!==514&&!p.tls)||(p.ingestion_port!==443&&!p.udp))return {status:"INVALID_INPUT"};
+   const {addresses,...configuration}=p;
+   const request={...configuration,addresses:Object.freeze([...addresses])};
+   return dispatchWrite("createLogSource",request,false,result=>{
+     if(typeof result?.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(result.id)||
+        Object.entries(configuration).some(([key,value])=>result[key]!==value)||result.address_count!==request.addresses.length)return null;
+     return {id:result.id,...configuration,address_count:request.addresses.length};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -647,7 +665,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(result?.status===(unchanged?"UNCHANGED":"OK")){
        const data=project(result.data);
@@ -672,6 +690,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.createLogSource==="function"?{createLogSourceCandidate}:{}),
    ...(typeof proof.createReceiver==="function"?{createReceiverCandidate}:{}),
    ...(typeof proof.cloneSensorProfile==="function"?{cloneSensorProfileCandidate}:{}),
    ...(typeof proof.createSensorProfile==="function"?{createSensorProfileCandidate}:{}),

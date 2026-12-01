@@ -1276,3 +1276,43 @@ test("receiver create requires native root and verifies saved destination",async
    assert.throws(()=>operation("receiver.create"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("native log source creation verifies saved parser routing and tenant",async()=>{
+ const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const parameters={addresses:["192.0.2.1","192.0.2.2"],ingestion_port:6514,parser_port:5523,parser_port_name:"AIX",tls:true,udp:true};
+ let saved,writes=0,mode="denied";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"?cust_id=tenant-a")return json({data:saved?[{...saved,cust_id:mode==="foreign"?"other":saved.cust_id}]:[]});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{...parameters,_id:"",cust_id:"tenant-a"});
+   if(mode==="denied")return json({},403);
+   saved={...body,_id:"log-1",addresses:[...body.addresses].reverse()};
+   return json({data:saved},201);
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowLogSourceCreate:true}),identity.name));
+   assert.deepEqual(await proof.createLogSourceCandidate({...parameters,tls:false}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   assert.deepEqual(await proof.createLogSourceCandidate(parameters),{status:"FORBIDDEN"});
+   mode="foreign";assert.deepEqual(await proof.createLogSourceCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   saved=undefined;mode="ok";
+   const {addresses,...configuration}=parameters;
+   assert.deepEqual(await proof.createLogSourceCandidate(parameters),{status:"OK",data:{id:"log-1",...configuration,address_count:2}});
+   assert.deepEqual(await proof.createLogSourceCandidate(parameters),{status:"CONFLICT"});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createLogSourceCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,3);
+   assert.throws(()=>operation("log_source.create"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
