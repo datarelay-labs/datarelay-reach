@@ -1189,3 +1189,48 @@ test("private watchlist value update checks expected entries and saved values",a
    assert.throws(()=>operation("watchlist.values.update"));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("native sensor profile clone verifies visible configuration and blocks a masked key",async()=>{
+ const origin="https://fixture.invalid",path="/api/sifter_policies",scope="?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const source={id:"source",name:"Original",cust_id:"tenant-a",receiver_ids:["r1"],type:"",
+   dev_conf:'{"sensor":{"ids":true,"port":514}}',mt_max_file_size:1024,prefilter_disable:false};
+ let mode="masked",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path+"/source"+scope)return json({data:{...source,
+     dev_conf:mode==="masked"?'{"tenable":{"is_linking_key_configured":true}}':source.dev_conf}});
+   if(url==="/api/receivers"+scope)return json({data:[{id:"r1",cust_id:"tenant-a"}]});
+   if(url===path+scope)return json({data:[source]});
+   if(url===path+"/copy"+scope)return json({data:{...saved,dev_conf:mode==="mismatch"?
+     '{"sensor":{"port":515,"ids":true}}':'{"sensor":{"port":514,"ids":true}}'}});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const {id,name,...settings}=source;
+   const body=JSON.parse(options.body);
+   assert.deepEqual(body,{...settings,name:"Copy"});
+   saved={id:"copy",...body};
+   return json({data:{id:saved.id}},201);
+ };
+ try{
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorProfileClone:true}),identity.name));
+   const parameters={source_id:"source",name:"Copy"};
+   assert.deepEqual(await proof.cloneSensorProfileCandidate(parameters),{status:"NOT_OBSERVED"});
+   assert.equal(writes,0);
+   mode="mismatch";assert.deepEqual(await proof.cloneSensorProfileCandidate(parameters),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";assert.deepEqual(await proof.cloneSensorProfileCandidate(parameters),{
+     status:"OK",data:{id:"copy",...parameters,receiver_count:1}
+   });
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.cloneSensorProfileCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,2);
+   assert.throws(()=>operation("sensor.profile.clone"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

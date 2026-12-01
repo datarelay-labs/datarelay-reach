@@ -609,6 +609,19 @@ export function bindNativeIdentity(proof,expected){
      return {id,name:result.name,type,value_count:next.length};
    });
  }
+ async function cloneSensorProfileCandidate(parameters){
+   const validId=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+      !["source_id","name"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {source_id,name}=parameters;
+   if(!validId(source_id)||typeof name!=="string"||!name.trim()||!/^[A-Za-z0-9 _.():&-]+$/.test(name)||
+      Buffer.byteLength(name)>256)return {status:"INVALID_INPUT"};
+   return dispatchWrite("cloneSensorProfile",{source_id,name},false,result=>{
+     if(!validId(result?.id)||result.id===source_id||result.source_id!==source_id||result.name!==name||
+        !Number.isSafeInteger(result.receiver_count)||result.receiver_count<1)return null;
+     return {id:result.id,name,source_id,receiver_count:result.receiver_count};
+   });
+ }
  async function dispatchWrite(method,parameters,unchanged,project){
    if(invalid)return {status:"AUTH_REQUIRED"};
    if(writeInProgress)return {status:"WRITE_IN_PROGRESS"};
@@ -645,6 +658,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateWatchlistValues==="function"?{updateWatchlistValuesCandidate}:{}),
    ...(typeof proof.renameWatchlist==="function"?{renameWatchlistCandidate}:{}),
    ...(typeof proof.createWatchlist==="function"?{createWatchlistCandidate}:{}),
+   ...(typeof proof.cloneSensorProfile==="function"?{cloneSensorProfileCandidate}:{}),
    ...(typeof proof.createSensorProfile==="function"?{createSensorProfileCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),
    ...(typeof proof.inspectChart==="function"?{inspectChartCandidate}:{})});
