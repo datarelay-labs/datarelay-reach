@@ -2226,15 +2226,25 @@ test("syslog verification checks the parser and normalized sample without releas
    assert.equal(url,path);
    assert.equal(options.method,"POST");
    calls++;
+   const errors=mode.startsWith("errors-");
+   const expectedConditions=errors?{modifier:"or",conditions:[{modifier:"and",conditions:[
+     ...nativeConditions.conditions[0].conditions.slice(0,-1),{field:"parser_err_msg",type:"string",op:"exists"}
+   ]}]}:nativeConditions;
    assert.deepEqual(JSON.parse(options.body),{type:"query",cust_id:identity.cust_id,data_source:["aella-syslog-*"],
-     time_range:{type:"absolute",from:start/1000,to:end/1000},conditions:nativeConditions,limit:1});
+     time_range:{type:"absolute",from:start/1000,to:end/1000},conditions:expectedConditions,limit:1});
    if(mode==="denied")return response({},403);
    if(mode==="lost")active=false;
-   if(mode==="empty")return response({data:{total:0,results:[]}});
+   if(mode==="empty"||mode==="errors-none")return response({data:{total:0,results:[]}});
    const row={tenantid:mode==="cross-tenant"?"other":identity.cust_id,timestamp:start,event_type:parameters.event_type,
      msg_origin:{source:parameters.source,processor:{type:"log_forwarder",name:mode==="wrong-parser"?"other":parameters.parser}},
      message:"original log must be discarded",...(mode==="parse-error"?{parser_err_msg:"private diagnostics"}:{})};
+   if(errors){
+     delete row.event_type;
+     if(mode==="errors-observed")row.parser_err_msg="private error detail";
+     if(mode==="errors-empty-field")row.parser_err_msg="";
+   }
    return response({data:{total:12,results:[{_source:row}]}});
+
  };
  try{
    const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
@@ -2253,7 +2263,17 @@ test("syslog verification checks the parser and normalized sample without releas
      assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.verify",parameters),{status});
      assert.equal(calls,1);
    }
+   const {event_type,...errorParameters}=parameters;
+   for(const [scenario,sample] of [["errors-observed","parser_error"],["errors-empty-field","empty_error_field"],
+     ["errors-none","not_observed"],["errors-missing-field",null]]){
+     reset(scenario);
+     const result=await candidate().inspectInventoryCandidate("ingestion.syslog.errors",errorParameters);
+     assert.deepEqual(result,sample?{status:"OK",data:{window_start:start,window_end:end,
+       reported_total:sample==="not_observed"?0:12,completeness:"unverified",sample}}:{status:"UPSTREAM_ERROR"});
+     assert.equal(calls,1);
+   }
    reset("match");
+   assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.errors",parameters),{status:"INVALID_INPUT"});
    assert.deepEqual(await candidate().inspectInventoryCandidate("ingestion.syslog.verify",
      {...parameters,data_source:["other-index"]}),{status:"INVALID_INPUT"});
    assert.equal(calls,0);

@@ -83,14 +83,15 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","query.saved.list","query.saved.detail","query.saved.test","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
-   if(id==="ingestion.syslog.verify"){
-     const p=parameters,keys=["source","parser","event_type","start","end"];
+   const syslogErrors=id==="ingestion.syslog.errors";
+   if(id==="ingestion.syslog.verify"||syslogErrors){
+     const p=parameters,keys=["source","parser","start","end",...(syslogErrors?[]:["event_type"])];
      const scalar=value=>typeof value==="string"&&!!value.trim()&&Buffer.byteLength(value)<=256&&
        !/[\x00-\x1f\x7f-\x9f]/u.test(value);
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
-        !keys.every(key=>Object.hasOwn(p,key))||![p.source,p.parser,p.event_type].every(scalar)||
+        !keys.every(key=>Object.hasOwn(p,key))||![p.source,p.parser,...(syslogErrors?[]:[p.event_type])].every(scalar)||
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({...p});
@@ -126,11 +127,12 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
-     if(id==="ingestion.syslog.verify"){
+     if(id==="ingestion.syslog.verify"||syslogErrors){
        const d=v?.data;
+       const observed=syslogErrors?["parser_error","empty_error_field"]:["parser_error","normalized_match"];
        if(v?.status!=="OK"||d?.window_start!==search.start||d.window_end!==search.end||
           !Number.isSafeInteger(d.reported_total)||d.reported_total<0||
-          !(d.reported_total===0?d.sample==="not_observed":["parser_error","normalized_match"].includes(d.sample))||
+          !(d.reported_total===0?d.sample==="not_observed":observed.includes(d.sample))||
           d.completeness!=="unverified")return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{window_start:search.start,window_end:search.end,reported_total:d.reported_total,
          completeness:"unverified",sample:d.sample}};

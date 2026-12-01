@@ -47,13 +47,14 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - Phishing Auto Triage: on a licensed SaaS lab with an existing configuration, rename one tenant configuration and verify the saved name, tenant, enabled state, workflow configuration and credential references. Exercise native read-only and cross-tenant denial. Record deployment or licensing limitations separately from permission failures.
 - Detection profiles: create a named profile with native Root scope and verify that it has no tenant assignments. On the same unassigned profile, change one future detection preference through On, Silent and Off. Verify the saved setting and preservation of other preferences and alert suppression. Rename an approved non-default profile and verify that settings and tenant membership remain intact. Exercise native read-only denial and confirm that existing detections remain intact.
 - Saved query test: run a saved event-type condition against known lab alert data in the bound tenant. Verify a positive match, a window without a match, cross-tenant denial, and that raw hits stay inside the native adapter. The endpoint's reported total does not prove completeness, parsing in other indexes, or ATH execution.
-- Syslog parser verification: query a known lab event by tenant, parser, source, normalized event type and time window. Compare the sampled outcome with the native UI. The sample can show a parser error on that record. Errors on records without the expected event type require a separate observation.
+- Syslog parser verification: query a known lab event by tenant, parser, source, normalized event type and time window. Separately query for records with a parser error field using the same parser and source scope, including records without a normalized event type. Compare both samples with the native UI. A blank error field is distinct from an observed parser error, and the reported totals do not prove completeness.
 
 ### Current branch evidence
 
 - **Synthetic and fixture evidence only:** Track C candidates for receiver and sensor profile creation, cloning and assignment, IDS networks, log sources and parser routing, connector activation, enrichment updates, notification settings, log filters and saved queries, detection profiles and preferences, watchlists and alert filters, ATH definitions and schedules, dashboard and chart creation, report schedules, the Cluster Health rule, Auto Triage rename, and Syslog parser verification.
 - **Live lab:** The deployed source and UI have been inspected for version-specific contracts. Authenticated execution, readback, propagation and native denials for the operations above remain **NOT RUN** in the lab for this branch.
 - **Full User E2E:** **NOT RUN**. Local regression and fixture results are separate evidence.
+- **Local regression:** Python, JavaScript, Chromium and Playwright fixtures, and Rust passed at `be577c8`. The later Syslog error observation has focused fixture evidence. The canceled Electron runtime fixture was excluded.
 - 권한/세션: Read-only 계정과 제한 scope로 실제 Client에서 동일 요청 → 허용/거부 확인 → 만료 후 로그인 재개.
 
 대표 업무의 정확한 대상과 변경 내용은 PoC에서 선정한다. 실제 외부 방화벽·EDR 대응이나 파괴적 제품 작업을 릴리즈 검증 목적으로 무단 실행하지 않는다.
