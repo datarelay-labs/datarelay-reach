@@ -2582,3 +2582,77 @@ test("traffic group creation and updates verify tenant-visible applications and 
    else globalThis.location=oldLocation;
  }
 });
+
+test("email recipient creation uses native tenant scope and verifies the stored destination",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={name:" Alert mailbox ",email:"alerts@example.invalid",timezone:"Asia/Tokyo"};
+ const body={name:"Alert mailbox",type:"email",param:request.email,cust_id:"tenant-a",timezone:request.timezone};
+ const row={...body,_id:"recipient-1",org_id:"org-a"};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,posts,stored,role;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/api/alert_recipients?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     if(mode==="read-denied")return response({},403);
+     const rows=stored?[stored]:mode==="duplicate"?[row]:mode==="foreign"?[{...row,org_id:"org-b"}]:[];
+     return response({data:rows});
+   }
+   assert.equal(url,"/api/alert_recipients");
+   assert.equal(options.method,"POST");
+   posts++;
+   const input=JSON.parse(options.body);
+   const {timezone,...withoutTimezone}=body;
+   assert.deepEqual(input,mode==="no-timezone"?withoutTimezone:body);
+   if(mode==="write-denied")return response({},403);
+   if(mode==="write-invalid")return response({},422);
+   stored={...input,_id:row._id,org_id:row.org_id};
+   if(mode==="wrong-destination")stored.param="other@example.invalid";
+   if(mode==="wrong-timezone")stored.timezone="UTC";
+   if(mode==="session-change")role="partner";
+   return response({data:{_id:row._id}},201);
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).createEmailRecipient,undefined);
+   assert.throws(()=>operation("recipient.email.create"));
+   const proof=createReadProof(page,origin,{allowEmailRecipientCreate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).createEmailRecipientCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["no-timezone","OK",1],["duplicate","CONFLICT",0],["foreign","OUTCOME_UNKNOWN",0],
+     ["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],["write-invalid","INVALID_INPUT",1],
+     ["wrong-destination","OUTCOME_UNKNOWN",1],["wrong-timezone","OUTCOME_UNKNOWN",1],
+     ["session-change","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     posts=0;
+     stored=null;
+     role="tenant";
+     const {timezone,...withoutTimezone}=request;
+     assert.deepEqual(await invoke(mode==="no-timezone"?withoutTimezone:request),status==="OK"?
+       {status,data:{id:row._id,name:row.name,type:"email"}}:{status});
+     assert.equal(posts,count,scenario);
+   }
+   mode="ok";
+   posts=0;
+   role="tenant";
+   for(const invalid of [
+     {...request,cust_id:"tenant-b"},{...request,type:"webhook"},{...request,email:"alerts@example.invalid,cc@example.invalid"},
+     {...request,timezone:"+01:00"},{...request,timezone:"Unknown/Zone"},{...request,name:"x".repeat(51)}
+   ])assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   role="root";
+   assert.deepEqual(await invoke(request),{status:"FORBIDDEN"});
+   assert.equal(posts,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;
+   else globalThis.location=previousLocation;
+ }
+});
