@@ -989,6 +989,15 @@ export function bindNativeIdentity(proof,expected){
    return dispatchWrite("activateConnector",{id,expected_active},expected_active,result=>
      result?.id===id&&result.active===true?{id,active:true}:null);
  }
+ async function updateRecipientTimezoneCandidate(parameters){
+   const keys=["id","expected","timezone"];
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
+      !keys.every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
+   const {id,expected,timezone}=parameters;
+   return dispatchWrite("updateRecipientTimezone",{id,expected,timezone},expected===timezone,result=>
+     result?.id===id&&result.timezone===timezone&&result.delivery==="NOT_VERIFIED"?
+       {id,timezone,delivery:"NOT_VERIFIED"}:null);
+ }
  async function createEmailRecipientCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       Reflect.ownKeys(parameters).some(key=>!["name","email","timezone"].includes(key))||
@@ -1222,7 +1231,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="updateAssetTags"&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
@@ -1251,6 +1260,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.updateSensorLogFilters==="function"?{updateSensorLogFiltersCandidate}:{}),
    ...(typeof proof.updateSensorLogForwarder==="function"?{updateSensorLogForwarderCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),
+   ...(typeof proof.updateRecipientTimezone==="function"?{updateRecipientTimezoneCandidate}:{}),
    ...(typeof proof.createEmailRecipient==="function"?{createEmailRecipientCandidate}:{}),
    ...(typeof proof.updateSystemTimezone==="function"?{updateSystemTimezoneCandidate}:{}),
    ...(typeof proof.updateOrganizationAiSetting==="function"?{updateOrganizationAiSettingCandidate}:{}),

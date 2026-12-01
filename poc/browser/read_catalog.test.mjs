@@ -4269,3 +4269,77 @@ test("System Action Center description edit preserves the rule check and notific
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
  }
 });
+
+test("email recipient timezone edits preserve the native destination and tenant",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"recipient-1",cust_id:"tenant-a",org_id:"org-a",name:"Alert mailbox",type:"email",
+   param:"alerts@example.invalid",timezone:"UTC"};
+ const request={id:row._id,expected:"UTC",timezone:"Asia/Tokyo"};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
+ let mode,stored,writes,reads,role;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/api/alert_recipients?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     reads++;
+     if(mode==="read-denied")return response({},403);
+     return response({data:mode==="duplicate"?[stored,stored]:mode==="missing"?[]:[stored]});
+   }
+   assert.equal(url,"/api/alert_recipients/recipient-1");
+   assert.equal(options.method,"PUT");
+   writes++;
+   const input=JSON.parse(options.body);
+   assert.deepEqual(input,{cust_id:row.cust_id,name:row.name,type:"email",param:row.param,
+     timezone:mode==="clear"?null:request.timezone});
+   if(mode==="write-denied")return response({},403);
+   stored={...stored,...input};
+   if(mode==="changed-email")stored.param="other@example.invalid";
+   if(mode==="wrong-zone")stored.timezone="UTC";
+   if(mode==="session-change")role="partner";
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateRecipientTimezone,undefined);
+   assert.throws(()=>operation("recipient.email.timezone.update"));
+   const proof=createReadProof(page,origin,{allowRecipientTimezoneUpdate:true});
+   const invoke=parameters=>bindNativeIdentity(proof,identity.name).updateRecipientTimezoneCandidate(parameters);
+   for(const [scenario,status,count] of [
+     ["save","OK",1],["clear","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["duplicate","CONFLICT",0],["missing","NOT_OBSERVED",0],["foreign","OUTCOME_UNKNOWN",0],
+     ["non-email","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["write-denied","FORBIDDEN",1],
+     ["changed-email","OUTCOME_UNKNOWN",1],["wrong-zone","OUTCOME_UNKNOWN",1],["session-change","OUTCOME_UNKNOWN",1]
+   ]){
+     mode=scenario;
+     stored={...row};
+     role="tenant";
+     writes=reads=0;
+     if(scenario==="non-email")stored.type="webhook";
+     if(scenario==="foreign")stored.org_id="org-b";
+     if(scenario==="stale")stored.timezone=null;
+     const timezone=scenario==="clear"?null:scenario==="unchanged"?request.expected:request.timezone;
+     const result=await invoke({...request,timezone});
+     assert.deepEqual(result,status==="OK"||status==="UNCHANGED"?
+       {status,data:{id:request.id,timezone,delivery:"NOT_VERIFIED"}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+     if(status==="OK")assert.equal(reads,2,scenario);
+   }
+   writes=reads=0;
+   role="tenant";
+   for(const invalid of [{...request,email:row.param},{...request,expected:undefined},
+     {...request,timezone:"+01:00"},{...request,timezone:"Unknown/Zone"}])
+     assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes+reads,0);
+ }finally{
+   globalThis.fetch=previousFetch;
+   if(previousLocation===undefined)delete globalThis.location;
+   else globalThis.location=previousLocation;
+ }
+});
