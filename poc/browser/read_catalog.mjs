@@ -81,7 +81,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
       return page.evaluate(browserRead,{origin,op:{id:"dashboard.custom.create",path:"/api/custom_objects/dashboard",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
-      const path=id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
+      const path=id==="dashboard.custom.detail"?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -103,7 +103,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null}) {
       const path=op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":
-        op?.id==="candidate.user.preferences"?"/api/user-settings":op?.id==="dashboard.custom.create"?"/api/custom_objects/dashboard":
+        op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail"].includes(op?.id)?"/api/custom_objects/dashboard":
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
@@ -122,7 +122,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
            (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
         search={start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})};
-      }else if(["receiver.detail","query.saved.detail","alert.watcher.detail"].includes(op.id)){
+      }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail"].includes(op.id)){
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
@@ -221,7 +221,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -439,7 +439,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           sort:[{timestamp:{order:"desc"}}],
           query:{constant_score:{filter:{bool:{must}}}}}}:null;
         const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
-        const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period","system.notification.settings"].includes(op.id);
+        const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period","system.notification.settings","dashboard.custom.detail"].includes(op.id);
         const requestTenant=tenantScopedRead?scopedTenant:null;
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
         if(["query.saved.detail","storage.external.list"].includes(op.id)&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
@@ -452,6 +452,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(r.status===401)return {status:"AUTH_REQUIRED"};
         if(r.status===403)return {status:"FORBIDDEN"};
         const d=r.body?.data;
+        if(op.id==="dashboard.custom.detail"){
+          if(r.status===404)return {status:"NOT_OBSERVED"};
+          const view=d?.data;
+          if(r.status!==200||d?.id!==detailId||d.object_type!=="dashboard"||
+             (requestTenant&&d.cust_id!==requestTenant)||typeof d.name!=="string"||!d.name.trim()||
+             new TextEncoder().encode(d.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(d.name)||
+             view?.id!==detailId||!Array.isArray(view.charts))return {status:"UPSTREAM_ERROR"};
+          return {status:"OK",data:{id:detailId,name:d.name,chart_count:view.charts.length,layout:view.version==="v2"?"v2":"classic"}};
+        }
         if(op.id==="tenant.list"){
           if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
           if(d.length>100)return {status:"LIMIT_EXCEEDED"};

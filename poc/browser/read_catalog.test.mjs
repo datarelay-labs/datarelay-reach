@@ -685,6 +685,9 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
    mode="v2-mismatch";assert.deepEqual(await browserRead(newLayout),{status:"OUTCOME_UNKNOWN"});
    mode="v2";const withNewLayout=await browserRead(newLayout);
    assert.deepEqual(withNewLayout,{status:"OK",data:{id:saved.id,name:"Fixture dashboard"}});
+   const detail={...args,op:{id:"dashboard.custom.detail",path,method:"GET"},parameters:{id:saved.id}};
+   assert.deepEqual(await browserRead(detail),{status:"OK",data:{id:saved.id,name:"Fixture dashboard",chart_count:1,layout:"v2"}});
+   saved.cust_id="other";assert.deepEqual(await browserRead(detail),{status:"UPSTREAM_ERROR"});
    assert.equal(writes,7);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

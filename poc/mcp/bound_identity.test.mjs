@@ -407,6 +407,10 @@ test("private dashboard create validates the exact projected readback",async()=>
  const proof=bindNativeIdentity({
    status:async()=>({authenticated:true}),
    identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(op,_account,_binding,input)=>{
+     assert.equal(op,"dashboard.custom.detail");assert.deepEqual(input,{id});
+     return {status:"OK",data:{id,name:"Fixture dashboard",chart_count:1,layout:"v2",raw:"discard"}};
+   },
    createDashboard:async(account,binding,input)=>{
      calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
      assert.deepEqual(input,{name:"Fixture dashboard"});assert.ok(Object.isFrozen(input));
@@ -417,4 +421,5 @@ test("private dashboard create validates the exact projected readback",async()=>
  assert.equal(calls,0);
  assert.deepEqual(await proof.createDashboardCandidate({name:" Fixture dashboard "}),{status:"OK",data:{id,name:"Fixture dashboard"}});
  assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard"}),{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.inspectInventoryCandidate("dashboard.custom.detail",{id}),{status:"OK",data:{id,name:"Fixture dashboard",chart_count:1,layout:"v2"}});
 });

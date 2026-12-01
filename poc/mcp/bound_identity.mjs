@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["connector.list","dashboard.custom.detail","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    if(id==="event.search"){
      const p=parameters,keys=["start","end","limit","offset","min_score"];
@@ -95,7 +95,7 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
-   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail"].includes(id)){
+   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail"].includes(id)){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
      if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
@@ -110,6 +110,14 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="dashboard.custom.detail"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.id!==detailId||typeof d.name!=="string"||!d.name.trim()||Buffer.byteLength(d.name)>256||
+          /[\x00-\x1f\x7f-\x9f]/u.test(d.name)||!Number.isSafeInteger(d.chart_count)||d.chart_count<0||
+          !["classic","v2"].includes(d.layout))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{id:detailId,name:d.name,chart_count:d.chart_count,layout:d.layout}};
+     }
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
      if(id==="data.enrichment"){
        const rows=v?.data?.items,types=enrichmentType?[enrichmentType]:["dns_tracking","private_ip_ranges","custom_geo"];
