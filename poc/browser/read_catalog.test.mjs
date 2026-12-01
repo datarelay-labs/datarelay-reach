@@ -1650,3 +1650,78 @@ test("connector activation checks identity, tenant, unique native target and sav
    else globalThis.location=oldLocation;
  }
 });
+
+test("report schedule uses an approved tenant destination and verifies saved delivery settings",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const address="report@example.invalid";
+ const parameters={
+   name:"  Weekly review  ",dashboard_id:"dashboard-1",recipients:[address],report_frequency:"weekly",
+   week_day:"Monday",report_time_range:"1w",send_time:8.25,utc_offset:60,page_orientation:"l",send_csv:false,table_size:"100"
+ };
+ let mode,posts,stored,loggedIn;
+ const reset=value=>{mode=value;posts=0;stored=null;loggedIn=true;};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
+   if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
+   if(url==="/api/custom_objects/dashboard/dashboard-1?cust_id=tenant-a"){
+     assert.equal(options.method,"GET");
+     return response({data:{id:"dashboard-1",object_type:"dashboard",name:"Tenant chart",
+       cust_id:mode==="wrong-tenant"?"other":"tenant-a"}});
+   }
+   if(url==="/api/report-configs"){
+     assert.equal(options.method,"POST");
+     posts++;
+     const {dashboard_id,recipients,...settings}=parameters;
+     const body=JSON.parse(options.body);
+     assert.deepEqual(body,{...settings,name:"Weekly review",cust_id:"tenant-a",object_list:"REPORT",
+       object_data_list:"custom_"+dashboard_id,object_template_name:"Tenant chart",receiver_email:recipients.join(","),
+       asset_tag:"",query_id:null,schedule_type:"schedule"});
+     if(mode==="denied")return response({},403);
+     if(mode==="rejected")return response({},422);
+     const {schedule_type,...saved}=body;
+     stored={...saved,_id:"report-1"};
+     if(mode==="readback")stored.send_time=9;
+     if(mode==="lost")loggedIn=false;
+     return response({data:{_id:"report-1"}});
+   }
+   assert.equal(url,"/api/report-configs/report-1");
+   assert.equal(options.method,"GET");
+   return response({data:stored});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createReportSchedule,undefined);
+   assert.throws(()=>operation("report.schedule.create"));
+   const approvedReportDestinations=[{cust_id:"tenant-a",email:address},{cust_id:"other",email:"other@example.invalid"}];
+   const proof=createReadProof(page,origin,{approvedReportDestinations});
+   const candidate=()=>bindNativeIdentity(proof,identity.name);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["denied","FORBIDDEN",1],["rejected","INVALID_INPUT",1],
+     ["readback","OUTCOME_UNKNOWN",1],["lost","OUTCOME_UNKNOWN",1],["wrong-tenant","FORBIDDEN",0]
+   ]){
+     reset(scenario);
+     const result=await candidate().createReportScheduleCandidate(parameters);
+     assert.deepEqual(result,status==="OK"?{status,data:{id:"report-1",name:"Weekly review",
+       dashboard_id:"dashboard-1",report_frequency:"weekly"}}:{status});
+     assert.equal(posts,count,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   assert.deepEqual(await bound.createReportScheduleCandidate({...parameters,schedule_type:"run-now"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await bound.createReportScheduleCandidate({...parameters,send_time:8.1}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await bound.createReportScheduleCandidate({...parameters,recipients:["other@example.invalid"]}),{status:"FORBIDDEN"});
+   assert.equal(posts,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
