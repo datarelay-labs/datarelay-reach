@@ -557,8 +557,9 @@ export function bindNativeIdentity(proof,expected){
    if(!ids.every(validId)||new Set(ids).size!==ids.length)return {status:"INVALID_INPUT"};
    return dispatchWrite("createSensorProfile",{name,receiver_ids:ids},false,result=>{
      const stored=result?.receiver_ids;
-     if(!validId(result?.id)||result.name!==name||!Array.isArray(stored)||stored.length!==ids.length||
-        new Set(stored).size!==ids.length||!ids.every(id=>stored.includes(id)))return null;
+     if(!validId(result?.id)||result.name!==name||!Array.isArray(stored)||stored.length!==ids.length)return null;
+     const savedReceivers=new Set(stored);
+     if(savedReceivers.size!==ids.length||!ids.every(id=>savedReceivers.has(id)))return null;
      return {id:result.id,name,receiver_ids:ids};
    });
  }

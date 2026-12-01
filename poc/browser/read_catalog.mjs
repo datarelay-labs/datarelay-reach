@@ -352,7 +352,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const receivers=inventory.body?.data;
           if(inventory.status!==200||!Array.isArray(receivers)||receivers.some(row=>row?.cust_id!==tenant))
             return {status:"UPSTREAM_ERROR"};
-          if(ids.some(id=>receivers.filter(row=>row.id===id).length!==1))return {status:"NOT_OBSERVED"};
+          const receiverCounts=new Map();
+          for(const receiver of receivers)receiverCounts.set(receiver.id,(receiverCounts.get(receiver.id)??0)+1);
+          if(ids.some(id=>receiverCounts.get(id)!==1))return {status:"NOT_OBSERVED"};
           const prior=await read(path+query,262144);
           if(!await sameSession())return {status:"AUTH_REQUIRED"};
           if(prior.status===403)return {status:"FORBIDDEN"};
@@ -368,8 +370,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                prior.body.data.some(row=>row.id===id))return {status:"OUTCOME_UNKNOWN"};
             const r=await read(path+"/"+encodeURIComponent(id)+query,262144),saved=r.body?.data;
             if(!await sameSession()||r.status!==200||saved?.id!==id||saved.cust_id!==tenant||saved.name!==name||
-               !Array.isArray(saved.receiver_ids)||saved.receiver_ids.length!==ids.length||
-               new Set(saved.receiver_ids).size!==ids.length||!ids.every(id=>saved.receiver_ids.includes(id)))return {status:"OUTCOME_UNKNOWN"};
+               !Array.isArray(saved.receiver_ids)||saved.receiver_ids.length!==ids.length)return {status:"OUTCOME_UNKNOWN"};
+            const savedReceivers=new Set(saved.receiver_ids);
+            if(savedReceivers.size!==ids.length||!ids.every(id=>savedReceivers.has(id)))return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data:{id,name,receiver_ids:ids}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }

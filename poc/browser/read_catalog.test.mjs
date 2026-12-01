@@ -1021,13 +1021,13 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    if(url==="/auth/build_hash")return json({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
-   if(url==="/api/receivers"+query)return json({data:[{id:"r1",cust_id:"tenant-a"},{id:"r2",cust_id:mode==="foreign"?"other":"tenant-a"}]});
+   if(url==="/api/receivers"+query)return json({data:[{id:"r1",cust_id:"tenant-a"},{id:"r2",cust_id:mode==="foreign"?"other":"tenant-a"},...(mode==="ambiguous"?[{id:"r2",cust_id:"tenant-a"}]:[])]});
    if(url===path+query){
      const rows=mode==="duplicate"?[{id:"old",name:parameters.name,cust_id:"tenant-a"}]:
        mode==="list"||mode==="list-foreign"?[{...saved,cust_id:mode==="list"?"tenant-a":"other",dev_conf:"discard"}]:[];
      return json({data:rows});
    }
-   if(url===path+"/profile-1"+query)return json({data:{...saved,receiver_ids:mode==="mismatch"?["r1"]:["r2","r1"]}});
+   if(url===path+"/profile-1"+query)return json({data:{...saved,receiver_ids:mode==="mismatch"?["r1"]:mode==="repeated-readback"?["r1","r1"]:["r2","r1"]}});
    assert.equal(url,path);assert.equal(options.method,"POST");writes++;
    const body=JSON.parse(options.body);
    assert.deepEqual(body,{...parameters,cust_id:"tenant-a",type:""});
@@ -1037,9 +1037,11 @@ test("native sensor profile creation verifies receiver ownership and saved membe
  try{
    assert.deepEqual(await browserRead({...args,parameters:{...parameters,receiver_ids:["r1","r1"]}}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   mode="ambiguous";assert.deepEqual(await browserRead(args),{status:"NOT_OBSERVED"});
    mode="duplicate";assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="repeated-readback";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
    assert.equal(createReadProof(page,origin,{allowSensorAssignment:true}).createSensorProfile,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -1052,6 +1054,6 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    mode="list-foreign";assert.deepEqual(await proof.inspectInventoryCandidate("sensor.profile.list"),{status:"UPSTREAM_ERROR"});
    await lifecycle.dispose();
    assert.deepEqual(await proof.createSensorProfileCandidate(parameters),{status:"AUTH_REQUIRED"});
-   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
