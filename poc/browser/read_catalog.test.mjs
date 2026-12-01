@@ -958,3 +958,42 @@ test("native ATH creation verifies an inactive definition without actions",async
    assert.equal(writes,5);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("native sensor assignment writes one scoped device and verifies saved policy",async()=>{
+ const origin="https://fixture.invalid",path="/api/devices/_assign_policy_to_engine";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const expected={profile_id:"old",policy_group:"group-old"},assignment={profile_id:"new",policy_group:"group-new"};
+ const parameters={id:"sensor-1",expected,assignment};
+ const args={origin,op:{id:"sensor.profile.assign",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let mode="foreign",saved=expected,writes=0;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/devices/sensor-1")return json({data:{engid:"sensor-1",hostname:"fixture-sensor",cust_id:mode==="foreign"?"other":"tenant-a",
+     sifter_policy_id:saved.profile_id,sifter_policy:saved.policy_group}});
+   assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+   assert.deepEqual(JSON.parse(options.body),{policy_grp:"group-new",entities:[{engid:"sensor-1",name:"fixture-sensor",data:{
+     cust_id:"tenant-a",sifter_policy_id:"new",sifter_policy:"group-new"
+   }}]});
+   if(mode==="denied")return json({},403);
+   if(mode==="ok")saved=assignment;
+   return json({});
+ };
+ try{
+   assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   mode="denied";
+   assert.deepEqual(await browserRead({...args,parameters:{...parameters,expected:assignment}}),{status:"CONFLICT"});
+   assert.deepEqual(await browserRead({...args,parameters:{...parameters,assignment:expected}}),{status:"UNCHANGED",data:{engid:"sensor-1",...expected,propagation:"NOT_VERIFIED"}});
+   assert.equal(writes,0);
+   assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{engid:"sensor-1",...assignment,propagation:"NOT_VERIFIED"}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

@@ -131,11 +131,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone","ath.definition.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
-      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null;
+      let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null,athCreate=null,sensorAssignment=null;
       if(op.id==="event.search"){
         const p=parameters,keys=["start","end","limit","offset","min_score"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
@@ -150,6 +150,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+      }else if(op.id==="sensor.profile.assign"){
+        const p=parameters;
+        const id=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+        const profile=x=>x&&Object.getPrototypeOf(x)===Object.prototype&&Reflect.ownKeys(x).length===2&&
+          Object.hasOwn(x,"profile_id")&&Object.hasOwn(x,"policy_group")&&id(x.profile_id)&&
+          typeof x.policy_group==="string"&&x.policy_group.trim().length>0&&new TextEncoder().encode(x.policy_group).length<=256&&
+          !/[\x00-\x1f\x7f-\x9f]/u.test(x.policy_group);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==3||
+           !["id","expected","assignment"].every(k=>Object.hasOwn(p,k))||!id(p.id)||
+           !profile(p.expected)||!profile(p.assignment))return {status:"INVALID_INPUT"};
+        sensorAssignment={id:p.id,expected:{...p.expected},assignment:{...p.assignment}};
       }else if(["ath.definition.create","ath.definition.schedule"].includes(op.id)){
         const p=parameters,update=op.id==="ath.definition.schedule";
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?6:4)||
@@ -287,7 +298,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.assign","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -310,6 +321,48 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(sensorAssignment){
+          const {id,expected:baseline,assignment}=sensorAssignment,tenant=scopedTenant;
+          if(!tenant)return {status:"FORBIDDEN"};
+          const sameSession=async()=>{
+            const r=await read("/auth/is_authenticated",65536);
+            return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
+          };
+          const load=async()=>{
+            const r=await read("/api/devices/"+encodeURIComponent(id),262144),device=r.body?.data;
+            if(r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||device?.engid!==id||device.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
+            return {status:"OK",device};
+          };
+          const matches=(device,profile)=>device.sifter_policy_id===profile.profile_id&&device.sifter_policy===profile.policy_group;
+          const before=await load();
+          if(!await sameSession())return {status:"AUTH_REQUIRED"};
+          if(before.status!=="OK")return {status:before.status};
+          if(!matches(before.device,baseline))return {status:"CONFLICT"};
+          const data={engid:id,...assignment,propagation:"NOT_VERIFIED"};
+          if(matches(before.device,assignment))return {status:"UNCHANGED",data};
+          const hostname=before.device.hostname;
+          if(typeof hostname!=="string"||!hostname||new TextEncoder().encode(hostname).length>256||
+             /[\x00-\x1f\x7f-\x9f]/u.test(hostname))return {status:"UPSTREAM_ERROR"};
+          const body={policy_grp:assignment.policy_group,entities:[{engid:id,name:hostname,data:{
+            cust_id:tenant,sifter_policy_id:assignment.profile_id,sifter_policy:assignment.policy_group
+          }}]};
+          const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+          try{
+            const r=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+              headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify(body)});
+            await r.body?.cancel();
+            if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status!==200)return {status:"OUTCOME_UNKNOWN"};
+            const after=await load();
+            if(!await sameSession()||after.status!=="OK"||!matches(after.device,assignment))return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+          finally{clearTimeout(timer);}
+        }
         if(athCreate){
           const {name,queryId,minutes,hits,id:targetId,expectedMinutes}=athCreate,tenant=scopedTenant,org=scopedOrganization;
           if(!tenant)return {status:"FORBIDDEN"};
