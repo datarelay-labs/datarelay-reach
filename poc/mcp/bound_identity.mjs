@@ -472,15 +472,17 @@ export function bindNativeIdentity(proof,expected){
      return typeof id==="string"&&/^[a-f0-9]{32}$/.test(id)&&result.title===title?{id,title}:null;
    });
  }
- async function cloneViewFilterCandidate(parameters){
+ function cloneViewFilterCandidate(parameters){return writeViewFilter(parameters,false);}
+ function renameViewFilterCandidate(parameters){return writeViewFilter(parameters,true);}
+ async function writeViewFilter(parameters,rename){
    const text=x=>typeof x==="string"&&x.trim().length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
-   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==2||
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==(rename?3:2)||
       !Object.hasOwn(parameters,"id")||!Object.hasOwn(parameters,"name"))return {status:"INVALID_INPUT"};
-   const {id,name}=parameters;
-   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!text(name))return {status:"INVALID_INPUT"};
-   return dispatchWrite("cloneViewFilter",{id,name},false,result=>{
+   const {id,name,expected:previous}=parameters;
+   if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!text(name)||(rename&&(!Object.hasOwn(parameters,"expected")||!text(previous))))return {status:"INVALID_INPUT"};
+   return dispatchWrite(rename?"renameViewFilter":"cloneViewFilter",{id,name,...(rename?{expected:previous}:{})},rename&&previous===name,result=>{
      const createdId=result?.id;
-     return typeof createdId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(createdId)&&createdId!==id&&
+     return typeof createdId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(createdId)&&(rename?createdId===id:createdId!==id)&&
        result.name===name&&text(result.context)?{id:createdId,name,context:result.context}:null;
    });
  }
@@ -510,6 +512,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createSavedQuery==="function"?{createSavedQueryCandidate}:{}),
    ...(typeof proof.createDashboard==="function"?{createDashboardCandidate}:{}),
    ...(typeof proof.moveDashboardChart==="function"?{moveDashboardChartCandidate}:{}),
+   ...(typeof proof.renameViewFilter==="function"?{renameViewFilterCandidate}:{}),
    ...(typeof proof.cloneViewFilter==="function"?{cloneViewFilterCandidate}:{}),
    ...(typeof proof.createTextChart==="function"?{createTextChartCandidate}:{}),
    ...(typeof proof.inspectRole==="function"?{inspectRoleCandidate}:{}),

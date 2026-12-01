@@ -19,7 +19,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQueryRename=false,allowSavedQueryCreate=false,allowDashboardCreate=false,allowDashboardMove=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false}={}) {
   const origin=settings(target).origin;
   async function read(id, field=null, expected=null, denial=false) {
     const op=operation(id);
@@ -92,6 +92,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowSavedQue
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.clone",path:"/api/view_configs",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     }}:{}),
+    ...(allowViewFilterRename===true?{renameViewFilter:async(expected,binding,parameters)=>{
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.rename",path:"/api/view_configs",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+    }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
       const path=id==="dashboard.custom.detail"?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
@@ -119,8 +123,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         op?.id==="system.version"?"/api/software/version":op?.id==="system.info"?"/api/system_info":
         op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(op?.id)?"/api/receivers":op?.id==="parser.list"?"/api/cust_log/parsers":op?.id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
-      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.list"?"/api/cases?limit=50&include_details=false":op?.id==="report.config.list"?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":op?.id==="system.notification.settings"?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":null;
+      if(!path||op.path!==path||op.method!==(["system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","alert.view_filter.rename"].includes(op.id)?"PUT":["event.recent","event.search","query.saved.create","dashboard.custom.create","chart.text.create","alert.view_filter.clone"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
       let search=null,detailId=null,leaseUpdate=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,textChart=null,viewClone=null;
@@ -138,13 +142,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
-      }else if(op.id==="alert.view_filter.clone"){
-        const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||!Object.hasOwn(p,"id")||
+      }else if(["alert.view_filter.clone","alert.view_filter.rename"].includes(op.id)){
+        const p=parameters,rename=op.id==="alert.view_filter.rename";
+        const name=x=>typeof x==="string"&&x.trim().length>0&&new TextEncoder().encode(x).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(rename?3:2)||!Object.hasOwn(p,"id")||
            !Object.hasOwn(p,"name")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
-           typeof p.name!=="string"||!p.name.trim()||new TextEncoder().encode(p.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(p.name))
+           !name(p.name)||(rename&&(!Object.hasOwn(p,"expected")||!name(p.expected))))
           return {status:"INVALID_INPUT"};
-        viewClone={id:p.id,name:p.name};
+        viewClone={id:p.id,name:p.name,rename,expected:rename?p.expected:null};
       }else if(op.id==="chart.text.create"){
         const p=parameters;
         const plain=(v,max)=>typeof v==="string"&&v.trim().length>0&&new TextEncoder().encode(v).length<=max&&
@@ -229,7 +234,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null)=>{
-        const createObject=body!==null&&((queryCreate!==null&&path==="/api/queries")||(dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||(textChart!==null&&path==="/api/custom_objects/chart")||(viewClone!==null&&path==="/api/view_configs"));
+        const createObject=body!==null&&((queryCreate!==null&&path==="/api/queries")||(dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||(textChart!==null&&path==="/api/custom_objects/chart")||(viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"));
         if(body!==null&&path!=="/api/asset_events"&&!createObject)throw Error("Unsupported request body");
         const controller=new AbortController();
         const timer=setTimeout(()=>controller.abort(),8000);
@@ -262,7 +267,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       const auth=await read("/auth/is_authenticated",65536);
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","connector.list","receiver.list","receiver.detail","parser.list","ingestion.port.list","query.saved.list","query.saved.detail","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.move_chart","chart.text.create","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","user.preferences","event.recent","event.search","data.enrichment"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -302,19 +307,33 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.status!=="OK")return {status:before.status};
           const matches=before.rows.filter(row=>row._id===viewClone.id);
           if(matches.length===0)return {status:"NOT_OBSERVED"};
-          if(matches.length!==1||before.rows.some(row=>row.name===viewClone.name))return {status:"CONFLICT"};
+          if(matches.length!==1||before.rows.some(row=>row.name===viewClone.name&&(!viewClone.rename||row._id!==viewClone.id)))return {status:"CONFLICT"};
           const source=matches[0],{type,context,config,description}=source;
           if(typeof type!=="string"||!type||typeof context!=="string"||!context||
              !config||Object.getPrototypeOf(config)!==Object.prototype||
              (description!==undefined&&typeof description!=="string"))return {status:"UPSTREAM_ERROR"};
+          if(viewClone.rename&&source.name!==viewClone.expected)return {status:"CONFLICT"};
+          if(viewClone.rename&&source.name===viewClone.name)return {status:"UNCHANGED",data:{id:source._id,name:source.name,context}};
           const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
             Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
           try{
-            const r=await read(path,262144,{name:viewClone.name,type,context,config,description,is_clone:true});
+            const body={name:viewClone.name,type,context,config,description};
+            let r,id;
+            if(viewClone.rename){
+              const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+              try{
+                const response=await fetch(path+"/"+encodeURIComponent(viewClone.id),{method:"PUT",credentials:"same-origin",
+                  redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify(body)});
+                await response.body?.cancel();
+                r={status:response.status};id=viewClone.id;
+              }finally{clearTimeout(timer);}
+            }else{
+              r=await read(path,262144,{...body,is_clone:true});
+              id=r.body?.data?._id;
+            }
             if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
             if(r.status===403)return {status:"FORBIDDEN"};
-            const id=r.body?.data?._id;
-            if(![200,201].includes(r.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||before.rows.some(row=>row._id===id))
+            if(![200,201].includes(r.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||(!viewClone.rename&&before.rows.some(row=>row._id===id)))
               return {status:"OUTCOME_UNKNOWN"};
             const after=await list(),saved=after.rows?.filter(row=>row._id===id);
             if(!await sameSession()||after.status!=="OK"||saved?.length!==1||

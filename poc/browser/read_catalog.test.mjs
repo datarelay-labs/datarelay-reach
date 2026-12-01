@@ -856,3 +856,41 @@ test("view-filter clone uses the bound account inventory and verifies the saved 
    assert.deepEqual(await proof.cloneViewFilterCandidate(input),{status:"CONFLICT"});assert.equal(writes,3);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("view-filter rename preserves account-owned configuration and verifies the saved name",async()=>{
+ const origin="https://fixture.invalid",path="/api/view_configs";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const original={_id:"source",ownerId:"u1",name:"Original",type:"table",context:"alerts",config:{visible:["name"]}};
+ let saved=original,writes=0,mode="denied";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url===path&&options.method==="GET")return json({data:[saved]});
+   assert.equal(url,path+"/source");assert.equal(options.method,"PUT");writes++;
+   assert.deepEqual(JSON.parse(options.body),{name:"Renamed",type:"table",context:"alerts",config:original.config});
+   if(mode==="denied")return json({},403);
+   saved={...original,name:"Renamed",config:mode==="mismatch"?{}:original.config};
+   return json({});
+ };
+ const page={url:()=>origin+"/home",evaluate:(fn,args)=>fn({...args,buildDigest:digest})};
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowViewFilterRename:true}),identity.name));
+ const input={id:"source",expected:"Original",name:"Renamed"};
+ try{
+   assert.deepEqual(await proof.renameViewFilterCandidate({...input,expected:"Stale"}),{status:"CONFLICT"});
+   assert.deepEqual(await proof.renameViewFilterCandidate({...input,name:"Original"}),{status:"UNCHANGED",data:{id:"source",name:"Original",context:"alerts"}});
+   assert.equal(writes,0);
+   assert.deepEqual(await proof.renameViewFilterCandidate(input),{status:"FORBIDDEN"});
+   mode="mismatch";assert.deepEqual(await proof.renameViewFilterCandidate(input),{status:"OUTCOME_UNKNOWN"});
+   saved=original;mode="ok";
+   assert.deepEqual(await proof.renameViewFilterCandidate(input),{status:"OK",data:{id:"source",name:"Renamed",context:"alerts"}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.renameViewFilterCandidate(input),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,3);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
