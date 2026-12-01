@@ -894,3 +894,41 @@ test("view-filter rename preserves account-owned configuration and verifies the 
    assert.equal(writes,3);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("native ATH creation verifies an inactive definition without actions",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const parameters={name:"Lab definition",query_id:"q1",interval_minutes:5,minimum_hits:2};
+ const args={origin,op:{id:"ath.definition.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let mode="foreign",writes=0,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/queries/q1")return json({data:{id:"q1",type:"query",cust_id:mode==="foreign"?"other":"tenant-a"}});
+   if(url===path+"?cust_id=tenant-a")return json({data:mode==="duplicate"?[{name:parameters.name}]:[]});
+   if(url===path+"/ath-1")return json({data:mode==="active"?{...saved,active:true}:saved});
+   assert.equal(url,path);assert.equal(options.method,"POST");writes++;
+   const input=JSON.parse(options.body),conf=JSON.parse(input.conf);
+   assert.equal(input.active,false);assert.deepEqual(input.tenants,["tenant-a"]);
+   assert.deepEqual(conf.actions,{});assert.equal(conf.input.search.reference,"q1");
+   assert.deepEqual(conf.trigger.schedule,{interval:"5m"});
+   assert.deepEqual(conf.condition,{compare:{"ctx.payload.hits.total.value":{gte:2}}});
+   if(mode==="denied")return json({},403);
+   saved={...input,id:"ath-1"};return json({data:{id:"ath-1"}},201);
+ };
+ try{
+   assert.deepEqual(await browserRead({...args,parameters:{...parameters,actions:{}}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
+   mode="duplicate";assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
+   mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
+   mode="active";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
+   mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
+   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
