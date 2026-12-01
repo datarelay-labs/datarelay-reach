@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
+import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {operation,createReadProof,buildDigest,browserRead} from "./read_catalog.mjs";
 test("catalog is fixed to two read-only operations",()=>{
   assert.deepEqual(operation("auth.status"),{id:"auth.status",path:"/auth/is_authenticated",method:"GET",requiresAuth:false});
@@ -796,7 +798,14 @@ test("native text chart creation verifies stored title and plain text without re
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";const result=await browserRead(args);
    assert.deepEqual(result,{status:"OK",data:{id:saved.id,title:parameters.title}});
-   assert.equal(writes,3);assert.throws(()=>operation(args.op.id));
+   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowTextChartCreate:true}),identity.name));
+   const bound=await proof.createTextChartCandidate(parameters);
+   assert.deepEqual(bound,{status:"OK",data:{id:saved.id,title:parameters.title}});
+   await lifecycle.dispose();
+   assert.deepEqual(await proof.createTextChartCandidate(parameters),{status:"AUTH_REQUIRED"});
+   assert.equal(writes,4);assert.throws(()=>operation(args.op.id));
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
