@@ -1887,3 +1887,70 @@ test("log filter creation resolves the tenant and source, then verifies unassign
    else globalThis.location=oldLocation;
  }
 });
+
+test("Cluster Health rule creation verifies the organization rule and configured action list",async()=>{
+ const origin="https://fixture.invalid";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const input={name:"  Cluster red  ",description:"Lab cluster health",enabled:true};
+ const path="/api/rules",query="?cust_id=all-tenants";
+ const body={...input,name:"Cluster red",category:"Cluster Health",type:"Cluster health is red",
+   cust_id:"all-tenants",actions:[]};
+ let mode,writes,saved,signedIn;
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const reset=value=>{mode=value;writes=0;saved=null;signedIn=true;};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
+   if(url==="/auth/getcurrentuser")return signedIn?response({data:mode==="tenant"?
+     {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
+   if(url===path+query&&options.method==="GET"){
+     return response({data:mode==="duplicate"?[{id:"existing",name:body.name}]:[]});
+   }
+   if(url===path+query){
+     assert.equal(options.method,"POST");
+     writes++;
+     assert.deepEqual(JSON.parse(options.body),mode==="disabled"?{...body,enabled:false}:body);
+     if(mode==="deny")return response({},403);
+     if(mode==="reject")return response({},422);
+     if(mode==="lost")signedIn=false;
+     saved={...JSON.parse(options.body),id:"rule-1",org_id:"org-a"};
+     if(mode==="other-org")saved.org_id="org-b";
+     if(mode==="unexpected-action")saved.actions=[{type:"TYPE_EMAIL"}];
+     return response({data:{id:saved.id}});
+   }
+   assert.equal(url,path+"/rule-1"+query);
+   assert.equal(options.method,"GET");
+   return response({data:saved});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   assert.equal(createReadProof(page,origin).createClusterHealthRule,undefined);
+   assert.throws(()=>operation("system_action.cluster_health.create"));
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowClusterHealthRuleCreate:true}),identity.name);
+   for(const [scenario,status,count] of [
+     ["ok","OK",1],["disabled","OK",1],["deny","FORBIDDEN",1],["reject","INVALID_INPUT",1],
+     ["other-org","OUTCOME_UNKNOWN",1],["unexpected-action","OUTCOME_UNKNOWN",1],["lost","OUTCOME_UNKNOWN",1],
+     ["duplicate","CONFLICT",0],["tenant","FORBIDDEN",0]
+   ]){
+     reset(scenario);
+     const enabled=scenario!=="disabled";
+     assert.deepEqual(await candidate().createClusterHealthRuleCandidate({...input,enabled}),
+       status==="OK"?{status,data:{id:"rule-1",name:body.name,enabled}}:{status});
+     assert.equal(writes,count,scenario);
+   }
+   reset("ok");
+   const bound=candidate();
+   assert.equal((await bound.createClusterHealthRuleCandidate({...input,actions:[{type:"TYPE_EMAIL"}]})).status,"INVALID_INPUT");
+   assert.equal((await bound.createClusterHealthRuleCandidate({...input,description:"x".repeat(1025)})).status,"INVALID_INPUT");
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
