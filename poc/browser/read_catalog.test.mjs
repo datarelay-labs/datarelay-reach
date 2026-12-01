@@ -2135,3 +2135,69 @@ test("detection profile writes verify settings and preserve tenant assignments",
    else globalThis.location=oldLocation;
  }
 });
+
+test("saved query test uses native execution and returns scoped match evidence only",async()=>{
+ const origin="https://fixture.invalid",path="/api/queries/_test";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=value=>createHash("sha256").update(value).digest("hex");
+ const end=Math.floor(Date.now()/1000)*1000,start=end-60000;
+ const parameters={id:"query-1",start,end};
+ const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
+ const query={name:"Lab query",id:parameters.id,cust_id:"tenant-a",type:"query",conditions};
+ let mode,executions,active;
+ const reset=value=>{mode=value;executions=0;active=true;};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   assert.equal(options.redirect,"error");
+   assert.equal(options.credentials,"same-origin");
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
+   if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
+   if(url==="/api/queries/query-1"){
+     assert.equal(options.method,"GET");
+     if(mode==="missing")return response({},404);
+     if(mode==="cross-tenant")return response({data:{...query,cust_id:"other"}});
+     if(mode==="unsupported")return response({data:{...query,conditions:{modifier:"or",conditions:[]}}});
+     return response({data:query});
+   }
+   assert.equal(url,path);
+   assert.equal(options.method,"POST");
+   executions++;
+   assert.deepEqual(JSON.parse(options.body),{type:"query",cust_id:"tenant-a",data_source:["aella-ser-*"],
+     time_range:{type:"absolute",from:start/1000,to:end/1000},conditions,limit:1});
+   if(mode==="denied")return response({},403);
+   if(mode==="lost")active=false;
+   if(mode==="zero")return response({data:{total:0,results:[]}});
+   if(mode==="partial")return response({data:{total:7,results:[]}});
+   const row={tenantid:mode==="wrong-row"?"other":"tenant-a",event_type:"fixture-event",
+     timestamp:mode==="outside-window"?end+1:start,secret:"discard"};
+   return response({data:{total:7,results:[{_source:row}]}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const candidate=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
+   assert.throws(()=>operation("query.saved.test"));
+   for(const [scenario,status,count] of [["ok","OK",1],["zero","OK",1],["denied","FORBIDDEN",1],["lost","AUTH_REQUIRED",1],
+     ["partial","UPSTREAM_ERROR",1],["wrong-row","UPSTREAM_ERROR",1],["outside-window","UPSTREAM_ERROR",1],
+     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0]]){
+     reset(scenario);
+     const actual=await candidate().inspectInventoryCandidate("query.saved.test",parameters);
+     assert.deepEqual(actual,status==="OK"?{status,data:{id:parameters.id,window_start:start,window_end:end,
+       reported_total:scenario==="zero"?0:7,match_observed:scenario!=="zero",completeness:"unverified"}}:{status});
+     assert.equal(executions,count,scenario);
+   }
+   reset("ok");
+   const inspect=args=>candidate().inspectInventoryCandidate("query.saved.test",args);
+   assert.equal((await inspect({...parameters,conditions})).status,"INVALID_INPUT");
+   assert.equal((await inspect({...parameters,start:end-3600001})).status,"INVALID_INPUT");
+   assert.equal(executions,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
