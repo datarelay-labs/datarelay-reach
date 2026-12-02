@@ -4417,10 +4417,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           // Own-tenant only. No model-selected tenant, tenant group, wildcard,
           // root scope or user-supplied path. Reject any mixed-scope response.
           const types=["dns_tracking","private_ip_ranges","custom_geo"];
-          const hasCidr=Object.hasOwn(parameters??{},"cidr");
+          const hasCidr=Object.hasOwn(parameters??{},"cidr"),hasIp=Object.hasOwn(parameters??{},"ip");
           if(parameters!==null&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-             Reflect.ownKeys(parameters).length!==(hasCidr?2:1)||!Object.hasOwn(parameters,"type")||!types.includes(parameters.type)||
-             (hasCidr&&(parameters.type!=="private_ip_ranges"||!validPrivateIpCidr(parameters.cidr)))))return {status:"INVALID_INPUT"};
+             hasCidr&&hasIp||Reflect.ownKeys(parameters).length!==1+Number(hasCidr)+Number(hasIp)||
+             !Object.hasOwn(parameters,"type")||!types.includes(parameters.type)||
+             (hasCidr&&(parameters.type!=="private_ip_ranges"||!validPrivateIpCidr(parameters.cidr)))||
+             (hasIp&&(parameters.type!=="custom_geo"||!normalizeSourceIp(parameters.ip)))))return {status:"INVALID_INPUT"};
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const items=[];
@@ -4433,13 +4435,32 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const rows=r.body?.data;
             if(r.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
             if(rows.length>100)return {status:"LIMIT_EXCEEDED"};
+            if((hasCidr||hasIp)&&rows.some(row=>row?.cust_id!==tenant||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
+              return {status:"FORBIDDEN"};
             if(hasCidr){
-              if(rows.some(row=>row?.cust_id!==tenant||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
-                return {status:"FORBIDDEN"};
               const ranges=rows.length?rows[0].cidr:[];
               if(rows.length>1||!Array.isArray(ranges)||new Set(ranges).size!==ranges.length||
                  ranges.some(value=>typeof value!=="string"))return {status:"UPSTREAM_ERROR"};
               return {status:"OK",data:{cidr:parameters.cidr,range_saved:ranges.includes(parameters.cidr)}};
+            }
+            if(hasIp){
+              const ip=parameters.ip,address=normalizeSourceIp(ip);
+              const matches=rows.filter(row=>normalizeSourceIp(row.ip)===address);
+              if(matches.length===0)return {status:"OK",data:{ip,override:null}};
+              if(matches.length!==1)return {status:"UPSTREAM_ERROR"};
+              const [point]=matches;
+              const coordinate=value=>typeof value==="number"||typeof value==="string"&&value.trim()?Number(value):NaN;
+              const latitude=coordinate(point.latitude),longitude=coordinate(point.longitude);
+              if(!Number.isFinite(latitude)||Math.abs(latitude)>90||!Number.isFinite(longitude)||Math.abs(longitude)>180)
+                return {status:"UPSTREAM_ERROR"};
+              const labels={};
+              for(const field of ["countryName","countryCode","city","region"]){
+                const value=point[field]??"";
+                if(typeof value!=="string"||new TextEncoder().encode(value).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(value))
+                  return {status:"UPSTREAM_ERROR"};
+                labels[field]=value;
+              }
+              return {status:"OK",data:{ip,override:{latitude,longitude,...labels}}};
             }
             if(rows.some(row=>!row||typeof row!=="object"||Array.isArray(row)||row.cust_id!==tenant))return {status:"UPSTREAM_ERROR"};
             items.push({type,configuration_rows:rows.length});

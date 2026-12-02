@@ -1,7 +1,7 @@
 // Post-installation observation through existing scoped native reads.
 // The gateway still runs individual actions; this project does not apply a
 // customer configuration or infer validation from a configuration inventory.
-import {isPrivateIpCidr} from "../mcp/bound_identity.mjs";
+import {isCustomGeoIp,isPrivateIpCidr} from "../mcp/bound_identity.mjs";
 const unavailable=new Set(["INVALID_INPUT","FORBIDDEN","NOT_OBSERVED","UPSTREAM_ERROR","LIMIT_EXCEEDED","UNVERIFIED_OPERATION"]);
 const counted=data=>({observed:data.items.length,completeness:data.completeness});
 const projections=[
@@ -57,9 +57,9 @@ async function inspectIdsAssignment(read,{sensor_id,profile_id}){
 }
 
 export async function inspectPostInstall(proof,checks={}){
- if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids","private_ip"].includes(key)))return {status:"INVALID_INPUT"};
- const {syslog,ath,alert,sensor_ids,private_ip,inventory=true}=checks;
- if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip)||
+ if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids","private_ip","custom_geo"].includes(key)))return {status:"INVALID_INPUT"};
+ const {syslog,ath,alert,sensor_ids,private_ip,custom_geo,inventory=true}=checks;
+ if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip&&!custom_geo)||
     (Object.hasOwn(checks,"syslog")&&(!exact(syslog,["source","parser","event_type","start","end"])||
       ![syslog.source,syslog.parser,syslog.event_type].every(scalar)||!timestamp(syslog.start)||!timestamp(syslog.end)||
       syslog.end<=syslog.start||syslog.end-syslog.start>3600000))||
@@ -70,7 +70,8 @@ export async function inspectPostInstall(proof,checks={}){
       !timestamp(alert.start)||!timestamp(alert.end)||alert.end<=alert.start))||
     (Object.hasOwn(checks,"sensor_ids")&&(!exact(sensor_ids,["sensor_id","profile_id"])||
       !id(sensor_ids.sensor_id)||!id(sensor_ids.profile_id)))||
-    (Object.hasOwn(checks,"private_ip")&&(!exact(private_ip,["cidr"])||!isPrivateIpCidr(private_ip.cidr))))
+    (Object.hasOwn(checks,"private_ip")&&(!exact(private_ip,["cidr"])||!isPrivateIpCidr(private_ip.cidr)))||
+    (Object.hasOwn(checks,"custom_geo")&&(!exact(custom_geo,["ip"])||!isCustomGeoIp(custom_geo.ip))))
    return {status:"INVALID_INPUT"};
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  const version=await attempt(()=>proof.inspectSystemCandidate("system.version"));
@@ -143,6 +144,16 @@ export async function inspectPostInstall(proof,checks={}){
      observations.private_ip={status:result.data.range_saved?"RANGE_SAVED":"RANGE_NOT_SAVED",cidr,event_effect:"NOT_VERIFIED"};
      if(result.data.range_saved)configurationReadback="PARTIAL";
    }else observations.private_ip={status:knownFailure(result.status)};
+ }
+ if(custom_geo){
+   const {ip}=custom_geo;
+   const result=await attempt(()=>proof.inspectInventoryCandidate("data.enrichment",{type:"custom_geo",ip}));
+   if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
+   const override=result.data?.override;
+   if(result.status==="OK"&&result.data?.ip===ip&&(override===null||plain(override))){
+     observations.custom_geo={status:override?"OVERRIDE_SAVED":"OVERRIDE_NOT_SAVED",ip,override,event_effect:"NOT_VERIFIED"};
+     if(override)configurationReadback="PARTIAL";
+   }else observations.custom_geo={status:knownFailure(result.status)};
  }
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  return {status:"OK",data:{observations,verification:{configuration_readback:configurationReadback,ingestion,

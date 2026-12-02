@@ -327,8 +327,9 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
   if(mode==="denied")return response({},403);
   if(mode==="lost")active=false;
   const row={cust_id:mode==="mixed"?"other":"tenant-a",detail:"discard",
-    ...(url.includes("/private_ip_ranges")?{cidr:mode==="duplicate-cidr"?["192.0.2.0/24","192.0.2.0/24"]:["192.0.2.0/24","198.51.100.0/24"]}:{})};
-  return response({data:mode==="limit"?Array.from({length:101},()=>row):[row]});
+    ...(url.includes("/private_ip_ranges")?{cidr:mode==="duplicate-cidr"?["192.0.2.0/24","192.0.2.0/24"]:["192.0.2.0/24","198.51.100.0/24"]}:{}),
+    ...(url.includes("/custom_geo")?{ip:"2001:db8::7",latitude:mode==="bad-point"?999:"10.5",longitude:"-22",city:"Lab",countryName:"",countryCode:"",region:""}:{})};
+  return response({data:mode==="limit"?Array.from({length:101},()=>row):mode==="duplicate-point"?[row,row]:[row]});
  };
  try{
   active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls.length,0);
@@ -347,6 +348,15 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
   assert.deepEqual(await check("192.0.2.0/33"),{status:"INVALID_INPUT"});
   mode="mixed";assert.deepEqual(await check("192.0.2.0/24"),{status:"FORBIDDEN"});
   mode="duplicate-cidr";assert.deepEqual(await check("192.0.2.0/24"),{status:"UPSTREAM_ERROR"});
+  const geo=ip=>browserRead({...args,parameters:{type:"custom_geo",ip}});
+  mode="ok";
+  const ip="2001:0db8:0:0:0:0:0:7";
+  assert.deepEqual(await geo(ip),{status:"OK",data:{ip,override:{latitude:10.5,longitude:-22,city:"Lab",countryName:"",countryCode:"",region:""}}});
+  assert.deepEqual(await geo("192.0.2.7"),{status:"OK",data:{ip:"192.0.2.7",override:null}});
+  assert.deepEqual(await geo("2001:db8::7/128"),{status:"INVALID_INPUT"});
+  mode="duplicate-point";assert.deepEqual(await geo(ip),{status:"UPSTREAM_ERROR"});
+  mode="bad-point";assert.deepEqual(await geo(ip),{status:"UPSTREAM_ERROR"});
+  mode="mixed";assert.deepEqual(await geo(ip),{status:"FORBIDDEN"});
   for(const [m,status] of [["denied","FORBIDDEN"],["mixed","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["lost","AUTH_REQUIRED"]]){
     mode=m;calls=[];assert.deepEqual(await browserRead(args),{status});assert.equal(calls.length,1);
   }

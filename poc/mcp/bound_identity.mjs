@@ -1,8 +1,13 @@
+import {isIP} from "node:net";
+
 // Trusted operator identity binding around a dedicated native browser adapter.
 // No identity fingerprint, user data or credentials are returned to MCP.
 export function isPrivateIpCidr(value){
  if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
  return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
+}
+export function isCustomGeoIp(value){
+ return typeof value==="string"&&/^[0-9a-f:.]+$/iu.test(value)&&isIP(value)!==0;
 }
 export function bindNativeIdentity(proof,expected){
  if(typeof proof?.identityBinding!=="function"||typeof proof?.status!=="function"||
@@ -88,7 +93,7 @@ export function bindNativeIdentity(proof,expected){
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
    if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","traffic.application.list","traffic.group.list","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
-   let search=null,enrichmentType=null,enrichmentCidr=null,detailId=null,caseAlert=null;
+   let search=null,enrichmentType=null,enrichmentSelector=null,detailId=null,caseAlert=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
      const p=parameters,keys=["source","parser","start","end",...(syslogErrors?[]:["event_type"])];
@@ -171,20 +176,24 @@ export function bindNativeIdentity(proof,expected){
         p.cust_id==="all-tenants")return {status:"INVALID_INPUT"};
      search=Object.freeze({cust_id:p.cust_id});
    }else if(id==="data.enrichment"&&parameters!==null){
-     const hasCidr=Object.hasOwn(parameters??{},"cidr");
+     const keys=["cidr","ip"].filter(key=>Object.hasOwn(parameters??{},key));
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-        Reflect.ownKeys(parameters).length!==(hasCidr?2:1)||!Object.hasOwn(parameters,"type"))return {status:"INVALID_INPUT"};
+        keys.length>1||Reflect.ownKeys(parameters).length!==1+keys.length||!Object.hasOwn(parameters,"type"))return {status:"INVALID_INPUT"};
      enrichmentType=parameters.type;
      if(!["dns_tracking","private_ip_ranges","custom_geo"].includes(enrichmentType))return {status:"INVALID_INPUT"};
-     if(hasCidr){
+     if(keys[0]==="cidr"){
        if(enrichmentType!=="private_ip_ranges"||!isPrivateIpCidr(parameters.cidr))return {status:"INVALID_INPUT"};
-       enrichmentCidr=parameters.cidr;
+       enrichmentSelector={cidr:parameters.cidr};
+     }
+     if(keys[0]==="ip"){
+       if(enrichmentType!=="custom_geo"||!isCustomGeoIp(parameters.ip))return {status:"INVALID_INPUT"};
+       enrichmentSelector={ip:parameters.ip};
      }
    }else if(parameters!==null)return {status:"INVALID_INPUT"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
      const v=await proof.inspectInventory(id,expected,binding,detailId?{id:detailId,...(caseAlert?{alert:caseAlert}:{})}:
-       enrichmentType?{type:enrichmentType,...(enrichmentCidr?{cidr:enrichmentCidr}:{})}:search);
+       enrichmentType?{type:enrichmentType,...enrichmentSelector}:search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
@@ -383,10 +392,24 @@ export function bindNativeIdentity(proof,expected){
      }
      if(id==="ids.custom.exists")return v?.status==="OK"&&typeof v.data?.exists==="boolean"?{status:"OK",data:{exists:v.data.exists}}:{status:"UPSTREAM_ERROR"};
      if(id==="data.enrichment"){
-       if(enrichmentCidr){
-         if(v?.status!=="OK"||v.data?.cidr!==enrichmentCidr||typeof v.data.range_saved!=="boolean")
+       if(enrichmentSelector?.cidr){
+         if(v?.status!=="OK"||v.data?.cidr!==enrichmentSelector.cidr||typeof v.data.range_saved!=="boolean")
            return {status:"UPSTREAM_ERROR"};
-         return {status:"OK",data:{cidr:enrichmentCidr,range_saved:v.data.range_saved}};
+         return {status:"OK",data:{cidr:enrichmentSelector.cidr,range_saved:v.data.range_saved}};
+       }
+       if(enrichmentSelector?.ip){
+         const ip=enrichmentSelector.ip,point=v?.data?.override;
+         if(v?.status!=="OK"||v.data?.ip!==ip)return {status:"UPSTREAM_ERROR"};
+         if(point===null)return {status:"OK",data:{ip,override:null}};
+         if(!Number.isFinite(point?.latitude)||Math.abs(point.latitude)>90||
+            !Number.isFinite(point.longitude)||Math.abs(point.longitude)>180)return {status:"UPSTREAM_ERROR"};
+         const labels={};
+         for(const field of ["countryName","countryCode","city","region"]){
+           const value=point[field];
+           if(typeof value!=="string"||Buffer.byteLength(value)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value))return {status:"UPSTREAM_ERROR"};
+           labels[field]=value;
+         }
+         return {status:"OK",data:{ip,override:{latitude:point.latitude,longitude:point.longitude,...labels}}};
        }
        const rows=v?.data?.items,types=enrichmentType?[enrichmentType]:["dns_tracking","private_ip_ranges","custom_geo"];
        if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(rows)||rows.length!==types.length)return {status:"UPSTREAM_ERROR"};
