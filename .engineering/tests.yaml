@@ -116,6 +116,7 @@ scenarios:
       - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
       - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate masked JPEG preview only after hand-back"
       - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
+      - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"

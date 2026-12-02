@@ -13,10 +13,11 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:60000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode;
+ let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0;
  const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
  const timestamp=Date.UTC(2026,11,1);
+ const searchWindow={start:timestamp-1000,end:timestamp+1000,offset:0,limit:2,min_score:70};
  const hasSession=request=>loggedIn&&request.headers.cookie?.includes("fixture_login=synthetic");
  const server=https.createServer({key,cert},(req,res)=>{
    const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
@@ -50,8 +51,16 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
        let raw="";
        for await(const chunk of req)raw+=chunk;
        const {query}=JSON.parse(raw);
-       assert.deepEqual(query.query.constant_score.filter.bool.must,
-         [{term:{"tenantid.keyword":"fixture-tenant"}},{term:{_index:alertIndex}},{ids:{values:[alertId]}}]);
+       if(Object.hasOwn(query,"from")){
+         searches++;
+         assert.deepEqual([query.from,query.size],[0,2]);
+         assert.deepEqual(query.query.constant_score.filter.bool.must,
+           [{range:{timestamp:{gte:searchWindow.start,lte:searchWindow.end}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":"fixture-tenant"}}]);
+         assert.ok(query._source.includes("tenantid"));
+       }else{
+         assert.deepEqual(query.query.constant_score.filter.bool.must,
+           [{term:{"tenantid.keyword":"fixture-tenant"}},{term:{_index:alertIndex}},{ids:{values:[alertId]}}]);
+       }
        const hit={_id:alertId,_index:alertIndex,_source:{tenantid:alertMode==="foreign"?"foreign-tenant":"fixture-tenant",timestamp,score:80,private:"discard"}};
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:alertMode==="missing"?[]:[hit]}}});
      })().catch(()=>res.destroy());
@@ -97,6 +106,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
    assert.deepEqual(await call("browser_snapshot"),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("browser_search_events",searchWindow),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_post_install_audit"),{status:"AUTH_REQUIRED"});
    assert.equal(await binding.returnControl(),true);
@@ -116,10 +126,17 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(timeline.data.scope.object,{kind:"case",id:"case-1"});
    assert.equal((await call("browser_navigate",{surface:"alerts"})).status,"OK");
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_navigate",{surface:"alert_detail",id:alertId,index:alertIndex}),
+   assert.deepEqual(await call("browser_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT"});
+   assert.equal(searches,0);
+   const checked=await call("browser_search_events",searchWindow);
+   assert.equal(checked.status,"OK");
+   assert.deepEqual(checked.data.items,[{timestamp,score:80,alert:{id:alertId,index:alertIndex}}]);
+   assert.equal(checked.data.pagination,"unstable_snapshot");
+   assert.deepEqual(await call("browser_navigate",{surface:"alert_detail",...checked.data.items[0].alert}),
      {status:"OK",data:{surface:"alert_detail",object:{kind:"alert",id:alertId,index:alertIndex}}});
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
    alertMode="foreign";
+   assert.deepEqual(await call("browser_search_events",searchWindow),{status:"FORBIDDEN"});
    assert.deepEqual(await call("browser_inspect_object",{kind:"alert"}),{status:"FORBIDDEN"});
    alertMode="missing";
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});

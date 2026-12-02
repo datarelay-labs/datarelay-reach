@@ -366,10 +366,11 @@ test("structured event search validates parameters and retains native scope",asy
    assert.equal(url,args.op.path);assert.equal(options.method,"POST");calls++;
    const q=JSON.parse(options.body).query;
    assert.equal(q.size,2);assert.equal(q.from,4);assert.equal(q.timeout,"2s");
-   assert.deepEqual(q.query.constant_score.filter.bool.must,[{range:{timestamp:{gte:start,lte:end}}},{range:{score:{gte:70}}}]);
+   assert.deepEqual(q.query.constant_score.filter.bool.must,[{range:{timestamp:{gte:start,lte:end}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":"tenant-a"}}]);
    if(mode==="lost")active=false;
    if(mode==="denied")return response({},403);
-   const row={_source:{timestamp:start,score:mode==="below"?69:80,hidden:"discard"}};
+   const row={_id:"alert-1",_index:"aella-ser-2026.12.01",
+     _source:{tenantid:mode==="foreign"?"tenant-b":"tenant-a",timestamp:start,score:mode==="below"?69:80,hidden:"discard"}};
    return response({data:{timed_out:false,_shards:{failed:0},hits:{hits:mode==="limit"?[row,row,row]:[row]}}});
  };
  try{
@@ -379,8 +380,8 @@ test("structured event search validates parameters and retains native scope",asy
    assert.equal(allCalls,0);
    active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
    active=true;
-   assert.deepEqual(await browserRead(args),{status:"OK",data:{items:[{timestamp:start,score:80}],window_start:start,window_end:end,offset:4,limit:2,pagination:"unstable_snapshot",completeness:"unverified"}});
-   for(const [m,status] of [["below","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["denied","FORBIDDEN"],["lost","AUTH_REQUIRED"]]){
+   assert.deepEqual(await browserRead(args),{status:"OK",data:{items:[{timestamp:start,score:80,alert:{id:"alert-1",index:"aella-ser-2026.12.01"}}],window_start:start,window_end:end,offset:4,limit:2,pagination:"unstable_snapshot",completeness:"unverified"}});
+   for(const [m,status] of [["below","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["foreign","FORBIDDEN"],["denied","FORBIDDEN"],["lost","AUTH_REQUIRED"]]){
      mode=m;assert.deepEqual(await browserRead(args),{status});
    }
    assert.throws(()=>operation(args.op.id));

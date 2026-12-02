@@ -125,9 +125,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
   }
   let auditing=false;
+  async function searchEvents(input){
+    const result=await guarded.inspectInventoryCandidate("event.search",input);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+  }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject});
-  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,post_install_audit:async checks=>{
+  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,search_events:searchEvents,post_install_audit:async checks=>{
     if(auditing)return {status:"BROWSER_BUSY"};
     auditing=true;
     try{return await inspectPostInstall(guarded,checks);}

@@ -4418,7 +4418,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const must=[{range:{timestamp:{gte:start,lte:end}}}];
         if(search&&Object.hasOwn(search,"min_score"))must.push({range:{score:{gte:search.min_score}}});
         const countByMinute=op.id==="event.count_by_minute";
-        if(countByMinute){
+        const eventSearch=op.id==="event.search";
+        if(countByMinute||eventSearch){
           if(!scopedTenant)return {status:"FORBIDDEN"};
           must.push({term:{"tenantid.keyword":scopedTenant}});
         }
@@ -4427,7 +4428,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           aggs:{events_by_minute:{date_histogram:{field:"timestamp",fixed_interval:"1m",min_doc_count:1}}}}}:
           ["event.recent","event.search"].includes(op.id)?{query:{size:search?.limit??50,
           ...(search?{from:search.offset}:{}),timeout:"2s",track_total_hits:false,
-          _source:["timestamp","event_name","event_type","score","severity"],
+          _source:["timestamp","event_name","event_type","score","severity",...(eventSearch?["tenantid"]:[])],
           sort:[{timestamp:{order:"desc"}}],
           query:{constant_score:{filter:{bool:{must}}}}}}:null;
         const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
@@ -4533,8 +4534,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           for(const hit of d.hits.hits){
             const row=hit?._source;
             if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
+            if(eventSearch&&row.tenantid!==scopedTenant)return {status:"FORBIDDEN"};
             if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
             const out={timestamp:row.timestamp};
+            if(eventSearch&&typeof hit._id==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(hit._id)&&
+               typeof hit._index==="string"&&/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(hit._index))
+              out.alert={id:hit._id,index:hit._index};
             for(const key of ["event_name","event_type","score","severity"]){
               if(!Object.hasOwn(row,key))continue;
               if((key==="event_name"||key==="event_type")?!text(row[key]):!Number.isFinite(row[key])||Math.abs(row[key])>Number.MAX_SAFE_INTEGER)return {status:"UPSTREAM_ERROR"};

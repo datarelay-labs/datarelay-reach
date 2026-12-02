@@ -406,6 +406,12 @@ export function bindNativeIdentity(proof,expected){
          if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
          if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
          const out={timestamp:row.timestamp};
+         if(search&&Object.hasOwn(row,"alert")){
+           const {alert}=row;
+           if(!alert||typeof alert.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||
+              typeof alert.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"UPSTREAM_ERROR"};
+           out.alert={id:alert.id,index:alert.index};
+         }
          for(const key of ["event_name","event_type","score","severity"]){
            if(!Object.hasOwn(row,key))continue;
            if((key==="event_name"||key==="event_type")?!text(row[key]):!Number.isFinite(row[key])||Math.abs(row[key])>Number.MAX_SAFE_INTEGER)return {status:"UPSTREAM_ERROR"};
