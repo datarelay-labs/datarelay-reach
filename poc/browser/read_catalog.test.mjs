@@ -5553,3 +5553,50 @@ test("case comment edits require the native author and expected text before savi
    else globalThis.location=oldLocation;
  }
 });
+
+test("custom dashboard inventory returns tenant-owned references without native configuration or ACL fields",async()=>{
+ const origin="https://fixture.invalid",path="/api/custom_objects/dashboard?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const dashboard={id:"dash-1",name:"Tenant dashboard",object_type:"dashboard",cust_id:"tenant-a",org_id:"org-a",
+   data:{charts:["private-chart"]},acls:[{subject_id:"private-user"}]};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let scenario,calls;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:scenario!=="expired"||calls===0});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,path);
+   assert.equal(options.method,"GET");
+   assert.equal(options.credentials,"same-origin");
+   calls++;
+   if(scenario==="denied")return response({},403);
+   const own={...dashboard};
+   if(scenario==="foreign")own.cust_id="tenant-b";
+   if(scenario==="foreign-org")own.org_id="org-b";
+   if(scenario==="unexpected-type")own.object_type="chart";
+   return response({data:scenario==="duplicate"?[own,own]:scenario==="empty"?[]:
+     [own,{...dashboard,cust_id:"all-tenants",name:"Shared"}, {...dashboard,cust_id:"",name:"Legacy shared"}]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("dashboard.custom.list"));
+   for(const [mode,status] of [["success","OK"],["empty","OK"],["denied","FORBIDDEN"],["foreign","FORBIDDEN"],
+     ["foreign-org","FORBIDDEN"],["duplicate","UPSTREAM_ERROR"],["unexpected-type","UPSTREAM_ERROR"],["expired","AUTH_REQUIRED"]]){
+     [scenario,calls]=[mode,0];
+     const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+     assert.deepEqual(await proof.inspectInventoryCandidate("dashboard.custom.list"),status==="OK"?
+       {status,data:{items:mode==="empty"?[]:[{id:dashboard.id,name:dashboard.name}],completeness:"unverified"}}:{status},mode);
+     assert.equal(calls,1);
+   }
+   calls=0;
+   const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+   assert.deepEqual(await proof.inspectInventoryCandidate("dashboard.custom.list",{cust_id:"tenant-b"}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

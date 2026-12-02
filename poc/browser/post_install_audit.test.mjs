@@ -17,6 +17,7 @@ test("post-install observations distinguish scoped configuration from untested e
  assert.equal(result.status,"OK");
  assert.deepEqual(result.data.observations.cluster,{status:"OBSERVED",connected:2,disconnected:1,completeness:"unverified"});
  assert.deepEqual(result.data.observations.license,{status:"FORBIDDEN"});
+ assert.deepEqual(result.data.observations.custom_dashboards,{status:"OBSERVED",observed:1,completeness:"unverified"});
  assert.deepEqual(result.data.observations.recent_ingestion,{status:"OBSERVED",observed:1,completeness:"unverified",window_start:1,window_end:2});
  assert.deepEqual(result.data.verification,{configuration_readback:"PARTIAL",ingestion:"NOT_RUN",detection:"NOT_RUN",notification_delivery:"NOT_RUN"});
  assert.ok(!JSON.stringify(result).includes("private"));

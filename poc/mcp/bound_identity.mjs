@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -294,6 +294,19 @@ export function bindNativeIdentity(proof,expected){
        const d=v?.data,token=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
        if(v?.status!=="OK"||d?.engid!==detailId||!token(d.profile_id)||!token(d.policy_group))return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{engid:detailId,profile_id:d.profile_id,policy_group:d.policy_group}};
+     }
+     if(id==="dashboard.custom.list"){
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.completeness!=="unverified"||!Array.isArray(d.items))return {status:"UPSTREAM_ERROR"};
+       const items=[],seen=new Set();
+       for(const row of d.items){
+         if(typeof row?.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row.id)||seen.has(row.id)||
+            typeof row.name!=="string"||!row.name.trim()||Buffer.byteLength(row.name)>256||
+            /[\x00-\x1f\x7f-\x9f]/u.test(row.name))return {status:"UPSTREAM_ERROR"};
+         seen.add(row.id);
+         items.push({id:row.id,name:row.name});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
      }
      if(id==="dashboard.custom.detail"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

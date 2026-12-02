@@ -17,7 +17,7 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/api/cases/fixture","PUT","AI",{}),false);
  assert.equal(allow("/api/unknown","GET","AI"),false);
  for(const path of ["/api/cust_log/parsers","/api/queries","/api/view_configs","/api/enrich/private_ip_ranges",
-   "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/watch_status?cust_id=fixture","/api/alert_watchers/fixture-id"]){
+   "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/custom_objects/dashboard?cust_id=fixture","/api/watch_status?cust_id=fixture","/api/alert_watchers/fixture-id"]){
    assert.equal(allow(path),true,path);
    assert.equal(allow(path,"POST","AI",{}),false,path);
    assert.equal(allow(path,"PUT","AI",{}),false,path);

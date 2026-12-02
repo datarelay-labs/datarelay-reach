@@ -19,6 +19,7 @@ const projections=[
    completeness:data.completeness})],
  ["recent_ingestion","event.recent",data=>({...counted(data),window_start:data.window_start,window_end:data.window_end})],
  ["detection_rules","detection.list",counted],
+ ["custom_dashboards","dashboard.custom.list",counted],
  ["scheduled_reports","report.config.list",counted]
 ];
 
