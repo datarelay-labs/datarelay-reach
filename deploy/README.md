@@ -58,7 +58,7 @@ node poc/cert-verify/launcher.mjs --config deploy/personal.example.json \
   --target /etc/isoc-mcp/target.json --owner-secret-file /etc/isoc-mcp/owner.secret
 ```
 
-An example hardened unit is `deploy/isoc-mcp-playwright.service.example` (untested under systemd).
+The central systemd example is in the next section.
 
 `target.json` is secret-free: `{"version":1,"origin":"https://<dp>","pin":"sha256//<base64 SPKI>","account":"<label>","captureSurfaces":["dashboard"]}`. The owner secret file must be a regular, non-symlink file owned by the service user with no group/other access. Clients never choose the target.
 
@@ -77,6 +77,8 @@ node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json l
 # Service: deployment mode "central", maxSessions up to 10 (pending + active)
 node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
 ```
+
+The example central unit is `deploy/isoc-mcp-playwright.service.example`. Install the pinned Playwright Chromium at the service-readable path in `PLAYWRIGHT_BROWSERS_PATH`, outside the home directories protected by the unit. The unit uses `KillMode=mixed` so the Gateway can complete native logout and remove profiles before systemd stops the child processes. Verify the hardened unit and host-level egress on the deployment host.
 
 `members.json` also holds the operator's DP destination policy: `dp.allowCidrs` (private ranges members may reach; metadata, link-local, unspecified and multicast are never allowed), `dp.allowHosts` (optional exact or `*.suffix` names), and `dp.approvedPins` (`"host:port": "sha256//<SPKI>"` for DPs with a self-signed or private-CA certificate; a CA-valid certificate is pinned automatically at entry time). The Gateway revalidates the destination at admission and the Playwright relay dials that exact numeric address, preserving the original HTTPS origin for SNI, Host and pin verification. Enforce the operator's destination policy independently in the Gateway host egress firewall and verify it on the deployment host.
 

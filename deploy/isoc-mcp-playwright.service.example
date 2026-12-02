@@ -1,9 +1,9 @@
-# Example systemd unit for the direct-Playwright Gateway launcher.
+# Example systemd unit for the central Gateway (D09).
 # Copy to /etc/systemd/system/isoc-mcp-playwright.service, replace the paths and
 # the service user, then: systemctl daemon-reload && systemctl enable --now isoc-mcp-playwright
-# Never put the owner secret in this file or in the command line.
+# Keep the roster file private to the service user and deliver invitations separately.
 [Unit]
-Description=Stellar Cyber ISOC MCP Gateway (direct Playwright)
+Description=Stellar Cyber ISOC MCP Central Gateway
 After=network-online.target
 Wants=network-online.target
 
@@ -12,8 +12,10 @@ Type=simple
 User=isoc-mcp
 Group=isoc-mcp
 WorkingDirectory=/opt/stellar-cyber-isoc-mcp
-ExecStart=/usr/bin/node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/deployment.json --target /etc/isoc-mcp/target.json --owner-secret-file /etc/isoc-mcp/owner.secret
-# SIGTERM runs native logout and browser profile cleanup (launcher deadline 30 s).
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/isoc-mcp-playwright-browsers
+ExecStart=/usr/bin/node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
+# Signal the Gateway first so Rust and Chromium remain available for native logout.
+KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=45
 Restart=on-failure
@@ -22,13 +24,13 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=
+ReadWritePaths=/dev/shm
 CapabilityBoundingSet=
 LockPersonality=true
 RestrictRealtime=true
 SystemCallArchitectures=native
 # Chromium's user-namespace sandbox must remain available: do not set RestrictNamespaces.
-# Hardening is a starting point: confirm Chromium launches under it on the target host (not yet run under systemd).
+# Verify these hardening settings under the target host's system manager.
 
 [Install]
 WantedBy=multi-user.target

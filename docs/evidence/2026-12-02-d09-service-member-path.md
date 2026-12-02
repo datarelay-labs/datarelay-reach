@@ -21,6 +21,8 @@ Scope: replaces the service-side use of the single Owner Secret and fixed DP acc
 
 | Pre-sign-in return to the original request after team sign-in and DP selection, with browser binding, expiry and replay denial | `browser_consent.test.mjs`, D09 original PNGs fixture | SYNTHETIC_TEST_PASS |
 
+| Central example unit passes systemd static validation; transient local user unit launches the real service, serves OAuth metadata, denies unauthenticated MCP and stops cleanly on SIGTERM | Local systemd smoke using only a synthetic roster and loopback listener | SYNTHETIC_TEST_PASS |
+
 The ten-binding fixture used Linux, bundled headless Chromium and the debug Rust worker. One idle-browser sample before admission counted 19 processes and 1,886,388 KiB summed RSS in the test process tree. With ten bindings it counted 109 processes and 7,418,592 KiB summed RSS, including the synthetic clients in both samples. Ten tmpfs browser profiles allocated 11,919,360 bytes. Summed RSS counts shared pages in each process and the samples measure idle snapshots. Measure peak CPU, memory and sustained tool traffic with the deployment build on the service host.
 
-Not run: real DP login/MFA/hand-back through the product, real-DP ten-user acceptance and deployment sizing, systemd run, egress-firewall enforcement of the DP policy, production/release approval. Roster changes need a Gateway restart.
+Not run: real DP login/MFA/hand-back through the product, real-DP ten-user acceptance and deployment sizing, hardened system unit on the deployment host, egress-firewall enforcement of the DP policy, production/release approval. Roster changes need a Gateway restart.
