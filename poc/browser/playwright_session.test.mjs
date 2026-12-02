@@ -30,6 +30,10 @@ test("Playwright proof stays dark until one human revocation is acknowledged",as
  let release,calls=0;
  const {binding,state}=fixture({revokeHuman:()=>{calls++;return new Promise(resolve=>{release=resolve;});}});
  assert.deepEqual(await binding.proof.status(),{authenticated:false});
+ assert.equal(binding.evaluate,undefined);
+ assert.equal(binding.proof.evaluate,undefined);
+ assert.equal(binding.ui.evaluate,undefined);
+ assert.deepEqual(await binding.ui.snapshot(),{status:"AUTH_REQUIRED"});
  const first=binding.returnControl(),second=binding.returnControl();
  assert.equal(first,second);
  await Promise.resolve();

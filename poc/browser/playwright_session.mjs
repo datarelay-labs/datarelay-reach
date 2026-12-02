@@ -1,5 +1,6 @@
 // Private composition point for a product-owned Playwright Page. The browser
 // opener owns transport policy and the authenticated human input channel.
+import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
 import {browserLogout,requestCurrentSessionLogout} from "./native_logout.mjs";
 import {verifyNativeLogout} from "./logout_proof.mjs";
@@ -116,7 +117,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui:createBrowserNavigation(page,origin,verifyAI),returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});
