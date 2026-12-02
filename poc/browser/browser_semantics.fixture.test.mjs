@@ -189,3 +189,49 @@ test("semantic deltas are smaller and valid only for the preceding scoped revisi
      delta_bytes:Buffer.byteLength(JSON.stringify(change)),unchanged_bytes:Buffer.byteLength(JSON.stringify(unchanged))}));
  }finally{await browser.close();}
 });
+
+test("typed browser batches preflight all steps, keep one browser reservation and stop on failed evidence",{timeout:30000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:document}));
+   await page.goto(origin+"/home");
+   let checks=0,authorized=true;
+   const verify=async()=>{checks++;return {authenticated:authorized};};
+   const ui=createBrowserNavigation(page,origin,verify);
+   const target={surface:"case_detail",id:"case-1"};
+   const navigate={op:"navigate",args:target};
+   const ready={op:"ready",args:{target,wait_ms:0,witnesses:[{role:"heading",name:"Event overview"}]},expect:target};
+   const observe={op:"observe",args:{view:"compact"}};
+   const invalid=await ui.batch({steps:[navigate,{op:"evaluate",args:{script:"throw true"}}]});
+   assert.deepEqual(invalid,{status:"INVALID_INPUT"});
+   assert.equal(page.url(),origin+"/home");
+   assert.equal(checks,0);
+
+   const start=performance.now();
+   const complete=await ui.batch({steps:[navigate,ready,observe]});
+   const batchMs=performance.now()-start;
+   assert.equal(complete.status,"OK");
+   assert.equal(complete.data.complete,true);
+   assert.equal(complete.data.results[1].data.state,"READY");
+   assert.ok(complete.data.results[2].data.items.length);
+   assert.equal(checks,6);
+   const standalone=performance.now();
+   await ui.navigate(target);
+   await ui.ready(ready.args);
+   await ui.observe(observe.args);
+   t.diagnostic(JSON.stringify({batch_calls:1,single_calls:3,batch_ms:batchMs,single_ms:performance.now()-standalone}));
+
+   const precondition=await ui.batch({steps:[{...observe,expect:{...target,id:"other"}},{op:"navigate",args:{surface:"dashboard"}}]});
+   assert.deepEqual([precondition.data.complete,precondition.data.stopped_at,precondition.data.stop_reason],[false,0,"PRECONDITION_FAILED"]);
+   assert.ok(page.url().endsWith("/case-1"));
+   const waiting=ui.batch({steps:[{...ready,args:{...ready.args,wait_ms:200,witnesses:[{role:"heading",name:"Missing"}]}},
+     {op:"navigate",args:{surface:"dashboard"}}]});
+   assert.deepEqual(await ui.snapshot(),{status:"BROWSER_BUSY"});
+   const partial=await waiting;
+   assert.deepEqual([partial.data.complete,partial.data.stopped_at,partial.data.stop_reason],[false,0,"PARTIAL"]);
+   assert.ok(page.url().endsWith("/case-1"));
+   authorized=false;
+   assert.deepEqual(await ui.batch({steps:[observe]}),{status:"AUTH_REQUIRED"});
+ }finally{await browser.close();}
+});

@@ -25,6 +25,7 @@ const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["co
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button"]);
 const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 const timeout=5000;
+const batchMaxSteps=4,batchDeadlineMs=30000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
 const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
@@ -66,9 +67,25 @@ function navigationTarget(input){
  return exact(input,["surface"])&&Object.hasOwn(surfaces,input.surface)?surfaces[input.surface]:null;
 }
 
+const validAction=input=>typeof input?.kind==="string"&&Object.hasOwn(reviewedRefActions,input.kind)&&
+  exact(input,["kind","revision","ref",...(input.kind==="fill"?["text"]:[])])&&
+  opaque(input.revision)&&opaque(input.ref)&&(input.kind!=="fill"||text(input.text));
+const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])&&
+  ["compact","interactive"].includes(input.view)&&(!Object.hasOwn(input,"since")||opaque(input.since));
+const validReady=input=>exact(input,["target","witnesses","wait_ms"])&&navigationTarget(input.target)&&
+  Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
+  Array.isArray(input.witnesses)&&input.witnesses.length>=1&&input.witnesses.length<=3&&
+  input.witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
+    witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
+    (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
+const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
+  (typeof input.control==="string"&&Object.hasOwn(controls,input.control)));
+const batchValidators=Object.freeze({navigate:navigationTarget,ready:validReady,act_ref:validAction,observe:validObserve,capture:validBrowserCapture});
+const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
+
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1}={}){
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
-  let busy=false;
+  let busy=false,batchReservation=null;
   const semantics=createSemanticObserver(page);
   function scope(){
     const url=new URL(page.url());
@@ -89,11 +106,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(shown?.surface!==target.surface)return false;
     return ["id","index","view"].every(key=>shown.object?.[key]===target[key]);
   }
-  async function run(action){
-    if(busy)return {status:"BROWSER_BUSY"};
+  function budget(limit,reservation){
+    return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
+  }
+  async function run(action,reservation=null){
+    if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
     busy=true;
     try{
       if((await verify()).authenticated!==true)return {status:"AUTH_REQUIRED"};
+      if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+      if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const result=await action();
       return (await verify()).authenticated===true?result:{status:"AUTH_REQUIRED"};
     }catch{
@@ -114,20 +136,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
     });
   }
-  async function matchesReviewed(element,reviewed){
+  async function matchesReviewed(element,reviewed,actionTimeout){
     if(await reviewed.count()!==1)return false;
-    const candidate=await reviewed.elementHandle({timeout});
+    const candidate=await reviewed.elementHandle({timeout:actionTimeout});
     try{return await element.evaluate((node,other)=>node===other&&node.isConnected,candidate)&&await reviewed.count()===1;}
     finally{await candidate?.dispose();}
   }
-  async function actRef(input){
-    if(typeof input?.kind!=="string"||!Object.hasOwn(reviewedRefActions,input.kind)||
-       !exact(input,["kind","revision","ref",...(input.kind==="fill"?["text"]:[])])||
-       !opaque(input.revision)||!opaque(input.ref)||(input.kind==="fill"&&!text(input.text)))
-      return {status:"INVALID_INPUT"};
+  async function actRef(input,reservation=null){
+    if(!validAction(input))return invalid();
+    const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,stillCurrent})=>{
       if(input.kind==="wait"){
-        try{await element.waitForElementState("stable",{timeout});}catch{return {status:"CONTROL_NOT_READY"};}
+        try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
       }
       let matched;
@@ -135,42 +155,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const control=controls[id];
         if(!control.surfaces.includes(data.surface))continue;
         const reviewed=control.locator(page);
-        if(await matchesReviewed(element,reviewed)){matched=reviewed;break;}
+        if(await matchesReviewed(element,reviewed,actionTimeout())){matched=reviewed;break;}
       }
       if(!matched)return {status:"EFFECT_NOT_REVIEWED"};
       if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
       try{
-        if(input.kind==="select")await element.click({trial:true,timeout});
+        if(input.kind==="select")await element.click({trial:true,timeout:actionTimeout()});
         else if(!await element.isEditable())return {status:"CONTROL_NOT_READY"};
       }catch{return {status:"CONTROL_NOT_READY"};}
       if(!await stillCurrent())return {status:"STALE_REFERENCE"};
-      if(!await matchesReviewed(element,matched))return {status:"EFFECT_NOT_REVIEWED"};
+      if(!await matchesReviewed(element,matched,actionTimeout()))return {status:"EFFECT_NOT_REVIEWED"};
+      if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       const result=outcome=>({status:"OK",data:{surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref,outcome}});
       try{
         if(input.kind==="select"){
           if(await element.getAttribute("aria-selected")==="true")
             return await stillCurrent()?result("ALREADY_SELECTED"):{status:"STALE_REFERENCE"};
-          await element.click({timeout});
+          await element.click({timeout:actionTimeout()});
           const verified=await page.waitForFunction(node=>node.isConnected&&node.getAttribute("aria-selected")==="true",
-            element,{timeout});
+            element,{timeout:actionTimeout()});
           await verified.dispose();
         }else{
-          await element.fill(input.text,{timeout});
-          if(await element.inputValue({timeout})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
+          await element.fill(input.text,{timeout:actionTimeout()});
+          if(await element.inputValue({timeout:actionTimeout()})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
         }
         if(!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
         return result(input.kind==="select"?"TAB_SELECTED":"VALUE_CONFIRMED");
       }catch{return {status:"OUTCOME_UNVERIFIED"};}
-    }):{status:"SURFACE_NOT_OBSERVED"});
+    }):{status:"SURFACE_NOT_OBSERVED"},reservation);
   }
-  function ready(input){
-    if(!exact(input,["target","witnesses","wait_ms"])||!navigationTarget(input.target)||
-       !Number.isInteger(input.wait_ms)||input.wait_ms<0||input.wait_ms>timeout||
-       !Array.isArray(input.witnesses)||input.witnesses.length<1||input.witnesses.length>3||
-       !input.witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
-         witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
-         (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean"))))
-      return Promise.resolve({status:"INVALID_INPUT"});
+  function ready(input,reservation=null){
+    if(!validReady(input))return invalid();
     return run(async()=>{
       if(!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
       const protectedView=()=>page.locator(credentialSelector).count();
@@ -184,7 +199,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
           return {visible,ready:visible.and(idle)};
         });
-        if(input.wait_ms>0)await Promise.allSettled(candidates.map(candidate=>candidate.ready.waitFor({state:"visible",timeout:input.wait_ms})));
+        if(input.wait_ms>0)await Promise.allSettled(candidates.map(candidate=>candidate.ready.waitFor({
+          state:"visible",timeout:budget(input.wait_ms,reservation)})));
         const results=await Promise.all(candidates.map(async({visible,ready})=>{
           const count=await visible.count();
           return {available:count===1,ready:count===1&&await ready.count()===1};
@@ -196,14 +212,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
         return {status:"OK",data:{...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length}};
       }finally{page.off("framenavigated",onNavigate);}
-    });
+    },reservation);
   }
-  async function capture(input){
-    const element=input?.kind==="element";
-    if(!validCapture(input)||
-       (element&&(typeof input.control!=="string"||!Object.hasOwn(controls,input.control))))
-      return {status:"INVALID_INPUT"};
-    const control=element?controls[input.control]:null;
+  async function capture(input,reservation=null){
+    if(!validBrowserCapture(input))return invalid();
+    const control=input.kind==="element"?controls[input.control]:null;
     const output=await run(async()=>{
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
@@ -216,43 +229,58 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       page.on?.("framenavigated",navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
-        const output=await renderOriginalPng(page,input,{locator:control?.locator(page),mask,dpr:deviceScaleFactor,timeout,stillCurrent});
+        const output=await renderOriginalPng(page,input,{locator:control?.locator(page),mask,dpr:deviceScaleFactor,
+          timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
       }finally{page.off?.("framenavigated",navigation);}
-    });
+    },reservation);
     return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
       output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};
   }
+  function observe(input,reservation=null){
+    if(!validObserve(input))return invalid();
+    return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"},reservation);
+  }
+  function navigate(parameters,reservation=null){
+    const path=navigationTarget(parameters);
+    if(!path)return invalid();
+    const {surface}=parameters;
+    return run(async()=>{
+      const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
+      if(response?.ok()!==true||!targetIsCurrent(parameters))return {status:"SURFACE_NOT_OBSERVED"};
+      return {status:"OK",data:scope()};
+    },reservation);
+  }
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture});
+  async function batch(input){
+    if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
+       !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
+         typeof step.op==="string"&&Object.hasOwn(batchValidators,step.op)&&batchValidators[step.op](step.args)&&
+         (!Object.hasOwn(step,"expect")||navigationTarget(step.expect))))
+      return invalid();
+    if(busy||batchReservation)return {status:"BROWSER_BUSY"};
+    const reservation={expires:performance.now()+batchDeadlineMs,expect:null};
+    batchReservation=reservation;
+    const results=[];
+    try{
+      for(const step of input.steps){
+        reservation.expect=step.expect??null;
+        const result=await batchOperations[step.op](step.args,reservation);
+        if(result.status==="AUTH_REQUIRED")return result;
+        results.push({op:step.op,...result});
+        const reason=result.status!=="OK"?result.status:step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
+        if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,results}};
+      }
+      return {status:"OK",data:{complete:true,results}};
+    }finally{batchReservation=null;}
+  }
   return Object.freeze({
-    capture,
-    act_ref:actRef,
-    ready,
-    observe:input=>{
-      if(!exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])||
-         !["compact","interactive"].includes(input.view)||(Object.hasOwn(input,"since")&&!opaque(input.since)))
-        return Promise.resolve({status:"INVALID_INPUT"});
-      return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"});
-    },
+    capture,act_ref:actRef,ready,observe,navigate,batch,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"});
-    },
-    navigate:parameters=>{
-      const path=navigationTarget(parameters);
-      if(!path)return Promise.resolve({status:"INVALID_INPUT"});
-      const {surface}=parameters;
-      return run(async()=>{
-        const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:15000});
-        if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
-        if(response?.ok()!==true||location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
-        const shown=scope();
-        if((surface==="case_detail"||surface==="alert_detail")&&new URL(page.url()).pathname.split("&view=")[0]!==path)
-          return {status:"SURFACE_NOT_OBSERVED"};
-        if(surface==="dashboard_detail"&&(shown?.object?.id!==parameters.id||shown.object.view!==parameters.view))
-          return {status:"SURFACE_NOT_OBSERVED"};
-        return {status:"OK",data:shown};
-      });
     },
     snapshot:(parameters=null)=>parameters!==null?Promise.resolve({status:"INVALID_INPUT"}):run(async()=>{
       const shown=scope(),surface=shown?.surface;

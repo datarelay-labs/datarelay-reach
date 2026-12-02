@@ -30,3 +30,7 @@ IMPLEMENTED / SYNTHETIC_TEST_PASS. The same capture path uses native viewport si
 ## Semantic delta result
 
 IMPLEMENTED / SYNTHETIC_TEST_PASS. A compact observation requested with its immediately preceding revision can return a splice. Replace `delete_count` entries starting at `start` with the supplied `items` and use the returned revision for subsequent actions. After route/document changes, incompatible observations, or when a splice would be larger, the tool returns a full view. The fixture measured 780 bytes for a full data payload, 272 for a heading update and 219 for an unchanged view. One observation still requires one call. Real DP workloads and client behavior remain NOT_RUN.
+
+## Typed batch result
+
+IMPLEMENTED / SYNTHETIC_TEST_PASS. A batch validates all steps up front, takes one exclusive browser reservation and checks the current native identity and optional exact object precondition at every step. It caps the sequence at four steps and checks a shared deadline before dispatch. A failure stops the batch and preserves the preceding verified results unless authorization is lost. The navigation, readiness and observation fixture used one browser call instead of three. Local execution was 190 ms batched and 179 ms sequential in one sample, with the same six identity checks. Real client round-trip latency remains NOT_RUN.
