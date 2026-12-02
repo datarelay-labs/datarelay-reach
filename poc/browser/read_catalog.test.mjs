@@ -5219,10 +5219,11 @@ test("Parser Studio draft creation requires exact approval, native sample valida
    if(options.method==="PUT"){
      writes++;
      const body=JSON.parse(options.body);
-     assert.equal(body.status,"inactive");
+     assert.equal(body.status,mode.startsWith("activate")?"active":"inactive");
      assert.deepEqual(body.config_json,config_json);
-     if(mode==="finalize-denied")return response({},403);
-     saved={...body,id:"saved-parser",status:mode==="finalize-mismatch"?"active":"inactive"};
+     if(mode==="finalize-denied"||mode==="activate-denied")return response({},403);
+     saved={...body,id:"saved-parser",status:mode==="finalize-mismatch"?"active":
+       mode==="activate-mismatch"?"inactive":body.status};
      return response({id:saved.id});
    }
    detailReads++;
@@ -5263,6 +5264,24 @@ test("Parser Studio draft creation requires exact approval, native sample valida
        {status,data:{id:"saved-parser",cust_id:"tenant-a",parser_name:request.parser_name,status:"inactive",
          sample_validation:"SUCCESS",deployment:"NOT_RUN"}}:{status},scenario);
      assert.deepEqual([previews,writes],[checks,posts],scenario);
+   }
+   assert.equal(proof.activateApprovedParser,undefined);
+   const approvedProof=createReadProof(page,origin,{approvedParserDrafts:[approval],allowApprovedParserActivate:true});
+   const activate=input=>bindNativeIdentity(approvedProof,identity.name).activateApprovedParserCandidate(input);
+   for(const [scenario,status,posts] of [["activate","OK",1],["activate-denied","FORBIDDEN",1],
+     ["activate-mismatch","OUTCOME_UNKNOWN",1],["draft","CONFLICT",0],["changed-config","FORBIDDEN",0],
+     ["activate-unchanged","UNCHANGED",0]]){
+     mode=scenario;
+     previews=writes=detailReads=0;
+     const {raw_log,config_json: approvedConfig,...target}=request;
+     saved={id:"saved-parser",org_id:"org-a",cust_id:"tenant-a",type:"custom",mode:"modular",
+       status:mode==="draft"?"draft":mode==="activate-unchanged"?"active":"inactive",
+       parser_name:request.parser_name,config_json:mode==="changed-config"?{steps:[]}:approvedConfig,version:"fixture"};
+     const input={...target,id:saved.id,expected:mode==="activate-unchanged"?"active":"inactive"};
+     assert.deepEqual(await activate(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:"saved-parser",cust_id:request.cust_id,parser_name:request.parser_name,status:"active",
+         propagation:"NOT_VERIFIED"}}:{status},scenario);
+     assert.deepEqual([previews,writes],[0,posts],scenario);
    }
  }finally{
    globalThis.fetch=oldFetch;
