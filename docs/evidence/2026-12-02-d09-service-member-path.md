@@ -1,0 +1,16 @@
+# D09 central service member path (2026-12-02)
+
+Scope: replaces the service-side use of the single Owner Secret and fixed DP account with per-member authentication, DP target and session handling. Synthetic DPs only; no real DP login, MFA or identity proof is exercised.
+
+| Area | Evidence | Result |
+|---|---|---|
+| Member sign-in, per-member lockout, foreign/unknown invitation, cookie flags | `poc/mcp/member_channel.test.mjs` | PASS |
+| Own DP/account, same-DP and mixed-DP admission, one binding per member, total capacity without eviction, key change refused at admission | `member_channel.test.mjs` | PASS |
+| DP address policy (HTTPS, SSRF, metadata/link-local never allowed, operator CIDR/host allowlist, CA-valid pin vs operator pin, real TLS handshake) | `poc/mcp/dp_target.test.mjs` | PASS |
+| Consent nonce bound to member; anonymous consent refused with sign-in guidance; member reaches approve | `browser_consent.test.mjs`, `runtime_service.test.mjs` | PASS |
+| Lease released on abort, refusal, failed launch, binding close and controller close | `playwright_controller.test.mjs` | PASS |
+| 30-minute idle expiry: polling does not extend, tool use does, absolute limit wins | `poc/browser/playwright_session.test.mjs` | PASS |
+| Roster admin and service launcher (`--members-file`), no plain invitation stored or logged | `poc/cert-verify/service_launcher.test.mjs` | PASS |
+| Real launcher + Gateway + Chromium, two members, two DPs, own links only, foreign viewer refused, refused hand-back cleaned up, slots reusable, clean SIGTERM | `poc/browser/service_multi_user.fixture.test.mjs` | PASS (synthetic) |
+
+Not run: real DP login/MFA/hand-back through the product, 10-user acceptance and measured capacity, systemd run, egress-firewall enforcement of the DP policy (the browser resolves names itself), per-member artifact scoping review, production/release approval. Known limits: roster changes need a Gateway restart; a member signs in before connecting (the consent page gives a pointer, not an automatic return).

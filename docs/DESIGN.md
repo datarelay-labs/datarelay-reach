@@ -143,3 +143,7 @@ latency, CPU time and peak RSS; report browser/DP wait separately. Preserve
 all identity, scope, timeout, resource caps, failure and redaction contracts.
 Rust adoption cannot replace actual DP and AI client acceptance. No speedup
 claim without measurements. Retain the JavaScript PoC as parity reference.
+
+## Central service member path (D09)
+
+The single Owner Secret and fixed DP account are replaced for the service by a per-member path. `member_channel` holds an operator roster of independent invitation hashes; a member signs in on a Gateway page (HttpOnly `__Host-` session, per-member lockout), enters their own DP address and DP account, and sees only their own login links. `dp_target` validates the typed address (HTTPS only, SSRF policy over every resolved address, TLS handshake against the validated address, CA-valid certificate pinned or an operator-approved pin). The consent nonce is bound to the signed-in member and the member rides to admission as a context value, never as client input. Admission takes a lease (one per member, total = `maxSessions`, counted from admission so pending requests consume capacity) that is released exactly when the request can no longer become a binding or when the binding closes. A binding expires after 30 minutes without real tool use; background proof polling does not extend it and the absolute session limit still applies. Personal-install variants remain deferred.

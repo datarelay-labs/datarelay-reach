@@ -64,6 +64,24 @@ An example hardened unit is `deploy/isoc-mcp-playwright.service.example` (untest
 
 Owner flow: open `https://<gateway>/native-login/owner/`, sign in once with the owner secret (HttpOnly session, lockout after repeated failures), then approve the connection in the assistant. The console lists the one-time trusted login link for that request; the owner completes the product login/MFA in the fixed viewer and returns control. Connections are admitted only while the owner console session is active. The owner has up to 5 minutes (270 s of login wait) from approval to finish the product login/MFA and return control; the ingress `/authorize` read window is 330 s. The ingress must forward `/native-login/` (see `deploy/dev/dp.isoc.ooo.conf`).
 
+## Run the central service (D09, members)
+
+The single-owner launcher above is the fixed-DP development path. The central service has no shared owner secret and no fixed DP: every member has an independent invitation, their own DP address and DP account, one binding slot, and sees only their own trusted login links.
+
+```sh
+# Operator: one independent invitation per member (shown once; only its SHA-256 is stored, file mode 0600)
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json add alice
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json rotate alice
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json remove alice   # restart the Gateway to end access
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json list
+# Service: deployment mode "central", maxSessions up to 10 (pending + active)
+node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
+```
+
+`members.json` also holds the operator's DP destination policy: `dp.allowCidrs` (private ranges members may reach; metadata, link-local, unspecified and multicast are never allowed), `dp.allowHosts` (optional exact or `*.suffix` names), and `dp.approvedPins` (`"host:port": "sha256//<SPKI>"` for DPs with a self-signed or private-CA certificate; a CA-valid certificate is pinned automatically at entry time). Keep the Gateway host's egress firewall denying everything the policy denies: the policy is checked at entry and again at admission, but the browser resolves the name itself.
+
+Member flow: sign in at `https://<gateway>/native-login/member/` with the member's own invitation, enter the DP address and the DP account name, then connect from the assistant. Connecting before signing in shows a sign-in pointer, not a consent page. The consent request is bound to the signed-in member; the member's console lists only their own one-time trusted login link, they complete the DP's own login/MFA there, and return control. A member holds one binding at a time and the DP password is never entered on the Gateway pages. A binding closes after 30 minutes without real tool use (background status polling does not count) or at its absolute session limit, whichever is first, and then the member's slot and the shared capacity are free again. Members never evict each other: when ten bindings exist, further requests are refused until one ends.
+
 ## Dedicated development ingress candidate
 
 The repository's deploy/dev/dp.isoc.ooo.conf and deploy/dev/dp.example.json
