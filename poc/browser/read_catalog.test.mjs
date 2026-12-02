@@ -5660,3 +5660,58 @@ test("custom dashboard rename updates the saved title and preserves layout and A
    else globalThis.location=oldLocation;
  }
 });
+
+test("native watchlist inventory and detail project counts and enforce scope",async()=>{
+ const origin="https://fixture.invalid",path="/api/lookups";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const watchlist={_id:"list-1",name:"Fixture IPs",type:"ip",cust_id:identity.cust_id,org_id:identity.org_id,
+   values:["198.51.100.4","198.51.100.7"],in_use:{rule:["private"]}};
+ const expected={id:watchlist._id,name:watchlist.name,type:"ip",value_count:2};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,calls;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:mode!=="expired"||!calls});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.method,"GET");
+   assert.equal(options.credentials,"same-origin");
+   const detail=url===path+"/list-1";
+   if(!detail)assert.equal(url,path+"?cust_id=tenant-a");
+   calls++;
+   if(mode==="denied")return response({},403);
+   if(mode==="missing")return response({},404);
+   const row={...watchlist};
+   if(mode==="foreign")row.cust_id="tenant-b";
+   if(mode==="other-org")row.org_id="org-b";
+   if(mode==="wrong-type")row.type="number";
+   return response({data:detail?row:mode==="duplicate"?[row,row]:
+     [row,{...watchlist,_id:"shared-list",cust_id:"all-tenants"}]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("watchlist.list"));
+   assert.throws(()=>operation("watchlist.detail"));
+   for(const [operation,params] of [["watchlist.list",null],["watchlist.detail",{id:"list-1"}]]){
+     for(const [scenario,status] of [["success","OK"],["foreign","FORBIDDEN"],["other-org","FORBIDDEN"],
+       ["denied","FORBIDDEN"],["wrong-type","UPSTREAM_ERROR"],["expired","AUTH_REQUIRED"],
+       ...(params?[["missing","NOT_OBSERVED"]]:[["duplicate","UPSTREAM_ERROR"]])]){
+       [mode,calls]=[scenario,0];
+       const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+       assert.deepEqual(await proof.inspectInventoryCandidate(operation,params),status==="OK"?
+         {status,data:params?expected:{items:[expected],completeness:"unverified"}}:{status},scenario);
+       assert.equal(calls,1);
+     }
+   }
+   calls=0;
+   const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+   assert.deepEqual(await proof.inspectInventoryCandidate("watchlist.detail",{id:"../list-1"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await proof.inspectInventoryCandidate("watchlist.list",{cust_id:"tenant-b"}),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
