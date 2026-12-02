@@ -115,13 +115,14 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     if(before.status!=="OK")return before;
     const object=before.data.object;
     if(object?.kind!==kind)return {status:"SURFACE_NOT_OBSERVED"};
-    const {id,index}=object;
-    const result=await guarded.inspectInventoryCandidate(kind+".detail",kind==="case"?{id}:{id,index});
+    const {id,index,view}=object;
+    const operation=kind==="dashboard"?"dashboard.custom.detail":kind+".detail";
+    const result=await guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
     if(result.status!=="OK")return result;
     const after=await ui.snapshot();
     if(after.status!=="OK")return after;
     const current=after.data.object;
-    if(current?.kind!==kind||current.id!==id||current.index!==index)return {status:"SURFACE_NOT_OBSERVED"};
+    if(current?.kind!==kind||current.id!==id||current.index!==index||current.view!==view)return {status:"SURFACE_NOT_OBSERVED"};
     return result;
   }
   function returnControl(){
@@ -154,7 +155,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
   return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>inspectVisibleObject("case"),
-    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
+    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectVisibleDashboard:()=>inspectVisibleObject("dashboard"),
+    inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

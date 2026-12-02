@@ -10,7 +10,7 @@ import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
 import {createReadMcpServer} from "./native_read_batch.mjs";
 
-test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:30000},async()=>{
+test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:60000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode;
@@ -57,6 +57,13 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      })().catch(()=>res.destroy());
      return;
    }
+   if(["/dashboards/visualize/dash-1","/visualize/creation/dashboards/custom?dashboard=dash-1"].includes(req.url)&&hasSession(req))
+     return res.writeHead(200,{"content-type":"text/html"}).end("<h1>Fixture custom dashboard</h1><output>Counter: 17</output>");
+   if(req.url==="/dashboards/visualize/dash-other"&&hasSession(req))
+     return res.writeHead(302,{location:"/dashboards/visualize/dash-1"}).end();
+   if(req.url==="/api/custom_objects/dashboard/dash-1?cust_id=fixture-tenant"&&hasSession(req))
+     return json({data:{id:"dash-1",name:"Fixture custom dashboard",object_type:"dashboard",cust_id:"fixture-tenant",
+       data:{id:"dash-1",version:"v2",charts:[{id:"chart-1"}]}}});
    if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
@@ -68,8 +75,8 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:15000,
-     allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail"].includes(surface),
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:45000,
+     allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail","dashboard_detail"].includes(surface),
      attachHuman:async({page})=>{
        fixturePage=page;
        // Supply only this fixture's build fingerprint. The production adapter
@@ -113,6 +120,22 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    alertMode="missing";
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
+   assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
+   assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});
+   for(const view of ["classic","hub"]){
+     const object={kind:"dashboard",id:"dash-1",view};
+     assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1",view}),
+       {status:"OK",data:{surface:"dashboard_detail",object}});
+     await fixturePage.getByText("Counter: 17",{exact:true}).waitFor({state:"visible"});
+     assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"OK",data:{
+       id:"dash-1",name:"Fixture custom dashboard",chart_count:1,layout:"v2"}});
+     const png=await call("browser_capture",{kind:"viewport"});
+     assert.equal(png.status,"OK");
+     assert.deepEqual(png.data.scope.object,object);
+   }
+   assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-other",view:"hub"}),
+     {status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1"}),{status:"INVALID_INPUT"});
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    const capture=await call("browser_capture",{kind:"element",control:"search"});
    assert.equal(capture.status,"OK");

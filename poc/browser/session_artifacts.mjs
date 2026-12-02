@@ -32,7 +32,9 @@ export function createSessionArtifacts({origin,verify}){
     const size=dimensions(png);
     if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean")return {status:"INVALID_CAPTURE"};
     const object=visibleObject===undefined?null:visibleObject?.kind==="case"&&typeof visibleObject.id==="string"?
-      {kind:"case",id:visibleObject.id}:visibleObject?.kind==="alert"&&typeof visibleObject.id==="string"&&
+      {kind:"case",id:visibleObject.id}:visibleObject?.kind==="dashboard"&&typeof visibleObject.id==="string"&&
+      ["hub","classic"].includes(visibleObject.view)?{kind:"dashboard",id:visibleObject.id,view:visibleObject.view}:
+      visibleObject?.kind==="alert"&&typeof visibleObject.id==="string"&&
       typeof visibleObject.index==="string"?{kind:"alert",id:visibleObject.id,index:visibleObject.index}:null;
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     if(entries.size===maxItems||total+png.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};

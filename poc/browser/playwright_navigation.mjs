@@ -25,12 +25,29 @@ const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
 const indexPattern=/^aella-[A-Za-z0-9_.-]{1,127}$/;
 const casePath=/^\/cases\/case-detail\/[A-Za-z0-9_-]{1,128}(?:&view=[A-Za-z0-9_-]+)?$/;
 const alertPath=/^\/alerts\/alert\/aella-[A-Za-z0-9_.-]{1,127}\/[A-Za-z0-9_-]{1,128}$/;
-export function matchBrowserSurface(path){
+const dashboardHubPath=/^\/dashboards\/visualize\/([A-Za-z0-9_-]{1,128})$/u;
+const dashboardClassicPath="/visualize/creation/dashboards/custom";
+function dashboardReference(path,search){
+ const hub=dashboardHubPath.exec(path);
+ if(hub&&!search)return {id:hub[1],view:"hub"};
+ if(path===dashboardClassicPath){
+   const id=/^\?dashboard=([A-Za-z0-9_-]{1,128})$/u.exec(search)?.[1];
+   if(id)return {id,view:"classic"};
+ }
+ return null;
+}
+export function matchBrowserSurface(path,search=""){
+ if(dashboardReference(path,search))return "dashboard_detail";
  return byPath.get(path)??(casePath.test(path)?"case_detail":alertPath.test(path)?"alert_detail":null);
 }
 
 function navigationTarget(input){
  if(!input||typeof input.surface!=="string")return null;
+ if(input.surface==="dashboard_detail"){
+   if(!exact(input,["surface","id","view"])||typeof input.id!=="string"||!idPattern.test(input.id)||
+      !["hub","classic"].includes(input.view))return null;
+   return input.view==="hub"?"/dashboards/visualize/"+input.id:dashboardClassicPath+"?dashboard="+input.id;
+ }
  if(input.surface==="case_detail"){
    if(!exact(input,["surface","id"])||typeof input.id!=="string"||!idPattern.test(input.id))return null;
    return "/cases/case-detail/"+input.id;
@@ -47,9 +64,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   let busy=false;
   function scope(){
     const url=new URL(page.url());
-    const surface=url.origin===origin?matchBrowserSurface(url.pathname):null;
+    const surface=url.origin===origin?matchBrowserSurface(url.pathname,url.search):null;
     if(!surface)return null;
     const parts=url.pathname.split("/");
+    if(surface==="dashboard_detail"){
+      const {id,view}=dashboardReference(url.pathname,url.search);
+      return {surface,object:{kind:"dashboard",id,view}};
+    }
     if(surface==="case_detail")return {surface,object:{kind:"case",id:parts[3].split("&view=")[0]}};
     if(surface==="alert_detail")return {surface,object:{kind:"alert",id:parts[4],index:parts[3]}};
     return {surface};
@@ -119,9 +140,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:15000});
         if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
         if(response?.ok()!==true||location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
+        const shown=scope();
         if((surface==="case_detail"||surface==="alert_detail")&&new URL(page.url()).pathname.split("&view=")[0]!==path)
           return {status:"SURFACE_NOT_OBSERVED"};
-        return {status:"OK",data:scope()};
+        if(surface==="dashboard_detail"&&(shown?.object?.id!==parameters.id||shown.object.view!==parameters.view))
+          return {status:"SURFACE_NOT_OBSERVED"};
+        return {status:"OK",data:shown};
       });
     },
     snapshot:(parameters=null)=>parameters!==null?Promise.resolve({status:"INVALID_INPUT"}):run(async()=>{

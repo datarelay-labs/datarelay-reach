@@ -6,8 +6,8 @@ const control=choice("search","content_search","analysis","timeline");
 const text={type:"string",maxLength:256};
 export const browserTools=Object.freeze([
  ["snapshot","Inspect the current visible DP surface and its reviewed controls",model()],
- ["navigate","Open a reviewed read-only DP surface",model({surface:choice("dashboard","alerts","alert_detail","cases","case_detail","sensors","panoramic","threat_hunting"),
-   id:{type:"string",maxLength:128},index:{type:"string",maxLength:133}},["surface"])],
+ ["navigate","Open a reviewed read-only DP surface",model({surface:choice("dashboard","dashboard_detail","alerts","alert_detail","cases","case_detail","sensors","panoramic","threat_hunting"),
+   id:{type:"string",maxLength:128},index:{type:"string",maxLength:133},view:choice("hub","classic")},["surface"])],
  ["click","Click a reviewed control on the current DP surface",model({control})],
  ["select","Select the reviewed Analysis or Timeline tab",model({control:choice("analysis","timeline")})],
  ["hover","Hover over a reviewed control",model({control})],
