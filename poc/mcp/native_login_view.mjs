@@ -133,4 +133,3 @@ export const loginScriptFor=(continueUrl=null)=>{
   return loginScriptSource.replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl));
 };
 export const loginScript=loginScriptFor(null);
-
