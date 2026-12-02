@@ -18,6 +18,15 @@ const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
  .slice(0,caps.text).join(""):"";
 
+function changes(previous,next){
+ const before=previous.map(item=>JSON.stringify(item)),after=next.map(item=>JSON.stringify(item));
+ const common=Math.min(before.length,after.length);
+ let start=0,end=0;
+ while(start<common&&before[start]===after[start])start++;
+ while(end<common-start&&before[before.length-1-end]===after[after.length-1-end])end++;
+ return {start,delete_count:before.length-start-end,items:next.slice(start,next.length-end)};
+}
+
 export function createSemanticObserver(page){
  let active=null,epoch=0;
  // Framenavigated also fires for History API changes, including same-document
@@ -26,10 +35,14 @@ export function createSemanticObserver(page){
  const protectedView=async()=>await page.locator(credentialSurface).count()>0;
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
 
- async function snapshot({view},scope){
+ async function snapshot({view,since},scope){
+   const previous=active;
    active=null;
    if(await protectedView())return {status:"FORBIDDEN"};
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
+   const comparable=previous?.revision===since&&previous?.view===view&&previous.documentEpoch===documentEpoch&&
+     Date.now()<previous.expires&&sameScope(previous.observed,observed);
+   const priorRefs=new Map(comparable?[...previous.refs].map(([ref,value])=>[value.ref,{...value,opaque:ref}]):[]);
    const tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:caps.depth,timeout:caps.timeout});
    if(!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
@@ -53,7 +66,8 @@ export function createSemanticObserver(page){
          const box=node.box;
        if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(ref)&&plain(box)&&
             ["x","y","width","height"].every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0){
-           const opaque=randomUUID();
+           const prior=priorRefs.get(ref);
+           const opaque=prior?.role===role&&prior.name===rawName?prior.opaque:randomUUID();
            item.ref=opaque;
            refs.set(opaque,{ref,role,name:rawName});
            seen.add(ref);
@@ -67,8 +81,13 @@ export function createSemanticObserver(page){
      }
    }
    project(tree);
-   active={revision,observed,documentEpoch,refs,expires:Date.now()+caps.ttlMs};
-   return {status:"OK",data:{...observed,revision,view,items,truncated}};
+   active={revision,observed,documentEpoch,refs,view,items,expires:Date.now()+caps.ttlMs};
+   const data={...observed,revision,view,items,truncated};
+   if(comparable){
+     const delta={...observed,revision,view,truncated,format:"delta",base_revision:since,...changes(previous.items,items)};
+     if(bytes(delta)<bytes(data))return {status:"OK",data:delta};
+   }
+   return {status:"OK",data:since===undefined?data:{...data,format:"full"}};
  }
 
  async function resolve({revision,ref},scope,useElement=null){

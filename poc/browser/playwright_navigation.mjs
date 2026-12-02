@@ -228,7 +228,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     act_ref:actRef,
     ready,
     observe:input=>{
-      if(!exact(input,["view"])||!["compact","interactive"].includes(input.view))
+      if(!exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])||
+         !["compact","interactive"].includes(input.view)||(Object.hasOwn(input,"since")&&!opaque(input.since)))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"});
     },

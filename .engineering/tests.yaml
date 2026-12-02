@@ -104,6 +104,7 @@ scenarios:
       - "pinned Chromium projects bounded semantic metadata, drops input values and URLs, and refuses stale, foreign and credential-view references"
       - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
       - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
+      - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"

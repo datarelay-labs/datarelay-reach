@@ -157,3 +157,35 @@ test("render readiness requires exact visible evidence on the same approved obje
    assert.deepEqual(await check([heading]),{status:"AUTH_REQUIRED"});
  }finally{await browser.close();}
 });
+
+test("semantic deltas are smaller and valid only for the preceding scoped revision",{timeout:30000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:document}));
+   await page.goto(origin+"/home");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+   const {data:before}=await ui.observe({view:"compact"});
+   const originalRef=before.items.find(item=>item.name==="Duplicate").ref;
+   const heading=page.getByRole("heading",{name:"Event overview"});
+   await heading.evaluate(element=>{element.textContent="Updated overview";});
+   const {data:change}=await ui.observe({view:"compact",since:before.revision});
+   assert.equal(change.format,"delta");
+   assert.equal(change.base_revision,before.revision);
+   assert.ok(change.items.some(item=>item.name==="Updated overview"));
+   const items=[...before.items];
+   items.splice(change.start,change.delete_count,...change.items);
+   assert.ok(items.some(item=>item.ref===originalRef));
+   assert.ok(!items.some(item=>item.name==="Event overview"));
+   assert.equal((await ui.inspect_ref({revision:change.revision,ref:originalRef})).status,"OK");
+   assert.deepEqual(await ui.inspect_ref({revision:before.revision,ref:originalRef}),{status:"STALE_REFERENCE"});
+   const unchanged=(await ui.observe({view:"compact",since:change.revision})).data;
+   assert.deepEqual([unchanged.format,unchanged.delete_count,unchanged.items],["delta",0,[]]);
+   await page.reload();
+   const full=(await ui.observe({view:"compact",since:unchanged.revision})).data;
+   assert.equal(full.format,"full");
+   assert.doesNotMatch(JSON.stringify(full),new RegExp(originalRef));
+   t.diagnostic(JSON.stringify({full_bytes:Buffer.byteLength(JSON.stringify(before)),
+     delta_bytes:Buffer.byteLength(JSON.stringify(change)),unchanged_bytes:Buffer.byteLength(JSON.stringify(unchanged))}));
+ }finally{await browser.close();}
+});

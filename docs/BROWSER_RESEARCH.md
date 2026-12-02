@@ -26,3 +26,7 @@ Both unprefixed and frame-prefixed Playwright identifiers can refer to the main 
 ## Native PNG rendering result
 
 IMPLEMENTED / SYNTHETIC_TEST_PASS. The same capture path uses native viewport sizes and device-pixel PNG output. The Chromium fixture renders 1920×1080, 2560×1440 and 3840×2160 from a DPR 2 context and confirms a responsive CSS change in the original pixel bytes at the wider viewport. It also verifies viewport and scroll restoration, credential-surface refusal, rendered input masking, element and viewport region capture, document tile and bounded full-page capture, and exact SHA-256 on scoped retrieval. The current service opens a DPR 1 context. High-resolution cost on real DP charts at 1 and 10 users and original-file materialization in real clients are NOT_RUN.
+
+## Semantic delta result
+
+IMPLEMENTED / SYNTHETIC_TEST_PASS. A compact observation requested with its immediately preceding revision can return a splice. Replace `delete_count` entries starting at `start` with the supplied `items` and use the returned revision for subsequent actions. After route/document changes, incompatible observations, or when a splice would be larger, the tool returns a full view. The fixture measured 780 bytes for a full data payload, 272 for a heading update and 219 for an unchanged view. One observation still requires one call. Real DP workloads and client behavior remain NOT_RUN.
