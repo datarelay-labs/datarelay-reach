@@ -1,5 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {once} from "node:events";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 
@@ -234,4 +236,56 @@ test("typed browser batches preflight all steps, keep one browser reservation an
    authorized=false;
    assert.deepEqual(await ui.batch({steps:[observe]}),{status:"AUTH_REQUIRED"});
  }finally{await browser.close();}
+});
+
+test("dynamic link refs reach only the originally observed, reviewed DP GET destination",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const requests=[];
+ const source=`<!doctype html><main>
+   <a href="/cases/case-detail/case-1" onclick="fetch('/unreviewed-click')">Open Case</a>
+   <a href="/cases/case-detail/redirected">Redirected Case</a>
+   <a href="/cases/case-detail/case-filter">Redirected Filter</a>
+   <a href="https://foreign.invalid/cases">Foreign Cases</a>
+   <a href="/alerts?unreviewed=value">Alter Filter</a>
+   <a href="/api/cases">API Link</a>
+   </main>`;
+ const server=createServer((req,res)=>{
+   if(req.url==="/favicon.ico")return res.writeHead(404).end();
+   requests.push([req.method,req.url]);
+   if(req.url==="/cases/case-detail/redirected")return res.writeHead(302,{location:"/cases/case-detail/different"}).end();
+   if(req.url==="/cases/case-detail/case-filter")return res.writeHead(302,{location:"/cases/case-detail/case-filter?unreviewed=value"}).end();
+   return res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/home"?source:"<main>Fixture case</main>");
+ }).listen(0,"127.0.0.1");
+ try{
+   await once(server,"listening");
+   const origin="http://127.0.0.1:"+server.address().port;
+   const page=await browser.newPage();
+   await page.goto(origin+"/home");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+   let observed=(await ui.observe({view:"interactive"})).data;
+   const open=name=>ui.act_ref({kind:"open",revision:observed.revision,ref:observed.items.find(item=>item.name===name).ref});
+   for(const name of ["Foreign Cases","Alter Filter","API Link"])
+     assert.deepEqual(await open(name),{status:"EFFECT_NOT_REVIEWED"});
+   assert.deepEqual(requests,[["GET","/home"]]);
+   const caseLink=page.getByRole("link",{name:"Open Case"});
+   await caseLink.evaluate(node=>node.setAttribute("aria-disabled","true"));
+   assert.deepEqual(await open("Open Case"),{status:"CONTROL_NOT_READY"});
+   await caseLink.evaluate(node=>node.removeAttribute("aria-disabled"));
+   await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-2"));
+   assert.deepEqual(await open("Open Case"),{status:"STALE_REFERENCE"});
+   assert.deepEqual(requests,[["GET","/home"]]);
+   await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-1"));
+   observed=(await ui.observe({view:"interactive"})).data;
+   assert.deepEqual(await open("Open Case"),{status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
+   assert.deepEqual(requests,[["GET","/home"],["GET","/cases/case-detail/case-1"]]);
+   await page.goto(origin+"/home");
+   observed=(await ui.observe({view:"interactive"})).data;
+   assert.deepEqual(await open("Redirected Case"),{status:"SURFACE_NOT_OBSERVED"});
+   await page.goto(origin+"/home");
+   observed=(await ui.observe({view:"interactive"})).data;
+   assert.deepEqual(await open("Redirected Filter"),{status:"SURFACE_NOT_OBSERVED"});
+ }finally{
+   await browser.close();
+   await new Promise(resolve=>server.close(resolve));
+ }
 });

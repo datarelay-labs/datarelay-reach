@@ -107,6 +107,7 @@ scenarios:
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
       - "pinned Chromium projects bounded semantic metadata, drops input values and URLs, and refuses stale, foreign and credential-view references"
       - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
+      - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"
       - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
       - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
       - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"

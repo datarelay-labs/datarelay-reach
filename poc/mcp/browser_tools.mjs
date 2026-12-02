@@ -14,9 +14,9 @@ const tools=[
    model({view:choice("compact","interactive"),since:{type:"string",maxLength:36}},["view"])],
  ["inspect_ref","Resolve an opaque reference from the current browser observation to its visible element",model({
    revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36}})],
- ["act_ref","Wait for a visible reference or perform a reviewed tab selection or input fill with post-action verification",
+ ["act_ref","Wait for a visible reference, open a reviewed DP link, select a reviewed tab, or fill an approved input",
    model({revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36},
-     kind:choice("wait","select","fill"),text},["revision","ref","kind"])],
+     kind:choice("wait","open","select","fill"),text},["revision","ref","kind"])],
  ["navigate","Open a reviewed read-only DP surface",target],
  ["ready","Check that exact visible UI evidence confirms readiness of the requested DP surface or object",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({

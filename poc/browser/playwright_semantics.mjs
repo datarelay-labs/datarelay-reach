@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 
 // ARIA strings are page data. Never forward Playwright refs, form values,
 // URLs, raw markup, or frames. A pinned same-document ref is private.
@@ -17,6 +17,8 @@ const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
  .slice(0,caps.text).join(""):"";
+const linkDigest=value=>typeof value==="string"&&value.length<=2048?
+ createHash("sha256").update(value).digest("hex"):null;
 
 function changes(previous,next){
  const before=previous.map(item=>JSON.stringify(item)),after=next.map(item=>JSON.stringify(item));
@@ -68,9 +70,10 @@ export function createSemanticObserver(page){
        if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(ref)&&plain(box)&&
             ["x","y","width","height"].every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0){
            const prior=priorRefs.get(ref);
-           const opaque=prior?.role===role&&prior.name===rawName?prior.opaque:randomUUID();
+           const link=role==="link"?linkDigest(node.url):null;
+           const opaque=prior?.role===role&&prior.name===rawName&&prior.link===link?prior.opaque:randomUUID();
            item.ref=opaque;
-           refs.set(opaque,{ref,role,name:rawName});
+           refs.set(opaque,{ref,role,name:rawName,link});
            seen.add(ref);
          }
          total+=bytes(item)+1;
@@ -124,13 +127,15 @@ export function createSemanticObserver(page){
      const stillCurrent=async()=>valid()&&!await protectedView()&&
        (await element.evaluate(node=>node.isConnected))===true&&valid();
      if(await element?.ownerFrame()!==page.mainFrame()||node?.ref!==selected.ref||
-        node.role!==selected.role||(node.name??"")!==selected.name||!await stillCurrent())return {status:"STALE_REFERENCE"};
+        node.role!==selected.role||(node.name??"")!==selected.name||
+        (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return {status:"STALE_REFERENCE"};
      const box=node.box;
      if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0)
        return {status:"STALE_REFERENCE"};
      const data={...before,ref,role:node.role,...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true};
-     return useElement?await useElement({data,element,stillCurrent}):{status:"OK",data};
+     const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
+     return useElement?await useElement({data,element,stillCurrent,matchesLink}):{status:"OK",data};
    }catch(error){
      if(!valid())return {status:"STALE_REFERENCE"};
      throw error;

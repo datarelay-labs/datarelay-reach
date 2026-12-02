@@ -21,7 +21,7 @@ const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototy
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
-const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[]});
+const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[],open:[]});
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button"]);
 const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 const timeout=5000;
@@ -68,6 +68,28 @@ function navigationTarget(input){
  return exact(input,["surface"])&&Object.hasOwn(surfaces,input.surface)?surfaces[input.surface]:null;
 }
 
+function describeSurface({pathname,search}){
+  const surface=matchBrowserSurface(pathname,search);
+  if(!surface)return null;
+  const parts=pathname.split("/");
+  if(surface==="dashboard_detail")return {surface,object:{kind:"dashboard",...dashboardReference(pathname,search)}};
+  if(surface==="case_detail")return {surface,object:{kind:"case",id:parts[3].split("&view=")[0]}};
+  if(surface==="alert_detail")return {surface,object:{kind:"alert",id:parts[4],index:parts[3]}};
+  return {surface};
+}
+
+function reviewedLink(href,resolved,base,origin){
+  if(typeof href!=="string"||!href||href.length>2048)return null;
+  let url;
+  try{url=new URL(href,base);}catch{return null;}
+  if(url.href!==resolved||url.origin!==origin||url.username||url.password||url.hash)return null;
+  const shown=describeSurface(url);
+  if(!shown)return null;
+  const {surface,object}=shown;
+  const target=object?{surface,id:object.id,...(object.index?{index:object.index}:{}),...(object.view?{view:object.view}:{})}:{surface};
+  return navigationTarget(target)===url.pathname+url.search?target:null;
+}
+
 const validAction=input=>typeof input?.kind==="string"&&Object.hasOwn(reviewedRefActions,input.kind)&&
   exact(input,["kind","revision","ref",...(input.kind==="fill"?["text"]:[])])&&
   opaque(input.revision)&&opaque(input.ref)&&(input.kind!=="fill"||text(input.text));
@@ -95,16 +117,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   function scope(){
     const url=new URL(page.url());
-    const surface=url.origin===origin?matchBrowserSurface(url.pathname,url.search):null;
-    if(!surface)return null;
-    const parts=url.pathname.split("/");
-    if(surface==="dashboard_detail"){
-      const {id,view}=dashboardReference(url.pathname,url.search);
-      return {surface,object:{kind:"dashboard",id,view}};
-    }
-    if(surface==="case_detail")return {surface,object:{kind:"case",id:parts[3].split("&view=")[0]}};
-    if(surface==="alert_detail")return {surface,object:{kind:"alert",id:parts[4],index:parts[3]}};
-    return {surface};
+    return url.origin===origin?describeSurface(url):null;
   }
   const location=()=>scope()?.surface??null;
   function targetIsCurrent(target){
@@ -153,10 +166,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function actRef(input,reservation=null){
     if(!validAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
-    return run(()=>location()?semantics.resolve(input,scope,async({data,element,stillCurrent})=>{
+    return run(()=>location()?semantics.resolve(input,scope,async({data,element,stillCurrent,matchesLink})=>{
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
+      }
+      if(input.kind==="open"){
+        if(data.role!=="link")return {status:"EFFECT_NOT_REVIEWED"};
+        if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
+        const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")?
+          {href:node.getAttribute("href"),resolved:node.href}:null);
+        const target=link&&reviewedLink(link.href,link.resolved,page.url(),origin);
+        if(!target)return {status:"EFFECT_NOT_REVIEWED"};
+        if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
+        if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        // Navigate the reviewed GET target directly. A page's click handler
+        // may run unrelated effects even when the href is otherwise allowed.
+        try{
+          const path=navigationTarget(target);
+          const outcome=await followTarget(target,path,reservation);
+          if(outcome.status!=="OK")return outcome;
+          const current=new URL(page.url());
+          return current.pathname+current.search===path&&!current.hash?outcome:{status:"SURFACE_NOT_OBSERVED"};
+        }
+        catch{return {status:"UPSTREAM_ERROR"};}
       }
       let matched;
       for(const id of reviewedRefActions[input.kind]){
@@ -291,13 +325,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);
     if(!path)return invalid();
-    const {surface}=parameters;
-    return run(async()=>{
-      const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
-      if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
-      if(response?.ok()!==true||!targetIsCurrent(parameters))return {status:"SURFACE_NOT_OBSERVED"};
-      return {status:"OK",data:scope()};
-    },reservation);
+    return run(()=>followTarget(parameters,path,reservation),reservation);
+  }
+  async function followTarget(parameters,path,reservation){
+    const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+    if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
+    if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
+    if(response?.ok()!==true||!targetIsCurrent(parameters))return {status:"SURFACE_NOT_OBSERVED"};
+    return {status:"OK",data:scope()};
   }
   const objectTool=typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
   const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture,...objectTool});
