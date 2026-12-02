@@ -5289,3 +5289,73 @@ test("Parser Studio draft creation requires exact approval, native sample valida
    else globalThis.location=oldLocation;
  }
 });
+
+test("case comment creation verifies new native comment and case scope without returning comment content",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1",target=detail+"/comments";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:row._id,comment:"Investigation update\n- reviewed evidence ✓"};
+ const item={_id:"comment-1",comment:request.comment,case_id:row._id,user:identity.user_id,private:"discard"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="identity-swapped"&&writes?
+     {...identity,user_id:"other"}:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url===detail){
+     assert.equal(options.method,"GET");
+     if(mode==="missing")return response({},404);
+     return response({data:["foreign",...(writes?["scope-changed"]:[])].includes(mode)?{...row,cust_id:"tenant-b"}:row});
+   }
+   assert.equal(url,target);
+   if(options.method==="GET"){
+     reads++;
+     if(mode==="comments-hidden")return response({},403);
+     if(mode==="preexisting")return response({data:[item]});
+     if(!writes||mode==="missing-readback")return response({data:[]});
+     if(mode==="wrong-author")return response({data:[{...item,user:"different"}]});
+     if(mode==="wrong-content")return response({data:[{...item,comment:"different"}]});
+     if(mode==="ambiguous")return response({data:[item,item]});
+     return response({data:[item]});
+   }
+   assert.equal(options.method,"POST");
+   assert.deepEqual(JSON.parse(options.body),{comment:request.comment});
+   writes++;
+   if(mode==="edit-denied")return response({},403);
+   if(mode==="invalid-native")return response({},422);
+   return response({data:item});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).createCaseComment,undefined);
+   assert.throws(()=>operation("case.comment.create"));
+   for(const [scenario,status,count] of [["success","OK",1],["foreign","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
+     ["comments-hidden","FORBIDDEN",0],["edit-denied","FORBIDDEN",1],["invalid-native","INVALID_INPUT",1],
+     ...["wrong-author","wrong-content","ambiguous","scope-changed","missing-readback","preexisting","identity-swapped"]
+       .map(scenario=>[scenario,"OUTCOME_UNKNOWN",1])]){
+     [mode,writes,reads]=[scenario,0,0];
+     const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+     const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCaseCommentCreate:true}),identity.name));
+     assert.deepEqual(await proof.createCaseCommentCandidate(request),status==="OK"?
+       {status,data:{id:row._id,comment_id:item._id}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+     if(status==="OK")assert.equal(reads,2);
+     await lifecycle.dispose();
+     assert.deepEqual(await proof.createCaseCommentCandidate(request),{status:"AUTH_REQUIRED"});
+   }
+   [mode,writes,reads]=["success",0,0];
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowCaseCommentCreate:true}),identity.name);
+   for(const invalid of [{...request,user:"untrusted"},{...request,id:"other/comments"},{...request,comment:" \n\t"},{...request,comment:"bad\0text"}])
+     assert.deepEqual(await proof.createCaseCommentCandidate(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
