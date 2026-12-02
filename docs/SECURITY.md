@@ -57,3 +57,7 @@ Screenshots, snapshot text, tool output, trace and download data are customer da
 감사 필드 후보: UTC timestamp, request_id, Gateway 사용자/연결 식별자, DP 식별자, operation_id, 효과/위험, 정책 결정과 사유, 승인 참조, 응답 분류, 결과/불확실 여부, 지연 시간. 원본 payload, 이벤트 전문, 쿠키, 비밀번호, 토큰은 기본 미기록. 감사 접근은 승인된 사용자/관리자로 제한, 보존 기간은 E06에서 결정한다(30일은 제안이며 미확정). 오류/디버그/진단에도 동일한 비밀 제거 적용. 유출 발견 시 해당 세션 폐기·필요한 자격증명 폐기/회전, 영향 평가와 회귀 테스트 수행.
 
 의존성 및 공급망은 Engineering System SECURITY 표준을 준수한다. 실제 릴리즈에 필요한 잠금 파일, 취약점 점검, 라이선스, 공급망 및 artifact 검증은 release profile에 반영한다. 운영 및 공식 배포는 별도 승인 대상이다.
+
+## Viewer streaming boundary (P1-V)
+
+Changing frame transport is not authorization to widen the trusted login surface. Keep existing member/connection/DP/lease binding, Origin/TLS/egress policy, isolation, bounded message/queue sizes, expiry, and explicit human-to-AI hand-back. The live-view endpoint must not expose raw CDP, unrestricted remote desktop, anonymous streams or cross-session access. No recordings, credential/input/frame telemetry, persisted login state, or login images in AI tools/artifacts. Close and invalidate viewer channels, drain/cancel input and discard frame buffers before verified hand-back; negative tests must prove post-hand-back/expiry/revocation denial. A client disconnect cannot silently grant control. Preserve D09 real-idle/native expiry and explicit security revocation; owner review of client revoke/retry semantics is separate. Approved AI-phase original PNG capture remains under existing scope and authorization.

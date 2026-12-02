@@ -1,0 +1,25 @@
+# Native Login Viewer — engineering research and selection (2026-12-02)
+
+Scope: self-hosted central Stellar Cyber ISOC MCP; one existing Gateway, up to 10 concurrent members, same or mixed validated DPs. Current inspected implementation HEAD 07dc01e, deployed feature 668e9bf. This document is a design recommendation and verification plan, not implementation evidence.
+
+## Evidence and options
+
+| Technology | Reuse value | Fit / decision |
+|---|---|---|
+| Microsoft Playwright Screencast | Already installed 1.63.0; local types.d.ts declares page.screencast and onFrame JPEG buffer with timestamp/viewport dimensions. API introduced in 1.59; no recording path needed. Apache-2.0. | Preferred: reuse same browser and private page API, benchmark real callback behavior; no version upgrade required for initial qualification. Do not rely on options introduced after 1.63. |
+| Steel Browser | Open-source Apache-2.0 browser platform; public casting.handler.ts uses Chromium screencast events. Earlier project reference PoC demonstrated real DP login/hand-back. | Reference for live-view UX and bounded frame/input lifecycle only. D08 excludes full runtime dependency, additional qualification or raw protocol exposure. |
+| Browserbase Live View | Hosted Chromium session observability and human-in-the-loop interaction. | UX reference, not an adopted SaaS: avoid sending DP sessions or data to a new third party. |
+| Cloudflare Browser Run Live View | Hosted real-time viewing and interaction, selectable live-view modes. | UX reference, not runtime dependency or alternate authentication. |
+| noVNC / websockify | Mature browser RFB client over WebSocket; primarily MPL-2.0, component-specific licenses. | Alternative if browser-only streaming is proven inadequate; headed desktop/VNC stack adds processes, resource use and attack surface. Not selected under current D08; no user-side installation or public desktop access. |
+| ws | Maintained Node WebSocket server/client, MIT. | Candidate minimal server transport; prefer browser native WebSocket and existing service; qualify/pin license and security before adding dependency. |
+| WebRTC / video streaming | Potential better performance under lossy WAN and high frame rates. | Defer unless measured browser-only JPEG delivery cannot meet agreed usability; avoid premature signaling/TURN/codec infrastructure. |
+
+Sources (public, checked 2026-12-02): [Playwright Screencast](https://playwright.dev/docs/api/class-screencast), [Playwright license](https://github.com/microsoft/playwright/blob/main/LICENSE), [Steel cast source](https://github.com/steel-dev/steel-browser/blob/main/api/src/plugins/browser-socket/casting.handler.ts), [Steel license](https://github.com/steel-dev/steel-browser/blob/main/LICENSE), [Browserbase observability](https://www.browserbase.com/observability), [Cloudflare Live View](https://developers.cloudflare.com/browser-run/features/live-view/), [noVNC](https://github.com/novnc/noVNC), [noVNC license](https://github.com/novnc/noVNC/blob/master/LICENSE.txt), [ws](https://github.com/websockets/ws). Upstream feature descriptions do not establish equivalence to our security model or performance.
+
+## Baseline and design decision
+
+native_login_view.mjs displays PNG in an img element, fixed text cursor and full-image focus ring from a hidden textarea. It schedules next fetch 500 ms after previous iteration; input pauses frame refresh. native_human_channel.mjs shares entry.flight between screenshot and input. Full PNG encoding, sequential requests and scale mismatch are measurable candidates for latency; actual latency/CPU have not been measured. HUMAN mode blocks ordinary DP read calls, including /api/devices, by design; live user saw incomplete Dashboard. Do not widen this policy. Present verified-ready state and explicit hand-back rather than fake a fully loaded dashboard. After hand-back verify supported AI browsing.
+
+Preferred candidate: official onFrame stream with bounded ephemeral binary frames, latest-frame replacement for slow consumers; independent ordered input lifecycle. Benchmark before adding a video stack. Keep pointer/click alignment using frame viewport geometry, explicit input acknowledgement, resize and accessibility. Keep the existing user-bound login lease, no public debug channel or general remote desktop. No recording, telemetry of entered text, frame storage, credential export or policy bypass. Exact dependency and transport design subject to security review. Original report PNG remains byte-preserved, not transcoded to live-view JPEG.
+
+Measure baseline and candidate on same host/fixture, repeat with 1 and 10 users, document WAN simulation, resolution, quality, active/idle frame behavior, latency distribution, bandwidth, CPU/RSS/tmpfs/swap and resource cleanup. Propose budgets based on measured data and owner UX feedback. Do not claim performance gains without results. Actual ChatGPT and Claude end-to-end and all D09/U14 gates remain open. ROADMAP P1-V0 through V4 owns execution; TEST_PLAN V01 through V07 owns evidence.

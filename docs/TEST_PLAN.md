@@ -122,3 +122,17 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 PR은 영향 테스트를 우선 수행하며 필요할 때만 통합 범위를 넓힌다. 최종 qualification은 현 HEAD에 대해 전체 필요한 검증을 수행한다. 제품 릴리즈의 고위험 승인·운영 변경은 별도 절차를 따른다.
 
 Owner Revision 12: actual Steel-reference PoC evidence supports selection of direct Playwright; authenticated Steel MCP control is not a required test. Product-owned native login/hand-back, RBAC/TLS/expiry, original client artifact delivery, user templates, rendering, discriminating filter and full user E2E remain required. Do not promote reference PASS to product PASS.
+
+## P1-V viewer-specific verification supplement (extends T01/T03/T11/T21/T23/T24)
+
+| ID | Verification | Acceptance evidence |
+|---|---|---|
+| V01 | Actual installed Playwright screencast on a credential-free synthetic page | Changed JPEG frames and viewport metadata, start/stop, no recording; baseline polling vs candidate metrics measured on same host |
+| V02 | Interactive UI across supported browser/OS combinations | Click alignment with resize/DPR/zoom, pointer/focus, keyboard/IME/paste, synthetic multi-field MFA, order/acknowledgement; no lost/duplicated accepted inputs under slow-frame/network conditions |
+| V03 | Same-tab trusted sign-in state machine | Cancel/timeout/error, verified identity, explicit hand-back, client callback and token, no blank/stuck success UI; login-only 403 does not imply native failure; AI API/UI reads after hand-back |
+| V04 | Admission/transport boundary | Reject wrong member, wrong connection, stale/expired/revoked lease, wrong Origin, cross-user frames/input, oversized/flooded messages; no raw CDP, credential/input/frame logging or recording; no active viewer sockets after hand-back |
+| V05 | Resilience and 1/10-user capacity | Compare first-frame and input-to-visible-response p50/p95/p99, active/idle frames/s, bytes/s, CPU/RSS/tmpfs/swap, queue high-water, loss/reconnect and cleanup; tune limits from results, not invented SLA; 11th safely handled |
+| V06 | Real ChatGPT and Claude login + sustained use | Human normal DP login and MFA as applicable, hand-back, 10–15 minute active sequence, refresh and transport reconnect without unnecessary DP login, explicit logout and genuine idle/native expiry; actual user experience and same-user RBAC |
+| V07 | Artifact separation | No login frames available to AI; post-hand-back original PNG dimensions/hash unchanged; U14 actual client file/template/render acceptance remains mandatory |
+
+Register every added fixture in the existing test/CI contract. Run affected deterministic tests before integration confirmation; synthetic passes do not satisfy V06 or U01/U07/U14/U15. Record measured values and owner acceptance of the real UX; no unverified speedup claim. Never record real credential entry in tests or telemetry.

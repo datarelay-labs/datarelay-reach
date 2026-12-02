@@ -2,6 +2,23 @@
 
 **Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. P1 prioritizes replacement of the single-owner/fixed-account admission path and P3/P5 require 10-user isolation and capacity evidence. P6 (later): personal Linux installation using the same core; not a first-release gate. Do not change existing functional or security requirements.
 
+## P1-V — Native Login Viewer productization (2026-12-02, owner-directed roadmap refinement)
+
+**Priority:** immediate P1 usability remediation before the next complete live-client acceptance. P2 original PNG delivery and independent P3/P4 work continue where unblocked. D07/D08/D09 and all existing security/user gates remain. Do not launch a competing product worker.
+
+Baseline: implementation HEAD 07dc01e; service feature commit 668e9bf, CI success at 07dc01e and independent session tests 17/17 PASS. Owner's actual ChatGPT login and hand-back previously succeeded, but reported slow rendering, whole-image focus outline, unnatural pointer/click and empty post-login Dashboard. Latest live login/hand-back log at 22:52 KST is historical partial evidence, not full product acceptance. Source inspection confirms whole PNG polling with a 500 ms delay plus capture/transfer, shared frame/input flight, hidden textarea focus and fixed text cursor. HUMAN-mode denial of ordinary DP requests explains the incomplete post-login page; it is not evidence of DP RBAC failure. Do not relax that policy to make a loading screen look functional.
+
+| Work | Priority / deliverable | Exit evidence | State |
+|---|---|---|---|
+| P1-V0 | Measure baseline and qualify installed Playwright 1.63.0 Screencast | Synthetic, credential-free Chromium fixture; actual JPEG callback and viewport metadata; compare input-to-render latency, bytes, CPU/RSS, changed-frame throughput; no recording | PLANNED |
+| P1-V1 | Replace screenshot polling with event-driven browser-only live view | Existing Playwright screencast callback, bounded binary frame transport, independent ordered input, correct viewport mapping, responsive pointer/focus; no unbounded buffers or raw protocol exposure | PLANNED |
+| P1-V2 | Product-grade trusted sign-in journey and exclusive hand-back | Human authentication through existing DP UI; explicit consent and hand-back; verified ready state instead of incomplete Dashboard, clear cancel/timeout/reconnect/completion; no repeated login on valid native-session reuse | PLANNED |
+| P1-V3 | Security, resource and lifecycle regression | Two-member isolation, expiry/revoke/hand-back closure, no recording or secret telemetry, slow-client/backpressure/disconnect tests; 1 and 10-user fixture measurements and cleanup | PLANNED |
+| P1-V4 | Actual ChatGPT and Claude acceptance | Real DP login/MFA, hand-back, 10–15 min active operation and legitimate reconnect without unnecessary login, ordinary UI/API reads, original PNG delivery remains separate P2; independent audit of exact candidate | NOT_RUN |
+
+Preferred engineering direction: use the official installed Playwright Screencast API (onFrame, no recording path) and a small authenticated binary streaming adapter in the existing service. Compare mature WebSocket library ws and existing Steel cast UX as reference; no new browser engine/service, external SaaS, raw CDP, VNC dependency, or blanket language rewrite. The exact transport and quality/frame policy are evidence-led, not a new owner-approved authentication policy. See [viewer research](VIEWER_RESEARCH.md), DESIGN and TEST_PLAN. Keep the existing approved login and native authorization boundary, separate live-view JPEG from original report PNG; no claims of measured performance or completion yet. Supersede stale P1 NOT_RUN-only statements with the partial live evidence above.
+
+
 ## Current execution order — D08/D09 / Owner Revision 13
 Browser First, API Optimized. Older numbered phases remain acceptance obligations, not the current implementation priority. Preserve all existing API work, including draft PR #92 and uncommitted changes; no competing product implementation. Claude coordinates Codex; ChatGPT owns documents and bounded feasibility verification.
 

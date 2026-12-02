@@ -102,3 +102,7 @@ Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향�
 ## 5. 우선순위와 적용 상태
 
 Owner Revision 13 (D09): FR-14 및 FR-01~12,15~19 are first-service acceptance requirements; FR-13 personal installation is a subsequent milestone. Existing requirements and D08 API/browser/capture scope remain. See ROADMAP for priority and ACTIVE Work Packet for current state. Implementation and actual acceptance remain separate.
+
+## Native sign-in user experience refinement (P1-V)
+
+The normal web login journey must feel responsive with a visible pointer, accurate clicks, keyboard/IME/paste and viewport scaling. Show DP identity/target and actionable loading, verified-ready, cancellation, expiry and error states. Once native identity is verified, show a clear sign-in-ready state and explicit Return control; do not show an intentionally data-blocked Dashboard as the success signal. Completion returns to the originating client automatically when its supported OAuth flow permits. ChatGPT account nickname is optional client-owned metadata, not a second DP account or required setup step. Do not require re-registration or repeated native login for an otherwise valid reconnect. The viewer is login-only, not a general remote desktop; the AI's approved operational UI and original PNG artifacts remain separate. See ROADMAP P1-V and TEST_PLAN.
