@@ -120,9 +120,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       return (await verifyAI()).authenticated===true?result:unavailable();
     })
   ])));
-  function readVisibleObject({kind,id,index},relatedAlert){
+  async function readVisibleObject({kind,id,index},{alert,counter}){
+    if(kind==="dashboard"&&counter){
+      const result=await guarded.inspectInventoryCandidate("dashboard.counter.render",{...counter,dashboard_id:id});
+      return result.status==="OK"?{status:"OK",data:{id,counter:result.data}}:result;
+    }
     const operation=kind==="dashboard"?"dashboard.custom.detail":kind+".detail";
-    return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id,...(relatedAlert?{alert:relatedAlert}:{})});
+    return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id,...(alert?{alert}:{})});
   }
   let auditing=false;
   async function searchEvents(input){

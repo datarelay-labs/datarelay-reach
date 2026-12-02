@@ -119,6 +119,7 @@ scenarios:
       - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
       - "visible Case readback verifies an exact related Alert in the native Case roster and in the current tenant's SER data"
       - "post-installation IDS audit reads saved Home/External settings and rechecks native sensor assignment without reporting propagation"
+      - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"

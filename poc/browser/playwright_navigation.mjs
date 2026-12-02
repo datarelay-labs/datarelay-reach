@@ -29,6 +29,14 @@ const batchMaxSteps=4,batchDeadlineMs=30000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 function validObject(input){
   if(exact(input,["kind"]))return ["case","alert","dashboard"].includes(input.kind);
+  if(exact(input,["kind","counter"])&&input.kind==="dashboard"){
+    const counter=input.counter,hasDensity=Object.hasOwn(counter??{},"density");
+    return exact(counter,["chart_id","start","end",...(hasDensity?["density"]:[])])&&
+      typeof counter.chart_id==="string"&&idPattern.test(counter.chart_id)&&
+      Number.isSafeInteger(counter.start)&&Number.isSafeInteger(counter.end)&&
+      counter.start>=0&&counter.end>counter.start&&counter.end<=Date.now()&&
+      (!hasDensity||[12,16,24].includes(counter.density));
+  }
   return exact(input,["kind","alert"])&&input.kind==="case"&&exact(input.alert,["id","index"])&&
     typeof input.alert.id==="string"&&idPattern.test(input.alert.id)&&typeof input.alert.index==="string"&&
     /^aella-ser-[a-z0-9_.-]{1,123}$/u.test(input.alert.index);
@@ -314,7 +322,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated)return {status:"SURFACE_NOT_OBSERVED"};
-        const result=await readVisibleObject(object,input.alert);
+        const result=await readVisibleObject(object,input);
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
         if(result.status==="OK"&&(result.data?.id!==object.id||(object.kind==="alert"&&result.data?.index!==object.index)))

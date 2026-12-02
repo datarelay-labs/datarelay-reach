@@ -72,7 +72,22 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      return res.writeHead(302,{location:"/dashboards/visualize/dash-1"}).end();
    if(req.url==="/api/custom_objects/dashboard/dash-1?cust_id=fixture-tenant"&&hasSession(req))
      return json({data:{id:"dash-1",name:"Fixture custom dashboard",object_type:"dashboard",cust_id:"fixture-tenant",
-       data:{id:"dash-1",version:"v2",charts:[{id:"chart-1"}]}}});
+       data:{id:"dash-1",version:"v2",charts:[{templateID:"chart-1",type:"custom",chart_type:"counter",
+         density_layouts:{12:{x:1,y:0,w:3,h:1}}}]}}});
+   if(req.url==="/api/custom_objects/chart/chart-1?cust_id=fixture-tenant"&&hasSession(req))
+     return json({data:{id:"chart-1",object_type:"chart",cust_id:"fixture-tenant",data:{chart_type:"counter",
+       config:{index:"aella-ser-*",title:"Fixture counter",isSplit:false,isInline:false,value_field:"doc_count"},aggs:[]}}});
+   if(req.url==="/api/dashboard/chart-data"&&req.method==="POST"&&hasSession(req)){
+     (async()=>{
+       let raw="";
+       for await(const chunk of req)raw+=chunk;
+       assert.deepEqual(JSON.parse(raw),{chart_id:"chart-1",dashboard_id:"dash-1",cust_id:"fixture-tenant",
+         chart_dashboard_type:"custom",dimensions:{x:1,y:0,w:3,h:1},
+         filters:{timeObj:{type:"absolute",from:timestamp-1000,to:timestamp}},output_params:{data:true}});
+       return json({tracking:{dashboard_id:"dash-1",chart_id:"chart-1"},data:{value:17,private:"discard"}});
+     })().catch(()=>res.destroy());
+     return;
+   }
    if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
    if(req.url==="/api/devices/sensor-1"&&hasSession(req))
      return json({data:{engid:"sensor-1",cust_id:"fixture-tenant",sifter_policy_id:"profile-1",sifter_policy:"fixture-policy"}});
@@ -175,17 +190,24 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});
+   const counter={chart_id:"chart-1",start:timestamp-1000,end:timestamp,density:12};
+   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter}),{status:"SURFACE_NOT_OBSERVED"});
    for(const view of ["classic","hub"]){
      const object={kind:"dashboard",id:"dash-1",view};
      assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1",view}),
        {status:"OK",data:{surface:"dashboard_detail",object}});
-     await fixturePage.getByText("Counter: 17",{exact:true}).waitFor({state:"visible"});
      assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"OK",data:{
        id:"dash-1",name:"Fixture custom dashboard",chart_count:1,layout:"v2"}});
+     const readback=await call("browser_inspect_object",{kind:"dashboard",counter});
+     assert.deepEqual(readback,{status:"OK",data:{id:"dash-1",counter:{dashboard_id:"dash-1",chart_id:"chart-1",
+       value:17,window_start:counter.start,window_end:counter.end}}});
+     await fixturePage.getByText("Counter: "+readback.data.counter.value,{exact:true}).waitFor({state:"visible"});
      const png=await call("browser_capture",{kind:"viewport"});
      assert.equal(png.status,"OK");
      assert.deepEqual(png.data.scope.object,object);
    }
+   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT"});
    assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-other",view:"hub"}),
      {status:"SURFACE_NOT_OBSERVED"});
    assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1"}),{status:"INVALID_INPUT"});
