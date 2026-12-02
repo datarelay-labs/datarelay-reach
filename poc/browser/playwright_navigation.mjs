@@ -4,6 +4,7 @@ const surfaces=Object.freeze({
  dashboard:"/home",
  alerts:"/alerts",
  cases:"/cases",
+ sensors:"/system/collect/sensors",
  panoramic:"/investigate/panoramic/suspect_private",
  threat_hunting:"/investigate/threat-hunting"
 });
@@ -11,8 +12,8 @@ const controls=Object.freeze({
  content_search:{surfaces:["dashboard"],locator:page=>page.getByPlaceholder("Content Search",{exact:true})
    .and(page.locator('input:is([type="text"],[type="search"],:not([type]))')),editable:true},
  search:{surfaces:["dashboard","alerts"],locator:page=>page.getByRole("button",{name:"Search",exact:true})},
- analysis:{surfaces:["cases"],locator:page=>page.getByRole("tab",{name:"Analysis",exact:true})},
- timeline:{surfaces:["cases"],locator:page=>page.getByRole("tab",{name:"Timeline",exact:true})}
+ analysis:{surfaces:["cases","case_detail"],locator:page=>page.getByRole("tab",{name:"Analysis",exact:true})},
+ timeline:{surfaces:["cases","case_detail"],locator:page=>page.getByRole("tab",{name:"Timeline",exact:true})}
 });
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
@@ -20,11 +21,33 @@ const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\
 const timeout=5000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
+const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
+const indexPattern=/^aella-[A-Za-z0-9_.-]{1,127}$/;
+const casePath=/^\/cases\/case-detail\/[A-Za-z0-9_-]{1,128}(?:&view=[A-Za-z0-9_-]+)?$/;
+const alertPath=/^\/alerts\/alert\/aella-[A-Za-z0-9_.-]{1,127}\/[A-Za-z0-9_-]{1,128}$/;
+export function matchBrowserSurface(path){
+ return byPath.get(path)??(casePath.test(path)?"case_detail":alertPath.test(path)?"alert_detail":null);
+}
+
+function navigationTarget(input){
+ if(!input||typeof input.surface!=="string")return null;
+ if(input.surface==="case_detail"){
+   if(!exact(input,["surface","id"])||typeof input.id!=="string"||!idPattern.test(input.id))return null;
+   return "/cases/case-detail/"+input.id;
+ }
+ if(input.surface==="alert_detail"){
+   if(!exact(input,["surface","id","index"])||typeof input.id!=="string"||!idPattern.test(input.id)||
+      typeof input.index!=="string"||!indexPattern.test(input.index))return null;
+   return "/alerts/alert/"+input.index+"/"+input.id;
+ }
+ return exact(input,["surface"])&&Object.hasOwn(surfaces,input.surface)?surfaces[input.surface]:null;
+}
+
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null}={}){
   let busy=false;
   function location(){
     const url=new URL(page.url());
-    return url.origin===origin?byPath.get(url.pathname)??null:null;
+    return url.origin===origin?matchBrowserSurface(url.pathname):null;
   }
   async function run(action){
     if(busy)return {status:"BROWSER_BUSY"};
@@ -83,15 +106,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   return Object.freeze({
     capture,
     navigate:parameters=>{
-      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-         Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"surface")||
-         typeof parameters.surface!=="string"||!Object.hasOwn(surfaces,parameters.surface))
-        return Promise.resolve({status:"INVALID_INPUT"});
+      const path=navigationTarget(parameters);
+      if(!path)return Promise.resolve({status:"INVALID_INPUT"});
       const {surface}=parameters;
       return run(async()=>{
-        const response=await page.goto(origin+surfaces[surface],{waitUntil:"domcontentloaded",timeout:15000});
+        const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:15000});
         if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
         if(response?.ok()!==true||location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
+        if((surface==="case_detail"||surface==="alert_detail")&&new URL(page.url()).pathname.split("&view=")[0]!==path)
+          return {status:"SURFACE_NOT_OBSERVED"};
         return {status:"OK",data:{surface}};
       });
     },

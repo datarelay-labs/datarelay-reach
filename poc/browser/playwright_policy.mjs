@@ -1,12 +1,12 @@
 // Browser-side and API effects use the same reviewed path registry. This
 // policy runs in the private HTTPS relay, including for redirected requests.
+import {matchBrowserSurface} from "./playwright_navigation.mjs";
 const loginPages=new Set(["/","/login","/local/login","/checkAuthentication","/landing","/mfaverify","/mfasetup"]);
 const identity=new Set(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"]);
 const loginReads=new Set(["/auth/is_authenticated_first_vector","/auth/is_sso_user","/auth/is_global_sso"]);
 const loginPosts=new Set(["/auth/is_account_locked","/auth/get_user_login_strategy","/auth/getmfakey",
  "/local/login/callback","/totp/verify","/backupcode/verify"]);
-const views=new Set(["/home","/alerts","/cases","/investigate/panoramic/suspect_private","/investigate/threat-hunting"]);
-const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings"]);
+const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings","/api/devices","/api/get_sensor_record"]);
 const readPosts=new Set(["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"]);
 const staticAsset=/^\/(?:[A-Za-z0-9_-]+\.(?:js|css|ico)|assets\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|css|json|svg|png|gif|webp|woff2?|ttf))$/i;
 const caseResource=/^\/api\/cases\/[A-Za-z0-9_-]+(?:\/(?:alerts|details|graph|comments|activity))?$/;
@@ -24,8 +24,8 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
  if(method==="GET"||method==="HEAD"){
    if(identity.has(path))return !url.search;
    if(mode==="HUMAN")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
-     /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||views.has(path);
-   if(mode==="AI")return views.has(path)||readApis.has(path)||caseResource.test(path)||staticAsset.test(path);
+     /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path)!==null;
+   if(mode==="AI")return matchBrowserSurface(path)!==null||readApis.has(path)||caseResource.test(path)||staticAsset.test(path);
    return false;
  }
  if(mode==="HUMAN"){

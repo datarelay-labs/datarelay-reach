@@ -112,3 +112,21 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
  const disabled=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
  assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
+
+test("detail navigation validates scoped object identifiers and supports Sensor Overview",async()=>{
+ const origin="https://fixture.invalid",seen=[];
+ let url=origin+"/home";
+ const browser=createBrowserNavigation({url:()=>url,goto:async destination=>{
+   seen.push(destination);
+   url=destination;
+   return {ok:()=>true,status:()=>200};
+ }},origin,async()=>({authenticated:true}));
+ for(const request of [{surface:"case_detail",id:"case-1"},
+   {surface:"alert_detail",id:"alert-1",index:"aella-ser-2026.12.02"},{surface:"sensors"}])
+   assert.deepEqual(await browser.navigate(request),{status:"OK",data:{surface:request.surface}});
+ assert.deepEqual(seen,[origin+"/cases/case-detail/case-1",origin+"/alerts/alert/aella-ser-2026.12.02/alert-1",
+   origin+"/system/collect/sensors"]);
+ for(const invalid of [{surface:"case_detail",id:"../case-2"},{surface:"alert_detail",id:"alert-2",index:"other-index"},
+   {surface:"case_detail",id:"case-1",tenant:"foreign"},{surface:"sensors",id:"fake"}])
+   assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
+});
