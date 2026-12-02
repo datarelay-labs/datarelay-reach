@@ -56,6 +56,8 @@ node poc/cert-verify/launcher.mjs --config deploy/personal.example.json \
   --target /etc/isoc-mcp/target.json --owner-secret-file /etc/isoc-mcp/owner.secret
 ```
 
+An example hardened unit is `deploy/isoc-mcp-playwright.service.example` (untested under systemd).
+
 `target.json` is secret-free: `{"version":1,"origin":"https://<dp>","pin":"sha256//<base64 SPKI>","account":"<label>","captureSurfaces":["dashboard"]}`. The owner secret file must be a regular, non-symlink file owned by the service user with no group/other access. Clients never choose the target.
 
 Owner flow: open `https://<gateway>/native-login/owner/`, sign in once with the owner secret (HttpOnly session, lockout after repeated failures), then approve the connection in the assistant. The console lists the one-time trusted login link for that request; the owner completes the product login/MFA in the fixed viewer and returns control. Connections are admitted only while the owner console session is active. The ingress must forward `/native-login/` (see `deploy/dev/dp.isoc.ooo.conf`).
