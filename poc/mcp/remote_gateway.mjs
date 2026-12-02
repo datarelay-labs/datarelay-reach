@@ -14,6 +14,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
  let http,closed=false,consent;
  const native=new Map();
+ const memberOf=new Map();   // connection -> signed-in member (service mode), for revocation by member
  const preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
  // Service-private, bounded metadata only. No tool exposes this buffer.
  const audit=[];
@@ -24,6 +25,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  async function disposeNative(owner){
    const entry=native.get(owner);if(!entry)return;
+   memberOf.delete(owner);
    if(!entry.disposal)entry.disposal=(async()=>{
      let b;
      try{b=await entry.binding;}catch(e){
@@ -74,6 +76,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    if(native.has(owner)||native.size>=maxSessions)return false;
    const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
    native.set(owner,entry);preparing.add(owner);
+   if(typeof context.member==="string")memberOf.set(owner,context.member);
    try{
      const verified=await verifyPrepared(owner,request.signal,true);
      return verified&&!request.signal.aborted;
@@ -178,7 +181,18 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
      return Object.freeze({transport,native_reservations:native.size,pending_native_preparation:preparing.size,
        complete:transport.complete&&native.size===0&&preparing.size===0});
    }
-   return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),cleanupStatus,close:async()=>{
+   return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),cleanupStatus,
+   // Immediately ends every running or pending connection that a member opened: tokens are revoked
+   // and the native binding (DP logout, browser, profile) is disposed. Returns how many were ended.
+   revokeMember:async member=>{
+     if(typeof member!=="string"||!member)return 0;
+     const owners=[...memberOf].filter(([,id])=>id===member).map(([owner])=>owner);
+     await Promise.allSettled(owners.map(async owner=>{
+       try{await enrollment.revokeConnection(owner);}finally{await disposeNative(owner);}
+     }));
+     return owners.length;
+   },
+   close:async()=>{
      if(closed)return;closed=true;consent?.close();
      try{await enrollment.close();}finally{await http.close();await Promise.allSettled([...native.keys()].map(disposeNative));}
    }});

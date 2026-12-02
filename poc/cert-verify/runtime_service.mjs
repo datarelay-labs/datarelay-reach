@@ -41,7 +41,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});
    state="RUNNING";
-   return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),stats:()=>Object.freeze({runtimeStarts}),
+   return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),revokeMember:member=>gateway.revokeMember(member),stats:()=>Object.freeze({runtimeStarts}),
      // Trusted operator only: running transport does not assert a DP session.
      health:()=>Object.freeze({state,transport_running:state==="RUNNING",native_login_verified:false,controller_cleanup:controllerCleanup,cleanup:gateway.cleanupStatus()}),
      close:()=>{

@@ -3,7 +3,7 @@
 // printed once to the operator's terminal; only its SHA-256 is stored, in a
 // 0600 file. There is no shared secret. Removing a member or rotating a code
 // takes effect when the running Gateway receives SIGHUP (systemctl reload) or restarts;
-// a running binding of a removed member ends on its own inactivity/session limit.
+// the member's running and pending connections are ended at that moment.
 //
 //   node poc/cert-verify/members_cli.mjs --members-file roster.json add alice
 //   node poc/cert-verify/members_cli.mjs --members-file roster.json rotate alice

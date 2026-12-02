@@ -244,7 +244,7 @@ test("roster reload adds, rotates and removes members without a restart",async()
   assert.deepEqual(channel.memberIds(),["alice","bob","carol"]);
   // alice unchanged, bob removed, carol's invitation rotated, dave added
   const result=channel.reload([entry("alice","a"),entry("carol","x"),entry("dave","d")]);
-  assert.deepEqual(result,{added:1,removed:1,rotated:1});
+  assert.deepEqual({...result,ended:[...result.ended].sort()},{added:1,removed:1,rotated:1,ended:["bob","carol"]});
   assert.deepEqual(channel.memberIds(),["alice","carol","dave"]);
   assert.equal(channel.identify(asRequest(aliceCookie)),"alice");                 // untouched member keeps their console
   assert.equal(channel.identify(asRequest(bobCookie)),null);                      // removed: console gone

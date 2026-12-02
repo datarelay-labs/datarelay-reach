@@ -174,8 +174,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   identify:req=>session(req)?.member??null,
   memberIds:()=>[...roster.keys()].sort(),
   // Roster reload without a restart: new sign-ins and new connections change at once.
-  // Consoles and pending links of removed or re-keyed members are dropped; a running
-  // binding of a removed member keeps its lease and ends on its own limits.
+  // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists
+  // those members so the caller can end their running connections (gateway revokeMember).
   reload:members=>{
    if(closed)throw bad();
    const next=parseRoster(members);
@@ -183,14 +183,14 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     for(const [key,entry] of consoles)if(entry.member===id)consoles.delete(key);
     for(const [key,entry] of pending)if(entry.member===id)remove(key);
    };
-   let added=0,removed=0,rotated=0;
+   let added=0,removed=0,rotated=0;const ended=[];
    for(const [id,hash] of next){
     if(!roster.has(id)){state.set(id,{profile:null,validating:false,failures:0,lockedUntil:0});added++;}
-    else if(!roster.get(id).equals(hash)){dropSessions(id);rotated++;}
+    else if(!roster.get(id).equals(hash)){dropSessions(id);rotated++;ended.push(id);}
    }
-   for(const id of roster.keys())if(!next.has(id)){dropSessions(id);state.delete(id);removed++;}
+   for(const id of roster.keys())if(!next.has(id)){dropSessions(id);state.delete(id);removed++;ended.push(id);}
    roster=next;
-   return Object.freeze({added,removed,rotated});
+   return Object.freeze({added,removed,rotated,ended:Object.freeze(ended)});
   },
   authorizeOwner:async req=>session(req)?.member??null,
   ownerChannelReady:async()=>!closed,

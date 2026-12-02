@@ -122,8 +122,11 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
   reloading=true;
   try{
    const fresh=await readRoster(membersPath,{uid});
-   const result=ownerChannel.reload(fresh.members);
-   log(JSON.stringify({event:"roster_reloaded",members:ownerChannel.memberIds().length,...result}));
+   const {ended,...result}=ownerChannel.reload(fresh.members);
+   // A removed or re-keyed member's running and pending connections end now, not at their own limits.
+   let revoked=0;
+   for(const id of ended)revoked+=await runtime.revokeMember?.(id)??0;
+   log(JSON.stringify({event:"roster_reloaded",members:ownerChannel.memberIds().length,...result,revoked}));
   }catch(error){
    log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
   }finally{reloading=false;}

@@ -25,7 +25,7 @@ import {startServiceLauncher} from "../cert-verify/launcher.mjs";
 import {openConfiguredPlaywrightRuntime} from "../cert-verify/deployment_config.mjs";
 import {browserRead} from "./read_catalog.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
-import {addMember} from "../cert-verify/members_cli.mjs";
+import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
 async function freePort(){
  const server=createServer();
@@ -58,7 +58,7 @@ function memorySnapshot(pid){
  return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0)};
 }
 
-async function runService(t,{authenticate=false,saturate=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -130,11 +130,11 @@ async function runService(t,{authenticate=false,saturate=false}={}){
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
-  let exited,exitCode;
+  let exited,exitCode,handle;
   if(authenticate){
-   const processHandle=new EventEmitter();
+   const processHandle=handle=new EventEmitter();
    processHandle.exit=code=>{exitCode=code;};
-   service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,
+   service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
     processHandle,log:line=>{out+=line;},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
      openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
       openBinding:options=>openPlaywrightBinding({...options,attachHuman:async info=>{
@@ -363,6 +363,46 @@ async function runService(t,{authenticate=false,saturate=false}={}){
     const foreignSession=await rpc(foreign,"resources/read",{uri},{sessionId:owner.sessionId});
     assert.equal(foreignSession.status(),404);
    }
+   if(idle){
+    // Real Chromium sessions that stop being used are closed by the inactivity limit alone:
+    // DP logout, browser and profile gone, token dead, nothing left for shutdown to do.
+    assert.equal((await owned(pid)).length,2);
+    assert.equal((await call(a,"browser_snapshot",{})).isError,false);
+    for(let attempt=0;attempt<300&&(await owned(pid)).length;attempt++)await pause(100);
+    assert.deepEqual(await owned(pid),[],"idle sessions are fully cleaned up");
+    assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
+    assert.equal((await rpc(a,"tools/list",{})).status(),401);
+    assert.equal((await rpc(b,"tools/list",{})).status(),401);
+    // The listener keeps serving; every reservation, transport and preparation is released.
+    for(let attempt=0;attempt<100&&service.runtime.health().cleanup.native_reservations!==0;attempt++)await pause(100);
+    const {native_reservations,pending_native_preparation,transport}=service.runtime.health().cleanup;
+    assert.deepEqual([native_reservations,pending_native_preparation,transport.active_transports,transport.disposing,transport.quarantined],[0,0,0,0,0]);
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.equal(exitCode,0);
+    return;
+   }
+   if(revoke){
+    // The operator removes alice and sends SIGHUP: her running session ends at once, bob's is untouched.
+    assert.equal((await owned(pid)).length,2);
+    assert.equal((await call(a,"browser_snapshot",{})).isError,false);
+    assert.equal(await removeMember(rosterPath,"alice"),true);
+    handle.emit("SIGHUP");
+    for(let attempt=0;attempt<100&&!out.includes('"event":"roster_reloaded"');attempt++)await pause(100);
+    assert.match(out,/"event":"roster_reloaded"[^}]*"removed":1[^}]*"revoked":1/u);
+    for(let attempt=0;attempt<100&&(await owned(pid)).length!==1;attempt++)await pause(100);
+    assert.equal((await owned(pid)).length,1,"alice's browser and profile are gone");
+    assert.deepEqual(logouts,[a.account],"alice was logged out of her DP");
+    assert.equal((await rpc(a,"tools/list",{})).status(),401,"alice's token no longer works");
+    assert.equal((await call(b,"browser_snapshot",{})).isError,false,"bob is unaffected");
+    const again=await browser.newContext({serviceWorkers:"block"});
+    const page=await again.newPage();
+    await page.goto(origin+"/native-login/member/");
+    await page.locator("input[name=member]").fill("alice");
+    await page.locator("input[name=code]").fill(alice.invitation);
+    await page.getByRole("button",{name:"Sign in"}).click();
+    assert.equal(await page.getByRole("heading",{name:/Signed in as/}).count(),0,"a removed member cannot sign in again");
+    await again.close();
+   }
    assert.equal(await service.shutdown.stop("SIGTERM"),0);
    assert.equal(exitCode,0);
    assert.deepEqual(logouts.sort(),users.map(user=>user.account).sort());
@@ -410,3 +450,7 @@ test("D09 members cannot fetch each other's original PNGs over MCP and active sh
  {timeout:180000},t=>runService(t,{authenticate:true}));
 test("D09 ten simultaneous bindings across two DPs refuse an eleventh and recover one slot",
  {timeout:240000},t=>runService(t,{authenticate:true,saturate:true}));
+test("D09 removing a member and sending SIGHUP ends that member's running session immediately and leaves others alone",
+ {timeout:180000},t=>runService(t,{authenticate:true,revoke:true}));
+test("D09 idle real sessions are closed by the inactivity limit with DP logout and complete cleanup",
+ {timeout:180000},t=>runService(t,{authenticate:true,idle:true}));

@@ -78,7 +78,7 @@ node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json l
 node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
 ```
 
-Roster reload (SIGHUP) takes effect for new sign-ins and new connections at once and drops a removed or re-keyed member's open consoles and pending login links. A browser session that member already has running is not force-closed; it ends on the 30-minute inactivity limit or the native session limit. To cut one off sooner, restart the service. A bad roster file is rejected and the current roster stays in force.
+Roster reload (SIGHUP) takes effect for new sign-ins and new connections at once and drops a removed or re-keyed member's open consoles and pending login links. A removed or re-keyed member's running or pending connections are ended at once: their MCP token stops working, the DP session is logged out and the browser profile is removed, and the capacity slot is freed. Other members are not affected. A bad roster file is rejected and the current roster stays in force.
 
 The example central unit is `deploy/isoc-mcp-playwright.service.example`. Install the pinned Playwright Chromium at the service-readable path in `PLAYWRIGHT_BROWSERS_PATH`, outside the home directories protected by the unit. The unit uses `KillMode=mixed` so the Gateway can complete native logout and remove profiles before systemd stops the child processes. Verify the hardened unit and host-level egress on the deployment host.
 

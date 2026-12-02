@@ -143,7 +143,7 @@ test("SIGHUP reloads the member roster in place; a bad file keeps the current ro
   f.proc.emit("SIGHUP");
   await waitFor(()=>f.lines.some(line=>line.includes("roster_reloaded")));
   assert.deepEqual(channel.memberIds(),["alice","carol"]);
-  assert.deepEqual(JSON.parse(f.lines.find(line=>line.includes("roster_reloaded"))),{event:"roster_reloaded",members:2,added:1,removed:1,rotated:0});
+  assert.deepEqual(JSON.parse(f.lines.find(line=>line.includes("roster_reloaded"))),{event:"roster_reloaded",members:2,added:1,removed:1,rotated:0,revoked:0});
   // a corrupt or loose file is refused and logged with a code only
   await writeFile(paths.membersPath,"{broken",{mode:0o600});
   f.proc.emit("SIGHUP");
