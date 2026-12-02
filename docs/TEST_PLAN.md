@@ -2,7 +2,7 @@
 
 D09 first-release gates target the central service with 10 concurrent users and native DP login. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
 
-현재 상태: 전체 NOT_RUN. 실제 제품 및 실제 Client 증거를 생성하기 전에는 PASS를 주장하지 않는다.
+현재 상태: 실제 ChatGPT 로그인/hand-back 및 일부 조회 증거 존재; 전체 제품 인수 미완료. 정확한 후보별 실제 증거 없이 PASS를 주장하지 않는다.
 
 ## 1. 검증 계층
 
@@ -61,7 +61,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - Traffic application groups: create an unassigned group with built-in and tenant-visible custom applications, then edit its name and membership. Compare the entire saved membership and empty usage list in native detail and UI readback. Exercise native denial, a stale baseline and an application ID outside the tenant catalog.
 - Custom traffic application match-criteria update (real DP NOT_RUN): edit an unassigned, unused definition in a concrete lab tenant with native Root scope. Compare the prior native detail, the baseline, the saved criteria and the unchanged name, app ID and empty usage list in native detail and UI readback. Exercise native denial, a stale baseline, an application already used by a group, a foreign tenant scope and an unchanged request. Verify the native PUT contract and IPv4 and IPv6 behavior before certifying address matching.
 
-### Current branch evidence
+### Detailed operation acceptance cases and historical fixture scope
 
 - **Synthetic and fixture evidence only:** Track C candidates for JSON and VXLAN packet receiver creation, direct and Data Analyzer-managed JSON receiver edits, sensor profile creation, cloning and assignment, modular Log Forwarder settings including compression and raw log capture, sensor profile log filter assignment, packet deduplication, stream slicing, handshake failure and flood detection settings, metadata summarization, sensor buffer enablement and sizing, IDS networks, log sources, parser routing and Log Source Metadata, connector activation, log filter assignment, AD connectivity testing and AD collection interval edits, asset tag updates and readback, TIP feed enablement and ingestion status, enrichment updates including Custom Geo country, city and region edits, self-managed AI and system timezone settings, license overview, notification settings, native case creation from specific alerts, rename, status edits and comment creation or author-only edits, tenant email recipient creation and timezone edits, log filters and saved queries, detection profiles, preference updates, tenant assignment and alert suppression, watchlists and alert filters, ATH definitions, schedules, query and threshold preview, manual execution for actionless definitions, and run history, dashboard and chart creation, native dashboard counter data, report schedule creation and send-time edits, Cluster Health rule creation and System Action Center description edits, Auto Triage rename, and Syslog parser verification.
 - **System Action Center edit acceptance.** Change the description of a designated custom lab rule. Compare the saved description, check, enabled state and notification actions with the native editor. Exercise native edit denial and confirm notification behavior with approved lab events. [Stellar Cyber System Action Center guide](https://docs.stellarcyber.ai/7.0.x/Configure/System-Action-Center.htm)
@@ -121,7 +121,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 
 PR은 영향 테스트를 우선 수행하며 필요할 때만 통합 범위를 넓힌다. 최종 qualification은 현 HEAD에 대해 전체 필요한 검증을 수행한다. 제품 릴리즈의 고위험 승인·운영 변경은 별도 절차를 따른다.
 
-Owner Revision 12: actual Steel-reference PoC evidence supports selection of direct Playwright; authenticated Steel MCP control is not a required test. Product-owned native login/hand-back, RBAC/TLS/expiry, original client artifact delivery, user templates, rendering, discriminating filter and full user E2E remain required. Do not promote reference PASS to product PASS.
+Direct Playwright is the selected runtime; historical reference evidence is not a product gate. Product-owned native login/hand-back, RBAC/TLS/expiry, original client artifact delivery, user templates, rendering, discriminating filter and full user E2E remain required. Do not promote reference PASS to product PASS.
 
 ## P1-V viewer-specific verification supplement (extends T01/T03/T11/T21/T23/T24)
 
@@ -136,3 +136,18 @@ Owner Revision 12: actual Steel-reference PoC evidence supports selection of dir
 | V07 | Artifact separation | No login frames available to AI; post-hand-back original PNG dimensions/hash unchanged; U14 actual client file/template/render acceptance remains mandatory |
 
 Register every added fixture in the existing test/CI contract. Run affected deterministic tests before integration confirmation; synthetic passes do not satisfy V06 or U01/U07/U14/U15. Record measured values and owner acceptance of the real UX; no unverified speedup claim. Never record real credential entry in tests or telemetry.
+
+## P1-A browser control and capture verification (extends T21–T24, U02/U14/U15)
+
+| ID | Verification | Required evidence |
+|---|---|---|
+| A01 | Installed runtime and baseline | Actual Chromium semantic snapshot with reference resolution, geometry and bounded projection; compare latency, nodes/bytes/calls and existing fixed controls |
+| A02 | Dynamic reference and safety | Menu/table/tab/field actions, duplicate labels, detachment, rerender, navigation, foreign member/DP/page and stale revision; zero wrong-target actions, clear denial |
+| A03 | Readiness and outcome | Delayed/failed API and chart rendering, loading/empty/partial/denied states, exact visible object/scope/filter and post-action verification; DOMContentLoaded is insufficient |
+| A04 | Hybrid workflow | API search to actual matching Alert/Case/related Alert/Timeline, dashboard/sensor, visible filters and graph/Canvas vision fallback; role/tenant parity and prompt-injection/secret exclusion |
+| A05 | Delta and batch | Base mismatch/full fallback, bounded sequence/deadline, per-step policy, failure stops, no uncertain mutation replay; compare bytes, calls, p50/p95/p99 and overall workflow time |
+| A06 | Genuine native resolution | FHD/QHD/4K candidate output, device-pixel dimensions, region/element/viewport and bounded full-page/tiled captures, layout/filters restored, masking before capture, hash and no interpolation/preview substitution |
+| A07 | Original client file | Actual ChatGPT and Claude each create template PPTX and DOCX with same source PNG bytes, rendering and extracted SHA-256; expiry/foreign access/limits, no manual Base64 bridge |
+| A08 | Capacity and regression | 1/10 distinct users, same/mixed DP, active login and AI capture, queue/caps, CPU/RSS/tmpfs/swap, latency and cleanup; existing API, viewer, session and security regressions |
+
+Use measured baseline/candidate comparisons and record exact host/build/workload, actual DP wait and client time separately. BROWSER_RESEARCH numbers are candidate engineering targets, not hard-coded SLA; tune from evidence without weakening correctness/security. Register new tests in the existing CI contract. Actual live-client acceptance, role/tenant parity and full user/surface gates remain mandatory.

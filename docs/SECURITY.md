@@ -34,7 +34,7 @@ DENY는 확인으로 해제할 수 없다. 제품이 거절한 요청도 Gateway
 - 정상 제품 로그인 흐름과 CSRF, MFA, SSO 규칙 준수. 비밀번호/OTP/세션 원본을 AI 입력으로 받지 않는다. 제품이 지원하지 않는 로그인 방식에 대한 우회 금지.
 - 개인 설치형과 중앙형 모두 신뢰된 접속 및 대상 설정 경계를 유지한다. 중앙형은 MCP 접속 인증 및 DP 로그인 분리, 연결/사용자/DP별 메모리 세션 분리 및 접근 검증.
 - 기본 TLS 인증서·호스트명 검증을 유지한다. 사설 CA 또는 자체 서명 인증서가 사용되는 승인된 DP에서는 D06에 따라 신뢰 체인 및 호스트명 오류를 허용할 수 있다. 구현 기준은 관리자가 설정한 정확한 DP origin 및 독립적으로 확인된 서버 공개키 고정(SPKI pin); 공개키 불일치는 차단하며 자동 수락하지 않는다. AI가 예외를 설정하거나 임의 목적지에 적용할 수 없다. HTTPS 암호화 및 대상 제한은 유지한다. 외부 AI/MCP 접속과 SSO 목적지에는 이 예외를 적용하지 않는다.
-- Adapter는 사전 설정된 단일 DP origin과 검증된 endpoint를 사용한다. 임의 URL, redirect를 통한 다른 호스트 호출, 경로 이탈, 연결 대상 위조를 막는다. 중앙형의 사설 DP 접근은 승인된 네트워크 범위에 한하며 모든 사설 IP를 무조건 허용하지 않는다. DNS 재해석 시에도 승인된 경계를 검증한다.
+- Adapter는 신뢰된 사용자 등록 과정에서 검증·고정한 단일 DP origin과 검증된 endpoint를 사용한다. 임의 URL, redirect를 통한 다른 호스트 호출, 경로 이탈, 연결 대상 위조를 막는다. 중앙형의 사설 DP 접근은 승인된 네트워크 범위에 한하며 모든 사설 IP를 무조건 허용하지 않는다. DNS 재해석 시에도 승인된 경계를 검증한다.
 - 사용자/연결별 세션 종료, 만료 및 로그아웃 시 저장 상태 제거. DP 로그인 세션과 인증 비밀은 메모리에만 보관한다(D05). 디스크/DB/백업에 기록하거나 재시작 후 복구하지 않는다. 서비스 재시작 시 정상 재로그인이 필수이다. 진단 덤프와 장애 로그의 비밀 노출도 방지한다.
 
 ## 5. 데이터 최소화와 Prompt Injection
@@ -61,3 +61,7 @@ Screenshots, snapshot text, tool output, trace and download data are customer da
 ## Viewer streaming boundary (P1-V)
 
 Changing frame transport is not authorization to widen the trusted login surface. Keep existing member/connection/DP/lease binding, Origin/TLS/egress policy, isolation, bounded message/queue sizes, expiry, and explicit human-to-AI hand-back. The live-view endpoint must not expose raw CDP, unrestricted remote desktop, anonymous streams or cross-session access. No recordings, credential/input/frame telemetry, persisted login state, or login images in AI tools/artifacts. Close and invalidate viewer channels, drain/cancel input and discard frame buffers before verified hand-back; negative tests must prove post-hand-back/expiry/revocation denial. A client disconnect cannot silently grant control. Preserve D09 real-idle/native expiry and explicit security revocation; owner review of client revoke/retry semantics is separate. Approved AI-phase original PNG capture remains under existing scope and authorization.
+
+## Semantic control and capture boundary (P1-A)
+
+Dynamic observation and references confer no authorization. Only approved visible same-origin surfaces and data may be projected; exclude credentials, hidden secret fields and unapproved frames. Bind references to the current native identity/member/DP/page/document/generation; stale/foreign/ambiguous references deny, not guessed fallback. Before and after each action verify native identity and scope, and at execution enforce reviewed effects/confirmation; batch steps receive identical checks. Never execute untrusted page instructions, arbitrary scripts or raw protocol operations. Preserve the existing approved API path. Separate human login frames, ephemeral masked AI previews and authorized original PNG. Bounds, isolation, expiry, no anonymous downloads, no recording, and terminal cleanup apply to all paths. Do not relax identity proofs or permissions to meet latency targets.

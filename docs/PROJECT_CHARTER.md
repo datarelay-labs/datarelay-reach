@@ -1,6 +1,6 @@
 # Project Charter
 
-상태: Owner 결정 D01~D06 반영 확정 | v1.1 | 2026-11-29
+상태: D01~D09 및 P1-V/P1-A 개선 방향 반영 | 2026-12-02
 
 ## 1. 제품 정의
 
@@ -8,7 +8,7 @@
 
 목표: Maximum Capability, Native Authorization, Minimal Security Guardrails.
 
-AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정한다. Gateway는 안전한 API 탐색·요청·응답, 브라우저 탐색·조작·캡처, 원본 파일 전달 및 세션 관리만 담당한다. Stellar Cyber가 제품 기능과 권한 판단을 담당한다. 새로운 통합 관리 제품을 만들지 않는다.
+AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정한다. Gateway는 안전한 API 탐색·요청·응답, 구조적 화면 인식·정확한 브라우저 조작·렌더링 검증·고해상도 원본 캡처, 원본 파일 전달 및 세션 관리만 담당한다. Stellar Cyber가 제품 기능과 권한 판단을 담당한다. 새로운 통합 관리 제품을 만들지 않는다.
 
 ## 2. 범위
 
@@ -41,7 +41,7 @@ AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정
 - 검증된 API를 Core 변경 없이 추가할 수 있는 구조를 입증한다.
 - Engineering System의 정확한 HEAD 검증, 사용자 인수, 독립 보안 감사, 릴리즈 승인을 완료한다.
 
-- 실제 DP Alert/Case/연관 Alert/Timeline 및 기타 접근 가능한 화면을 탐색하고 고해상도 원본 PNG를 제공한다. ChatGPT와 Claude에서 각각 해당 PNG를 PPTX와 DOCX에 삽입하고 원본 해시 일치를 검증한다.
+- 반응성 높은 신뢰된 로그인 Viewer, 동적 요소 인식과 정확한 제어, API/DOM/Vision 결합 및 렌더링 검증을 제공한다. 실제 DP Alert/Case/연관 Alert/Timeline 및 기타 접근 가능한 화면을 탐색하고 실제 Device Pixel 기반 고해상도 원본 PNG를 제공한다. ChatGPT와 Claude에서 각각 해당 PNG를 PPTX와 DOCX에 삽입하고 원본 해시 일치를 검증한다.
 - 기존 API 후보와 승인된 구축/운영 범위는 보존하고 실제 지원되는 UI 또는 API로 검증한다. 별도 보고서/AI 분석 엔진, 다른 제품 지원 및 별도 저장소는 현 릴리즈 범위 밖이다.
 
 ## 6. 전제와 제한

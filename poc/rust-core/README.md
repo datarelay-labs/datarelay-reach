@@ -1,4 +1,6 @@
-# Rust performance core — candidate projection
+# Rust performance core — current scope and historical benchmarks
+
+D07/D08/D09: existing Rust core is retained; current product browser is direct Playwright, not the legacy Electron proof fixture below. Historical benchmark/fixture sections are evidence at their recorded baseline only, not current deployment instructions. P1-A uses JS/TS for native browser interaction and Rust for measured hot paths; follow docs/ROADMAP.md and docs/DESIGN.md. Actual client/DP acceptance remains separate.
 
 D07 first implementation. This library is not a gateway or authorization
 mechanism. It is not connected to any live DP, native browser, or MCP tool.

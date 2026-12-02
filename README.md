@@ -4,12 +4,12 @@
 
 사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
 
-## Current direction — Owner Revision 13 (2026-12-02)
+## Current direction — D07/D08/D09 + P1-V/P1-A (2026-12-02)
 Browser First, API Optimized: provide authenticated DP Web UI navigation and native evidence capture alongside existing Internal API operations. Prefer structured API search/aggregation for large data; use browser for actual UI and otherwise supported product workflows. ChatGPT/Claude investigate, select evidence and compose reports using user-provided templates; the Gateway is not a document generator. Stellar Cyber only for this release; reusable adapter seam, no separate product. See ROADMAP for execution order, DESIGN for tool boundaries and TEST_PLAN for actual two-client PNG-to-document acceptance.
 
 **Service-first (D09):** SE and approved partners only; users enter their own authorized DP address and authenticate using DP native login (no separate service account). Up to 10 concurrent users on the same or different DPs; isolated sessions, 30-minute idle expiry, native RBAC. See DECISIONS D09.
 
-**Selected runtime:** one ISOC MCP Gateway, direct Playwright library integration, existing Rust Core and one owner-bound session manager. Steel is a login/hand-back reference only, not a deployed dependency. Real DP reference login/MFA, authenticated UI control and PNG capture passed; actual client binary delivery failed. Continue P1/P2 implementation independently without further Steel qualification. Full product acceptance remains outstanding. See [D08](docs/DECISIONS.md) and [real-DP reference evidence](docs/evidence/2026-12-02-steel-real-dp-poc.md).
+**Selected runtime:** one ISOC MCP Gateway, direct Playwright library integration, existing Rust Core and one per-member native session manager. Steel is a login/hand-back reference only, not a deployed dependency. Real DP reference login/MFA, authenticated UI control and PNG capture passed; actual client binary delivery failed. Prioritize P1-V responsive trusted login and P1-A semantic AI control, verified readiness, hybrid API/DOM/vision and native high-resolution capture, with P2 actual client file delivery in parallel. Existing verified API functionality and security remain. Full product acceptance remains outstanding. See [D08](docs/DECISIONS.md) and [real-DP reference evidence](docs/evidence/2026-12-02-steel-real-dp-poc.md).
 
 ## 문서 구성 및 권위
 
@@ -23,6 +23,7 @@ Browser First, API Optimized: provide authenticated DP Web UI navigation and nat
 | [TEST_PLAN](docs/TEST_PLAN.md) | 요구사항별 테스트·실제 사용자 인수 기준 |
 | [ROADMAP](docs/ROADMAP.md) | 단계별 산출물, 완료 조건 및 개발 순서 |
 | [DECISIONS](docs/DECISIONS.md) | Owner 확정 사항 및 PoC 기반 기술 결정 |
+| [VIEWER_RESEARCH](docs/VIEWER_RESEARCH.md), [BROWSER_RESEARCH](docs/BROWSER_RESEARCH.md) | 검증된 기존 기술의 재사용 방향과 성능 측정 계획 |
 
 문서 중 MUST는 제공된 차터의 필수 요구사항 또는 그 실현에 필요한 보안 불변조건을 뜻한다. `제안`은 검토 전 구현 확정 사항이 아니며 `미검증`은 증거가 없는 상태이다. 본 패키지는 확정된 제품 요구사항의 기준선이다. DESIGN의 구현 후보와 PRODUCT_SPEC의 미확정 인터페이스는 PoC 결과에 따라 구체화한다. 확정된 제품 범위와 보안 경계는 Owner 승인 없이 변경하지 않는다. 중복 규정은 생성하지 않고 해당 문서를 참조한다.
 
@@ -39,14 +40,9 @@ Browser First, API Optimized: provide authenticated DP Web UI navigation and nat
 - [Canonical Engineering System](https://github.com/datarelay-labs/engineering-system), 현재 확인한 버전 1.7.0.
 - 참조: [AGENTS.md](https://github.com/datarelay-labs/engineering-system/blob/main/AGENTS.md), [.engineering/project.yaml](https://github.com/datarelay-labs/engineering-system/blob/main/.engineering/project.yaml), [DESIGN](https://github.com/datarelay-labs/engineering-system/blob/main/standards/DESIGN.md), [KNOWLEDGE](https://github.com/datarelay-labs/engineering-system/blob/main/standards/KNOWLEDGE.md), [SECURITY](https://github.com/datarelay-labs/engineering-system/blob/main/standards/SECURITY.md).
 - 기존 [ISOC Authenticated Web MCP](https://github.com/isoc-labs/isoc-authenticated-web-mcp)의 README, AGENTS.md, 프로젝트 메타데이터를 읽었다. 문서용 MCP는 Rust, HTTP 기반, 독립적인 사이트 로그인, connection별 세션 분리를 사용한다고 명시한다. 실제 코드의 재사용 적합성은 미검증이다.
-- Public 저장소 생성 및 접근 범위 확인 후 canonical adoption 도구로 실제 immutable baseline을 고정한다. AGENTS.md, .engineering/project.yaml, tests/release profile 등을 임의로 생성해 adoption PASS로 간주하지 않는다.
+- Engineering System adoption 완료; 실제 고정 baseline과 실행 규약은 AGENTS.md 및 .engineering/project.yaml 참조.
 - 제품 수준 명세는 PRODUCT_SPEC, 보안 계약은 SECURITY, 설계 후보는 DESIGN에 유지한다. ADR은 PoC 이후 되돌리기 어려운 결정을 확정할 때만 작성한다. Work Packet은 현재 작업 상태를 담고 제품 명세를 복제하지 않는다.
 
-## 첫 실행
+## Development and acceptance
 
-1. DECISIONS의 D01~D05 확정 완료.
-2. 지정된 Public 저장소 생성/확인 및 Engineering System 채택.
-3. TECHNICAL_POC 순서로 승인된 AIO에서 검증하고 근거 기록.
-4. ROADMAP의 독립 구현 트랙을 진행하고 실제 PoC 결과로 통합 인수 및 최종 설계를 확정.
-
-본 패키지에는 제품 내부 소스 코드, 실제 비공개 API 경로·요청 스키마, 고객 데이터, 인증정보를 포함하지 않는다. 실제 AIO 호출·테스트·코드 구현·GitHub 변경은 이번 문서 작성에서 수행하지 않았다.
+Follow AGENTS.md, the current ACTIVE Work Packet and ROADMAP. Current product service is deployed for development; actual ChatGPT login/hand-back and initial reads observed, full product and client artifact acceptance remain open. Use the current Playwright deployment guide and exact-candidate TEST_PLAN/SURFACE_RECONCILIATION/FULL_USER_E2E contracts. Dated files under docs/evidence and prior Git revisions are immutable historical evidence, not current execution instructions. The sole current execution order is ROADMAP; DECISIONS, PRODUCT_SPEC, DESIGN, SECURITY and TEST_PLAN define the active contracts. No release or production approval.

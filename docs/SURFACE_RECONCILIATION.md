@@ -2,7 +2,7 @@
 
 D09: initial service surface is central Linux deployment only; personal installation is a later milestone. Reconcile trusted user DP address selection, approved-team admission without separate service accounts, ten-user capacity, idle expiry and isolated same/mixed-DP sessions. Preserve all other capabilities and gate authority.
 
-Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, bounded browser tools and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
+Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, semantic browser observation, scoped dynamic references, readiness, verified actions, genuine native-resolution capture and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
 
 Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
 
@@ -24,7 +24,7 @@ Reconcile each capability and every exposed tool/control, installation/configura
 | S08 | Discover ATH and custom dashboard workflows, supported configuration and outputs, native role/scope checks, and cleanup controls |
 | S09 | Discover IDS Home/External Network options and CIDRs, Private IP Enrichment, and supported built-in GeoIP settings and Custom Geo overrides, including scope and applied-state feedback |
 | S10 | Discover supported post-install configuration controls and their version, deployment and permission prerequisites, saved/applied state feedback, and audit outcomes |
-| S11 | Browser navigation/snapshot/interactions/capture, accessible menus and bounded viewport/element/graph evidence, current session and visible object reconciliation |
+| S11 | Responsive trusted viewer; semantic snapshot and stale-reference handling, accurate browser interaction/readiness, bounded batch and hybrid API/vision, native-resolution viewport/element/region/graph evidence and current identity/object reconciliation (P1-V/P1-A) |
 | S12 | Artifact retrieval and original file access in actual ChatGPT and Claude; correct metadata, authorization, failure/expiry/cleanup, no UI-only preview misrepresented as file |
 
 ## Evidence and convergence

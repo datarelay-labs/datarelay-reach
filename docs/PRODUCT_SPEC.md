@@ -1,6 +1,6 @@
 # Product Specification
 
-상태: 제품 요구사항 v1.0 확정. 독립 트랙별 구현 진행 중; 실제 제품 인수는 미완료. Tool 이름/transport 등 계약 후보는 DESIGN을 참조하며 PoC 이후 확정한다.
+상태: 제품 요구사항 v1.0 확정. 독립 트랙별 구현 진행 중; 실제 제품 인수는 미완료. 기존 도구 계약을 유지하고 P1-V/P1-A 확장 계약은 DESIGN 및 검증 결과에 따른다.
 
 ## 1. 기능 요구사항
 
@@ -21,10 +21,10 @@
 | FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 ; 1차 서비스형 이후 후속 마일스톤 |
 | FR-14 | 중앙 서비스 (1차) | 승인 SE/파트너, 별도 서비스 계정 없이 DP Native Login 및 MCP OAuth; 최대 동시 사용자 10명(동일 DP/서로 다른 DP), 사용자·연결·DP·권한별 메모리 세션 및 아티팩트 격리, 용량 초과 처리, 감사 |
 | FR-15 | 제품 버전 호환 | 실제 버전 및 계약 확인; 지원 미확인 버전/operation에는 명시적 오류 |
-| FR-16 | Browser navigation | Authenticated same-user DP browser: discover accessible menus, tabs, links, fields, tables; click, select, search, scroll, hover, keyboard and wait as supported; no credentials or arbitrary script; apply SECURITY to all effects. |
-| FR-17 | Evidence capture | Capture current viewport or selected visible element/panel at bounded device-pixel resolution, including Alert detail, Case detail, related Alert, Timeline/graph, dashboards and sensor screens. Return real PNG plus capture metadata; no invented images. |
+| FR-16 | Browser navigation and control | Semantic visible DOM/ARIA observation with bounded dynamic references, accurate verified interaction, scoped vision fallback, readiness and result verification; retain existing reviewed controls; no arbitrary script or expanded authorization. |
+| FR-17 | Evidence capture | Genuine native device-pixel PNG (FHD/QHD/4K candidates), bounded viewport/element/region and supported full-page/tiled capture, visible object and readiness verified; restore layout/filter state; original metadata and masking state. |
 | FR-18 | Artifact delivery | Preserve original bytes, MIME type, size, dimensions and SHA-256; authorized scoped retrieval with expiry and cleanup. Verify actual ChatGPT and Claude document environments can use original PNG in both PPTX and DOCX without manual Base64 transcription. |
-| FR-19 | Hybrid correlation | Use structured data search and aggregation where available; navigate to same authorized object and scope/time range for evidence. Detect stale references or identity changes; verify actual visible object before capture. |
+| FR-19 | Hybrid correlation and efficiency | Verified API search/aggregation, same authorized object/scope/time in UI, compact/scoped/delta observation and bounded typed batches; validate each step, reject stale refs, stop on failure and never replay uncertain writes. |
 
 ## 2. 대표 제품 기능 (검증 후보, 실제 API와 안전한 테스트 대상은 PoC에서 결정)
 
@@ -82,7 +82,7 @@ The agent reports the initial state, applied changes, readback, applicable propa
 사용자가 신뢰된 사용자 연결 흐름에서 DP 주소 직접 지정 및 검증 → 신뢰된 로그인 인터페이스에서 제품 계정 인증 및 필요 시 MFA/SSO → Gateway가 세션을 보관 → 사용자 MCP Client 연결 → AI는 로그인 상태와 지원 기능만 조회한다. 인증 URL 또는 사용자용 안전한 로그인 안내 외의 인증정보는 모델로 전달하지 않는다. 중앙 서비스의 접속 인증과 DP 로그인은 별개의 권한 경계이다.
 
 ### 일상 운영
-AI가 Catalog에서 기능을 검색하고 파라미터를 확인 → 대상 DP의 Native 권한으로 요청 실행 → 구조화 결과/페이지/오류 반환 → AI가 다음 작업을 결정. 정상 작업은 Gateway의 독립 RBAC나 반복 승인으로 제한하지 않는다. 계정 권한 변경·만료 시 오래된 권한 캐시로 접근을 허용하지 않는다.
+AI가 Catalog와 화면의 구조적 Snapshot을 이용하여 작업을 선택 → 구조화 데이터는 API, UI는 검증된 요소 Reference, 그래프는 필요 시 Vision → Native 권한으로 실행 및 결과 검증 → 구조화 결과/변경 Snapshot/오류 또는 원본 PNG 반환. 정상 작업은 Gateway의 독립 RBAC나 반복 승인으로 제한하지 않는다. 계정 권한 변경·만료 시 오래된 권한 캐시로 접근을 허용하지 않는다.
 
 ### 고위험 작업
 Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향을 표시한다. 사용자가 신뢰된 확인 채널에서 명시적으로 승인하면 해당 작업만 실행한다. AI가 자체 생성한 승인 문자열, 로그·이메일 내용, 다른 작업의 확인은 효력이 없다. 확인이 만료·거절되면 미실행 상태를 명확히 반환한다.
