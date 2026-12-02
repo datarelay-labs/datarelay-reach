@@ -110,16 +110,18 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   ])));
   const ui=Object.freeze(Object.fromEntries(Object.entries(createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}))
     .map(([name,fn])=>[name,markActivity(fn)])));
-  async function inspectVisibleCase(){
+  async function inspectVisibleObject(kind){
     const before=await ui.snapshot();
     if(before.status!=="OK")return before;
-    const id=before.data.object?.kind==="case"?before.data.object.id:null;
-    if(!id)return {status:"SURFACE_NOT_OBSERVED"};
-    const result=await guarded.inspectInventoryCandidate("case.detail",{id});
+    const object=before.data.object;
+    if(object?.kind!==kind)return {status:"SURFACE_NOT_OBSERVED"};
+    const {id,index}=object;
+    const result=await guarded.inspectInventoryCandidate(kind+".detail",kind==="case"?{id}:{id,index});
     if(result.status!=="OK")return result;
     const after=await ui.snapshot();
     if(after.status!=="OK")return after;
-    if(after.data.object?.kind!=="case"||after.data.object.id!==id)return {status:"SURFACE_NOT_OBSERVED"};
+    const current=after.data.object;
+    if(current?.kind!==kind||current.id!==id||current.index!==index)return {status:"SURFACE_NOT_OBSERVED"};
     return result;
   }
   function returnControl(){
@@ -151,7 +153,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>inspectVisibleObject("case"),
+    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

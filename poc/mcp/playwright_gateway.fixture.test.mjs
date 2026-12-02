@@ -13,7 +13,10 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,tokens=0,logouts=0,revoked=false;
+ let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode;
+ const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
+ const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
+ const timestamp=Date.UTC(2026,11,1);
  const hasSession=request=>loggedIn&&request.headers.cookie?.includes("fixture_login=synthetic");
  const server=https.createServer({key,cert},(req,res)=>{
    const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
@@ -35,7 +38,26 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    if(req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end(
      '<button onclick="fetch(\'/local/login/callback\',{method:\'POST\'}).then(()=>location.assign(\'/home\'))">Fixture sign in</button>');
    if(req.url==="/cases/case-detail/case-1"&&hasSession(req))
-     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture case</main>");
+     return res.writeHead(200,{"content-type":"text/html"}).end(
+       '<main>Fixture case</main><button role="tab" onclick="document.querySelector(\'#tab\').textContent=\'case timeline\'">Timeline</button>'+
+       '<button role="tab">Analysis</button><output id="tab"></output>');
+   if(req.url==="/alerts"&&hasSession(req))
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture alerts</main><button>Search</button>");
+   if(req.url===alertPath&&hasSession(req))
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture alert detail</main>");
+   if(req.url==="/api/asset_events"&&req.method==="POST"&&hasSession(req)){
+     (async()=>{
+       let raw="";
+       for await(const chunk of req)raw+=chunk;
+       const {query}=JSON.parse(raw);
+       assert.deepEqual(query.query.constant_score.filter.bool.must,
+         [{term:{"tenantid.keyword":"fixture-tenant"}},{term:{_index:alertIndex}},{ids:{values:[alertId]}}]);
+       const hit={_id:alertId,_index:alertIndex,_source:{tenantid:alertMode==="foreign"?"foreign-tenant":"fixture-tenant",timestamp,score:80,private:"discard"}};
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:alertMode==="missing"?[]:[hit]}}});
+     })().catch(()=>res.destroy());
+     return;
+   }
+   if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
    if(req.url==="/home"&&hasSession(req))
@@ -47,7 +69,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
    binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:15000,
-     allowRequest:allowPlaywrightRequest,captureAllowed:surface=>surface==="dashboard",
+     allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail"].includes(surface),
      attachHuman:async({page})=>{
        fixturePage=page;
        // Supply only this fixture's build fingerprint. The production adapter
@@ -76,6 +98,21 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
    assert.deepEqual(await binding.inspectVisibleCase(),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
      status:"New",severity:"Low",alert_count:2}});
+   assert.equal((await call("browser_select",{control:"timeline"})).status,"OK");
+   assert.equal(await fixturePage.locator("#tab").textContent(),"case timeline");
+   const timeline=await call("browser_capture",{kind:"element",control:"timeline"});
+   assert.equal(timeline.status,"OK");
+   assert.deepEqual(timeline.data.scope.object,{kind:"case",id:"case-1"});
+   assert.equal((await call("browser_navigate",{surface:"alerts"})).status,"OK");
+   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_navigate",{surface:"alert_detail",id:alertId,index:alertIndex}),
+     {status:"OK",data:{surface:"alert_detail",object:{kind:"alert",id:alertId,index:alertIndex}}});
+   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
+   alertMode="foreign";
+   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"FORBIDDEN"});
+   alertMode="missing";
+   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});
+   assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    const capture=await call("browser_capture",{kind:"element",control:"search"});
    assert.equal(capture.status,"OK");
