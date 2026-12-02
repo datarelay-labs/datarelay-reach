@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
+import {once} from "node:events";
 import {createNativeHumanChannel} from "./native_human_channel.mjs";
 const jpeg=Buffer.from([0xff,0xd8,0xff,0xd9]);
 
@@ -176,4 +177,80 @@ test("typed text is delivered key by key; only plain text, allowed keys and in-s
   assert.equal(await post({kind:"text",text:"x"},{source:"https://foreign.invalid"}),403);
   assert.equal(log.length,before);
  }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});
+
+test("slow viewer writes stay bounded while inputs flow and reconnect remains owner-bound",{timeout:10000},async()=>{
+ const origin="https://fixture.invalid";
+ let allowed=true,frame,starts=0,stops=0,inputs=0,peakPendingBytes=0;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>allowed?req.get("x-fixture-owner"):null});
+ const owner={"x-fixture-owner":"owner-a"};
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),keyboard:{press:async()=>{inputs++;}},
+   screencast:{start:async({onFrame})=>{frame=onFrame;starts++;},stop:async()=>{stops++;}}};
+ const lease=channel.attach({page,signal:controller.signal,owner:"owner-a",returnControl:async()=>true});
+ const app=express();
+ let rejectedWrites=0;
+ app.use((req,res,next)=>{
+   if(req.path.endsWith("/stream")){
+     const write=res.write;
+     res.write=function(...args){
+       const accepted=write.apply(this,args);
+       if(!accepted)rejectedWrites++;
+       peakPendingBytes=Math.max(peakPendingBytes,this.writableLength);
+       return accepted;
+     };
+   }
+   next();
+ });
+ app.use("/native-login",channel.router);
+ const listening=app.listen(0,"127.0.0.1");
+ const abort=new AbortController();
+ const makeFrame=data=>frame({data,viewportWidth:640,viewportHeight:480});
+ const latest=Buffer.alloc(768*1024);
+ latest.writeUInt16BE(0xffd8);
+ try{
+   await once(listening,"listening");
+   const url="http://127.0.0.1:"+listening.address().port+"/native-login/"+lease.id;
+   const response=await fetch(url+"/stream",{headers:owner,signal:abort.signal});
+   const oversized=Buffer.alloc(4*1024*1024+1);
+   oversized.writeUInt16BE(0xffd8);
+   makeFrame(oversized);
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(peakPendingBytes,0);
+   for(let index=0;index<36;index++){
+     makeFrame(latest);
+     await new Promise(resolve=>setImmediate(resolve));
+   }
+   assert.ok(rejectedWrites>0,"actual response reached writable backpressure");
+   assert.ok(peakPendingBytes<latest.length+200,"the app queued at most one frame on the response");
+   const input=await fetch(url+"/input",{method:"POST",headers:{...owner,origin,"content-type":"application/json"},
+     body:JSON.stringify({kind:"key",key:"Tab"})});
+   assert.equal(input.status,204);
+   assert.equal(inputs,1);
+   assert.equal((await fetch(url+"/stream",{headers:owner})).status,409);
+   abort.abort();
+   await response.body.cancel().catch(()=>{});
+   let resumed;
+   for(let index=0;index<30;index++){
+     resumed=await fetch(url+"/stream",{headers:owner});
+     if(resumed.status===200)break;
+     assert.equal(resumed.status,409);
+     await new Promise(resolve=>setTimeout(resolve,10));
+   }
+   assert.equal(resumed.status,200);
+   assert.equal(starts,2);
+   assert.equal(stops,1);
+   allowed=false;
+   makeFrame(jpeg);
+   // Revoked owner gets no next frame, even on an already-open stream.
+   await assert.rejects(resumed.body.getReader().read());
+   assert.equal((await fetch(url+"/stream",{headers:owner})).status,404);
+ }finally{
+   abort.abort();
+   controller.abort();
+   await channel.close();
+   listening.closeAllConnections();
+   await new Promise(resolve=>listening.close(resolve));
+ }
+ assert.equal(stops,2);
 });
