@@ -60,7 +60,7 @@ An example hardened unit is `deploy/isoc-mcp-playwright.service.example` (untest
 
 `target.json` is secret-free: `{"version":1,"origin":"https://<dp>","pin":"sha256//<base64 SPKI>","account":"<label>","captureSurfaces":["dashboard"]}`. The owner secret file must be a regular, non-symlink file owned by the service user with no group/other access. Clients never choose the target.
 
-Owner flow: open `https://<gateway>/native-login/owner/`, sign in once with the owner secret (HttpOnly session, lockout after repeated failures), then approve the connection in the assistant. The console lists the one-time trusted login link for that request; the owner completes the product login/MFA in the fixed viewer and returns control. Connections are admitted only while the owner console session is active. The ingress must forward `/native-login/` (see `deploy/dev/dp.isoc.ooo.conf`).
+Owner flow: open `https://<gateway>/native-login/owner/`, sign in once with the owner secret (HttpOnly session, lockout after repeated failures), then approve the connection in the assistant. The console lists the one-time trusted login link for that request; the owner completes the product login/MFA in the fixed viewer and returns control. Connections are admitted only while the owner console session is active. The owner has up to 5 minutes (270 s of login wait) from approval to finish the product login/MFA and return control; the ingress `/authorize` read window is 330 s. The ingress must forward `/native-login/` (see `deploy/dev/dp.isoc.ooo.conf`).
 
 ## Dedicated development ingress candidate
 

@@ -19,3 +19,9 @@ test("already aborted or throwing proof cannot grant",async()=>{
  const c=new AbortController();c.abort();let n=0;assert.equal(await waitNativeReady(()=>{n++;},settings(c.signal)),false);assert.equal(n,0);
  assert.equal(await waitNativeReady(()=>{throw Error("fixture failure");},settings(new AbortController().signal)),false);
 });
+
+test("native readiness accepts a five-minute login window and no more",async()=>{
+ const signal=new AbortController().signal,probe=async()=>({authenticated:true,current_user_read:true});
+ assert.equal(await waitNativeReady(probe,{signal,timeoutMs:300000,pollMs:1}),true);
+ await assert.rejects(waitNativeReady(probe,{signal,timeoutMs:300001,pollMs:1}),/Invalid trusted readiness configuration/);
+});

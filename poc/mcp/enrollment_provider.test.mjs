@@ -160,3 +160,10 @@ test("dynamic registration recovers idle capacity without evicting active author
   assert.equal(store.getClient("client-0"),undefined);
  }finally{await e.close();}
 });
+
+test("approval may span a human login with MFA (up to 5 minutes) while validation stays bounded",()=>{
+ const base={resource,allowedRedirects:[callback],approve:async()=>true};
+ assert.doesNotThrow(()=>createEnrollmentProvider({...base,approvalTimeoutMs:300000}));
+ for(const patch of [{approvalTimeoutMs:300001},{approvalTimeoutMs:0},{validationTimeoutMs:120001}])
+   assert.throws(()=>createEnrollmentProvider({...base,...patch}));
+});

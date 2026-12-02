@@ -16,7 +16,7 @@ function resourceUrl(s){
 export function createEnrollmentProvider({resource,allowedRedirects,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
  if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
- ![approvalTimeoutMs,validationTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||
+ !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
  !Array.isArray(allowedRedirects)||!allowedRedirects.length||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
  const {callbackAllowed,registeredCallbackAllowed}=createRedirectPolicy(allowedRedirects);
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();

@@ -1,7 +1,7 @@
 // Wait for a trusted native adapter's proof only. No credential handling,
 // UI automation, session export, or caller-provided authentication assertion.
 export async function waitNativeReady(probe,{signal,timeoutMs,pollMs}){
- if(typeof probe!=="function"||!(signal instanceof AbortSignal)||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000||!Number.isSafeInteger(pollMs)||pollMs<1||pollMs>5000)throw Error("Invalid trusted readiness configuration");
+ if(typeof probe!=="function"||!(signal instanceof AbortSignal)||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>300000||!Number.isSafeInteger(pollMs)||pollMs<1||pollMs>5000)throw Error("Invalid trusted readiness configuration");
  if(signal.aborted)return false;
  let stopped=false,resolveStop,pollTimer;
  const stop=new Promise(r=>{resolveStop=r;});
