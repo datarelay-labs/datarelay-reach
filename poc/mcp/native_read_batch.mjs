@@ -4,6 +4,7 @@ import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
+import {browserTools} from "./browser_tools.mjs";
 import {createReadGateway} from "./read_gateway.mjs";
 
 import {executableIds as ids,searchSchema} from "./catalog_registry.mjs";
@@ -16,7 +17,7 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null}={}){
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
  if(executionBackend!==null&&(typeof executionBackend?.invoke!=="function"||typeof executionBackend?.active!=="function"))throw Error("Trusted execution backend required");
@@ -27,11 +28,14 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})}});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
+ const availableBrowserTools=new Map(browserTools.filter(tool=>typeof browserUi?.[tool.operation]==="function")
+   .map(tool=>[tool.name,tool]));
  const listed=lifecycle?[...tools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
  if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch an original PNG from this authorized browser session",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
+ for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
  async function lifecycleCall(name,args){
    if(!emptyArgs(args))return {status:"INVALID_INPUT"};
@@ -61,8 +65,9 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    return logoutResult;
  }
  const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
- const canReadArtifact=()=>readArtifact&&!transportClosed&&
+ const canUseBinding=()=>!transportClosed&&
    (executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
+ const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
  const artifactScheme="isoc-artifact://capture/";
  async function artifactResource(id){
@@ -97,6 +102,20 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      return resource?{isError:false,content:[{type:"resource",resource}]}:
        {isError:true,content:[{type:"text",text:JSON.stringify({status})}]};
+   }
+   const browserTool=availableBrowserTools.get(params.name);
+   if(browserTool){
+     let result={status:"AUTH_REQUIRED"};
+     if(canUseBinding()){
+       try{
+         result=browserTool.operation==="snapshot"&&emptyArgs(args)?
+           await browserUi.snapshot():await browserUi[browserTool.operation](args);
+         if(!canUseBinding())result={status:"AUTH_REQUIRED"};
+       }catch{result={status:"BROWSER_UNAVAILABLE"};}
+     }
+     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:browserTool.name,operation:null,
+       status:result.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
+     return {isError:result.status!=="OK",content:[{type:"text",text:JSON.stringify(result)}]};
    }
    let body;
    if(executionBackend){

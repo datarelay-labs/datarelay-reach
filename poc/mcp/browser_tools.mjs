@@ -1,0 +1,20 @@
+// Fixed public schemas for the optional native browser binding. The adapter
+// validates the same inputs again and owns identity checks and effect policy.
+const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
+const choice=(...values)=>({type:"string",enum:values});
+const control=choice("search","content_search","analysis","timeline");
+const text={type:"string",maxLength:256};
+export const browserTools=Object.freeze([
+ ["snapshot","Inspect the current visible DP surface and its reviewed controls",model()],
+ ["navigate","Open a reviewed read-only DP surface",model({surface:choice("dashboard","alerts","cases","panoramic","threat_hunting")})],
+ ["click","Click a reviewed control on the current DP surface",model({control})],
+ ["hover","Hover over a reviewed control",model({control})],
+ ["wait","Wait briefly for a reviewed control to become visible",model({control})],
+ ["fill","Fill the reviewed Content Search field",model({control:choice("content_search"),text})],
+ ["search","Run Content Search on the dashboard",model({control:choice("content_search"),text})],
+ ["keypress","Send a reviewed key to a reviewed control",model({control,key:choice("Enter","Escape")})],
+ ["scroll","Scroll the current DP viewport",model({pixels:{type:"integer",minimum:-2000,maximum:2000}})],
+ ["capture","Capture an approved viewport or element as an original PNG artifact",{
+   type:"object",properties:{kind:choice("viewport","element"),control},required:["kind"],additionalProperties:false
+ }]
+].map(([operation,description,inputSchema])=>Object.freeze({operation,name:"browser_"+operation,description,inputSchema})));

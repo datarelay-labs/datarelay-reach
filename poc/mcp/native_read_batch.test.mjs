@@ -76,3 +76,28 @@ test("authenticated MCP resource delivery preserves original PNG bytes and does 
    assert.equal(calls,4);
  }finally{await client.close();await server.close();}
 });
+
+test("optional browser tools expose fixed schemas without raw evaluate",async()=>{
+ const actions=[];
+ const proof={status:async()=>({authenticated:true}),
+   compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})};
+ const browserUi={snapshot:async()=>({status:"OK",data:{surface:"dashboard",controls:[]}}),navigate:async input=>{
+   actions.push(input);
+   return input.surface==="cases"?{status:"OK",data:{surface:"cases"}}:{status:"INVALID_INPUT"};
+ },evaluate:async()=>{throw Error("must never be exposed");}};
+ const {server}=createReadMcpServer(proof,{browserUi});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"browser-fixture",version:"0.0.1"});
+ const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const listed=(await client.listTools()).tools;
+   assert.deepEqual(listed.filter(tool=>tool.name.startsWith("browser_")).map(tool=>tool.name),["browser_snapshot","browser_navigate"]);
+   assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:[]}});
+   assert.deepEqual(await call("browser_navigate",{surface:"cases"}),{status:"OK",data:{surface:"cases"}});
+   assert.deepEqual(await call("browser_navigate",{surface:"https://foreign.invalid"}),{status:"INVALID_INPUT"});
+   assert.notEqual((await call("browser_evaluate",{code:"fixture"})).status,"OK");
+   assert.deepEqual(actions,[{surface:"cases"},{surface:"https://foreign.invalid"}]);
+ }finally{await client.close();await server.close();}
+});

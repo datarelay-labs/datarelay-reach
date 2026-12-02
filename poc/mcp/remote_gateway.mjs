@@ -147,7 +147,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
        if(typeof executionBackend?.close!=="function"||typeof executionBackend?.active!=="function"||typeof executionBackend?.invoke!=="function")throw Error("Trusted execution backend unavailable");
        if(closed||entry.disposal||invalidOwners.has(owner)||!executionBackend.active())throw Error("Native execution closed");
      }
-     return {proof:b.proof,executionBackend,readArtifact:b.readArtifact??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+     return {proof:b.proof,executionBackend,readArtifact:b.readArtifact??null,browserUi:b.ui??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
        logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
          try{return await b.logoutCurrent();}finally{void disposeNative(owner).catch(()=>{});}
        }:undefined,dispose:async()=>{}};
