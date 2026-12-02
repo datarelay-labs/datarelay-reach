@@ -105,7 +105,7 @@ scenarios:
       - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
       - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
-      - "cancellation after verified native readiness logs out the authorized session and refuses a replacement identity"
+      - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"
       - "pinned Chromium projects bounded semantic metadata, drops input values and URLs, and refuses stale, foreign and credential-view references"
       - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
       - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"

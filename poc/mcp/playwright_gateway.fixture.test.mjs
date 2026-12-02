@@ -71,11 +71,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture dashboard</main><button>Search</button>");
    return json({},403);
  });
- let binding,fixturePage,serverMcp,client;
+ let binding,cancelledBinding,fixturePage,serverMcp,client;
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:45000,
+   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:45000,
      allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail","dashboard_detail"].includes(surface),
      attachHuman:async({page})=>{
        fixturePage=page;
@@ -87,6 +87,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
        await page.waitForURL(origin+"/home");
        return {revoke:async()=>{revoked=true;return true;},close:async()=>{}};
      }});
+   binding=await allocate();
    const mcp=createReadMcpServer(binding.proof,{browserUi:binding.ui,readArtifact:binding.readArtifact,logoutCurrent:binding.logoutCurrent});
    serverMcp=mcp.server;
    const [ct,st]=InMemoryTransport.createLinkedPair();
@@ -175,10 +176,23 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    const afterLogout=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
    assert.equal(afterLogout.isError,true);
    assert.ok(afterLogout.content.every(item=>item.type==="text"));
+
+   // Native readiness was observed, but the second human cancels before
+   // hand-back. The pinned relay must permit only that session's logout.
+   cancelledBinding=await allocate();
+   assert.equal(await cancelledBinding.humanReady(),true);
+   assert.deepEqual(await cancelledBinding.proof.status(),{authenticated:false});
+   await cancelledBinding.cancelHuman();
+   assert.equal(await cancelledBinding.returnControl(),false);
+   assert.equal(tokens,2);
+   assert.equal(logouts,2);
+   assert.equal(loggedIn,false);
+   assert.equal(fixturePage.isClosed(),true);
  }finally{
    await client?.close();
    await serverMcp?.close();
    await binding?.dispose();
+   await cancelledBinding?.dispose();
    if(server.listening)await new Promise(resolve=>server.close(resolve));
  }
 });
