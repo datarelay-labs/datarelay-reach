@@ -1168,6 +1168,17 @@ export function bindNativeIdentity(proof,expected){
      result?.id===id&&result.propagation==="NOT_VERIFIED"&&JSON.stringify(result.sizes)===JSON.stringify(sizes)?
        {id,sizes,propagation:"NOT_VERIFIED"}:null);
  }
+ async function updateSensorTrafficFilterCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+      Reflect.ownKeys(parameters).length!==3||!["id","expected","settings"].every(key=>Object.hasOwn(parameters,key))||
+      typeof parameters.id!=="string")return {status:"INVALID_INPUT"};
+   let request;
+   try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
+   const {id,settings}=request;
+   return dispatchWrite("updateSensorTrafficFilter",request,null,result=>
+     result?.id===id&&result.propagation==="NOT_VERIFIED"&&JSON.stringify(result.settings)===JSON.stringify(settings)?
+       {id,settings,propagation:"NOT_VERIFIED"}:null);
+ }
  async function updateSensorNetworkTuningCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       Reflect.ownKeys(parameters).length!==3||!["id","expected","settings"].every(key=>Object.hasOwn(parameters,key))||
@@ -1353,7 +1364,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["runAthManual","renameCase","updateCaseStatus","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["runAthManual","renameCase","updateCaseStatus","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["updateAssetTags","runAthManual"].includes(method)&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
      if(method==="runAthManual"&&result?.status==="EXECUTION_FAILED")return {status:"EXECUTION_FAILED"};
@@ -1382,6 +1393,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createLogFilter==="function"?{createLogFilterCandidate}:{}),
    ...(typeof proof.updateSensorLogFilters==="function"?{updateSensorLogFiltersCandidate}:{}),
    ...(typeof proof.updateSensorBuffers==="function"?{updateSensorBuffersCandidate}:{}),
+   ...(typeof proof.updateSensorTrafficFilter==="function"?{updateSensorTrafficFilterCandidate}:{}),
    ...(typeof proof.updateSensorNetworkTuning==="function"?{updateSensorNetworkTuningCandidate}:{}),
    ...(typeof proof.updateSensorLogForwarder==="function"?{updateSensorLogForwarderCandidate}:{}),
    ...(typeof proof.updateSensorIdsNetworks==="function"?{updateSensorIdsNetworksCandidate}:{}),

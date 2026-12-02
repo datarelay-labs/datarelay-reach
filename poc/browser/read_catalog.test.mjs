@@ -5024,3 +5024,70 @@ test("tenant RBAC inventory projects only scoped user assignments and referenced
    else globalThis.location=oldLocation;
  }
 });
+
+test("pre-DPI filter edits preserve the scoped native profile and verify saved expressions",async()=>{
+ const origin="https://fixture.invalid",detail="/api/sifter_policies/filter-profile";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const request={id:"filter-profile",expected:{enabled:false,action:"accept",expressions:[]},
+   settings:{enabled:true,action:"drop",expressions:["src host 192.0.2.1 and dst port 443","dst host 198.51.100.2"]}};
+ const initial={network_traffic_setting:{network_traffic_enabled:1},pre_dpi:{traffic_filtering_enabled:0,other:true},
+   sensor:{log_forwarder:{raw_log_capture:1}}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Lab",type:"modular_sensor",
+   receiver_ids:["receiver-1"],dev_conf:JSON.stringify(initial)};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,stored;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET"){
+     assert.equal(url,detail+"?cust_id=tenant-a");
+     return response({data:stored});
+   }
+   assert.equal(options.method,"PUT");
+   assert.equal(url,detail);
+   writes++;
+   const next=JSON.parse(JSON.parse(options.body).dev_conf);
+   assert.deepEqual(next,{...initial,pre_dpi:{...initial.pre_dpi,traffic_filtering_enabled:1,traffic_filtering_select:"drop",
+     traffic_filtering_expression:request.settings.expressions}});
+   if(mode==="denied")return response({},403);
+   if(mode==="mismatch")next.pre_dpi.traffic_filtering_expression.reverse();
+   stored={...stored,dev_conf:JSON.stringify(next)};
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorTrafficFilter,undefined);
+   assert.throws(()=>operation("sensor.profile.traffic_filter.update"));
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorTrafficFilter:true}),identity.name));
+   for(const [scenario,status,count] of [["modular","OK",1],["standard","OK",1],["stale","CONFLICT",0],["inactive","CONFLICT",0],
+     ["foreign","FORBIDDEN",0],["denied","FORBIDDEN",1],["mismatch","OUTCOME_UNKNOWN",1],["unchanged","UNCHANGED",0]]){
+     mode=scenario;
+     writes=0;
+     stored={...row};
+     if(mode==="standard")stored.type="";
+     if(mode==="inactive")stored.dev_conf=JSON.stringify({...initial,network_traffic_setting:{network_traffic_enabled:0}});
+     if(mode==="foreign")stored.cust_id="tenant-b";
+     let input=mode==="unchanged"?{...request,settings:request.expected}:request;
+     if(mode==="stale")input={...input,expected:{...input.expected,action:"drop"}};
+     assert.deepEqual(await proof.updateSensorTrafficFilterCandidate(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:request.id,settings:input.settings,propagation:"NOT_VERIFIED"}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [{enabled:true,action:"drop",expressions:[]},
+     {...request.settings,expressions:["tcp","tcp"]},{...request.settings,expressions:["tcp\n"]},
+     {...request.settings,expressions:[" tcp"]},{...request.settings,action:"reject"}])
+     assert.deepEqual(await proof.updateSensorTrafficFilterCandidate({...request,settings:invalid}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+   await lifecycle.dispose();
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
