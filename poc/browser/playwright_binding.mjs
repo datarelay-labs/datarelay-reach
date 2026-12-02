@@ -1,0 +1,89 @@
+// Private direct Playwright allocator for the existing native Gateway binding.
+// The composition root supplies its authenticated human channel and effect policy.
+import {addAbortListener} from "node:events";
+import {chromium} from "playwright";
+import {mkdtemp,rm,statfs} from "node:fs/promises";
+import {join} from "node:path";
+import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
+import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {settings} from "./target_settings.mjs";
+
+export async function openPlaywrightBinding({origin,pin,account,allowRequest,attachHuman,onClosed=()=>{},
+  signal=null,loginTtlMs,sessionTtlMs,headless=true}){
+ const target=settings(origin,pin);
+ if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
+    typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
+   throw Error("Trusted Playwright allocator configuration required");
+ const memory="/dev/shm";
+ if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
+ if(signal?.aborted)throw Error("Playwright allocation cancelled");
+ const profile=await mkdtemp(join(memory,"isoc-playwright-"));
+ let proxy,context,binding,human,closeResult,mode="HUMAN";
+ const lifecycle=new AbortController();
+ function requireActive(){
+   if(signal?.aborted||lifecycle.signal.aborted)throw Error("Playwright allocation cancelled");
+ }
+ function closeBrowser(){
+   if(closeResult)return closeResult;
+   mode="CLOSED";
+   lifecycle.abort();
+   closeResult=(async()=>{
+     try{await human?.close?.();}
+     finally{
+       try{await context?.close();}
+       finally{
+         try{await proxy?.close();}
+         finally{await rm(profile,{recursive:true,force:true});}
+       }
+     }
+   })();
+   return closeResult;
+ }
+ function cancel(){
+   lifecycle.abort();
+   if(binding)void binding.dispose().catch(()=>{});
+ }
+ signal?.addEventListener("abort",cancel,{once:true});
+ try{
+   requireActive();
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,allowRequest:request=>allowRequest({...request,mode})});
+   requireActive();
+   context=await chromium.launchPersistentContext(profile,{headless,chromiumSandbox:true,proxy:proxy.proxy,
+     args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});
+   requireActive();
+   const page=context.pages()[0]??await context.newPage();
+   for(const extra of context.pages())if(extra!==page)await extra.close();
+   context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
+   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,onClosed,
+     revokeHuman:async()=>{
+       if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
+       mode="AI";
+       return true;
+     },closeBrowser});
+   await page.goto(target.origin+"/",{waitUntil:"domcontentloaded",timeout:15000});
+   requireActive();
+   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal})).then(async channel=>{
+     if(lifecycle.signal.aborted){
+       await channel?.close?.();
+       throw Error("Playwright allocation cancelled");
+     }
+     human=channel;
+   });
+   let watchdog;
+   try{
+     await Promise.race([attached,new Promise((_,reject)=>{
+       watchdog=addAbortListener(lifecycle.signal,()=>reject(Error("Playwright allocation cancelled")));
+     })]);
+   }finally{watchdog?.[Symbol.dispose]();}
+   requireActive();
+   if(typeof human?.revoke!=="function"||typeof human.close!=="function")
+     throw Error("Authenticated human control lease required");
+   return binding;
+ }catch(error){
+   if(binding)await binding.dispose();
+   else await closeBrowser();
+   throw error;
+ }finally{
+   signal?.removeEventListener("abort",cancel);
+ }
+}
