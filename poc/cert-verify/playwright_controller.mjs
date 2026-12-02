@@ -7,18 +7,21 @@ import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
 
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs}){
+  loginTtlMs,sessionTtlMs,router:ownerRouter,close:closeOwner}){
  const url=new URL(resource);
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
     url.username||url.password||url.search||url.hash||
     ![authorizeOwner,admit,publishLogin,ownerChannelReady].every(value=>typeof value==="function")||
-    ![loginTtlMs,sessionTtlMs].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647))
+    ![loginTtlMs,sessionTtlMs].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647)||
+    (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner});
  const approved=new WeakMap();
  let closed=false;
  return Object.freeze({
-   nativeLoginRouter:human.router,
+   // The owner console (when supplied) is served first on /native-login/owner;
+   // every other path reaches the human login channel unchanged.
+   nativeLoginRouter:ownerRouter?(req,res,next)=>ownerRouter(req,res,error=>error?next(error):human.router(req,res,next)):human.router,
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
    approve:async request=>{
      if(closed||request?.resource!==resource||!(request.signal instanceof AbortSignal)||request.signal.aborted)
@@ -57,7 +60,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
        }
      });
    },
-   close:async()=>{closed=true;await human.close();}
+   close:async()=>{closed=true;await human.close();await closeOwner?.();}
  });
 }
 
