@@ -190,3 +190,15 @@ test("close() returns only when no approval is still preparing, even if the DP s
  await h.gateway.close();
  assert.deepEqual(h.gateway.cleanupStatus(),{...h.gateway.cleanupStatus(),native_reservations:0,pending_native_preparation:0,complete:true});
 });
+
+test("close() waits for a slow binding disposal to really finish instead of returning after the per-call deadline",{timeout:20000},async()=>{
+ const h=await harness({cleanupTimeoutMs:100});
+ h.state.disposeMs=600;
+ const first=await h.submit("alice");await first.body.cancel();
+ for(let attempt=0;attempt<100&&h.state.allocations<1;attempt++)await pause(20);
+ assert.equal(h.state.allocations,1);
+ await h.gateway.close();
+ assert.equal(h.state.disposed,1,"the binding is released before close() returns");
+ assert.equal(h.gateway.cleanupStatus().native_reservations,0);
+ assert.equal(h.gateway.cleanupStatus().complete,true);
+});
