@@ -99,3 +99,5 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - 독립 보안 감사, 정상 업무 오차단 회귀, 설치/운영 문서 및 Owner 릴리즈 승인 완료.
 
 PR은 영향 테스트를 우선 수행하며 필요할 때만 통합 범위를 넓힌다. 최종 qualification은 현 HEAD에 대해 전체 필요한 검증을 수행한다. 제품 릴리즈의 고위험 승인·운영 변경은 별도 절차를 따른다.
+
+Owner Revision 12: actual Steel-reference PoC evidence supports selection of direct Playwright; authenticated Steel MCP control is not a required test. Product-owned native login/hand-back, RBAC/TLS/expiry, original client artifact delivery, user templates, rendering, discriminating filter and full user E2E remain required. Do not promote reference PASS to product PASS.

@@ -53,3 +53,5 @@ AI는 구축·운영·분석·장애 처리의 계획과 실행 순서를 결정
 ## D06 — 사설 인증서 지원
 
 승인된 DP에서 인증서 신뢰 체인 및 호스트명 오류를 허용한다. 상세 예외 경계는 SECURITY.md SEC-10을 따른다.
+
+Owner Revision 12 (2026-12-02): direct Playwright is the selected product browser runtime with existing Rust Core and one session manager. Steel is solely a reference for user login and control hand-back. Continue implementation without additional Steel qualification; native artifact delivery and full security/user acceptance remain required. See D08 and ROADMAP.

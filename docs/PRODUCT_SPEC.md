@@ -101,4 +101,4 @@ Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향�
 
 ## 5. 우선순위와 적용 상태
 
-FR-01~03,06~07,15~19는 PoC의 핵심 검증 대상. Owner Revision 11 prioritizes the minimum browser and artifact feasibility slice before further API expansion; see ROADMAP. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.
+FR-01~03,06~07,15~19는 PoC의 핵심 검증 대상. Owner Revision 12 selects direct Playwright after actual reference login/control/capture; implement the native browser and artifact delivery slices independently, then expand verified API/UI operations per ROADMAP. Steel is a login/hand-back reference only, not a product dependency. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.

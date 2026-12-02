@@ -2,7 +2,9 @@
 
 **Current disposition:** historical PoC evidence below; interactive SSH/VNC, terminal-code enrollment and private socket launchers are retired. Do not execute historical instructions. Continue with trusted web authentication under DESIGN/PRODUCT_SPEC. Historical passes do not constitute current product acceptance.
 
-## Priority feasibility slice (D08, before architecture freeze)
+## Priority feasibility slice (D08; runtime selected by owner Revision 12)
+
+Actual two-run reference evidence: [2026-12-02 real DP PoC](evidence/2026-12-02-steel-real-dp-poc.md). Real login/MFA, hand-back, authenticated Playwright read/control, capture and logout passed; server-side document embedding passed, client binary delivery failed, template/render not run, filter partial. Direct Playwright is selected now; no further Steel qualification prerequisite. B02 must be revalidated against the implemented product, B03 and B04 remain independent implementation/acceptance obligations. Historical synthetic and real-reference results are not product acceptance.
 B01: pinned Playwright native runtime in isolated synthetic fixture: accessibility snapshot, click and changed visible state, viewport and element capture at device scale; record dimensions/bytes/hash.
 B02: native user completes normal trusted web sign-in to the authorized lab DP; verify same user/session; AI navigates Alert list, detail, Case, associated Alert/Timeline, capture permitted view, then normal logout. No credential relay or prior retired SSH/VNC.
 B03: use a small synthetic PNG first to test the original binary route into ChatGPT/Claude authoring environments. Then actual authorized DP PNG of report-quality resolution: original file available in each client, generate PPTX and DOCX, extract embedded bytes and compare SHA-256; no manual copying for acceptance. MCP image preview or raw Base64 is insufficient.
