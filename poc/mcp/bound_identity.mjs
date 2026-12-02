@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -129,16 +129,17 @@ export function bindNativeIdentity(proof,expected){
         !["id","kind"].every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
         !["manual","scheduled"].includes(p.kind))return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,kind:p.kind});
-   }else if(id==="event.search"){
-     const p=parameters,keys=["start","end","limit","offset","min_score"];
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>!keys.includes(k))||
-        !["start","end","limit","offset"].every(k=>Object.hasOwn(p,k))||
+   }else if(["event.search","event.count_by_minute"].includes(id)){
+     const p=parameters,list=id==="event.search";
+     const required=list?["start","end","limit","offset"]:["start","end"];
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||
+        !required.every(k=>Object.hasOwn(p,k))||
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now()||
-        !Number.isSafeInteger(p.limit)||p.limit<1||p.limit>50||
-        !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
+        (list&&(!Number.isSafeInteger(p.limit)||p.limit<1||p.limit>50||
+         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500))||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
-     search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
+     search=Object.freeze({...p});
    }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","sensor.ids.networks.read","case.detail"].includes(id)){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
@@ -307,6 +308,20 @@ export function bindNativeIdentity(proof,expected){
          items.push({type:types[i],configuration_rows:row.configuration_rows});
        }
        return {status:"OK",data:{items,completeness:"unverified"}};
+     }
+     if(id==="event.count_by_minute"){
+       const d=v?.data,step=60000,first=Math.floor(search.start/step)*step,last=Math.floor(search.end/step)*step;
+       if(v?.status!=="OK"||d?.window_start!==search.start||d.window_end!==search.end||d.completeness!=="unverified"||
+          !Array.isArray(d.items)||d.items.length>(last-first)/step+1)return {status:"UPSTREAM_ERROR"};
+       const items=[];
+       let previous=first-step;
+       for(const row of d.items){
+         if(!Number.isSafeInteger(row?.minute_start)||row.minute_start<=previous||row.minute_start>last||row.minute_start%step!==0||
+            !Number.isSafeInteger(row.event_count)||row.event_count<1)return {status:"UPSTREAM_ERROR"};
+         previous=row.minute_start;
+         items.push({minute_start:row.minute_start,event_count:row.event_count});
+       }
+       return {status:"OK",data:{items,window_start:search.start,window_end:search.end,completeness:"unverified"}};
      }
      if(["event.recent","event.search"].includes(id)){
        const d=v?.data,start=d?.window_start,end=d?.window_end;

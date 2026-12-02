@@ -5440,3 +5440,61 @@ test("case creation checks exact scoped SER alert references and verifies saved 
    else globalThis.location=oldLocation;
  }
 });
+
+test("structured event counts use fixed tenant-scoped minute buckets and bounded readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/asset_events";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
+ const minute=Math.floor(Date.now()/60000)*60000-600000;
+ const parameters={start:minute+30,end:minute+180000,min_score:70};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,calls;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:mode!=="lost"||!calls});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,path);
+   assert.equal(options.method,"POST");
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   assert.deepEqual(JSON.parse(options.body),{query:{size:0,timeout:"2s",track_total_hits:false,
+     query:{constant_score:{filter:{bool:{must:[{range:{timestamp:{gte:parameters.start,lte:parameters.end}}},
+       {range:{score:{gte:70}}},{term:{"tenantid.keyword":"tenant-a"}}]}}}},
+     aggs:{events_by_minute:{date_histogram:{field:"timestamp",fixed_interval:"1m",min_doc_count:1}}}}});
+   calls++;
+   if(mode==="deny")return response({},403);
+   const first={key:minute,doc_count:3,key_as_string:"not returned",private:"discard"};
+   const second={key:minute+120000,doc_count:2};
+   const buckets=new Map([
+     ["empty",[]],["duplicate",[first,first]],["out-of-order",[second,first]],
+     ["unaligned",[{...first,key:minute+1}]],["out-of-window",[{...first,key:minute-60000}]],
+     ["unsafe-count",[{...first,doc_count:Number.MAX_SAFE_INTEGER+1}]]
+   ]).get(mode)??[first,second];
+   return response({data:{timed_out:mode==="timeout",_shards:{failed:mode==="shards"?1:0},
+     aggregations:{events_by_minute:{buckets}}}});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.throws(()=>operation("event.count_by_minute"));
+   for(const [scenario,status] of [["success","OK"],["empty","OK"],["deny","FORBIDDEN"],["lost","AUTH_REQUIRED"],
+     ...["duplicate","out-of-order","unaligned","out-of-window","unsafe-count","timeout","shards"].map(name=>[name,"UPSTREAM_ERROR"])]){
+     [mode,calls]=[scenario,0];
+     const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+     const items=scenario==="empty"?[]:[{minute_start:minute,event_count:3},{minute_start:minute+120000,event_count:2}];
+     assert.deepEqual(await proof.inspectInventoryCandidate("event.count_by_minute",parameters),status==="OK"?
+       {status,data:{items,window_start:parameters.start,window_end:parameters.end,completeness:"unverified"}}:{status},scenario);
+     assert.equal(calls,1);
+   }
+   [mode,calls]=["success",0];
+   const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+   for(const invalid of [null,{...parameters,cust_id:"foreign"},{...parameters,query:{}},{...parameters,offset:0},
+     {...parameters,min_score:"70"},{...parameters,start:parameters.end-3600001}])
+     assert.deepEqual(await proof.inspectInventoryCandidate("event.count_by_minute",invalid),{status:"INVALID_INPUT"});
+   assert.equal(calls,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
