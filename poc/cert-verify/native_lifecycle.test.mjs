@@ -99,3 +99,19 @@ test("native closure suppresses pending dashboard creation",async()=>{
  assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
  assert.deepEqual(await proof.createDashboardCandidate(input),{status:"AUTH_REQUIRED"});
 });
+
+test("lifecycle wraps configured sensor IDS writes without exposing disabled candidates",async()=>{
+ let finish,calls=0;
+ const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+ const proof=lifecycle.wrapProof({
+   status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true}),
+   updateSensorIdsNetworksCandidate:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}
+ });
+ assert.equal(proof.activateConnectorCandidate,undefined);
+ const pending=proof.updateSensorIdsNetworksCandidate({id:"profile-1"});
+ await lifecycle.dispose();
+ finish({status:"OK",data:{id:"profile-1"}});
+ assert.deepEqual(await pending,{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.updateSensorIdsNetworksCandidate({id:"profile-1"}),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,1);
+});

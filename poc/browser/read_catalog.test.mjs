@@ -2382,7 +2382,8 @@ test("adding log source addresses preserves routing and verifies the full saved 
    const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
    assert.equal(createReadProof(page,origin).addLogSourceAddresses,undefined);
    assert.throws(()=>operation("log_source.addresses.add"));
-   const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowLogSourceAddressesAdd:true}),identity.name);
+   const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+   const candidate=()=>lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowLogSourceAddressesAdd:true}),identity.name));
    for(const [scenario,status] of [["ok","OK"],["denied","FORBIDDEN"],["lost","OUTCOME_UNKNOWN"],
      ["route-changed","OUTCOME_UNKNOWN"],["missing-address","OUTCOME_UNKNOWN"]]){
      reset(scenario);
@@ -2401,6 +2402,8 @@ test("adding log source addresses preserves routing and verifies the full saved 
    assert.equal((await bound.addLogSourceAddressesCandidate(input)).status,"CONFLICT");
    saved.cust_id="other";
    assert.equal((await bound.addLogSourceAddressesCandidate(input)).status,"FORBIDDEN");
+   await lifecycle.dispose();
+   assert.equal((await bound.addLogSourceAddressesCandidate(input)).status,"AUTH_REQUIRED");
    assert.equal(writes,0);
  }finally{
    globalThis.fetch=oldFetch;
