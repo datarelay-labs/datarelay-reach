@@ -6,6 +6,7 @@
 // cannot open a login viewer) and that each unverifiable hand-back is refused with
 // full cleanup. The synthetic DPs cannot satisfy the production identity proof, so a
 // real DP login is NOT exercised here.
+import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
@@ -20,6 +21,10 @@ import {createHash,randomBytes} from "node:crypto";
 import {chromium} from "playwright";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mjs";
+import {startServiceLauncher} from "../cert-verify/launcher.mjs";
+import {openConfiguredPlaywrightRuntime} from "../cert-verify/deployment_config.mjs";
+import {browserRead} from "./read_catalog.mjs";
+import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember} from "../cert-verify/members_cli.mjs";
 
 async function freePort(){
@@ -41,22 +46,45 @@ const owned=async pid=>{
  return mine;
 };
 
-test("two members connect at once to different DPs, stay isolated, and each refused hand-back is fully cleaned up",{timeout:180000},async t=>{
+async function runService(t,{authenticate=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
  const config={version:1,mode:"central",resource:origin+"/mcp",redirects:["https://client.example.invalid/callback"],port:gatewayPort,maxSessions:10,rustProfile:"debug"};
  if(!(await playwrightDeploymentPreflight(config)).prerequisites_ready)return t.skip("native runtime prerequisites are not installed here");
  const dir=await mkdtemp(join(tmpdir(),"isoc-service-"));
- let child,browser,out="",err="";
+ let child,browser,service,out="",err="";
  const servers=[];
- const hits={A:0,B:0};
+ const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
+ const build="synthetic-d09-service-build";
+ const digest=createHash("sha256").update(build).digest("hex");
  try{
   const synthetic=(cert,label)=>https.createServer({key:cert.key,cert:cert.cert},(req,res)=>{
    hits[label]++;
-   if(req.url==="/auth/is_authenticated")return res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({isAuthenticated:false}));
+   const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
+   const hasSession=loggedIn.has(label)&&req.headers.cookie?.includes("fixture_login="+label);
+   if(req.url==="/auth/is_authenticated")return json({isAuthenticated:!!hasSession});
+   if(authenticate){
+    if(req.url==="/auth/build_hash")return json({data:build});
+    if(req.url==="/auth/getcurrentuser"&&hasSession){
+     const name=label==="A"?"alice-dp":"bob-dp";
+     return json({data:{user_id:"user-"+label,name,user_role:"tenant",cust_id:"tenant-"+label,org_id:"org-"+label}});
+    }
+    if(req.url==="/local/login/callback"&&req.method==="POST"){
+     loggedIn.add(label);
+     return res.writeHead(204,{"set-cookie":"fixture_login="+label+"; HttpOnly; Secure; Path=/"}).end();
+    }
+    if(req.url==="/api/auth/logout"&&req.method==="POST"&&hasSession){
+     loggedIn.delete(label);
+     logouts.push(label);
+     return json({});
+    }
+    if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end("<main>Dashboard "+label+"</main><button>Search</button>");
+   }
    if(req.url==="/"||req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end(
-    '<!doctype html><title>Synthetic DP '+label+'</title><body style="margin:0"><button style="position:fixed;inset:0;font-size:40px">Synthetic DP '+label+' sign in</button></body>');
+    '<!doctype html><title>Synthetic DP '+label+'</title><body style="margin:0"><button style="position:fixed;inset:0;font-size:40px"'+
+    (authenticate?` onclick="fetch('/local/login/callback',{method:'POST'}).then(()=>location.assign('/home'))"`:"")+
+    '>Synthetic DP '+label+' sign in</button></body>');
    return res.writeHead(403,{"content-type":"application/json"}).end("{}");
   });
   const dpServerA=synthetic(dpA,"A"),dpServerB=synthetic(dpB,"B");
@@ -79,11 +107,29 @@ test("two members connect at once to different DPs, stay isolated, and each refu
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
-  child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],{stdio:["ignore","pipe","pipe"]});
-  child.stdout.on("data",chunk=>{out+=chunk;});child.stderr.on("data",chunk=>{err+=chunk;});
-  const exited=new Promise(resolve=>child.once("exit",(code,signal)=>resolve({code,signal})));
-  for(let attempt=0;attempt<100&&!out.includes('"event":"started"');attempt++)await pause(100);
-  assert.ok(out.includes('"event":"started"'),err||out);
+  let exited,exitCode;
+  if(authenticate){
+   const processHandle=new EventEmitter();
+   processHandle.exit=code=>{exitCode=code;};
+   service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,
+    processHandle,log:line=>{out+=line;},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
+     openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
+      openBinding:options=>openPlaywrightBinding({...options,attachHuman:async info=>{
+       // Replace only the expected build fingerprint for this synthetic DP.
+       // Chromium, native identity checks, hand-back, Rust and MCP remain real.
+       const evaluate=info.page.evaluate.bind(info.page);
+       info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
+       return options.attachHuman(info);
+      }})
+     }})});
+  }else{
+   child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],{stdio:["ignore","pipe","pipe"]});
+   child.stdout.on("data",chunk=>{out+=chunk;});child.stderr.on("data",chunk=>{err+=chunk;});
+   exited=new Promise(resolve=>child.once("exit",(code,signal)=>resolve({code,signal})));
+   for(let attempt=0;attempt<100&&!out.includes('"event":"started"');attempt++)await pause(100);
+   assert.ok(out.includes('"event":"started"'),err||out);
+  }
+  const pid=child?.pid??process.pid;
   assert.match(out,/"mode":"central".*"max_sessions":10/);
 
   const registered=await new Promise((resolve,reject)=>{
@@ -131,8 +177,10 @@ test("two members connect at once to different DPs, stay isolated, and each refu
   // Each member approves their own connection at the same time.
   const approve=async state=>{
    const page=await state.context.newPage();
+   state.verifier=randomBytes(32).toString("base64url");
+   state.callbackUrl=null;
    const args=new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:config.redirects[0],
-    code_challenge:createHash("sha256").update(randomBytes(32)).digest("base64url"),code_challenge_method:"S256",resource:config.resource,scope:"mcp:tools",state:state.name});
+    code_challenge:createHash("sha256").update(state.verifier).digest("base64url"),code_challenge_method:"S256",resource:config.resource,scope:"mcp:tools",state:state.name});
    await page.goto(origin+"/authorize?"+args);
    await page.locator("button[value=approve]").click({noWaitAfter:true});
    state.consent=page;
@@ -150,7 +198,7 @@ test("two members connect at once to different DPs, stay isolated, and each refu
   assert.equal(await a.console.getByRole("link",{name:/Open trusted login/}).count(),1);
   assert.equal(await b.console.getByRole("link",{name:/Open trusted login/}).count(),1);
   assert.ok(!(await a.console.content()).includes(bobLink.href.split("/").filter(Boolean).at(-1)));
-  assert.equal((await owned(child.pid)).length,2,"one private browser per member");
+  assert.equal((await owned(pid)).length,2,"one private browser per member");
 
   // A member cannot open another member's login viewer.
   const foreign=await b.context.newPage();
@@ -167,6 +215,73 @@ test("two members connect at once to different DPs, stay isolated, and each refu
   await Promise.all([view(a,aliceLink),view(b,bobLink)]);
   assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
 
+  if(authenticate){
+   const activate=async(state,label)=>{
+    await state.console.locator("#screen").click();
+    await state.console.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
+    for(let attempt=0;attempt<100&&!loggedIn.has(label);attempt++)await pause(50);
+    assert.ok(loggedIn.has(label),"the fixture DP received the viewer click");
+    await state.console.getByRole("button",{name:"Return control"}).click();
+    for(let attempt=0;attempt<100&&!state.callbackUrl;attempt++)await pause(100);
+    assert.ok(state.callbackUrl,"authorization ended");
+    const callback=new URL(state.callbackUrl);
+    assert.equal(callback.searchParams.get("state"),state.name);
+    const code=callback.searchParams.get("code");
+    assert.ok(code,"synthetic identity passed native verification");
+
+    const response=await state.context.request.post(origin+"/token",{ignoreHTTPSErrors:true,form:{
+     grant_type:"authorization_code",client_id:clientId,code,code_verifier:state.verifier,
+     redirect_uri:config.redirects[0],resource:config.resource}});
+    assert.equal(response.status(),200);
+    state.token=(await response.json()).access_token;
+    const init=await rpc(state,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"d09-fixture",version:"1"}});
+    assert.equal(init.status(),200);
+    state.sessionId=init.headers()["mcp-session-id"];
+    assert.ok(state.sessionId);
+    const ready=await rpc(state,"notifications/initialized",undefined,{notification:true});
+    assert.equal(ready.status(),202);
+   };
+   const rpc=async(state,method,params,{sessionId=state.sessionId,notification=false}={})=>
+    state.context.request.post(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
+     Authorization:"Bearer "+state.token,Accept:"application/json, text/event-stream",
+     ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
+    },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
+   const call=async(state,name,args)=>{
+    const response=await rpc(state,"tools/call",{name,arguments:args});
+    assert.equal(response.status(),200);
+    const body=await response.json();
+    assert.ok(body.result,JSON.stringify(body));
+    return body.result;
+   };
+   await Promise.all([activate(a,"A"),activate(b,"B")]);
+   for(const [owner,foreign] of [[a,b],[b,a]]){
+    const capture=await call(owner,"browser_capture",{kind:"viewport"});
+    assert.equal(capture.isError,false);
+    const {id,uri,sha256}=JSON.parse(capture.content[0].text).data;
+    const fetched=await call(owner,"artifact_fetch",{id});
+    assert.equal(fetched.isError,false);
+    const read=await rpc(owner,"resources/read",{uri});
+    const readBody=await read.json();
+    assert.equal(read.status(),200);
+    const original=readBody.result.contents[0].blob;
+    assert.equal(fetched.content[0].resource.blob,original);
+    assert.equal(createHash("sha256").update(Buffer.from(original,"base64")).digest("hex"),sha256);
+    const deniedFetch=await call(foreign,"artifact_fetch",{id});
+    assert.deepEqual(deniedFetch,{isError:true,content:[{type:"text",text:'{"status":"ARTIFACT_UNAVAILABLE"}'}]});
+    const deniedRead=await rpc(foreign,"resources/read",{uri});
+    const denial=(await deniedRead.json()).error;
+    assert.equal(denial.code,-32602);
+    assert.match(denial.message,/Artifact unavailable$/u);
+    const foreignSession=await rpc(foreign,"resources/read",{uri},{sessionId:owner.sessionId});
+    assert.equal(foreignSession.status(),404);
+   }
+   assert.equal(await service.shutdown.stop("SIGTERM"),0);
+   assert.equal(exitCode,0);
+   assert.deepEqual(logouts.sort(),["A","B"]);
+   assert.deepEqual(await owned(pid),[]);
+   return;
+  }
+
   // Hand-back without a real DP identity is refused for each member independently.
   const handBack=async state=>{
    await state.console.getByRole("button",{name:"Return control"}).click();
@@ -180,8 +295,8 @@ test("two members connect at once to different DPs, stay isolated, and each refu
    assert.ok(callback.searchParams.has("error"));
   };
   await Promise.all([handBack(a),handBack(b)]);
-  for(let attempt=0;attempt<50&&(await owned(child.pid)).length;attempt++)await pause(200);
-  assert.deepEqual(await owned(child.pid),[]);
+  for(let attempt=0;attempt<50&&(await owned(pid)).length;attempt++)await pause(200);
+  assert.deepEqual(await owned(pid),[]);
 
   // Capacity was returned: the same members can start again.
   await Promise.all([approve(a),approve(b)]);
@@ -190,12 +305,18 @@ test("two members connect at once to different DPs, stay isolated, and each refu
 
   child.kill("SIGTERM");
   assert.deepEqual(await Promise.race([exited,new Promise((_,reject)=>setTimeout(()=>reject(Error("service did not stop")),30000))]),{code:0,signal:null});
-  assert.deepEqual(await owned(child.pid),[]);
+  assert.deepEqual(await owned(pid),[]);
   for(const secret of [alice.invitation,bob.invitation])assert.ok(!out.includes(secret)&&!err.includes(secret));
  }finally{
   if(child&&child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");
+  service?.shutdown.dispose();
+  await service?.runtime.close();
   await browser?.close();
   for(const server of servers)await new Promise(resolve=>{server.closeAllConnections?.();server.close(resolve);});
   await rm(dir,{recursive:true,force:true});
  }
-});
+}
+test("two members connect at once to different DPs, stay isolated, and each refused hand-back is fully cleaned up",
+ {timeout:180000},t=>runService(t));
+test("D09 members cannot fetch each other's original PNGs over MCP and active shutdown logs out both DPs",
+ {timeout:180000},t=>runService(t,{authenticate:true}));

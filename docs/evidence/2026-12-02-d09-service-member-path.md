@@ -13,4 +13,6 @@ Scope: replaces the service-side use of the single Owner Secret and fixed DP acc
 | Roster admin and service launcher (`--members-file`), no plain invitation stored or logged | `poc/cert-verify/service_launcher.test.mjs` | PASS |
 | Real launcher + Gateway + Chromium, two members, two DPs, own links only, foreign viewer refused, refused hand-back cleaned up, slots reusable, clean SIGTERM | `poc/browser/service_multi_user.fixture.test.mjs` | PASS (synthetic) |
 
-Not run: real DP login/MFA/hand-back through the product, 10-user acceptance and measured capacity, systemd run, egress-firewall enforcement of the DP policy (the browser resolves names itself), per-member artifact scoping review, production/release approval. Known limits: roster changes need a Gateway restart; a member signs in before connecting (the consent page gives a pointer, not an automatic return).
+| Native hand-back on both synthetic DPs, cross-member artifact fetch and resource denial, byte-identical owner retrieval, active shutdown with both native logouts and profile cleanup | `service_multi_user.fixture.test.mjs`, original PNGs case | SYNTHETIC_TEST_PASS |
+
+Not run: real DP login/MFA/hand-back through the product, 10-user acceptance and measured capacity, systemd run, egress-firewall enforcement of the DP policy (the browser resolves names itself), production/release approval. Known limits: roster changes need a Gateway restart; a member signs in before connecting (the consent page gives a pointer, not an automatic return).
