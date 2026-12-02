@@ -1,11 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {chromium} from "playwright";
 
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 const rounded=value=>Math.round(value*10)/10;
 const distribution=samples=>{
  const ordered=[...samples].sort((a,b)=>a-b);
@@ -23,19 +21,18 @@ function processTreeRss(){
  return rows.reduce((sum,[pid,,rss])=>sum+(descendants.has(pid)?rss:0),0);
 }
 
-async function measure(context,mode){
+async function measure(context,mode,decode){
  const page=await context.newPage();
- let stopped=false,last,changed,frames=0,bytes=0,ready;
+ let stopped=false,frames=0,bytes=0,ready;
+ const received=[];
  let timer,loop,cast;
  const first=new Promise(resolve=>{ready=resolve;});
  const started=performance.now();
  const accept=data=>{
    if(stopped)return;
    frames++;bytes+=data.length;
-   const digest=hash(data);
-   if(last===undefined)ready(performance.now()-started);
-   if(last!==undefined&&last!==digest)changed?.();
-   last=digest;
+   if(received.length===0)ready(performance.now()-started);
+   received.push({at:performance.now(),data});
  };
  const poll=async()=>{
    accept(await page.screenshot({type:"png",scale:"css",timeout:5000}));
@@ -56,18 +53,23 @@ async function measure(context,mode){
    }else loop=poll();
    const firstMs=await first-(captureStart-started);
    const latency=[];
+   // A changed frame is recognised by its decoded pixels, never by byte inequality: Chromium can emit a
+   // byte-different duplicate of the previous state, which made a digest comparison miss the real change.
+   let examined=0;
    for(let index=0;index<4;index++){
-     let done;
-     const switched=new Promise(resolve=>{done=resolve;});
+     const wantChanged=index%2===0;
      const action=performance.now();
-     changed=()=>done(performance.now()-action);
      await page.mouse.click(320,240);
-     let watchdog;
-     try{
-       latency.push(await Promise.race([switched,new Promise((_,reject)=>{
-         watchdog=setTimeout(()=>reject(Error("Changed frame not observed")),5000);
-       })]));
-     }finally{clearTimeout(watchdog);changed=null;}
+     let observed=null;
+     while(observed===null){
+       if(performance.now()-action>5000)throw Error("Changed frame not observed");
+       while(observed===null&&examined<received.length){
+         const frame=received[examined++];
+         if(frame.at>=action&&await decode(frame.data)===wantChanged)observed=frame.at-action;
+       }
+       if(observed===null)await pause(2);
+     }
+     latency.push(observed);
    }
    const idleFrames=frames;
    await pause(600);
@@ -84,13 +86,25 @@ async function measure(context,mode){
 test("pinned Chromium emits live JPEGs and permits measuring against 500 ms PNG polling",{timeout:90000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
+   const decoder=await (await browser.newContext()).newPage();
+   await decoder.setContent('<canvas id="c" width="64" height="48"></canvas>');
+   // Centre pixel of a frame: the fixture button is #934 (red dominant) or, once toggled, #286 (green dominant).
+   const decode=data=>decoder.evaluate(async encoded=>{
+     const image=new Image();
+     image.src="data:image/jpeg;base64,"+encoded;
+     await image.decode();
+     const context=document.getElementById("c").getContext("2d");
+     context.drawImage(image,0,0,64,48);
+     const [red,green]=context.getImageData(32,24,1,1).data;
+     return green>red;
+   },data.toString("base64"));
    for(const users of [1,10]){
      for(const mode of ["poll","cast"]){
        const contexts=await Promise.all(Array.from({length:users},()=>browser.newContext({
          viewport:{width:640,height:480},serviceWorkers:"block",acceptDownloads:false})));
        const cpuStart=process.cpuUsage(),time=performance.now();
        try{
-         const sessions=contexts.map(context=>measure(context,mode));
+         const sessions=contexts.map(context=>measure(context,mode,decode));
          let peakRss=processTreeRss();
          const sampler=setInterval(()=>{peakRss=Math.max(peakRss,processTreeRss());},500);
          let measured;
@@ -104,7 +118,7 @@ test("pinned Chromium emits live JPEGs and permits measuring against 500 ms PNG 
            bytes:measured.reduce((n,session)=>n+session.bytes,0),node_cpu_ms:rounded((cpu.user+cpu.system)/1000),
            peak_tree_summed_rss_kib:peakRss}));
        }finally{await Promise.all(contexts.map(context=>context.close()));}
-       assert.equal(browser.contexts().length,0);
+       assert.equal(browser.contexts().length,1,"only the pixel decoder context remains");
      }
    }
  }finally{await browser.close();}
