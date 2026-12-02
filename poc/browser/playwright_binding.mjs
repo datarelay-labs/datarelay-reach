@@ -7,6 +7,7 @@ import {join} from "node:path";
 import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
+import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 
 export async function openPlaywrightBinding({origin,pin,account,allowRequest,attachHuman,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,captureAllowed=()=>false,headless=true}){
@@ -17,7 +18,13 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
  const memory="/dev/shm";
  if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
  if(signal?.aborted)throw Error("Playwright allocation cancelled");
+ // A crashed or killed earlier Gateway cannot remove its authenticated profile; do it now.
+ await sweepStaleBrowserProfiles({root:memory});
  const profile=await mkdtemp(join(memory,"isoc-playwright-"));
+ try{await markBrowserProfile(profile);}catch(error){
+   await rm(profile,{recursive:true,force:true});
+   throw error;
+ }
  let proxy,context,binding,human,closeResult,mode="HUMAN";
  const lifecycle=new AbortController();
  function requireActive(){
