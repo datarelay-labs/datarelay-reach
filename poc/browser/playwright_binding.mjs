@@ -54,7 +54,7 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
    const page=context.pages()[0]??await context.newPage();
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,captureAllowed,onClosed,
+   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="AI";
@@ -62,7 +62,10 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
      },closeBrowser});
    await page.goto(target.origin+"/",{waitUntil:"domcontentloaded",timeout:15000});
    requireActive();
-   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,returnControl:binding.returnControl})).then(async channel=>{
+   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,returnControl:async()=>{
+     await attached;
+     return binding.returnControl();
+   }})).then(async channel=>{
      if(lifecycle.signal.aborted){
        await channel?.close?.();
        throw Error("Playwright allocation cancelled");

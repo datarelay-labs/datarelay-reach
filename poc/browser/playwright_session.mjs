@@ -13,11 +13,11 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,onClosed=()=>{}}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{}}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-     ![revokeHuman,closeBrowser,captureAllowed,onClosed].every(fn=>typeof fn==="function")||
+     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed].every(fn=>typeof fn==="function")||
      !duration(loginTtlMs)||!duration(sessionTtlMs))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult;
@@ -70,6 +70,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       try{
         const identity=await logoutProof.identityBinding(account,fingerprint);
         if(identity.identity_match!==true||identity.current_user_read!==true)return unknown();
+        beforeLogout();
         await requestCurrentSessionLogout(logoutPage,origin,logoutProof);
         return await verifyNativeLogout(logoutProof,{attempts:1});
       }catch{return unknown();}
