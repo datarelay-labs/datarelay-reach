@@ -31,3 +31,47 @@ test("post-install audit discards partial evidence after native authentication l
  assert.deepEqual(await inspectPostInstall(proof),{status:"AUTH_REQUIRED"});
  assert.equal(calls,1);
 });
+
+test("post-install audit records explicit parsing and current ATH observations without claiming detection or delivery",async()=>{
+ const syslog={source:"designated-source",parser:"designated-parser",event_type:"expected-event",start:100,end:200};
+ const ath={id:"designated-ath",kind:"manual",since:180};
+ let sample="normalized_match",runStarted=200,active=true;
+ const proof={
+  status:async()=>({authenticated:active}),
+  inspectSystemCandidate:async()=>({status:"FORBIDDEN"}),
+  inspectInventoryCandidate:async(id,parameters)=>{
+   if(id==="event.recent")return {status:"OK",data:{items:[],completeness:"unverified",window_start:1,window_end:2}};
+   if(id==="parser.list")throw Error("private upstream content");
+   if(id==="ingestion.syslog.verify"){
+    assert.deepEqual(parameters,syslog);
+    return {status:"OK",data:{window_start:100,window_end:200,reported_total:sample==="not_observed"?0:1,
+      sample,completeness:"unverified",raw_line:"private"}};
+   }
+   if(id==="ath.run.history"){
+    assert.deepEqual(parameters,{id:ath.id,kind:ath.kind});
+    if(runStarted===0)active=false;
+    return {status:"OK",data:{id:ath.id,start_ts:runStarted,end_ts:201,stages:{condition:"success"}}};
+   }
+   return {status:"FORBIDDEN"};
+  }
+ };
+ const result=await inspectPostInstall(proof,{syslog,ath});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.observations.parsing,{status:"NORMALIZED_SAMPLE_OBSERVED",window_start:100,window_end:200,
+   reported_total:1,completeness:"unverified"});
+ assert.deepEqual(result.data.observations.ath_run,{status:"HISTORY_OBSERVED",start_ts:200,end_ts:201,stages:{condition:"success"}});
+ assert.deepEqual(result.data.observations.parsers,{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(result.data.verification,{configuration_readback:"NOT_OBSERVED",ingestion:"NORMALIZED_SAMPLE_OBSERVED",
+   detection:"NOT_RUN",notification_delivery:"NOT_RUN"});
+ assert.doesNotMatch(JSON.stringify(result),/designated|private|raw_line/);
+ [sample,runStarted]=["parser_error",160];
+ const error=await inspectPostInstall(proof,{syslog,ath});
+ assert.equal(error.data.verification.ingestion,"PARSER_ERROR_OBSERVED");
+ assert.deepEqual(error.data.observations.ath_run,{status:"NOT_OBSERVED"});
+ sample="not_observed";
+ assert.equal((await inspectPostInstall(proof,{syslog})).data.verification.ingestion,"NOT_OBSERVED");
+ runStarted=0;
+ assert.deepEqual(await inspectPostInstall(proof,{ath}),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await inspectPostInstall(proof,{ath:{...ath,cust_id:"foreign"}}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await inspectPostInstall(proof,{syslog:null}),{status:"INVALID_INPUT"});
+});

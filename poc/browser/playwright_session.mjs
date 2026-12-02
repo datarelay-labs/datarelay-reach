@@ -154,7 +154,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
   return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>inspectVisibleObject("case"),
-    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
+    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

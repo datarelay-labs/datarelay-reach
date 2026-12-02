@@ -8,7 +8,9 @@ const loginPosts=new Set(["/auth/is_account_locked","/auth/get_user_login_strate
  "/local/login/callback","/totp/verify","/backupcode/verify"]);
 const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings","/api/devices","/api/get_sensor_record","/api/license","/api/cluster_resources","/api/external_storages","/api/receivers",
  "/api/sifter_policies","/api/connectors","/api/logfwd_ingestion_ports","/api/dms/v2/detections","/api/report-configs",
- "/api/system-config/system_notification"]);
+ "/api/system-config/system_notification","/api/queries","/api/cust_log/parsers","/api/view_configs","/api/enrich/private_ip_ranges",
+ "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/watch_status","/api/alert_watchers"]);
+const watcherResource=/^\/api\/alert_watchers\/(?!run_playbook$)[A-Za-z0-9_-]+$/u;
 const readPosts=new Set(["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"]);
 const staticAsset=/^\/(?:[A-Za-z0-9_-]+\.(?:js|css|ico)|assets\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|css|json|svg|png|gif|webp|woff2?|ttf))$/i;
 const caseResource=/^\/api\/cases\/[A-Za-z0-9_-]+(?:\/(?:alerts|details|graph|comments|activity))?$/;
@@ -27,7 +29,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
    if(identity.has(path))return !url.search;
    if(mode==="HUMAN")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path)!==null;
-   if(mode==="AI")return matchBrowserSurface(path)!==null||readApis.has(path)||caseResource.test(path)||staticAsset.test(path);
+   if(mode==="AI")return matchBrowserSurface(path)!==null||readApis.has(path)||caseResource.test(path)||watcherResource.test(path)||staticAsset.test(path);
    return false;
  }
  if(mode==="HUMAN"){
