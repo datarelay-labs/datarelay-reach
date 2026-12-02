@@ -6,7 +6,7 @@ import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
 import {waitNativeReady} from "./native_login_ready.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openRemoteGateway({resource,redirects=[],approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
+export async function openRemoteGateway({resource,redirects=[],clientMetadata={},approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
@@ -82,7 +82,7 @@ export async function openRemoteGateway({resource,redirects=[],approve,createNat
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }
- const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,
+ const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,clientMetadata,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
    onAbandon:prepareNativeBinding?disposeNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
@@ -108,7 +108,8 @@ export async function openRemoteGateway({resource,redirects=[],approve,createNat
  app.get("/.well-known/oauth-authorization-server",(_req,res)=>{
    res.setHeader("Cache-Control","no-store");
    res.json({...createOAuthMetadata(options),issuer:issuerId,token_endpoint_auth_methods_supported:["none"],revocation_endpoint_auth_methods_supported:["none"],
-     authorization_response_iss_parameter_supported:true});
+     authorization_response_iss_parameter_supported:true,
+     ...(enrollment.clientMetadataSupported?{client_id_metadata_document_supported:true}:{})});
  });
  app.use("/authorize",(_req,res,next)=>{
    const original=res.redirect.bind(res);

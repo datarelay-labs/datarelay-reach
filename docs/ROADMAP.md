@@ -19,6 +19,25 @@ D08/D09 authorize proceeding directly to P1 and independent P2 work using the re
 P0 evidence 2026-12-02: user login/MFA, fixed viewer hand-back, same-session Playwright Dashboard/Alert/Case/Panoramic/Analysis, search, 24 PNGs, byte-identical server-side PPTX/DOCX embedding, logout and teardown PASS; client-native binary delivery FAIL; discriminating filter PARTIAL; rendered documents and user templates NOT_RUN. Steel MCP authenticated control NOT_RUN, removed as a required gate by Revision 12. Full product acceptance is still outstanding. See docs/evidence/2026-12-02-steel-real-dp-poc.md.
 
 
+## 범용 표준 MCP 호환성 (2026-12-02 Owner 지시)
+
+ISOC MCP는 ChatGPT/Claude 전용이 아니라 표준 원격 MCP로 개발한다. 기존 ISOC Authenticated Web MCP(crates/isoc-oauth)에서 검증한 OAuth/DCR/CIMD/Redirect 정책을 기준으로 삼고, 특정 클라이언트 하드코딩 없이 보안 정책(PKCE S256, resource 바인딩, 구성원 바인딩 1회용 nonce, scope `mcp:tools`, 등록 callback 검증)을 유지한다. 1차 사용자 E2E는 ChatGPT와 Claude, 이후 Claude Code·Codex·기타 클라이언트.
+
+| 항목 | 기존 Web MCP | 이전 상태(a4db928) | 현재 | 상태 |
+|---|---|---|---|---|
+| Redirect 정책 | 번들 데이터(ChatGPT/Claude/Cursor 정확 일치 + `chatgpt.com/connector/oauth/<id>`) + 추가 설정 | 배포 설정에 callback을 직접 나열해야 하며 ChatGPT 계열은 설정 의존 | `redirect_policy.mjs` 번들 기본값, 설정은 추가만 가능(빈 목록 허용) | 구현·단위/실스택 테스트 |
+| Native loopback (Claude Code, Codex) | `http://localhost/127.0.0.1/[::1]`, 임의 단순 경로, 포트 가변, 토큰 교환 시 정확 일치 | 설정에 호스트+경로 템플릿 등록 필요 | RFC 8252 일반 규칙(설정 불필요), 등록된 호스트·경로 고정, 포트만 가변, 토큰 교환 시 실제 callback 정확 일치 | 구현·테스트 (실제 Claude Code/Codex 클라이언트는 NOT_RUN) |
+| CIMD (client_id = HTTPS URL) | 지원(ChatGPT `https://chatgpt.com/oauth/client.json`) | 미지원 → URL client_id는 `client_unknown` | `client_metadata.mjs`: 엄격한 id 문법, 공인 주소만, 리다이렉트·쿠키·프록시 없음, 4s/8s·64KiB·동시 8·캐시 128/≤300s, 문서 redirect_uris는 서버 redirect 정책을 만족해야 함, auth method `none`만 | 구현·테스트 (실제 ChatGPT 연결은 사용자 재시도 대기) |
+| AS 메타데이터 | `client_id_metadata_document_supported` 광고 | 없음 | `true` 광고, DCR(`/register`)도 유지 | 구현·테스트 |
+| 알 수 없는 authorize 파라미터 | 무시 | a4db928에서 무시로 수정 | 유지 | 완료 |
+| `resource` | 정확 일치 또는 생략 | 동일 | 동일 | 일치 |
+| Refresh 재사용 탐지 | 있음 | 있음(spent 토큰 재사용 시 grant 폐기) | 동일 | 일치 |
+| CORS 허용 origin | 정책에서 파생 | 배포 설정 redirect에서 파생 | 번들·추가 정책의 HTTPS origin에서 파생 | 구현 |
+| Origin `null` POST | request-bound 쿠키+fetch metadata 조건부 허용 | 거부(`post_origin` 진단) | 증거 없이 완화하지 않음. 실제 거부가 `post_origin`으로 관찰되면 구성원 쿠키·nonce 조건부로 검토 | 보류(증거 대기) |
+| 같은 origin의 임의 CIMD callback | 허용(단순 경로) | 해당 없음 | 허용하지 않음: 문서 callback은 서버 정책/추가 설정에만 허용(범용 클라이언트는 `redirects`에 정확 callback 추가) | 의도적 차이 |
+
+남은 검증: 실제 ChatGPT·Claude·Claude Code·Codex 클라이언트 연결은 사용자 재시도 또는 클라이언트 설치 환경이 필요하므로 NOT_RUN으로 유지한다. 거부 원인은 `journalctl -u isoc-mcp-dev | grep -E 'consent_rejected|client_metadata'`로 확인한다.
+
 Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |

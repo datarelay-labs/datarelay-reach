@@ -120,3 +120,11 @@ test("readers enforce size, file type and diagnostics drop unknown fields; the C
    }
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("client metadata discovery diagnostics log the reason only",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(line));
+ log({kind:"client_metadata",reason:"address_forbidden",address:"10.0.0.1",document:{client_secret:"x"},url:"https://c.invalid/x"});
+ log({kind:"client_metadata",reason:"r".repeat(200)});
+ assert.deepEqual(JSON.parse(lines[0]),{event:"client_metadata",reason:"address_forbidden"});
+ assert.deepEqual(JSON.parse(lines[1]),{event:"client_metadata",reason:"r".repeat(64)});
+});
