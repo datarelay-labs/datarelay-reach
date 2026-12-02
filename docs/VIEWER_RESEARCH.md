@@ -23,3 +23,16 @@ native_login_view.mjs displays PNG in an img element, fixed text cursor and full
 Preferred candidate: official onFrame stream with bounded ephemeral binary frames, latest-frame replacement for slow consumers; independent ordered input lifecycle. Benchmark before adding a video stack. Keep pointer/click alignment using frame viewport geometry, explicit input acknowledgement, resize and accessibility. Keep the existing user-bound login lease, no public debug channel or general remote desktop. No recording, telemetry of entered text, frame storage, credential export or policy bypass. Exact dependency and transport design subject to security review. Original report PNG remains byte-preserved, not transcoded to live-view JPEG.
 
 Measure baseline and candidate on same host/fixture, repeat with 1 and 10 users, document WAN simulation, resolution, quality, active/idle frame behavior, latency distribution, bandwidth, CPU/RSS/tmpfs/swap and resource cleanup. Propose budgets based on measured data and owner UX feedback. Do not claim performance gains without results. Actual ChatGPT and Claude end-to-end and all D09/U14 gates remain open. ROADMAP P1-V0 through V4 owns execution; TEST_PLAN V01 through V07 owns evidence.
+
+## Pinned Chromium baseline, V01
+
+The credential-free fixture exercises four click-driven color changes in each independent browser context at 640×480 and observes 600 ms of idle time. Both methods use the same local browser build and page. Times run from input dispatch to a changed image in the Node process. The test does not include network or viewer rendering latency.
+
+| Contexts | Method | First frame p50 / p95 / p99 (ms) | Input to changed frame p50 / p95 / p99 (ms) | Frames / idle frames | Total image bytes | Node CPU (ms) | Peak summed process-tree RSS (KiB) |
+|---|---|---|---|---|---|---|---|
+| 1 | 500 ms PNG polling | 52.7 / 52.7 / 52.7 | 537.3 / 544.7 / 544.7 | 6 / 1 | 20,944 | 200.9 | 550,628 |
+| 1 | JPEG Screencast | 136.1 / 136.1 / 136.1 | 31.9 / 42.6 / 42.6 | 5 / 0 | 30,636 | 74.3 | 560,272 |
+| 10 | 500 ms PNG polling | 176.2 / 270.9 / 270.9 | 563 / 619 / 634.9 | 60 / 10 | 209,440 | 1,017.2 | 1,529,564 |
+| 10 | JPEG Screencast | 116.9 / 195.6 / 195.6 | 101 / 234.4 / 285 | 54 / 0 | 330,248 | 440.3 | 1,539,524 |
+
+SYNTHETIC_TEST_PASS for JPEG callbacks, viewport metadata, changed frames and context cleanup. This sample used one Chromium process with separate contexts. CPU is for the Node test driver and RSS includes shared pages. Gateway transport, isolated process capacity, WAN behavior and real-product login remain NOT_RUN.
