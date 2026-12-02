@@ -45,4 +45,3 @@ Real DP login and MFA through the product, native identity and role checks on a 
 - 수정: 숨은 캡처 입력칸(타이핑·Ctrl/Cmd+V 붙여넣기·IME 조합 확정 처리), 순서 보장 입력 큐(연속 텍스트 병합, 409 재시도, Return control 전에 큐 비움), 서버는 `keyboard.type`(키 단위 이벤트)로 전달. 정책 유지: 허용 키 목록, 제어문자 거부, 2048자 제한, 화면 내 정수 좌표만, Origin·소유자 검사, 입력값 로그 없음.
 - 검증: `native_login_input.fixture.test.mjs`(양쪽 모두 실제 Chromium: 클릭·타이핑·비ASCII·IME·Backspace·Tab·실제 클립보드 붙여넣기(후행 개행 제거)·Enter 제출·칸 이동 MFA 코드·빠른 혼합 입력 순서·150자 입력/삭제), `native_human_channel.test.mjs` 정책 단위 테스트(변이: insertText 회귀, 조합 가드 제거, 제어문자 제거 삭제 모두 검출).
 - 실제 DP(`remote.isoc.ooo:6002`) 로그인 화면(자격증명·제출 없음): 아이디칸은 뷰어 입력 정상. 비밀번호칸은 뷰어 없이 직접 클릭해도 포커스되지 않음 — 2단계(아이디 → Next → 비밀번호) 화면으로 추정(Next 이후는 NOT_RUN, 사용자 확인 필요).
-
