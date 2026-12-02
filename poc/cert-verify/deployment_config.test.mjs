@@ -5,7 +5,7 @@ import {randomBytes,createHash} from "node:crypto";
 import {mkdtemp,writeFile,symlink,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime} from "./deployment_config.mjs";
+import {validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 const base={version:1,mode:"personal",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18546,maxSessions:1};
 test("shared deployment configuration rejects unknown fields, invalid resource and capacity",()=>{
  const c=validateDeploymentConfig(base);
@@ -89,4 +89,20 @@ test("configured deployment requires browser consent before calling its trusted 
    assert.equal(approvals,1);assert.equal(runtime.stats().runtimeStarts,0);
  }finally{await runtime.close();}
  assert.equal(closed,1);
+});
+
+
+test("configured Playwright preflight reports prerequisites without opening an owner session",async()=>{
+ const s=createServer();await new Promise(r=>s.listen(0,"127.0.0.1",r));
+ const port=s.address().port;
+ try{
+   const result=await playwrightDeploymentPreflight({...base,port});
+   for(const key of ["playwright_ready","memory_profile_available","openssl_available"])
+     assert.equal(typeof result[key],"boolean");
+   assert.equal(result.loopback_port_available,false);
+   assert.equal(result.prerequisites_ready,false);
+   assert.equal(result.native_login_verified,false);
+   await assert.rejects(openConfiguredPlaywrightRuntime({...base,port}),/Trusted Playwright controller configuration required/);
+   assert.equal(s.listening,true);
+ }finally{await new Promise(r=>s.close(r));}
 });

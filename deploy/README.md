@@ -34,6 +34,18 @@ synthetic login fallback, public deployment, user client installation or
 production approval is implied. Native product login and live client acceptance
 remain outstanding.
 
+## Prepare direct Playwright
+
+From the repository root, install the lockfile-pinned Node dependencies and Chromium, then build the configured Rust profile.
+
+```sh
+deploy/prepare-playwright-runtime.sh release
+node poc/cert-verify/deployment_preflight.mjs --playwright deploy/personal.example.json
+node poc/cert-verify/deployment_preflight.mjs --playwright deploy/central.example.json
+```
+
+The Playwright preflight also checks the pinned library and browser executable, Linux tmpfs, and OpenSSL. Start the existing Gateway with `openConfiguredPlaywrightRuntime(config, {ownerChannel})`. The deployment supplies the independently authenticated owner-channel readiness check, enrollment admission, owner lookup, and login-link delivery. Configure login and session TTLs separately. Each admitted browser profile and its artifacts are removed when the session closes. A passing preflight establishes local prerequisites. Real DP login and client delivery require their own acceptance evidence.
+
 ## Dedicated development ingress candidate
 
 The repository's deploy/dev/dp.isoc.ooo.conf and deploy/dev/dp.example.json

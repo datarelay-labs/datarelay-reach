@@ -1,10 +1,16 @@
 // Shared deployment candidate: operator-owned, secret-free configuration.
 // No authentication fallback, product endpoint, public bind or dynamic code.
 import {createServer} from "node:net";
-import {open,constants} from "node:fs/promises";
+import {access,open,statfs,constants} from "node:fs/promises";
+import {createRequire} from "node:module";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import {createRedirectPolicy} from "../mcp/redirect_policy.mjs";
 import {checkRustExecution} from "./native_execution.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
+import {openPlaywrightRuntime} from "./playwright_controller.mjs";
+const run=promisify(execFile);
+const browserRequire=createRequire(new URL("../browser/package.json",import.meta.url));
 const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
@@ -54,4 +60,28 @@ export async function openConfiguredNativeRuntime(raw,{controller,onDiagnostic}=
  // The configured user-facing deployment uses the existing browser-only
  // connection consent. It never substitutes for the trusted native controller.
  return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true});
+}
+
+
+export async function playwrightDeploymentPreflight(raw){
+ const base=await deploymentPreflight(raw);
+ const [browser,tmpfs,openssl]=await Promise.all([
+   Promise.resolve().then(async()=>{
+     if(browserRequire("playwright/package.json").version!=="1.63.0")return false;
+     const browser=browserRequire("playwright").chromium;
+     await access(browser.executablePath(),constants.X_OK);
+     return true;
+   }).catch(()=>false),
+   statfs("/dev/shm").then(stat=>stat.type===0x01021994,()=>false),
+   run("openssl",["version"],{timeout:5000,maxBuffer:4096}).then(()=>true,()=>false)
+ ]);
+ return Object.freeze({...base,playwright_ready:browser,memory_profile_available:tmpfs,openssl_available:openssl,
+   prerequisites_ready:base.prerequisites_ready&&browser&&tmpfs&&openssl});
+}
+
+export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic}={}){
+ const c=validateDeploymentConfig(raw);
+ return openPlaywrightRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
+   ownerChannel,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true,
+   approvalTimeoutMs:120000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,120000)});
 }
