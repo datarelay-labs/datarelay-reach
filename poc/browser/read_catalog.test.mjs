@@ -4957,3 +4957,70 @@ test("case status changes use the native resolution values and leave linked aler
    else globalThis.location=oldLocation;
  }
 });
+
+test("tenant RBAC inventory projects only scoped user assignments and referenced profile names",async()=>{
+ const origin="https://fixture.invalid",cust_id="tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id,org_id:"org-a"};
+ const user={user_id:"user-1",cust_id,org_id:"org-a",user_role:"tenant",priv_profile_id:"profile-1",email:"private@example.invalid"};
+ const profile={profile_id:"profile-1",display_name:"Analyst",privileges:{private:true}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,requests,role;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
+   assert.equal(options.method,"GET");
+   assert.equal(options.redirect,"error");
+   requests.push(url);
+   if(url==="/api/tenants/tenant-a"){
+     if(mode==="missing-tenant")return response({},404);
+     if(mode==="tenant-denied")return response({},403);
+     return response({data:{cust_id,org_id:mode==="foreign-tenant"?"org-b":"org-a"}});
+   }
+   if(url==="/api/users?cust_id=tenant-a"){
+     if(mode==="user-denied")return response({},403);
+     const rows={empty:[],duplicate:[user,user],foreign:[{...user,cust_id:"tenant-b"}],
+       root:[{...user,user_role:"root"}],malformed:[{...user,user_id:null}]};
+     return response({data:rows[mode]??[user]});
+   }
+   assert.equal(url,"/api/privilege_profiles/_names");
+   if(mode==="profile-denied")return response({},403);
+   if(mode==="session-change")role="partner";
+   return response({data:mode==="missing-profile"?[]:mode==="duplicate-profile"?[profile,profile]:
+     [profile,{profile_id:"unused",display_name:"Private profile"}]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const proof=createReadProof(page,origin);
+   const invoke=p=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("tenant.rbac.inventory",p);
+   const common={cust_id,completeness:"unverified"},items=[{user_id:user.user_id,profile_id:profile.profile_id}];
+   for(const [scenario,status,count] of [["ok","OK",3],["missing-profile","OK",3],["empty","OK",2],
+     ["missing-tenant","NOT_OBSERVED",1],["tenant-denied","FORBIDDEN",1],["foreign-tenant","FORBIDDEN",1],
+     ["user-denied","FORBIDDEN",2],["foreign","FORBIDDEN",2],["root","FORBIDDEN",2],
+     ["duplicate","UPSTREAM_ERROR",2],["malformed","UPSTREAM_ERROR",2],["profile-denied","FORBIDDEN",3],
+     ["duplicate-profile","UPSTREAM_ERROR",3],["session-change","AUTH_REQUIRED",3]]){
+     mode=scenario;
+     role="tenant";
+     requests=[];
+     const profiles=mode==="empty"?[]:[{profile_id:profile.profile_id,display_name:mode==="missing-profile"?null:profile.display_name}];
+     assert.deepEqual(await invoke({cust_id}),status==="OK"?
+       {status,data:{...common,items:mode==="empty"?[]:items,profiles}}:{status},scenario);
+     assert.equal(requests.length,count,scenario);
+   }
+   mode="ok";
+   role="tenant";
+   requests=[];
+   assert.deepEqual(await invoke({cust_id:"tenant-b"}),{status:"FORBIDDEN"});
+   assert.deepEqual(await invoke({cust_id,include_credentials:true}),{status:"INVALID_INPUT"});
+   assert.equal(requests.length,0);
+   role="root";
+   assert.equal((await invoke({cust_id})).status,"OK");
+   assert.throws(()=>operation("tenant.rbac.inventory"));
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

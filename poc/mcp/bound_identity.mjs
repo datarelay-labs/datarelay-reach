@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -102,6 +102,12 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,start:p.start,end:p.end});
+   }else if(id==="tenant.rbac.inventory"){
+     const p=parameters;
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
+        !Object.hasOwn(p,"cust_id")||typeof p.cust_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.cust_id))
+       return {status:"INVALID_INPUT"};
+     search=Object.freeze({cust_id:p.cust_id});
    }else if(id==="tip.feed.status"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(key=>!["id","since"].includes(key))||
@@ -148,6 +154,29 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="tenant.rbac.inventory"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data;
+       if(v?.status!=="OK"||d?.cust_id!==search.cust_id||d.completeness!=="unverified"||
+          !Array.isArray(d.items)||!Array.isArray(d.profiles))return {status:"UPSTREAM_ERROR"};
+       const ident=value=>typeof value==="string"&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+       const assignments=new Map(),profiles=new Map(),referenced=new Set();
+       for(const row of d.items){
+         if(!ident(row?.user_id)||!ident(row.profile_id)||assignments.has(row.user_id))return {status:"UPSTREAM_ERROR"};
+         assignments.set(row.user_id,row.profile_id);
+         referenced.add(row.profile_id);
+       }
+       for(const row of d.profiles){
+         if(!referenced.has(row?.profile_id)||profiles.has(row.profile_id)||
+            (row.display_name!==null&&(typeof row.display_name!=="string"||!row.display_name.trim()||
+              /[\x00-\x1f\x7f-\x9f]/u.test(row.display_name))))return {status:"UPSTREAM_ERROR"};
+         profiles.set(row.profile_id,row.display_name);
+       }
+       if(profiles.size!==referenced.size)return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{cust_id:search.cust_id,completeness:"unverified",
+         items:Array.from(assignments,([user_id,profile_id])=>({user_id,profile_id})),
+         profiles:Array.from(profiles,([profile_id,display_name])=>({profile_id,display_name}))}};
+     }
      if(id==="ingestion.syslog.verify"||syslogErrors){
        const d=v?.data;
        const observed=syslogErrors?["parser_error","empty_error_field"]:["parser_error","normalized_match"];
