@@ -1,5 +1,22 @@
 # Development Roadmap
 
+## Current execution order — D08 / Owner Revision 12
+Browser First, API Optimized. Older numbered phases remain acceptance obligations, not the current implementation priority. Preserve all existing API work, including draft PR #92 and uncommitted changes; no competing product implementation. Claude coordinates Codex; ChatGPT owns documents and bounded feasibility verification.
+
+| Priority | Deliverable | Exit evidence | Current evidence |
+|---|---|---|---|
+| P0 | Select direct Playwright using actual reference PoC | Real human login/MFA, exclusive hand-back, same-session authenticated DP control and capture | Runtime decision COMPLETE by owner; reference feasibility PASS; full PoC NOT_COMPLETE (see evidence) |
+| P1 | Implement trusted native login/session and direct Playwright adapter | Actual product-owned session, bounded UI navigation, Alert/Case/Timeline/Dashboard/Sensor, viewport/element capture; preserve native RBAC | Reference real DP PASS; product integration NOT_RUN |
+| P2 | Original artifact delivery (independent of P1 implementation) | Actual ChatGPT + Claude, each PPTX + DOCX using user template, rendered pages and matching embedded PNG bytes; authorization, TTL/cleanup | Server embedding PASS; client-native delivery FAIL; template/render NOT_RUN |
+| P3 | Hybrid API/UI, security and isolation | Structured search/aggregation, same scoped object; read-only and role/tenant/TLS/lifecycle/effect enforcement | Existing candidate fixtures only |
+| P4 | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92, unaccepted |
+| P5 | Personal/central delivery and final qualification | Exact candidate CI, full actual two-client/DP acceptance, independent security audit and separate release approval | NOT_RUN |
+
+Owner Revision 12 authorizes proceeding directly to P1 and independent P2 work using the real-DP reference proof. Steel login/hand-back is reference only; do not ship or continue qualifying Steel/Steel MCP or Playwright MCP. One existing ISOC gateway and direct Playwright, existing Rust Core, one session manager. No additional architecture-freeze gate for Steel MCP or artifact delivery; those actual product artifact and security acceptance requirements remain. Do not reuse the temporary reference viewer as production code or expose raw CDP. Claude coordinates Codex in the existing workstream, preserving PR #92 and dirty files. Continue P3–P5 as dependencies permit; no release or production approval. Scope remains Stellar Cyber only, no report engine or additional LLM.
+
+P0 evidence 2026-12-02: user login/MFA, fixed viewer hand-back, same-session Playwright Dashboard/Alert/Case/Panoramic/Analysis, search, 24 PNGs, byte-identical server-side PPTX/DOCX embedding, logout and teardown PASS; client-native binary delivery FAIL; discriminating filter PARTIAL; rendered documents and user templates NOT_RUN. Steel MCP authenticated control NOT_RUN, removed as a required gate by Revision 12. Full product acceptance is still outstanding. See docs/evidence/2026-12-02-steel-real-dp-poc.md.
+
+
 Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
@@ -30,7 +47,7 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 | D. 중앙 서비스 | IN_PROGRESS | NOT_RUN | 사용자별 격리, 용량 및 설치/운영 구성 후보 |
 | E. 통합 인수 | NOT_STARTED | NOT_RUN | 실제 인증, 권한, Client, 전체 E2E 및 독립 감사 |
 
-현재 확인된 Git 기준점은 main 3ce712c, PR #67~69 병합 완료다. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
+2026-12-02 확인 기준: main 99652a6; draft PR #92 branch 340b456 with existing uncommitted work; no real product acceptance. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
 
 ## 개발 운영 방식
 

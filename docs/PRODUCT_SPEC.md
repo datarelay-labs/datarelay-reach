@@ -11,7 +11,7 @@
 | FR-03 | DP 바인딩 | 작업 세션 하나에 검증된 DP 하나, 요청으로 다른 DP 선택 불가 |
 | FR-04 | MCP Client 연결 | ChatGPT와 Claude에서 탐색 및 호출이 가능, 배포별 호환 방식 검증 |
 | FR-05 | API 탐색 | 지원 기능, 제품 버전, 검증 상태, 위험, 입력·출력 계약 확인 가능 |
-| FR-06 | 공통 실행 | 검증된 operation ID 및 구조화 파라미터로만 조회/변경; API Key 미필수 |
+| FR-06 | 공통 실행 | 검증된 operation ID와 구조화 파라미터 또는 FR-16의 제한된 브라우저 기능으로 조회/변경; API Key 미필수 |
 | FR-07 | Native Authorization | 제품의 RBAC, privilege, user/tenant/org scope 결과를 그대로 준수; 권한 상승 없음 |
 | FR-08 | 보안 보호 | SECURITY의 deny/confirm/allow 정책, 비밀 마스킹, TLS, 입력 제한 |
 | FR-09 | 정상 업무 비차단 | 일반 조회·설정은 추가 반복 확인 없이 수행; 제품 거절은 그대로 표시 |
@@ -21,6 +21,10 @@
 | FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 |
 | FR-14 | 중앙 서비스 | 사용자/연결/DP별 메모리 세션 격리, 최소 서비스 인증, 동시 사용 및 감사 |
 | FR-15 | 제품 버전 호환 | 실제 버전 및 계약 확인; 지원 미확인 버전/operation에는 명시적 오류 |
+| FR-16 | Browser navigation | Authenticated same-user DP browser: discover accessible menus, tabs, links, fields, tables; click, select, search, scroll, hover, keyboard and wait as supported; no credentials or arbitrary script; apply SECURITY to all effects. |
+| FR-17 | Evidence capture | Capture current viewport or selected visible element/panel at bounded device-pixel resolution, including Alert detail, Case detail, related Alert, Timeline/graph, dashboards and sensor screens. Return real PNG plus capture metadata; no invented images. |
+| FR-18 | Artifact delivery | Preserve original bytes, MIME type, size, dimensions and SHA-256; authorized scoped retrieval with expiry and cleanup. Verify actual ChatGPT and Claude document environments can use original PNG in both PPTX and DOCX without manual Base64 transcription. |
+| FR-19 | Hybrid correlation | Use structured data search and aggregation where available; navigate to same authorized object and scope/time range for evidence. Detect stale references or identity changes; verify actual visible object before capture. |
 
 ## 2. 대표 제품 기능 (검증 후보, 실제 API와 안전한 테스트 대상은 PoC에서 결정)
 
@@ -97,4 +101,4 @@ Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향�
 
 ## 5. 우선순위와 적용 상태
 
-FR-01~03,06~07,15는 PoC의 핵심 검증 대상. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.
+FR-01~03,06~07,15~19는 PoC의 핵심 검증 대상. Owner Revision 12 selects direct Playwright after actual reference login/control/capture; implement the native browser and artifact delivery slices independently, then expand verified API/UI operations per ROADMAP. Steel is a login/hand-back reference only, not a product dependency. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.

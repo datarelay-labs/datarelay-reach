@@ -1,5 +1,7 @@
 # Security Contract
 
+D08 / Owner Revision 12 runtime scope: the same SEC-01–10 apply to the single product-owned Playwright session and Rust/API path. Human login and MFA remain on the trusted user channel; no AI inspection/recording of credential-bearing views. Enforce exclusive human/AI control and server-side revocation before hand-back, independent login and session TTLs, identity/tenant/role binding, native logout and cleanup. Neither Steel nor its temporary PoC gate is a product authentication boundary. No raw CDP or credential/session export. Original artifacts inherit current authorization and expiry; no anonymous access, foreign-session retrieval, or persistent secrets. These are implementation/acceptance requirements, not a claim of current product PASS.
+
 ## 1. 보안 경계
 
 Native Authentication 및 Authorization이 제품 권한의 최종 권위이다. Gateway는 제품 권한을 확장하지 않으며 별도 제품 RBAC를 만들지 않는다. AI Client, API 응답, 로그, 파일, 이메일, Case Comment는 신뢰되지 않은 입력이다. 사용자 인증/확인 채널과 AI 도구 채널을 분리한다. 중앙 서비스 운영자나 다른 사용자가 세션 비밀을 임의로 조회할 수 있는 기능을 제공하지 않는다.
@@ -42,6 +44,11 @@ DENY는 확인으로 해제할 수 없다. 제품이 거절한 요청도 Gateway
 ## 6. Parser/IDS 특화 최소 검증
 
 파일명/타입/크기, 제품이 정의한 문법·구조, 파일 경로 안전성을 검사한다. Custom Parser는 제품 형식에 실행 가능한 코드가 포함될 수 있으므로 임의 코드 실행 인터페이스로 악용되지 않도록 제품의 정상 검증 기능과 승인된 격리 환경에서 안전 검증한다. 허용 형식과 제한은 실제 제품 동작으로 확정한다. 정상 Parser 업로드를 일괄 금지하지 않되 안전성이 확인되지 않은 임의 코드·파일이나 OS 접근, 비정상 외부 전송, 자원 고갈 가능성이 명확한 입력은 차단한다. IDS는 정상 룰 형식과 안전한 자원 제한을 확인한다. Gateway의 별도 코드 실행 샌드박스나 테스트 트래픽 엔진은 만들지 않는다.
+
+## Browser and artifact boundary (D08)
+SEC-01~10 apply equally to UI actions, navigation, screenshots, downloads and artifact retrieval. Bind browser context to the existing trusted user, connection, DP and applicable tenant; no shared persistent profile, session export, raw CDP or AI credential entry. Verify native identity before/after; on expiry, logout, identity mismatch or cancellation, invalidate browser references and pending artifacts. Login/MFA/SSO occurs only in the trusted user interface; no capture or inspect of credential-bearing screens. Apply exact approved origin and TLS pin policy, including redirects, subresources, popups, service workers and downloads; deny unexpected destination. A UI click does not authorize a write: enforce effect policy at a reliable execution boundary, not solely by button text or HTTP verb. Unknown effects deny; reviewed POST searches may be allowed; existing verified ordinary operations remain available. High-risk confirmation remains bound to exact normalized effect and target. If safe UI effect enforcement cannot be proven, keep that action unavailable via browser; never relax native authorization. No unrestricted evaluate, arbitrary file paths, shell, raw token/secret outputs, or unapproved destination. Treat all page content as untrusted data.
+
+Screenshots, snapshot text, tool output, trace and download data are customer data. Apply approved data scope and secret masking before model-visible output; never persist authentication secrets or include raw artifacts in public Git/audit logs. Original unmodified PNG integrity applies to the permitted captured view (mask before capture if required); report masking explicitly. Artifact retrieval requires current authorized owner/session/scope and expiry; opaque IDs alone do not grant access. Bound viewport/pixels, byte size, concurrency and TTL; cleanup after expiry/logout/restart; reject cross-owner, stale, malformed and oversized retrieval. Keep user-authenticated transfer separate from arbitrary external uploads.
 
 ## 7. 감사 및 운영
 

@@ -1,5 +1,7 @@
 # Surface Reconciliation — release user-gate contract
 
+Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, bounded browser tools and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
+
 Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
 
 ## Execution and identity
@@ -20,6 +22,8 @@ Reconcile each capability and every exposed tool/control, installation/configura
 | S08 | Discover ATH and custom dashboard workflows, supported configuration and outputs, native role/scope checks, and cleanup controls |
 | S09 | Discover IDS Home/External Network options and CIDRs, Private IP Enrichment, and supported built-in GeoIP settings and Custom Geo overrides, including scope and applied-state feedback |
 | S10 | Discover supported post-install configuration controls and their version, deployment and permission prerequisites, saved/applied state feedback, and audit outcomes |
+| S11 | Browser navigation/snapshot/interactions/capture, accessible menus and bounded viewport/element/graph evidence, current session and visible object reconciliation |
+| S12 | Artifact retrieval and original file access in actual ChatGPT and Claude; correct metadata, authorization, failure/expiry/cleanup, no UI-only preview misrepresented as file |
 
 ## Evidence and convergence
 Maintain private candidate-bound machine-readable scenario/finding ledgers, timestamps, role, screenshots/readback, actual outcomes and run-owned session/process/resource registry. Continue every safe independent scenario, freeze complete findings before remediation, final report/readback/offboarding, then bounded batched fixes. Rebind changed candidate/contract and rerun affected scenarios until all frozen findings are targeted-clean; then one brand-new complete confirmation with new run identity. New findings return to targeted convergence; no fixed pass ceiling. Zero mandatory FAIL/PARTIAL/BLOCKED or unresolved blocking findings; prove cleanup/orphan truth. Evidence JSON follows canonical schema; structural validation is not execution PASS. Both gates must PASS at same exact HEAD before candidate freeze; release authority remains separate.

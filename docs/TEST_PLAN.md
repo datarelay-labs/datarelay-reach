@@ -30,6 +30,9 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 | T18 | FR-06,07,09,15; SEC-01,06,07 | 실제 Lab IDS Home/External Network의 각 지원 모드, 사용자 CIDR, 기본값 및 IPv4/IPv6 확인; 프로파일 재조회, 센서 적용, 권한·scope 거절 시 불변, 원복 및 전파 확인 |
 | T19 | FR-06,07,09,15; SEC-01,07 | 실제 Lab Private IP 분류와 Custom Geo 재정의의 지원 CRUD, 저장 재조회와 신규 이벤트 반영, 권한·scope 거절 및 정리. 내장 GeoIP 설정은 지원 범위 내 별도 검증 |
 | T20 | FR-06,07,09,11,15; SEC-01,05,06,07 | Apply approved customer post-install settings via an actual client. Verify initial audit, required and customer-specific settings, version/deployment/license support, preservation of unspecified settings, readback, applicable propagation and ingestion/detection/notification results. Report unsupported and blocked items, exercise native denial and confirm cleanup. For watchlists, verify tenant binding, saved type and values, native rejection of invalid values, and wrong-tenant denial. For sensor profile clones, verify copied receiver membership and visible settings, native denial, and that the source profile and its sensor assignments remain intact. |
+| T21 | FR-16,17,19; SEC-01,03,04,10 | Real native same-user DP navigation: discover menu, filter time, open known Alert and Case, related Alert, Timeline/graph, Dashboard and Sensor; verify visible IDs/scope, viewport and element PNG at useful resolution; stale reference and empty/recovery cases. |
+| T22 | FR-18; SEC-02,03,09 | In each actual ChatGPT and Claude client create PPTX and DOCX from authorized original captured PNG; verify extracted media SHA-256/size and visible rendering. No manual Base64 bridge or preview substitution. Wrong owner, stale/expired/oversized artifact denied; cleanup verified. |
+| T23 | FR-16–19; SEC-01–10 | Native browser scope and same-session isolation across roles/users, TLS/origin/redirect checks, read-only verified POST search, unknown and high-risk effect controls, credential-screen exclusion, prompt injection, secret filtering, logout and resource limits. |
 
 권한 거절 검증은 오류 메시지뿐 아니라 데이터 미반환과 변경 후 상태 불변까지 확인한다. Catalog의 검증된 상태는 실제 검증 증적과 버전으로 뒷받침한다. 제품 미지원 또는 계정 미확보로 인한 테스트는 별도 표시하며 임의 통과 처리 금지.
 
@@ -96,3 +99,5 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - 독립 보안 감사, 정상 업무 오차단 회귀, 설치/운영 문서 및 Owner 릴리즈 승인 완료.
 
 PR은 영향 테스트를 우선 수행하며 필요할 때만 통합 범위를 넓힌다. 최종 qualification은 현 HEAD에 대해 전체 필요한 검증을 수행한다. 제품 릴리즈의 고위험 승인·운영 변경은 별도 절차를 따른다.
+
+Owner Revision 12: actual Steel-reference PoC evidence supports selection of direct Playwright; authenticated Steel MCP control is not a required test. Product-owned native login/hand-back, RBAC/TLS/expiry, original client artifact delivery, user templates, rendering, discriminating filter and full user E2E remain required. Do not promote reference PASS to product PASS.

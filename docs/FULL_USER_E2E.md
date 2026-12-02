@@ -1,5 +1,7 @@
 # Full User E2E — release user-gate contract
 
+Revision 12: execute against the integrated direct-Playwright product, not Steel or the temporary PoC. U14 still requires actual original-file materialization in both AI clients, user templates, visible rendered output and embedded SHA-256 equality. Reference results do not satisfy any exact-candidate gate; the authenticated Steel MCP test is not required. Keep all missions and existing gate authority unchanged.
+
 Scope: actual supported MCP clients, trusted login UI and Linux deployment, realistic SE/partner missions. Normative behavior: PRODUCT_SPEC.md and SECURITY.md. No authorization for high-risk actions or deployment. Surface Reconciliation alone does not authorize state-changing E2E.
 
 ## Execution and identity
@@ -22,6 +24,8 @@ Start from known clean or namespaced state. Use actual supported ChatGPT and Cla
 | U11 | Configure supported IDS Home/External Network modes and custom CIDRs on a lab sensor profile, verify saved and applied settings, native denial and restoration |
 | U12 | Manage Private IP Enrichment and Custom Geo overrides, verify saved settings and effects on new lab events, native denial and cleanup; verify built-in GeoIP settings separately where the product supports management |
 | U13 | Audit a lab installation against secret-free customer YAML or JSON, apply approved supported settings through the client, verify readback and applicable propagation and ingestion/detection/notification effects, report unsupported or blocked items, check denial and clean up |
+| U14 | User-supplied document template and prompt: actual client investigates approved lab period using API or browser, opens matching Alert and Case/related Alert/Timeline, captures actual permitted screen, inserts original PNG in both PPTX and DOCX, verifies visible object and archive media SHA-256. Repeat in ChatGPT and Claude; do not require a gateway report engine. |
+| U15 | Concurrent browser sessions: role/tenant isolation, stale reference, prohibited mutation, destination and secret handling, foreign artifact denial, expiry/logout and cleanup. |
 
 Map capability -> persona goal -> public actions -> transitions -> real effect/readback -> negative/recovery -> final visible state -> evidence. Include invalid input, stale context, cancellation, duplicate action and recovery. Repeat risky/stateful/concurrent journeys across different order/start/retry conditions as applicable. Measure performance without invented SLOs. Destructive/external containment only in safe isolated fixtures; fixtures never substitute for required real product effects. Mark unavailable required effects BLOCKED.
 

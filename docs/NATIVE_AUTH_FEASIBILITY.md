@@ -4,6 +4,8 @@
 
 Status: investigation, not a production architecture or release decision.
 
+D08 update: browser control is now a bounded product capability *after* trusted human login, not an authentication bypass. Earlier historical references to no general browser control remain applicable to unrestricted control; reviewed browser navigation/capture is in scope. Revision 12: two real-DP reference runs passed normal human login/MFA, exclusive hand-back and authenticated Playwright control. The product-owned native binding is still unimplemented/unaccepted. Steel is a reference for login/hand-back only; implement the trusted path directly in the selected Playwright runtime, not the temporary viewer or retired transports. See docs/evidence/2026-12-02-steel-real-dp-poc.md (relative to repository root). See TECHNICAL_POC B01–B04.
+
 ## Actual observations
 
 - Owner: native root Web UI login succeeds; direct /home entry and retired HTTP
