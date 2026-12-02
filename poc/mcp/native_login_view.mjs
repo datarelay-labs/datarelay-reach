@@ -39,6 +39,12 @@ body { margin: 0; padding: 1rem; }
 main { max-width: 1280px; margin: auto; }
 #stage { position: relative; }
 #screen { display: block; width: 100%; background: #eee; cursor: default; box-shadow: 0 0 0 1px #888; }
+#screen[data-cursor="text"] { cursor: text; }
+#screen[data-cursor="pointer"] { cursor: pointer; }
+#screen[data-cursor="wait"] { cursor: wait; }
+#screen[data-cursor="not-allowed"] { cursor: not-allowed; }
+#screen[data-cursor="crosshair"] { cursor: crosshair; }
+#screen[data-cursor="grab"] { cursor: grab; }
 #capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
 form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: center; }
 button, input { font: inherit; padding: .45rem .65rem; }
@@ -47,7 +53,8 @@ button, input { font: inherit; padding: .45rem .65rem; }
 const loginScriptSource=`
 "use strict";
 const CONTINUE = __CONTINUE__;
-const screen = document.getElementById("screen");
+const stage = document.getElementById("stage");
+let screen = document.getElementById("screen");
 const capture = document.getElementById("capture");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
@@ -55,9 +62,11 @@ const submit = document.getElementById("return");
 const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
+let pointerTimer, recentPoint, pointerEpoch = 0;
+let nextFrame, rendering = false;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
-  "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"]);
+  "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 function notice(title,text) {
   document.getElementById("work").hidden = true;
@@ -67,7 +76,9 @@ function notice(title,text) {
 }
 function stop(message) {
   stopped = true;
+  clearTimeout(pointerTimer);
   queue.length = 0;
+  nextFrame = null;
   frameRequest?.abort();
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   screen.removeAttribute("src");
@@ -75,7 +86,35 @@ function stop(message) {
   input.disabled = capture.disabled = submit.disabled = cancel.disabled = true;
   status.textContent = message;
 }
-async function showStream(response) {
+async function paintFrames() {
+  if (rendering) return;
+  rendering = true;
+  try {
+    while (nextFrame && !stopped) {
+      const {bytes,width,height,request} = nextFrame;
+      nextFrame = null;
+      const url = URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
+      const image = new Image();
+      image.src = url;
+      try { await image.decode(); }
+      catch { URL.revokeObjectURL(url); continue; }
+      if (stopped || request !== frameRequest || request.signal.aborted) {
+        URL.revokeObjectURL(url);
+        continue;
+      }
+      image.id = screen.id;
+      image.alt = screen.alt;
+      if (screen.dataset.cursor) image.dataset.cursor = screen.dataset.cursor;
+      screen.replaceWith(image);
+      screen = image;
+      geometry = {width,height};
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
+      frameUrl = url;
+      if (status.textContent === "Reconnecting to the sign-in screen…") status.textContent = "";
+    }
+  } finally { rendering = false; }
+}
+async function showStream(response,request) {
   const reader = response.body.getReader();
   let chunk = new Uint8Array(0), offset = 0, shownSequence = 0;
   async function exactBytes(length) {
@@ -105,17 +144,8 @@ async function showStream(response) {
       const bytes = await exactBytes(length);
       if (stopped) break;
       shownSequence = sequence;
-      const next = URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
-      if (frameUrl) URL.revokeObjectURL(frameUrl);
-      if (geometry && (geometry.width !== width || geometry.height !== height)) geometry = null;
-      frameUrl = next;
-      screen.onload = () => {
-        if (frameUrl === next && !stopped) {
-          geometry = {width,height};
-          if (status.textContent === "Reconnecting to the sign-in screen…") status.textContent = "";
-        }
-      };
-      screen.src = next;
+      nextFrame = {bytes,width,height,request};
+      void paintFrames();
     }
   } finally {
     await reader.cancel().catch(()=>{});
@@ -132,8 +162,9 @@ async function connect() {
         notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
-      if (response.ok && response.body) await showStream(response);
+      if (response.ok && response.body) await showStream(response,frameRequest);
     } catch {}
+    frameRequest?.abort();
     if (!stopped && !returning) {
       geometry = null;
       status.textContent = "Reconnecting to the sign-in screen…";
@@ -146,14 +177,21 @@ async function connect() {
 async function post(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
-      const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(action)});
+      const {epoch,...inputAction} = action;
+      const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(inputAction)});
       if (response.status === 404) { stop(""); notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); return false; }
-      if (response.ok) { status.textContent = ""; return true; }
+      if (response.ok) {
+        if (action.kind === "move") {
+          const {cursor} = await response.json();
+          if (epoch === pointerEpoch && !stopped) screen.dataset.cursor = cursor;
+        } else status.textContent = "";
+        return true;
+      }
       if (response.status !== 409) break;
     } catch { break; }
     await pause(150);
   }
-  if (!stopped) status.textContent = "Input was not accepted. Try again.";
+  if (!stopped && action.kind !== "move") status.textContent = "Input was not accepted. Try again.";
   return false;
 }
 async function pump() {
@@ -166,7 +204,9 @@ function enqueue(action) {
   if (stopped || returning) return;
   const last = queue[queue.length - 1];
   if (action.kind === "text" && last?.kind === "text" && last.text.length + action.text.length <= 2000) last.text += action.text;
+  else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
   else if (queue.length < 500) queue.push(action);
+  else if (action.kind !== "move") status.textContent = "Input is backed up. Wait a moment, then try again.";
   void pump();
 }
 // The product accepts printable text only: line breaks, tabs and other control characters are dropped here
@@ -180,20 +220,41 @@ function flushCapture() {
   capture.value = "";
   if (value) sendText(value);
 }
-screen.addEventListener("click",event=>{
-  capture.focus({preventScroll:true});
+function sourcePoint(event) {
   const bounds = screen.getBoundingClientRect();
-  if (!geometry || !bounds.width || !bounds.height) return;
+  if (!geometry || !bounds.width || !bounds.height) return null;
   const rawX = Math.floor((event.clientX - bounds.left) * geometry.width / bounds.width);
   const rawY = Math.floor((event.clientY - bounds.top) * geometry.height / bounds.height);
   const x = Math.min(geometry.width - 1,Math.max(0,rawX));
   const y = Math.min(geometry.height - 1,Math.max(0,rawY));
-  enqueue({kind:"click",x,y});
+  return {x,y};
+}
+function clearPointer() {
+  clearTimeout(pointerTimer);
+  pointerTimer = null;
+  pointerEpoch++;
+  delete screen.dataset.cursor;
+}
+stage.addEventListener("pointermove",event=>{
+  if (event.pointerType !== "mouse" || stopped || returning) return;
+  recentPoint = sourcePoint(event);
+  if (pointerTimer || !recentPoint) return;
+  pointerTimer = setTimeout(()=>{
+    pointerTimer = null;
+    if (recentPoint) enqueue({kind:"move",...recentPoint,epoch:++pointerEpoch});
+  },50);
+});
+stage.addEventListener("pointerleave",clearPointer);
+stage.addEventListener("click",event=>{
+  capture.focus({preventScroll:true});
+  const point = sourcePoint(event);
+  if (point) enqueue({kind:"click",...point});
 });
 capture.addEventListener("keydown",event=>{
   if (event.isComposing || composing || event.key === "Process") return;
-  const key = event.shiftKey && event.key === "Tab" ? "Shift+Tab" : event.key;
-  if (event.ctrlKey || event.metaKey || event.altKey || !keys.has(key)) return;
+  const selectAll = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a";
+  const key = selectAll ? "Control+a" : event.shiftKey && keys.has("Shift+" + event.key) ? "Shift+" + event.key : event.key;
+  if ((!selectAll && (event.ctrlKey || event.metaKey)) || event.altKey || !keys.has(key)) return;
   event.preventDefault();
   enqueue({kind:"key",key});
 });
@@ -201,7 +262,7 @@ capture.addEventListener("keydown",event=>{
 capture.addEventListener("compositionstart",()=>{ composing = true; });
 capture.addEventListener("compositionend",()=>{ composing = false; setTimeout(flushCapture,0); });
 capture.addEventListener("input",event=>{ if (!event.isComposing && !composing) flushCapture(); });
-screen.addEventListener("wheel",event=>{
+stage.addEventListener("wheel",event=>{
   event.preventDefault();
   enqueue({kind:"scroll",pixels:Math.round(Math.max(-1600,Math.min(1600,event.deltaY)))});
 },{passive:false});

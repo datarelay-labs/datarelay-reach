@@ -13,7 +13,7 @@ import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 const productHtml=`<!doctype html><meta charset="utf-8"><title>Synthetic product sign-in</title>
 <body style="font:20px sans-serif;margin:30px">
 <form id="login" style="display:grid;gap:14px;width:420px">
- <label>Account <input id="user" autocomplete="off" style="font-size:20px;width:260px"></label>
+ <label>Account <input id="user" autocomplete="off" style="font-size:20px;width:260px;cursor:text"></label>
  <label>Password <input id="pass" type="password" autocomplete="off" style="font-size:20px;width:260px"></label>
  <button id="go" style="font-size:20px">Sign in</button>
 </form>
@@ -71,11 +71,18 @@ test("a person can sign in and enter a verification code through the shipped vie
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:15000});
 
   // Click on the product's field as it appears in the viewer.
-  const clickRemote=async selector=>{
+  const remotePoint=async selector=>{
    const box=await product.locator(selector).boundingBox();
    const shot=await view.evaluate(()=>{const r=document.getElementById("screen").getBoundingClientRect();
-     return {left:r.left+scrollX,top:r.top+scrollY,width:r.width,height:r.height,nw:document.getElementById("screen").naturalWidth,nh:document.getElementById("screen").naturalHeight};});
-   const x=shot.left+(box.x+box.width/2)*shot.width/shot.nw,y=shot.top+(box.y+box.height/2)*shot.height/shot.nh;
+     return {left:r.left,top:r.top,width:r.width,height:r.height};});
+   // Screencast may encode a smaller JPEG than the DP CSS viewport.
+   const source=product.viewportSize();
+   const x=shot.left+(box.x+box.width/2)*shot.width/source.width;
+   const y=shot.top+(box.y+box.height/2)*shot.height/source.height;
+   return {x,y};
+  };
+  const clickRemote=async selector=>{
+   const {x,y}=await remotePoint(selector);
    await view.mouse.click(x,y);
   };
   const remoteValue=selector=>product.locator(selector).inputValue();
@@ -86,7 +93,13 @@ test("a person can sign in and enter a verification code through the shipped vie
   };
 
   // 1. Mouse focuses the account field; direct typing reaches it, one key at a time.
+  const accountPoint=await remotePoint("#user");
+  await view.mouse.move(accountPoint.x,accountPoint.y);
+  await view.waitForFunction(()=>document.querySelector("#screen")?.dataset.cursor==="text");
+  assert.equal(await product.locator("#user").evaluate(node=>node.matches(":hover")),true);
   await clickRemote("#user");
+  await view.keyboard.type("temporary");
+  await view.keyboard.press("Control+a");
   await view.keyboard.type("alice@example.test");
   await eventually(()=>remoteValue("#user"),"alice@example.test","typed account");
 

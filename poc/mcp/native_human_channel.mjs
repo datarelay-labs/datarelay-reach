@@ -7,7 +7,8 @@ import {randomUUID} from "node:crypto";
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const frameLimit=4*1024*1024, inputLimit=32;
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
-  "ArrowUp","ArrowDown","Home","End","Space"]);
+  "ArrowUp","ArrowDown","Home","End","Space","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
+const cursorStyle=new Set(["text","pointer","wait","not-allowed","crosshair","grab"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 
@@ -177,8 +178,17 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const page=entry.page,view=page.viewportSize();
    if(!view)return res.sendStatus(422);
    let invoke;
-   if(exact(input,["kind","x","y"])&&input.kind==="click"&&[input.x,input.y].every(Number.isSafeInteger)&&
-      input.x>=0&&input.y>=0&&input.x<view.width&&input.y<view.height)invoke=()=>page.mouse.click(input.x,input.y);
+   const point=exact(input,["kind","x","y"])&&[input.x,input.y].every(Number.isSafeInteger)&&
+      input.x>=0&&input.y>=0&&input.x<view.width&&input.y<view.height;
+   if(point&&input.kind==="click")invoke=()=>page.mouse.click(input.x,input.y);
+   if(point&&input.kind==="move")invoke=async()=>{
+     await page.mouse.move(input.x,input.y);
+     const cursor=await page.evaluate(({x,y})=>{
+       const element=document.elementFromPoint(x,y);
+       return element?getComputedStyle(element).cursor:null;
+     },{x:input.x,y:input.y});
+     return cursorStyle.has(cursor)?cursor:"default";
+   };
    if(exact(input,["kind","key"])&&input.kind==="key"&&allowedKey.has(input.key))invoke=()=>page.keyboard.press(input.key);
    if(exact(input,["kind","text"])&&input.kind==="text"&&typeof input.text==="string"&&input.text.length<=2048&&
       !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))invoke=()=>page.keyboard.type(input.text);
@@ -188,8 +198,9 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    try{
      const task=queueInput(entry,invoke);
      if(!task)return res.sendStatus(409);
-     await task;
+     const output=await task;
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+     if(input.kind==="move")return res.json({cursor:output});
      return res.sendStatus(204);
    }catch{return res.sendStatus(502);}
  });
