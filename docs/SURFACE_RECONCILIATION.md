@@ -1,5 +1,7 @@
 # Surface Reconciliation — release user-gate contract
 
+Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, bounded browser tools and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
+
 Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
 
 ## Execution and identity

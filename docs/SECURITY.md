@@ -1,5 +1,7 @@
 # Security Contract
 
+D08 / Owner Revision 12 runtime scope: the same SEC-01–10 apply to the single product-owned Playwright session and Rust/API path. Human login and MFA remain on the trusted user channel; no AI inspection/recording of credential-bearing views. Enforce exclusive human/AI control and server-side revocation before hand-back, independent login and session TTLs, identity/tenant/role binding, native logout and cleanup. Neither Steel nor its temporary PoC gate is a product authentication boundary. No raw CDP or credential/session export. Original artifacts inherit current authorization and expiry; no anonymous access, foreign-session retrieval, or persistent secrets. These are implementation/acceptance requirements, not a claim of current product PASS.
+
 ## 1. 보안 경계
 
 Native Authentication 및 Authorization이 제품 권한의 최종 권위이다. Gateway는 제품 권한을 확장하지 않으며 별도 제품 RBAC를 만들지 않는다. AI Client, API 응답, 로그, 파일, 이메일, Case Comment는 신뢰되지 않은 입력이다. 사용자 인증/확인 채널과 AI 도구 채널을 분리한다. 중앙 서비스 운영자나 다른 사용자가 세션 비밀을 임의로 조회할 수 있는 기능을 제공하지 않는다.

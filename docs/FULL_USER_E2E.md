@@ -1,5 +1,7 @@
 # Full User E2E — release user-gate contract
 
+Revision 12: execute against the integrated direct-Playwright product, not Steel or the temporary PoC. U14 still requires actual original-file materialization in both AI clients, user templates, visible rendered output and embedded SHA-256 equality. Reference results do not satisfy any exact-candidate gate; the authenticated Steel MCP test is not required. Keep all missions and existing gate authority unchanged.
+
 Scope: actual supported MCP clients, trusted login UI and Linux deployment, realistic SE/partner missions. Normative behavior: PRODUCT_SPEC.md and SECURITY.md. No authorization for high-risk actions or deployment. Surface Reconciliation alone does not authorize state-changing E2E.
 
 ## Execution and identity

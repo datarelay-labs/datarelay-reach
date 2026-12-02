@@ -1,5 +1,7 @@
 # Linux deployment candidates (personal and central)
 
+Owner Revision 12 selects direct Playwright in both modes, sharing the existing Rust Core and one session manager. Steel Browser/MCP, Playwright MCP and the temporary reference viewer are not deployment dependencies. Existing Electron preparation commands below describe the historical native-runtime candidate; they remain available for regression/transition until the direct Playwright deployment path is implemented and verified. Update packaging, pinned runtime prerequisites, preflight, health and cleanup for that path in the P1 implementation. Do not claim those old commands install the selected product runtime. No separate end-user client or production ingress changes.
+
 Both deployment modes share the existing native runtime and Rust execution
 backend. Copy the appropriate example to an operator-managed regular JSON file,
 and replace the fictional HTTPS MCP resource, registered client callback
