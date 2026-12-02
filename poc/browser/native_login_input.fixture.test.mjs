@@ -62,13 +62,15 @@ test("a person can sign in and enter a verification code through the shipped vie
   const lease=channel.attach({page:product,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
 
   // The person's browser: real keyboard, real clipboard.
-  const human=await browser.newContext({serviceWorkers:"block",viewport:{width:1280,height:1000},permissions:["clipboard-read","clipboard-write"]});
+  const human=await browser.newContext({serviceWorkers:"block",viewport:{width:1280,height:1000},deviceScaleFactor:2,
+    permissions:["clipboard-read","clipboard-write"]});
   await human.addCookies([{name:"owner",value:"owner-a",url:origin}]);
   const view=await human.newPage();
   const consoleLines=[];
   view.on("console",message=>consoleLines.push(message.text()));
   await view.goto(origin+"/native-login/"+lease.id+"/");
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:15000});
+  assert.equal(await view.evaluate(()=>devicePixelRatio),2);
 
   // Click on the product's field as it appears in the viewer.
   const remotePoint=async selector=>{
@@ -159,6 +161,12 @@ test("a person can sign in and enter a verification code through the shipped vie
   await view.keyboard.press("Backspace");
   await view.keyboard.type("567");
   await eventually(()=>product.evaluate(()=>[...document.querySelectorAll(".otp")].map(box=>box.value).join("")),"123567","verification code");
+  const beforeResize=await view.locator("#stage").boundingBox();
+  await view.setViewportSize({width:760,height:780});
+  await view.evaluate(()=>{document.body.style.zoom="125%";});
+  const afterResize=await view.locator("#stage").boundingBox();
+  assert.ok(afterResize.width>0&&afterResize.width<beforeResize.width);
+  assert.equal(await view.evaluate(()=>getComputedStyle(document.body).zoom),"1.25");
   await clickRemote("#verify");
   await eventually(()=>product.evaluate(()=>window.events.length),2,"code submitted");
   assert.deepEqual(await product.evaluate(()=>window.events[1]),{kind:"mfa",code:"123567"});

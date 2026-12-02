@@ -43,6 +43,8 @@ IMPLEMENTED / SYNTHETIC_TEST_PASS. Readiness uses the fixed native identity proo
 
 The real Chromium input fixture also checked native hover and cursor shape, Select All, typing, paste, IME and code submission. Chromium can encode a JPEG smaller than the source CSS viewport. The viewer uses the viewport metadata from the stream for input and decodes the next image before replacing the displayed frame. The fixture uses independent source viewport measurements to verify the mapped button location.
 
+The synthetic human context used DPR 2. Before submitting the verification code, the fixture narrowed the viewer viewport from 1280 to 760 CSS pixels and zoomed the page to 125%. The subsequent native click reached the correct verification button.
+
 ## Ten simultaneous service viewers
 
 SYNTHETIC_TEST_PASS on the current local service fixture. Ten real Chromium DP profiles held ten separate authenticated HTTPS viewer streams at once. The test clicked the correct account in each synthetic DP, waited for a visible color change in the viewer, verified native identity and handed back all ten sessions. The eleventh request was refused, a later request reused a slot after logout, and shutdown removed the remaining profiles.
