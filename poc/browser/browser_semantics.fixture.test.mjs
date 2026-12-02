@@ -121,3 +121,39 @@ test("reference actions use the exact reviewed element and verify a native UI ou
    assert.equal(await page.getByPlaceholder("Content Search").inputValue(),"example query");
  }finally{await browser.close();}
 });
+
+test("render readiness requires exact visible evidence on the same approved object",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+     <main aria-busy="true"><h1>Case overview</h1>
+     <button role="tab" aria-selected="false">Timeline</button>
+     <section id="results"></section></main>`}));
+   await page.goto(origin+"/cases/case-detail/case-1");
+   let allowed=true;
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:allowed}));
+   const target={surface:"case_detail",id:"case-1"};
+   const heading={role:"heading",name:"Case overview"};
+   const timeline={role:"tab",name:"Timeline",selected:true};
+   const check=(witnesses,wait_ms=0)=>ui.ready({target,witnesses,wait_ms});
+   assert.equal((await check([heading])).data.state,"LOADING");
+   assert.deepEqual(await ui.ready({target:{...target,id:"case-2"},witnesses:[heading],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
+   await page.locator("main").evaluate(node=>{
+     setTimeout(()=>{
+       node.querySelector("[role=tab]").setAttribute("aria-selected","true");
+       node.removeAttribute("aria-busy");
+     },60);
+   });
+   const state=await check([heading,timeline],1500);
+   assert.deepEqual(state,{status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"},state:"READY",
+     witnesses_confirmed:2,witnesses_required:2}});
+   assert.equal((await check([{role:"heading",name:"Unobserved case"}])).data.state,"PARTIAL");
+   await page.locator("h1").evaluate(node=>node.after(node.cloneNode(true)));
+   assert.equal((await check([heading])).data.state,"PARTIAL");
+   await page.locator("main").evaluate(node=>node.insertAdjacentHTML("beforeend",'<input type="password">'));
+   assert.deepEqual(await check([heading]),{status:"FORBIDDEN"});
+   allowed=false;
+   assert.deepEqual(await check([heading]),{status:"AUTH_REQUIRED"});
+ }finally{await browser.close();}
+});

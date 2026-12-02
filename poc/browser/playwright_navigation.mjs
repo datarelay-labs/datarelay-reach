@@ -22,6 +22,8 @@ const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototy
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[]});
+const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button"]);
+const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 const timeout=5000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
@@ -82,6 +84,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return {surface};
   }
   const location=()=>scope()?.surface??null;
+  function targetIsCurrent(target){
+    const shown=scope();
+    if(shown?.surface!==target.surface)return false;
+    return ["id","index","view"].every(key=>shown.object?.[key]===target[key]);
+  }
   async function run(action){
     if(busy)return {status:"BROWSER_BUSY"};
     busy=true;
@@ -156,6 +163,41 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }catch{return {status:"OUTCOME_UNVERIFIED"};}
     }):{status:"SURFACE_NOT_OBSERVED"});
   }
+  function ready(input){
+    if(!exact(input,["target","witnesses","wait_ms"])||!navigationTarget(input.target)||
+       !Number.isInteger(input.wait_ms)||input.wait_ms<0||input.wait_ms>timeout||
+       !Array.isArray(input.witnesses)||input.witnesses.length<1||input.witnesses.length>3||
+       !input.witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
+         witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
+         (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean"))))
+      return Promise.resolve({status:"INVALID_INPUT"});
+    return run(async()=>{
+      if(!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
+      const protectedView=()=>page.locator(credentialSelector).count();
+      let navigated=false;
+      const onNavigate=frame=>{if(frame===page.mainFrame())navigated=true;};
+      page.on("framenavigated",onNavigate);
+      try{
+        if(await protectedView())return {status:"FORBIDDEN"};
+        const idle=page.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
+        const candidates=input.witnesses.map(({role,name,selected})=>{
+          const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
+          return {visible,ready:visible.and(idle)};
+        });
+        if(input.wait_ms>0)await Promise.allSettled(candidates.map(candidate=>candidate.ready.waitFor({state:"visible",timeout:input.wait_ms})));
+        const results=await Promise.all(candidates.map(async({visible,ready})=>{
+          const count=await visible.count();
+          return {available:count===1,ready:count===1&&await ready.count()===1};
+        }));
+        if(await protectedView())return {status:"FORBIDDEN"};
+        if(navigated||!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
+        const confirmed=results.filter(result=>result.ready).length;
+        const state=confirmed===results.length?"READY":
+          results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
+        return {status:"OK",data:{...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length}};
+      }finally{page.off("framenavigated",onNavigate);}
+    });
+  }
   async function capture(input){
     const element=input?.kind==="element";
     if(!validCapture(input)||
@@ -166,7 +208,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
-      const credentialView=page.locator('iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]');
+      const credentialView=page.locator(credentialSelector);
       let navigated=false;
       const navigation=frame=>{if(frame===page.mainFrame())navigated=true;};
       const stillCurrent=async()=>!navigated&&JSON.stringify(scope())===JSON.stringify(shown)&&!await credentialView.count()&&!navigated;
@@ -184,6 +226,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   return Object.freeze({
     capture,
     act_ref:actRef,
+    ready,
     observe:input=>{
       if(!exact(input,["view"])||!["compact","interactive"].includes(input.view))
         return Promise.resolve({status:"INVALID_INPUT"});
