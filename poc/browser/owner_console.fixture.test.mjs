@@ -11,7 +11,6 @@ import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
-const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
 const secret="console-owner-secret-0123456789-abcdef";
 
 test("real Chromium signs in to the owner console, sees the pending login and opens the viewer",{timeout:40000},async()=>{
@@ -26,10 +25,11 @@ test("real Chromium signs in to the owner console, sees the pending login and op
      target:{origin:"https://dp.example.invalid",pin:"sha256//"+Buffer.alloc(32,3).toString("base64"),account:"console-test"}});
    human=createNativeHumanChannel({origin,authorizeOwner:owner.authorizeOwner});
    app.use("/native-login",owner.router,human.router);
-   const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,
-     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
-   const lease=human.attach({page,owner:"owner",signal:controller.signal,returnControl:async()=>true});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
+   const product=await browser.newContext({viewport:{width:640,height:480},serviceWorkers:"block",acceptDownloads:false});
+   const page=await product.newPage();
+   await page.setContent("<main><h1>Synthetic DP sign-in</h1><input type='password'></main>");
+   const lease=human.attach({page,owner:"owner",signal:controller.signal,returnControl:async()=>true});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
    const view=await context.newPage();
 
