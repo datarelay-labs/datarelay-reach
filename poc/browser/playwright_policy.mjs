@@ -6,7 +6,9 @@ const identity=new Set(["/auth/build_hash","/auth/is_authenticated","/auth/getcu
 const loginReads=new Set(["/auth/is_authenticated_first_vector","/auth/is_sso_user","/auth/is_global_sso"]);
 const loginPosts=new Set(["/auth/is_account_locked","/auth/get_user_login_strategy","/auth/getmfakey",
  "/local/login/callback","/totp/verify","/backupcode/verify"]);
-const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings","/api/devices","/api/get_sensor_record"]);
+const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings","/api/devices","/api/get_sensor_record","/api/license","/api/cluster_resources","/api/external_storages","/api/receivers",
+ "/api/sifter_policies","/api/connectors","/api/logfwd_ingestion_ports","/api/dms/v2/detections","/api/report-configs",
+ "/api/system-config/system_notification"]);
 const readPosts=new Set(["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"]);
 const staticAsset=/^\/(?:[A-Za-z0-9_-]+\.(?:js|css|ico)|assets\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|css|json|svg|png|gif|webp|woff2?|ttf))$/i;
 const caseResource=/^\/api\/cases\/[A-Za-z0-9_-]+(?:\/(?:alerts|details|graph|comments|activity))?$/;

@@ -1,5 +1,6 @@
 // Private composition point for a product-owned Playwright Page. The browser
 // opener owns transport policy and the authenticated human input channel.
+import {inspectPostInstall} from "./post_install_audit.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -135,7 +136,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase,readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});
