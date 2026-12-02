@@ -24,7 +24,7 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:"/authorize?continue=1&returned=1"});
    app.use("/native-login",channel.router);
    const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,
-     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},insertText:async text=>{texts.push(text);}}};
+     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},type:async text=>{texts.push(text);}}};
    const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;}});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
@@ -42,7 +42,7 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    assert.deepEqual(texts,["synthetic-entry"]);
    assert.equal(await view.locator("#status").innerText(),"");
 
-   await view.locator("#screen").focus();
+   await view.locator("#capture").focus();
    await view.keyboard.press("Enter");
    await view.waitForFunction(()=>document.getElementById("status").textContent==="","",{timeout:10000});
    assert.deepEqual(keys,["Enter"]);

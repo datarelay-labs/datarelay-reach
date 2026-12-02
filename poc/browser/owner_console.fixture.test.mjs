@@ -27,7 +27,7 @@ test("real Chromium signs in to the owner console, sees the pending login and op
    human=createNativeHumanChannel({origin,authorizeOwner:owner.authorizeOwner});
    app.use("/native-login",owner.router,human.router);
    const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,
-     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},insertText:async()=>{}}};
+     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
    const lease=human.attach({page,owner:"owner",signal:controller.signal,returnControl:async()=>true});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});

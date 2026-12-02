@@ -100,7 +100,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       input.x>=0&&input.y>=0&&input.x<view.width&&input.y<view.height)invoke=()=>page.mouse.click(input.x,input.y);
    if(exact(input,["kind","key"])&&input.kind==="key"&&allowedKey.has(input.key))invoke=()=>page.keyboard.press(input.key);
    if(exact(input,["kind","text"])&&input.kind==="text"&&typeof input.text==="string"&&input.text.length<=2048&&
-      !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))invoke=()=>page.keyboard.insertText(input.text);
+      !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))invoke=()=>page.keyboard.type(input.text);
    if(exact(input,["kind","pixels"])&&input.kind==="scroll"&&Number.isSafeInteger(input.pixels)&&Math.abs(input.pixels)<=1600)
      invoke=()=>page.mouse.wheel(0,input.pixels);
    if(!invoke)return res.sendStatus(422);

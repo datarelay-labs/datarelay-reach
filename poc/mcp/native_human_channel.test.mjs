@@ -120,3 +120,44 @@ test("typing and clicking wait for a screen refresh in flight instead of being d
    assert.equal((await frame).status,200);
  }finally{controller.abort();await channel.close();listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
 });
+
+test("typed text is delivered key by key; only plain text, allowed keys and in-screen clicks are accepted",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid",log=[];
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>Buffer.from("frame"),
+   mouse:{click:async(x,y)=>{log.push(["click",x,y]);},wheel:async(x,y)=>{log.push(["wheel",x,y]);}},
+   keyboard:{press:async key=>{log.push(["press",key]);},type:async text=>{log.push(["type",text]);},insertText:async()=>{log.push(["insertText"]);}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/input";
+  const post=async(body,{owner="owner-a",source=origin}={})=>(await fetch(url,{method:"POST",headers:{"x-fixture-owner":owner,origin:source,"content-type":"application/json"},body:JSON.stringify(body)})).status;
+
+  // Accepted: printable text of any script, including spaces and symbols, as real key input.
+  assert.equal(await post({kind:"text",text:"P@ss w0rd!é한"}),204);
+  assert.equal(await post({kind:"text",text:"x".repeat(2048)}),204);
+  for(const key of ["Tab","Shift+Tab","Enter","Backspace","Delete","Escape","ArrowLeft","Home","Space"])assert.equal(await post({kind:"key",key}),204,key);
+  assert.equal(await post({kind:"click",x:639,y:479}),204);
+  assert.deepEqual(log.filter(([kind])=>kind==="type").map(([,text])=>text.length),[12,2048]);
+  assert.ok(!log.some(([kind])=>kind==="insertText"),"text is typed, not inserted as one block");
+
+  // Refused, and nothing reaches the product page.
+  const before=log.length;
+  for(const body of [
+    {kind:"text",text:"a\nb"},{kind:"text",text:"tab\there"},{kind:"text",text:"nul\u0000"},{kind:"text",text:"c1\u0085"},
+    {kind:"text",text:"x".repeat(2049)},{kind:"text",text:5},{kind:"text",text:"ok",extra:1},{kind:"text"},
+    {kind:"key",key:"Control+v"},{kind:"key",key:"Control+l"},{kind:"key",key:"F5"},{kind:"key",key:"a"},{kind:"key",key:"Meta+r"},
+    {kind:"click",x:640,y:0},{kind:"click",x:0,y:480},{kind:"click",x:-1,y:3},{kind:"click",x:1.5,y:3},
+    {kind:"scroll",pixels:1601},{kind:"paste",text:"x"},{kind:"eval",code:"1"}])
+   assert.equal(await post(body),422,JSON.stringify(body).slice(0,60));
+  assert.equal(log.length,before);
+
+  // Other owners and foreign origins get nothing.
+  assert.equal(await post({kind:"text",text:"x"},{owner:"owner-b"}),404);
+  assert.equal(await post({kind:"text",text:"x"},{source:"https://foreign.invalid"}),403);
+  assert.equal(log.length,before);
+ }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});

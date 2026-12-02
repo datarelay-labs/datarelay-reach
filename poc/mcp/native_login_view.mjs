@@ -8,10 +8,13 @@ export const loginHtml=`<!doctype html>
 <link rel="stylesheet" href="view.css">
 <main>
   <h1>Stellar Cyber sign-in</h1>
-  <p>Sign in to the product below, including any verification step. Then return control to the assistant.</p>
-  <img id="screen" alt="Stellar Cyber browser" tabindex="0">
+  <p>Click a field on the screen below, then type, paste, or use Tab, Enter and Backspace, as you would on the sign-in page itself. Some sign-in pages ask for the account first and show the password after Next. Enter verification codes the same way. When you are signed in, choose Return control.</p>
+  <div id="stage">
+    <img id="screen" alt="Stellar Cyber browser">
+    <textarea id="capture" rows="1" aria-label="Keyboard input for the screen above" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  </div>
   <form id="input">
-    <label for="text">Type into the focused product field</label>
+    <label for="text">Or type or paste text here and send it to the focused product field</label>
     <input id="text" type="password" autocomplete="off" spellcheck="false">
     <button>Send text</button>
   </form>
@@ -25,8 +28,10 @@ export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
 body { margin: 0; padding: 1rem; }
 main { max-width: 1280px; margin: auto; }
-#screen { display: block; width: 100%; border: 1px solid; background: #eee; }
-#screen:focus { outline: 3px solid #4386ff; outline-offset: 2px; }
+#stage { position: relative; }
+#screen { display: block; width: 100%; border: 1px solid; background: #eee; cursor: text; }
+#capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
+#stage:focus-within #screen { outline: 3px solid #4386ff; outline-offset: 2px; }
 form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: center; }
 button, input { font: inherit; padding: .45rem .65rem; }
 `;
@@ -35,26 +40,30 @@ const loginScriptSource=`
 "use strict";
 const CONTINUE = __CONTINUE__;
 const screen = document.getElementById("screen");
+const capture = document.getElementById("capture");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
 const submit = document.getElementById("return");
-let stopped = false, busy = false, frameUrl, timer, frameRequest;
+let stopped = false, returning = false, pumping = false, composing = false, frameUrl, timer, frameRequest;
+const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
   "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"]);
+const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 function stop(message) {
   stopped = true;
+  queue.length = 0;
   clearTimeout(timer);
   frameRequest?.abort();
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   screen.removeAttribute("src");
-  input.value = "";
-  input.disabled = submit.disabled = true;
+  input.value = capture.value = "";
+  input.disabled = capture.disabled = submit.disabled = true;
   status.textContent = message;
 }
 async function refresh() {
   if (stopped) return;
   try {
-    if (!busy) {
+    if (!pumping && !queue.length) {
       frameRequest = new AbortController();
       const response = await fetch("frame",{cache:"no-store",signal:frameRequest.signal});
       if (response.status === 404) return stop("The sign-in session has ended.");
@@ -70,45 +79,82 @@ async function refresh() {
   } catch {}
   if (!stopped) timer = setTimeout(refresh,500);
 }
-async function send(action) {
-  if (stopped || busy) return;
-  busy = true;
-  try {
-    const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(action)});
-    if (response.status === 404) return stop("The sign-in session has ended.");
-    status.textContent = response.ok ? "" : "Input was not accepted. Try again.";
-  } catch { status.textContent = "Input was not accepted. Try again."; }
-  finally { busy = false; }
+// Every click, key and piece of text goes out in the order it happened. Nothing is dropped while a screen
+// refresh or an earlier input is still in flight; consecutive text is sent as one piece.
+async function post(action) {
+  for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
+    try {
+      const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(action)});
+      if (response.status === 404) { stop("The sign-in session has ended."); return false; }
+      if (response.ok) { status.textContent = ""; return true; }
+      if (response.status !== 409) break;
+    } catch { break; }
+    await pause(150);
+  }
+  if (!stopped) status.textContent = "Input was not accepted. Try again.";
+  return false;
+}
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  try { while (queue.length && !stopped) await post(queue.shift()); }
+  finally { pumping = false; }
+}
+function enqueue(action) {
+  if (stopped || returning) return;
+  const last = queue[queue.length - 1];
+  if (action.kind === "text" && last?.kind === "text" && last.text.length + action.text.length <= 2000) last.text += action.text;
+  else if (queue.length < 500) queue.push(action);
+  void pump();
+}
+// The product accepts printable text only: line breaks, tabs and other control characters are dropped here
+// (a pasted password often carries a trailing newline).
+function sendText(raw) {
+  const text = Array.from(String(raw).replace(/[\\u0000-\\u001f\\u007f-\\u009f]/gu,""));
+  for (let at = 0; at < text.length; at += 1000) enqueue({kind:"text",text:text.slice(at,at + 1000).join("")});
+}
+function flushCapture() {
+  const value = capture.value;
+  capture.value = "";
+  if (value) sendText(value);
 }
 screen.addEventListener("click",event=>{
+  capture.focus({preventScroll:true});
   const bounds = screen.getBoundingClientRect();
   if (!screen.naturalWidth || !screen.naturalHeight) return;
   const rawX = Math.floor((event.clientX - bounds.left) * screen.naturalWidth / bounds.width);
   const rawY = Math.floor((event.clientY - bounds.top) * screen.naturalHeight / bounds.height);
   const x = Math.min(screen.naturalWidth - 1,Math.max(0,rawX));
   const y = Math.min(screen.naturalHeight - 1,Math.max(0,rawY));
-  screen.focus();
-  void send({kind:"click",x,y});
+  enqueue({kind:"click",x,y});
 });
-screen.addEventListener("keydown",event=>{
+capture.addEventListener("keydown",event=>{
+  if (event.isComposing || composing || event.key === "Process") return;
   const key = event.shiftKey && event.key === "Tab" ? "Shift+Tab" : event.key;
   if (event.ctrlKey || event.metaKey || event.altKey || !keys.has(key)) return;
   event.preventDefault();
-  void send({kind:"key",key});
+  enqueue({kind:"key",key});
 });
+// Typing, paste (Ctrl/Cmd+V, context menu) and IME commits all arrive as text in the capture field.
+capture.addEventListener("compositionstart",()=>{ composing = true; });
+capture.addEventListener("compositionend",()=>{ composing = false; setTimeout(flushCapture,0); });
+capture.addEventListener("input",event=>{ if (!event.isComposing && !composing) flushCapture(); });
 screen.addEventListener("wheel",event=>{
   event.preventDefault();
-  void send({kind:"scroll",pixels:Math.round(Math.max(-1600,Math.min(1600,event.deltaY)))});
+  enqueue({kind:"scroll",pixels:Math.round(Math.max(-1600,Math.min(1600,event.deltaY)))});
 },{passive:false});
 document.getElementById("input").addEventListener("submit",event=>{
   event.preventDefault();
-  if (stopped || busy || !input.value) return;
+  if (stopped || !input.value) return;
   const text = input.value;
   input.value = "";
-  void send({kind:"text",text});
+  sendText(text);
 });
 submit.addEventListener("click",async()=>{
-  if (stopped || busy) return;
+  if (stopped || returning) return;
+  returning = true;
+  // What was typed just before the hand-back must reach the product first.
+  for (let waited = 0; (pumping || queue.length) && waited < 5000; waited += 25) await pause(25);
   stop("Returning control\u2026");
   let returned = false;
   try {
