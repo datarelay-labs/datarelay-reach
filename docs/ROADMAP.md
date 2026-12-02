@@ -31,10 +31,10 @@ Immediate parallel track with P1-V; P2 original file delivery starts independent
 | P1-A3 | Render readiness and result verification | Relevant UI/data readiness, exact object/filter/scope and verified post-action state; explicit partial/error outcomes | PLANNED |
 | P1-A4 | API/DOM/vision hybrid | Structured searches and same-object navigation; lightweight vision only when needed; no bypass | PLANNED |
 | P1-A5 | Compact/delta and bounded typed batches | Measured lower tool calls/bytes/latency, per-step checks, stop on failure, no uncertain-write replay | PLANNED |
-| P1-A6 | Native high-resolution capture | FHD/QHD/4K candidates, viewport/element/region and bounded full-page or tiled capture; device pixels, state restoration, actual PNG hashes and caps | PLANNED |
+| P1-A6 | Native high-resolution capture | FHD/QHD/4K candidates, viewport/element/region and bounded full-page or tiled capture; device pixels, state restoration, actual PNG hashes and caps | IMPLEMENTED / SYNTHETIC_TEST_PASS for Chromium renders, clipping, masks, viewport/scroll restoration and original-byte readback. DP charts, capture workloads and real client delivery remain open. |
 | P1-A7 | Real-workload acceptance | ChatGPT and Claude, actual DP role/tenant and Alert/Case/Timeline workflow, 1/10-user performance and original materialization via P2, exact candidate audit | NOT_RUN |
 
-Current snapshot only observes four reviewed controls and lacks general semantic observation, readiness and high-resolution presets. Retain existing verified shortcuts while replacing the fixed-only model. Implementation detail and compatibility: DESIGN; comparative code and candidate budgets: BROWSER_RESEARCH; mandatory acceptance: TEST_PLAN A01-A08, U14 and surface gates. No performance claim without measurements.
+The fixed snapshot remains available alongside bounded semantic observation. Implementation details and compatibility are in DESIGN. BROWSER_RESEARCH records comparisons and candidate budgets. TEST_PLAN A01–A08, U14 and the surface gates govern acceptance.
 
 ## Current execution order — D08/D09 / Owner Revision 13
 Browser First, API Optimized. Technical PoC P01–P10 remain acceptance obligations, not sequential implementation prerequisites. Preserve all existing API work and PR #92. Claude is the owner-directed current implementer; ChatGPT owns documentation and independent verification. No competing worker.

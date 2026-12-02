@@ -27,10 +27,11 @@ export function createSessionArtifacts({origin,verify}){
     total-=entry.data.length;
     entry.data.fill(0);
   }
-  function store(png,surface,masked,visibleObject){
+  function store(png,surface,masked,visibleObject,expectedSize){
     if(closed)return {status:"AUTH_REQUIRED"};
     const size=dimensions(png);
-    if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean")return {status:"INVALID_CAPTURE"};
+    if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean"||
+       (expectedSize&&(size.width!==expectedSize.width||size.height!==expectedSize.height)))return {status:"INVALID_CAPTURE"};
     const object=visibleObject===undefined?null:visibleObject?.kind==="case"&&typeof visibleObject.id==="string"?
       {kind:"case",id:visibleObject.id}:visibleObject?.kind==="dashboard"&&typeof visibleObject.id==="string"&&
       ["hub","classic"].includes(visibleObject.view)?{kind:"dashboard",id:visibleObject.id,view:visibleObject.view}:

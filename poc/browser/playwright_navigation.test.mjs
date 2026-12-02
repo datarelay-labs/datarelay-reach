@@ -88,7 +88,7 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
  const locator={count:async()=>1,boundingBox:async()=>({width:30,height:30}),screenshot:async options=>{
    calls.push(["element",options]);return png;
  }};
- const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),
+ const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),
    getByRole:()=>locator,locator:query=>query.startsWith("iframe")?secretControls:mask,
    screenshot:async options=>{calls.push(["viewport",options]);return png;}};
  const artifacts={store:(bytes,surface,masked)=>{
@@ -103,7 +103,7 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
-   ["viewport","png","css",[mask]],["element","png","css",[mask]]
+   ["viewport","png","device",[mask]],["element","png","device",[mask]]
  ]);
  assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
  credential=true;

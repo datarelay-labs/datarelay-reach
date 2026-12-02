@@ -1,4 +1,5 @@
 import {createSemanticObserver} from "./playwright_semantics.mjs";
+import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 // Product routes reviewed against the deployed DP reference. Only fixed same
 // origin addresses are constructed here. The relay separately checks effects.
 const surfaces=Object.freeze({
@@ -61,7 +62,8 @@ function navigationTarget(input){
  return exact(input,["surface"])&&Object.hasOwn(surfaces,input.surface)?surfaces[input.surface]:null;
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1}={}){
+  if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false;
   const semantics=createSemanticObserver(page);
   function scope(){
@@ -105,7 +107,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function capture(input){
     const element=input?.kind==="element";
-    if(!exact(input,element?["kind","control"]:["kind"])||!["viewport","element"].includes(input.kind)||
+    if(!validCapture(input)||
        (element&&(typeof input.control!=="string"||!Object.hasOwn(controls,input.control))))
       return {status:"INVALID_INPUT"};
     const control=element?controls[input.control]:null;
@@ -113,24 +115,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
-      const credentialView=page.locator('iframe, input[type="password"], input[autocomplete="one-time-code"]');
-      if(await credentialView.count())return {status:"FORBIDDEN"};
-      const viewport=page.viewportSize();
-      if(!viewport||viewport.width>3840||viewport.height>2160)return {status:"CAPTURE_LIMIT"};
+      const credentialView=page.locator('iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]');
+      let navigated=false;
+      const navigation=frame=>{if(frame===page.mainFrame())navigated=true;};
+      const stillCurrent=async()=>!navigated&&JSON.stringify(scope())===JSON.stringify(shown)&&!await credentialView.count()&&!navigated;
       const mask=page.locator('input, textarea, select, [contenteditable], [data-secret]');
-      const options={type:"png",scale:"css",animations:"disabled",timeout,mask:[mask]};
-      const locator=control?.locator(page);
-      if(locator&&await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
-      if(locator){
-        const bounds=await locator.boundingBox({timeout});
-        if(!bounds||bounds.width<1||bounds.height<1||bounds.width>viewport.width||bounds.height>viewport.height)
-          return {status:"CAPTURE_LIMIT"};
-      }
-      const bytes=locator?await locator.screenshot(options):await page.screenshot(options);
-      if(JSON.stringify(scope())!==JSON.stringify(shown)||await credentialView.count())return {status:"FORBIDDEN"};
-      return {status:"OK",bytes,shown};
+      page.on?.("framenavigated",navigation);
+      try{
+        if(!await stillCurrent())return {status:"FORBIDDEN"};
+        const output=await renderOriginalPng(page,input,{locator:control?.locator(page),mask,dpr:deviceScaleFactor,timeout,stillCurrent});
+        return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
+      }finally{page.off?.("framenavigated",navigation);}
     });
-    return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object):output;
+    return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
+      output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};
   }
   return Object.freeze({
     capture,
