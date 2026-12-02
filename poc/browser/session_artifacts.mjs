@@ -1,0 +1,68 @@
+// A private, per-binding store. Artifact bytes never leave this store through
+// a public path; a delivery adapter must recheck the same binding first.
+import {createHash,randomUUID} from "node:crypto";
+
+const signature=Buffer.from([137,80,78,71,13,10,26,10]);
+const maxDimension=3840,maxPixels=3840*2160;
+const maxBytes=8*1024*1024;
+const maxStoredBytes=24*1024*1024;
+const maxItems=8;
+const artifactTtlMs=5*60*1000;
+
+function dimensions(bytes){
+ if(!Buffer.isBuffer(bytes)||bytes.length<33||bytes.length>maxBytes||!bytes.subarray(0,8).equals(signature)||
+    bytes.readUInt32BE(8)!==13||bytes.toString("ascii",12,16)!=="IHDR")return null;
+ const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
+ return width>0&&height>0&&width<=maxDimension&&height<=maxDimension&&width*height<=maxPixels?{width,height}:null;
+}
+
+export function createSessionArtifacts({origin,verify}){
+  const entries=new Map();
+  let closed=false,total=0,reading=false;
+  function remove(id){
+    const entry=entries.get(id);
+    if(!entry)return;
+    clearTimeout(entry.timer);
+    entries.delete(id);
+    total-=entry.data.length;
+    entry.data.fill(0);
+  }
+  function store(png,surface,masked){
+    if(closed)return {status:"AUTH_REQUIRED"};
+    const size=dimensions(png);
+    if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean")return {status:"INVALID_CAPTURE"};
+    if(entries.size===maxItems||total+png.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
+    const id=randomUUID(),capturedAt=Date.now();
+    const data=Buffer.from(png);
+    const metadata=Object.freeze({id,mime_type:"image/png",...size,bytes:data.length,
+      sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString(),
+      expires_at:new Date(capturedAt+artifactTtlMs).toISOString(),scope:Object.freeze({origin,surface}),masked});
+    const timer=setTimeout(()=>remove(id),artifactTtlMs);
+    timer.unref?.();
+    entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs});
+    total+=data.length;
+    return {status:"OK",data:metadata};
+  }
+  async function read(id){
+    if(typeof id!=="string"||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))return {status:"INVALID_INPUT"};
+    if(closed)return {status:"AUTH_REQUIRED"};
+    if(reading)return {status:"BROWSER_BUSY"};
+    reading=true;
+    try{
+      if((await verify()).authenticated!==true||closed)return {status:"AUTH_REQUIRED"};
+      const entry=entries.get(id);
+      if(!entry||entry.expiresAt<=Date.now()){
+        remove(id);
+        return {status:"NOT_OBSERVED"};
+      }
+      return {status:"OK",data:{metadata:entry.metadata,bytes:Buffer.from(entry.data)}};
+    }catch{return {status:"AUTH_REQUIRED"};}
+    finally{reading=false;}
+  }
+  function close(){
+    if(closed)return;
+    closed=true;
+    for(const id of entries.keys())remove(id);
+  }
+  return Object.freeze({store,read,close});
+}
