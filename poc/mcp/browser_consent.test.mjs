@@ -104,3 +104,54 @@ test("gateway hands the signed-in member to approve and refuses anonymous consen
   assert.deepEqual(members,["alice"]);
  }finally{await g.close();}
 });
+
+test("OAuth request compatibility: unrecognized parameters and an empty scope are accepted, security rules stay strict, and rejections are diagnosed without secrets",{timeout:20000},async()=>{
+ const events=[];
+ const g=await openRemoteGateway({resource,redirects:[redirect,"https://chatgpt.com/connector_platform_oauth_redirect"],maxSessions:8,browserConsent:true,onDiagnostic:event=>events.push(event),
+  approve:async()=>true,prepareNativeBinding:async()=>({proof:{status:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{}})});
+ const base=new URL(g.url).origin;
+ const post=(path,body,json=false)=>fetch(base+path,{method:"POST",redirect:"manual",headers:{"Content-Type":json?"application/json":"application/x-www-form-urlencoded",Origin:origin},body:json?JSON.stringify(body):new URLSearchParams(body)});
+ try{
+  const registered=await post("/register",{redirect_uris:["https://chatgpt.com/connector/oauth/AbCdEf123456"],token_endpoint_auth_method:"none"},true);
+  assert.equal(registered.status,201);const client=await registered.json();
+  const challenge=createHash("sha256").update(randomBytes(32)).digest("base64url");
+  const secret="state-secret-9f3a",callback="https://chatgpt.com/connector/oauth/AbCdEf123456";
+  const base_={client_id:client.client_id,redirect_uri:callback,response_type:"code",code_challenge:challenge,code_challenge_method:"S256",resource,state:secret};
+  const open=params=>fetch(base+"/authorize?"+new URLSearchParams(params),{redirect:"manual"});
+  const noncePattern=/name="request" value="([A-Za-z0-9_-]{43})"/u;
+
+  // Tolerated: parameters this server does not use, and an empty scope (the only scope is mcp:tools).
+  for(const extra of [{nonce:"n-1",prompt:"consent",access_type:"offline"},{scope:""},{scope:"mcp:tools mcp:tools"},{scope:"mcp:tools"}]){
+   const page=await open({...base_,...extra});assert.equal(page.status,200,JSON.stringify(extra));
+   const html=await page.text();assert.doesNotMatch(html,/nonce|offline|prompt/u);
+   const granted=await post("/authorize",{request:html.match(noncePattern)[1],decision:"approve"});
+   assert.equal(granted.status,302,JSON.stringify(extra));
+   const location=new URL(granted.headers.get("location"));assert.ok(location.searchParams.get("code"),JSON.stringify(extra)+" "+location.search.replace(/state=[^&]*/u,""));
+   assert.equal(location.searchParams.get("state"),secret);await granted.body.cancel();
+  }
+
+  // Still refused, each with a named reason.
+  const refused=[
+   ["resource_mismatch",{...base_,resource:"https://fixture.invalid/other"}],
+   ["scope_not_supported",{...base_,scope:"mcp:tools admin"}],
+   ["response_type_not_code",{...base_,response_type:"token"}],
+   ["code_challenge_method_not_s256",{...base_,code_challenge_method:"plain"}],
+   ["code_challenge_format",{...base_,code_challenge:"short"}],
+   ["client_unknown",{...base_,client_id:"c_unknown_client"}],
+   ["redirect_uri_not_allowed",{...base_,redirect_uri:"https://chatgpt.com/connector/oauth/Other999999"}],
+   ["parameter_invalid",{...base_,state:"x".repeat(2049)}]
+  ];
+  for(const [reason,params] of refused){
+   const before=events.filter(event=>event.kind==="consent_rejected").length;
+   const answer=await open(params);assert.equal(answer.status,400,reason);await answer.body.cancel();
+   const rejected=events.filter(event=>event.kind==="consent_rejected");
+   assert.equal(rejected.length,before+1,reason);assert.equal(rejected.at(-1).reason,reason);
+  }
+  const redirectEvent=events.filter(event=>event.kind==="consent_rejected").find(event=>event.reason==="redirect_uri_not_allowed");
+  assert.deepEqual([redirectEvent.detail.origin,redirectEvent.detail.path,redirectEvent.detail.requested_is_registered],["https://chatgpt.com","/connector/oauth/<id>",false]);
+  assert.equal(events.find(event=>event.reason==="client_unknown").detail.client_id_kind,"opaque");
+  // Diagnostics never carry the state, PKCE challenge, client id, or the callback's identifier.
+  const logged=JSON.stringify(events);
+  for(const forbidden of [secret,challenge,client.client_id,"AbCdEf123456","Other999999"])assert.ok(!logged.includes(forbidden),forbidden);
+ }finally{await g.close();}
+});

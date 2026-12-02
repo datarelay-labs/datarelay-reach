@@ -124,7 +124,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    };
    next();
  });
- if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed,identify:consentIdentify,signInPath:consentSignInPath});app.use("/authorize",consent.router);}
+ if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed,identify:consentIdentify,signInPath:consentSignInPath,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null});app.use("/authorize",consent.router);}
  if(nativeLoginRouter!==null)app.use("/native-login",nativeLoginRouter);
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
