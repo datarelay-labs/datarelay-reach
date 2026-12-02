@@ -18,7 +18,7 @@ function fakePolicy(){
   calls.push(address);
   const host=String(address).replace(/^https:\/\//u,"").replace(/[:/].*$/u,"");
   if(!known[host]){const error=new Error("refused");error.code="DP_ADDRESS_FORBIDDEN";throw error;}
-  return {origin:"https://"+host,pin:known[host],source:"ca"};
+  return {origin:"https://"+host,connectAddress:"93.184.216.34",pin:known[host],source:"ca"};
  }}};
 }
 function build(extra={}){
@@ -124,6 +124,7 @@ test("admission is per member: own DP, own account, one binding each, bounded in
   assert.deepEqual([a.owner,a.account,a.origin,a.pin],["alice","alice-dp","https://dp-a.example.test",pinFor(1)]);
   assert.deepEqual([b.owner,b.account,b.origin],["bob","bob-dp","https://dp-a.example.test"]);
   assert.deepEqual([c.owner,c.account,c.origin,c.pin],["carol","carol-dp","https://dp-b.example.test",pinFor(2)]);
+  assert.equal(a.connectAddress,"93.184.216.34");
   assert.deepEqual(a.captureSurfaces,["dashboard"]);
   assert.equal(typeof a.release,"function");
   assert.equal(await channel.admit({},{member:"alice"}),null);           // one binding per member

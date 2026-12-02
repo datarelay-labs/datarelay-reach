@@ -32,10 +32,11 @@ test("a service lease is released exactly when its request can no longer become 
  const resource="https://fixture.invalid/mcp";
  const pin="sha256//"+Buffer.alloc(32).toString("base64");
  let released=0,contexts=[],opened=[],failOpen=false;
- const target=(extra={})=>({origin:"https://dp-fixture.invalid",pin,owner:"alice",account:"alice-dp",release:()=>{released++;},...extra});
+ const target=(extra={})=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",account:"alice-dp",release:()=>{released++;},...extra});
  let next=()=>target();
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
+  identify:()=> "alice",
   admit:async(request,context)=>{contexts.push(context);return next(request);},
   openBinding:async options=>{opened.push(options);if(failOpen)throw Error("browser unavailable");return {options};}});
  const make=()=>{const abort=new AbortController();return {abort,request:{request_id:"r"+Math.random(),resource,signal:abort.signal}};};
@@ -67,6 +68,7 @@ test("a service lease is released exactly when its request can no longer become 
  one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
  await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
  assert.equal(opened.at(-1).idleTtlMs,1800000);
+ assert.equal(opened.at(-1).connectAddress,"93.184.216.34");
  one.abort.abort();
  assert.equal(released,4);
  opened.at(-1).onClosed();opened.at(-1).onClosed();
@@ -75,5 +77,5 @@ test("a service lease is released exactly when its request can no longer become 
  one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
  await controller.close();
  assert.equal(released,6);
- assert.equal(controller.consentIdentify,null);assert.equal(controller.consentSignInPath,null);
+ assert.equal(controller.consentIdentify(),"alice");assert.equal(controller.consentSignInPath,null);
 });

@@ -12,10 +12,11 @@ const trustErrors=new Set([
   "UNABLE_TO_GET_ISSUER_CERT_LOCALLY","UNABLE_TO_VERIFY_LEAF_SIGNATURE"
 ]);
 
-export function createPinnedTransport(origin,pin){
+export function createPinnedTransport(origin,pin,{connectAddress}={}){
   const config=settings(origin,pin);
   const target=new URL(config.origin);
   const hostname=target.hostname.replace(/^\[|\]$/g,"");
+  if(connectAddress!==undefined&&!isIP(connectAddress))throw Error("Invalid pinned TLS destination");
   const verifier=createVerifier(config.origin,pin);
   const agent=new https.Agent({keepAlive:false});
   const sockets=new Set();
@@ -23,7 +24,7 @@ export function createPinnedTransport(origin,pin){
   // Use Agent's asynchronous connection callback. Returning the TLSSocket
   // early would let Node enqueue credentials before the pin check completes.
   agent.createConnection=(_options,callback)=>{
-    const socket=tls.connect({host:hostname,port:Number(target.port)||443,
+    const socket=tls.connect({host:connectAddress??hostname,port:Number(target.port)||443,
       ...(isIP(hostname)?{}:{servername:hostname}),rejectUnauthorized:false,ALPNProtocols:["http/1.1"]});
     sockets.add(socket);
     socket.once("close",()=>sockets.delete(socket));

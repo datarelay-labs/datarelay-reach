@@ -2,7 +2,7 @@
 // The address is untrusted input: it must be an HTTPS origin whose every resolved
 // address is permitted by the operator's policy, and its public key must be
 // established either by a CA-valid handshake (then pinned) or by an
-// operator-approved pin. Only the validated origin and pin leave this module.
+// operator-approved pin. The relay uses the same validated numeric address.
 import tls from "node:tls";
 import dns from "node:dns/promises";
 import {BlockList,isIP} from "node:net";
@@ -123,8 +123,9 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   }
   if(!addresses.every(permitted))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
   // Probe the very address that passed the policy; a fresh DNS answer is never trusted here.
+  const connectAddress=normalize(addresses[0]);
   let observed;
-  try{observed=await probe(addresses[0],hostname,port,timeoutMs);}
+  try{observed=await probe(connectAddress,hostname,port,timeoutMs);}
   catch{throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");}
   if(!observed||typeof observed.pin!=="string"||!PIN.test(observed.pin))throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");
   const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
@@ -134,7 +135,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   else if(pins.get(key)===observed.pin)source="operator";
   else throw refuse("DP_TLS_UNTRUSTED","DP certificate is not trusted");
   settings(origin,observed.pin);
-  return Object.freeze({origin,pin:observed.pin,source});
+  return Object.freeze({origin,connectAddress,pin:observed.pin,source});
  }
  return Object.freeze({validate});
 }

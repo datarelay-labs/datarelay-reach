@@ -16,7 +16,7 @@ const code=name=>error=>error?.code===name;
 test("accepts host, host:port and https URL forms and canonicalizes to one origin",async()=>{
  const policy=createDpTargetPolicy({resolve:fixed("93.184.216.34"),probe:caProbe});
  for(const input of ["dp.example.com","DP.Example.com:443","https://dp.example.com","https://dp.example.com/"])
-  assert.deepEqual(await policy.validate(input),{origin:"https://dp.example.com",pin:pinA,source:"ca"});
+  assert.deepEqual(await policy.validate(input),{origin:"https://dp.example.com",connectAddress:"93.184.216.34",pin:pinA,source:"ca"});
  assert.equal((await policy.validate("dp.example.com:8443")).origin,"https://dp.example.com:8443");
 });
 
@@ -61,7 +61,7 @@ test("TLS: a CA-valid certificate is pinned; anything else needs the operator-ap
  await assert.rejects(createDpTargetPolicy({resolve:fixed("93.184.216.34"),probe:untrusted}).validate("dp.example.com"),code("DP_TLS_UNTRUSTED"));
  await assert.rejects(createDpTargetPolicy({resolve:fixed("93.184.216.34"),probe:wrongName}).validate("dp.example.com"),code("DP_TLS_UNTRUSTED"));
  const approved=createDpTargetPolicy({approvedPins:{"dp.example.com:443":pinA},resolve:fixed("93.184.216.34"),probe:untrusted});
- assert.deepEqual(await approved.validate("dp.example.com"),{origin:"https://dp.example.com",pin:pinA,source:"operator"});
+ assert.deepEqual(await approved.validate("dp.example.com"),{origin:"https://dp.example.com",connectAddress:"93.184.216.34",pin:pinA,source:"operator"});
  const other="sha256//"+Buffer.alloc(32,2).toString("base64");
  await assert.rejects(createDpTargetPolicy({approvedPins:{"dp.example.com:443":other},resolve:fixed("93.184.216.34"),probe:untrusted}).validate("dp.example.com"),code("DP_TLS_UNTRUSTED"));
 });
@@ -88,7 +88,7 @@ test("real TLS: a self-signed DP is refused until the operator approves its exac
   const base={allowCidrs:["127.0.0.0/8"],resolve:fixed("127.0.0.1"),timeoutMs:3000};
   await assert.rejects(createDpTargetPolicy(base).validate("dp.fixture.invalid:"+port),code("DP_TLS_UNTRUSTED"));
   const approved=createDpTargetPolicy({...base,approvedPins:{["dp.fixture.invalid:"+port]:pin}});
-  assert.deepEqual(await approved.validate("dp.fixture.invalid:"+port),{origin:"https://dp.fixture.invalid:"+port,pin,source:"operator"});
+  assert.deepEqual(await approved.validate("dp.fixture.invalid:"+port),{origin:"https://dp.fixture.invalid:"+port,connectAddress:"127.0.0.1",pin,source:"operator"});
   await assert.rejects(createDpTargetPolicy({...base,resolve:fixed("127.0.0.1")}).validate("dp.fixture.invalid:1"),code("DP_TLS_UNREACHABLE"));
  }finally{
   if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

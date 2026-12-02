@@ -9,7 +9,7 @@ import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 
-export async function openPlaywrightBinding({origin,pin,account,allowRequest,attachHuman,onClosed=()=>{},
+export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
@@ -53,7 +53,7 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
  signal?.addEventListener("abort",cancel,{once:true});
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,allowRequest:request=>allowRequest({...request,mode})});
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,allowRequest:request=>allowRequest({...request,mode})});
    requireActive();
    context=await chromium.launchPersistentContext(profile,{headless,chromiumSandbox:true,proxy:proxy.proxy,
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});

@@ -1,6 +1,7 @@
 // Connect the single Gateway's enrollment to the direct Playwright runtime.
 // Deployment supplies its independently authenticated owner admission and
 // delivery channel. No client can select a DP, account, pin, or effect policy.
+import {isIP} from "node:net";
 import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
@@ -37,10 +38,11 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      if(closed||request.signal.aborted||typeof target?.owner!=="string"||!target.owner||
         typeof target.account!=="string"||!target.account||target.account.length>256||
         /[\s/\x00-\x1f\x7f]/u.test(target.account)){release();return false;}
-     const {origin,pin,owner,account,captureSurfaces}=target;
+     const {origin,pin,connectAddress,owner,account,captureSurfaces}=target;
+     if((identify!==undefined||connectAddress!==undefined)&&!isIP(connectAddress??"")){release();return false;}
      try{if(!settings(origin,pin).pin){release();return false;}}catch{release();return false;}
      if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string"))){release();return false;}
-     const entry={origin,pin,owner,account,captureSurfaces:new Set(captureSurfaces),release};
+     const entry={origin,pin,connectAddress,owner,account,captureSurfaces:new Set(captureSurfaces),release};
      approved.set(request,entry);
      request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
      return true;
@@ -51,7 +53,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      if(closed||!target||request.signal.aborted){target?.release();throw Error("Native login admission unavailable");}
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
-     return await open({origin:target.origin,pin:target.pin,account:target.account,
+     return await open({origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:()=>{target.release();onClosed();},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:allowPlaywrightRequest,
        captureAllowed:surface=>target.captureSurfaces.has(surface),

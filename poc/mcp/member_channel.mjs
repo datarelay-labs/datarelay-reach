@@ -167,14 +167,16 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    const member=context?.member;
    if(closed||typeof member!=="string"||!state.has(member))return null;
    const mine=state.get(member);
-   if(!mine.profile||leases.has(member)||leases.size>=maxSessions)return null;
+   const profile=mine.profile;
+   if(!profile||leases.has(member)||leases.size>=maxSessions)return null;
    let released=false;
    const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(member)===lease)leases.delete(member);}});
    leases.set(member,lease);                    // reserved before any await: pending counts as capacity
    try{
-    const fresh=await dpPolicy.validate(mine.profile.address);
-    if(closed||fresh.origin!==mine.profile.origin||fresh.pin!==mine.profile.pin){lease.release();return null;}
-    return {origin:mine.profile.origin,pin:mine.profile.pin,owner:member,account:mine.profile.account,captureSurfaces:[...captureSurfaces],release:lease.release};
+    const fresh=await dpPolicy.validate(profile.address);
+    if(closed||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
+    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,owner:member,account:profile.account,
+     captureSurfaces:[...captureSurfaces],release:lease.release};
    }catch{lease.release();return null;}
   },
   publishLogin:async({owner,url,signal})=>{
