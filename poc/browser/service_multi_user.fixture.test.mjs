@@ -63,7 +63,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -152,7 +152,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    const processHandle=handle=new EventEmitter();
    processHandle.exit=code=>{exitCode=code;};
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
-    processHandle,log:line=>{out+=line;},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
+    processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
      openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
       openBinding:options=>openPlaywrightBinding({...options,attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
@@ -313,8 +313,13 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     for(let attempt=0;attempt<100&&!loggedIn.has(state.account);attempt++)await pause(50);
     assert.ok(loggedIn.has(state.account),"the fixture DP received the viewer click");
     await state.console.getByRole("button",{name:"Return control"}).click();
+    await connectMcp(state);
+   };
+   const connectMcp=async state=>{
     for(let attempt=0;attempt<100&&!state.callbackUrl;attempt++)await pause(100);
-    assert.ok(state.callbackUrl,"authorization ended");
+    const pathname=new URL(state.consent.url()).pathname.replace(/^\/native-login\/[a-f0-9-]+\/$/u,"/native-login/:lease/");
+    assert.ok(state.callbackUrl,"authorization ended at "+pathname+" "+
+     (out+err).split("\n").filter(line=>/"event":"(native_approval|consent_flight|consent_rejected)"/u.test(line)).slice(-8).join(" | "));
     const callback=new URL(state.callbackUrl);
     assert.equal(callback.searchParams.get("state"),state.name);
     const code=callback.searchParams.get("code");
@@ -324,8 +329,11 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      grant_type:"authorization_code",client_id:clientId,code,code_verifier:state.verifier,
      redirect_uri:config.redirects[0],resource:config.resource}});
     assert.equal(response.status(),200);
-    state.token=(await response.json()).access_token;
-    const init=await rpc(state,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"d09-fixture",version:"1"}});
+    const tokens=await response.json();
+    state.token=tokens.access_token;
+    state.refreshToken=tokens.refresh_token;
+    const init=await rpc(state,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"d09-fixture",version:"1"}},
+     {sessionId:null});
     assert.equal(init.status(),200);
     state.sessionId=init.headers()["mcp-session-id"];
     assert.ok(state.sessionId);
@@ -414,6 +422,28 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     const foreignSession=await rpc(foreign,"resources/read",{uri},{sessionId:owner.sessionId});
     assert.equal(foreignSession.status(),404);
    }
+   if(reuse){
+    const priorGrant={...a};
+    const profiles=(await owned(pid)).sort();
+    const data=result=>JSON.parse(result.content[0].text).data;
+    const previous=data(await call(a,"browser_capture",{kind:"viewport"}));
+    const observation=data(await call(a,"browser_observe",{view:"interactive"}));
+    const reference={revision:observation.revision,ref:observation.items.find(item=>item.name==="Search").ref};
+    const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{client_id:clientId,token:a.refreshToken}});
+    assert.equal(revoke.status(),200);
+    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
+    await approve(a);
+    await connectMcp(a);
+    assert.match(out,/"event":"native_approval","reason":"native_adopted"/u);
+    assert.deepEqual((await owned(pid)).sort(),profiles,"the already signed-in native browser was reused");
+    assert.deepEqual(logouts,[]);
+    assert.equal(JSON.parse((await call(a,"artifact_fetch",{id:previous.id})).content[0].text).status,"ARTIFACT_UNAVAILABLE");
+    assert.equal(JSON.parse((await call(a,"browser_inspect_ref",reference)).content[0].text).status,"STALE_REFERENCE");
+    const fresh=data(await call(a,"browser_capture",{kind:"viewport"}));
+    assert.notEqual(fresh.id,previous.id);
+    assert.equal((await call(a,"artifact_fetch",{id:fresh.id})).isError,false);
+   }
    if(idle){
     // Real Chromium sessions that stop being used are closed by the inactivity limit alone:
     // DP logout, browser and profile gone, token dead, nothing left for shutdown to do.
@@ -500,8 +530,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
 }
 test("two members connect at once to different DPs, stay isolated, and each refused hand-back is fully cleaned up",
  {timeout:180000},t=>runService(t));
-test("D09 members cannot fetch each other's original PNGs over MCP and active shutdown logs out both DPs",
- {timeout:180000},t=>runService(t,{authenticate:true}));
+test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
+ {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
 test("D09 ten simultaneous bindings across two DPs refuse an eleventh and recover one slot",
  {timeout:240000},t=>runService(t,{authenticate:true,saturate:true}));
 test("D09 removing a member and sending SIGHUP ends that member's running session immediately and leaves others alone",

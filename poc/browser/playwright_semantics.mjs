@@ -29,9 +29,10 @@ function changes(previous,next){
 
 export function createSemanticObserver(page){
  let active=null,epoch=0;
+ function invalidate(){epoch++;active=null;}
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
- page.on?.("framenavigated",frame=>{if(frame===page.mainFrame?.()){epoch++;active=null;}});
+ page.on?.("framenavigated",frame=>{if(frame===page.mainFrame?.())invalidate();});
  const protectedView=async()=>await page.locator(credentialSurface).count()>0;
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
 
@@ -135,5 +136,5 @@ export function createSemanticObserver(page){
      throw error;
    }finally{await element?.dispose();}
  }
- return Object.freeze({snapshot,resolve});
+ return Object.freeze({snapshot,resolve,invalidate});
 }

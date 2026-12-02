@@ -87,8 +87,12 @@ const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null}={}){
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
-  let busy=false,batchReservation=null;
+  let busy=false,batchReservation=null,clientGeneration=0;
   const semantics=createSemanticObserver(page);
+  function clearClientState(){
+    clientGeneration++;
+    semantics.invalidate();
+  }
   function scope(){
     const url=new URL(page.url());
     const surface=url.origin===origin?matchBrowserSurface(url.pathname,url.search):null;
@@ -113,15 +117,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function run(action,reservation=null){
     if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
+    const generation=reservation?.generation??clientGeneration;
+    const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
     busy=true;
     try{
-      if((await verify()).authenticated!==true)return {status:"AUTH_REQUIRED"};
+      if(!await authorized())return {status:"AUTH_REQUIRED"};
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const result=await action();
-      return (await verify()).authenticated===true?result:{status:"AUTH_REQUIRED"};
+      return await authorized()?result:{status:"AUTH_REQUIRED"};
     }catch{
-      return (await verify()).authenticated===true?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
+      return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{busy=false;}
   }
   function action(parameters,fields,validate,perform){
@@ -238,12 +244,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function capture(input,reservation=null){
     if(!validBrowserCapture(input))return invalid();
     const control=input.kind==="element"?controls[input.control]:null;
+    const generation=clientGeneration;
     const output=await captureSurface(control,reservation,options=>renderOriginalPng(page,input,options));
+    if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
       output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
+    const generation=clientGeneration;
     const output=await captureSurface(null,null,async({mask,timeout:limit})=>{
       const size=page.viewportSize();
       if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
@@ -251,6 +260,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(image.length>512*1024)return {status:"PREVIEW_TOO_LARGE"};
       return {status:"OK",image,size};
     });
+    if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status};
   }
   function inspectObject(input,reservation=null){
@@ -298,7 +308,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
          (!Object.hasOwn(step,"expect")||navigationTarget(step.expect))))
       return invalid();
     if(busy||batchReservation)return {status:"BROWSER_BUSY"};
-    const reservation={expires:performance.now()+batchDeadlineMs,expect:null};
+    const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration};
     batchReservation=reservation;
     const results=[];
     try{
@@ -314,7 +324,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{batchReservation=null;}
   }
   return Object.freeze({
-    capture,preview,act_ref:actRef,ready,observe,navigate,batch,...objectTool,
+    capture,preview,act_ref:actRef,ready,observe,navigate,batch,clearClientState,...objectTool,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

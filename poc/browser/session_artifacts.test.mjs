@@ -56,3 +56,19 @@ test("artifact expiry discards stored bytes without extending the TTL",async t=>
    assert.deepEqual(await store.read(artifact.id),{status:"NOT_OBSERVED"});
  }finally{store.close();}
 });
+
+test("clearing client artifacts discards a read that is still verifying and preserves future captures",async()=>{
+ let resume;
+ const pending=new Promise(resolve=>{resume=resolve;});
+ const store=createSessionArtifacts({origin,verify:()=>pending});
+ try{
+   const previous=store.store(png,"dashboard",true).data;
+   const reading=store.read(previous.id);
+   store.clear();
+   resume({authenticated:true});
+   assert.deepEqual(await reading,{status:"NOT_OBSERVED"});
+   const fresh=store.store(png,"dashboard",true).data;
+   assert.notEqual(fresh.id,previous.id);
+   assert.deepEqual((await store.read(fresh.id)).data.bytes,png);
+ }finally{store.close();}
+});

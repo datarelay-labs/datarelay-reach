@@ -29,6 +29,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    entry.enabled=false;
    if(active.get(entry.id)===entry)active.delete(entry.id);
    entry.signal.removeEventListener("abort",entry.cancel);
+   entry.availability.abort();
    let deadline;
    const drained=Promise.allSettled([entry.inputTail,entry.stream?.stop()]).then(results=>
      results.every(result=>result.status==="fulfilled"));
@@ -43,11 +44,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
    const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,cancelSignIn,
-     enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
+     availability:new AbortController(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
    signal.addEventListener("abort",entry.cancel,{once:true});
-   return Object.freeze({id,revoke:()=>end(entry),close:()=>end(entry)});
+   return Object.freeze({id,signal:entry.availability.signal,revoke:()=>end(entry),close:()=>end(entry)});
  }
  async function admitted(req){
    const id=req.params.id;

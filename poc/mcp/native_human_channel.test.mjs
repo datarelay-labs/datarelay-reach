@@ -14,6 +14,7 @@ test("human frames and input are owner-scoped and the server revokes before hand
    start:async({onFrame})=>{casts++;sendFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});sendFrame();},
    stop:async()=>{stops++;}},keyboard:{press:async()=>{keys++;}}};
  const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>signedIn,returnControl:async()=>{
+   assert.equal(lease.signal.aborted,true,"the listing link ends before hand-back");
    handbacks++;
    return true;
  }});

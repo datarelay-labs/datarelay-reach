@@ -74,11 +74,12 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,signal,ready:checkReady,cancelSignIn,returnControl})=>{
-         if(closed||signal.aborted)throw Error("Native login admission unavailable");
+         if(closed||signal.aborted||typeof checkReady!=="function"||typeof cancelSignIn!=="function")
+           throw Error("Native login admission unavailable");
          const lease=human.attach({page,signal,owner:target.owner,ready:checkReady,cancelSignIn,returnControl});
          try{
            const ready=await publishLogin({owner:target.owner,request_id:request.request_id,
-             url:url.origin+"/native-login/"+lease.id+"/",signal});
+             url:url.origin+"/native-login/"+lease.id+"/",signal:lease.signal});
            if(ready!==true||closed||signal.aborted)throw Error("Native login channel unavailable");
            return lease;
          }catch(error){

@@ -18,7 +18,7 @@ function dimensions(bytes){
 
 export function createSessionArtifacts({origin,verify}){
   const entries=new Map();
-  let closed=false,total=0,reading=false;
+  let closed=false,total=0,reading=false,generation=0;
   function remove(id){
     const entry=entries.get(id);
     if(!entry)return;
@@ -55,8 +55,10 @@ export function createSessionArtifacts({origin,verify}){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(reading)return {status:"BROWSER_BUSY"};
     reading=true;
+    const expectedGeneration=generation;
     try{
       if((await verify()).authenticated!==true||closed)return {status:"AUTH_REQUIRED"};
+      if(generation!==expectedGeneration)return {status:"NOT_OBSERVED"};
       const entry=entries.get(id);
       if(!entry||entry.expiresAt<=Date.now()){
         remove(id);
@@ -66,10 +68,14 @@ export function createSessionArtifacts({origin,verify}){
     }catch{return {status:"AUTH_REQUIRED"};}
     finally{reading=false;}
   }
+  function clear(){
+    generation++;
+    for(const id of entries.keys())remove(id);
+  }
   function close(){
     if(closed)return;
     closed=true;
-    for(const id of entries.keys())remove(id);
+    clear();
   }
-  return Object.freeze({store,read,close});
+  return Object.freeze({store,read,clear,close});
 }

@@ -68,8 +68,12 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
    return true;
  }
  async function checkSignedIn(entry){
-   const status=await (await entry.binding).proof.status();
-   return status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
+   const binding=await entry.binding;
+   const status=await binding.proof.status();
+   if(status?.binding_invalid===true||status?.authenticated!==true||status.current_user_read!==true)return false;
+   // A fresh grant can reuse native sign-in and its open page. References and
+   // original artifacts belong to the previous OAuth connection.
+   return typeof binding.clearClientState!=="function"||binding.clearClientState()===true;
  }
  // A member who authorizes again takes over the live DP session that their previous connection left. The
  // consent page (member sign-in and approval) still ran; only the DP login is not repeated. A session that is no

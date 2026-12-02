@@ -123,7 +123,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
   }
   let auditing=false;
-  const browser=createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts,readVisibleObject});
+  const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
+    {captureAllowed,artifacts,readVisibleObject});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,post_install_audit:async checks=>{
     if(auditing)return {status:"BROWSER_BUSY"};
     auditing=true;
@@ -161,6 +162,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
+    clearClientState:()=>{
+      if(phase!=="AI")return false;
+      clearBrowserOutput();
+      artifacts.clear();
+      return true;
+    },
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
       phase="CLOSED";
