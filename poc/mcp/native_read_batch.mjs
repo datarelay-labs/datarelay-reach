@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
-import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
+import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {createReadGateway} from "./read_gateway.mjs";
 
 import {executableIds as ids,searchSchema} from "./catalog_registry.mjs";
@@ -16,19 +16,22 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null}={}){
+ if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
  if(executionBackend!==null&&(typeof executionBackend?.invoke!=="function"||typeof executionBackend?.active!=="function"))throw Error("Trusted execution backend required");
  // A transport reconnect must not close the owner-bound Rust runtime.
  // Only the trusted enrollment owner can dispose that runtime.
  let transportClosed=false;
  const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
- const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
+ const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})}});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
  const listed=lifecycle?[...tools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
-  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]:tools;
+  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
+ if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch an original PNG from this authorized browser session",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
  async function lifecycleCall(name,args){
    if(!emptyArgs(args))return {status:"INVALID_INPUT"};
@@ -58,11 +61,43 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    return logoutResult;
  }
  const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
+ const canReadArtifact=()=>readArtifact&&!transportClosed&&
+   (executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
+ const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+ const artifactScheme="isoc-artifact://capture/";
+ async function artifactResource(id){
+   if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return null;
+   let result;
+   try{result=await readArtifact(id);}catch{return null;}
+   const {metadata,bytes}=result?.data??{};
+   try{
+     if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||metadata.mime_type!=="image/png"||
+        !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return null;
+     return {uri:artifactScheme+id,mimeType:"image/png",blob:bytes.toString("base64")};
+   }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
+ }
+ if(readArtifact){
+   server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
+   server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
+     const resource=params.uri.startsWith(artifactScheme)?await artifactResource(params.uri.slice(artifactScheme.length)):null;
+     if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
+     return {contents:[resource]};
+   });
+ }
  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:schemes?
    listed.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):listed}));
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    const args=params.arguments??{};
    const started=Date.now();
+   if(readArtifact&&params.name==="artifact_fetch"){
+     const resource=args&&Object.getPrototypeOf(args)===Object.prototype&&Reflect.ownKeys(args).length===1&&
+       Object.hasOwn(args,"id")?await artifactResource(args.id):null;
+     const status=resource?"OK":"ARTIFACT_UNAVAILABLE";
+     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:"artifact_fetch",operation:null,status,
+       elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
+     return resource?{isError:false,content:[{type:"resource",resource}]}:
+       {isError:true,content:[{type:"text",text:JSON.stringify({status})}]};
+   }
    let body;
    if(executionBackend){
      try{body=transportClosed||!executionBackend.active()?{status:"AUTH_REQUIRED"}:await executionBackend.invoke(params.name,args);}
@@ -78,7 +113,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    }
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  });
- server.onclose=()=>gateway.close();
+ server.onclose=()=>{transportClosed=true;gateway.close();};
  return {server,gateway};
 }
 export async function withNativeReadClient(proof,run){

@@ -48,3 +48,31 @@ test("logout deadline is unknown, local binding closed, and duplicate call never
    assert.equal(events.length,2);assert.ok(events.every(e=>e.status==="OUTCOME_UNKNOWN"));
  }finally{await client.close();await server.close();}
 });
+
+test("authenticated MCP resource delivery preserves original PNG bytes and does not enumerate files",async()=>{
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const id="12345678-aaaa-bbbb-cccc-123456789000",uri="isoc-artifact://capture/"+id;
+ let auth=true,calls=0;
+ const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
+ const {server}=createReadMcpServer(proof,{readArtifact:async requested=>{
+   calls++;
+   return requested===id&&auth?{status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length},bytes:Buffer.from(png)}}:
+     {status:"NOT_OBSERVED"};
+ }});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   assert.deepEqual(await client.listResources(),{resources:[]});
+   assert.deepEqual(await client.readResource({uri}),{contents:[{uri,mimeType:"image/png",blob:png.toString("base64")}]});
+   const byTool=await client.callTool({name:"artifact_fetch",arguments:{id}});
+   assert.deepEqual(byTool,{isError:false,content:[{type:"resource",resource:{uri,mimeType:"image/png",blob:png.toString("base64")}}]});
+   await assert.rejects(client.readResource({uri:"https://fixture.invalid/other"}),/Artifact unavailable/);
+   assert.equal(calls,2);
+   await assert.rejects(client.readResource({uri:"isoc-artifact://capture/12345678-aaaa-bbbb-cccc-123456789001"}),/Artifact unavailable/);
+   auth=false;
+   await assert.rejects(client.readResource({uri}),/Artifact unavailable/);
+   assert.equal(calls,4);
+ }finally{await client.close();await server.close();}
+});

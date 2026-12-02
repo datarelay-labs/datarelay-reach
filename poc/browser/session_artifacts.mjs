@@ -34,7 +34,7 @@ export function createSessionArtifacts({origin,verify}){
     if(entries.size===maxItems||total+png.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
     const id=randomUUID(),capturedAt=Date.now();
     const data=Buffer.from(png);
-    const metadata=Object.freeze({id,mime_type:"image/png",...size,bytes:data.length,
+    const metadata=Object.freeze({id,uri:"isoc-artifact://capture/"+id,mime_type:"image/png",...size,bytes:data.length,
       sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString(),
       expires_at:new Date(capturedAt+artifactTtlMs).toISOString(),scope:Object.freeze({origin,surface}),masked});
     const timer=setTimeout(()=>remove(id),artifactTtlMs);
