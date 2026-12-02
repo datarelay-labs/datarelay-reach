@@ -1,5 +1,7 @@
 # Phase 1 — Technical PoC Plan
 
+D09 service acceptance adds trusted user DP selection, native account verification, 10 independent concurrent users across same/mixed DPs, capacity and 30-minute idle/native expiry. Existing reference PoC and single-owner launcher fixture are evidence only; actual service acceptance is NOT_RUN. No repeat Steel qualification.
+
 **Current disposition:** historical PoC evidence below; interactive SSH/VNC, terminal-code enrollment and private socket launchers are retired. Do not execute historical instructions. Continue with trusted web authentication under DESIGN/PRODUCT_SPEC. Historical passes do not constitute current product acceptance.
 
 ## Priority feasibility slice (D08; runtime selected by owner Revision 12)

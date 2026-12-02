@@ -1,5 +1,7 @@
 # Native authentication feasibility — current decision record
 
+D09: existing owner-secret console with fixed DP/account is an isolated development candidate, not the service user enrollment contract. Implement independently trusted team admission plus normal DP-native login in the user-selected verified DP session; bind each connection and its login hand-back to the actual DP identity. Ten simultaneous same/mixed-DP users and native role/scope checks remain NOT_RUN.
+
 **Current disposition:** historical PoC evidence below; interactive SSH/VNC, terminal-code enrollment and private socket launchers are retired. Do not execute historical instructions. Continue with trusted web authentication under DESIGN/PRODUCT_SPEC. Historical passes do not constitute current product acceptance.
 
 Status: investigation, not a production architecture or release decision.

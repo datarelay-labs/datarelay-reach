@@ -1,5 +1,7 @@
 # Verification and Acceptance Plan
 
+D09 first-release gates target the central service with 10 concurrent users and native DP login. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
+
 현재 상태: 전체 NOT_RUN. 실제 제품 및 실제 Client 증거를 생성하기 전에는 PASS를 주장하지 않는다.
 
 ## 1. 검증 계층
@@ -10,9 +12,9 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 
 | ID | 연결 요구 | 필수 테스트와 기대 |
 |---|---|---|
-| T01 | FR-01,02 | 실제 Local/MFA/SSO 중 지원 방식 정상 로그인, 실패/만료/로그아웃 및 재로그인; 자격증명 도구 호출에 없음 |
-| T02 | FR-03,14; SEC-03,10 | DP A 세션으로 B 호출 실패, 임의 URL/리다이렉트/경로 이탈 차단. 기본 TLS 검증 실패 차단, 승인된 DP별 사설/자체 서명·호스트명 오류 예외 접속 성공, 잘못된 공개키 차단 및 예외의 다른 DP 전파 금지. |
-| T03 | FR-04,13,14 | Linux 서버 기반 개인형 및 중앙형에서 ChatGPT·Claude 실제 연결·탐색·조회·설정; 지원 환경별 증거 |
+| T01 | FR-01,02 | 실제 Local/MFA/SSO 중 지원 방식 정상 로그인, 실패/만료/로그아웃 및 재로그인; 자격증명 도구 호출에 없음 ; 30-minute genuine inactivity and earlier native expiry; background poll does not renew |
+| T02 | FR-03,14; SEC-03,10 | DP A 세션으로 B 호출 실패, 임의 URL/리다이렉트/경로 이탈 차단. 기본 TLS 검증 실패 차단, 승인된 DP별 사설/자체 서명·호스트명 오류 예외 접속 성공, 잘못된 공개키 차단 및 예외의 다른 DP 전파 금지. ; trusted user DP selection, unauthorized destinations/DNS rebinding rejected |
+| T03 | FR-04,14 | Actual ChatGPT and Claude central service connection, discovery, reads and supported settings; FR-13 personal installation tested in its later milestone |
 | T04 | FR-05,06,12,15 | 정상 기능 탐색, 구조화 스키마, 잘못된 인자 차단, 미검증 API/버전 차단, 새 검증 operation 추가 시 Core 변경 없음 |
 | T05 | FR-07,09; SEC-01 | 실제 Admin/Read-only 및 승인된 제한 계정의 UI/API 비교, 금지된 설정·타 스코프 접근 실패, 상태 불변 |
 | T06 | FR-08; SEC-02,09 | 요청/오류/로그/첨부/원본 이벤트에 합성 비밀 삽입 시 AI 응답·감사에 노출되지 않음; 정상 IP/자산 값 유지; 승인된 데이터·AI 대상 범위 준수 및 승인되지 않은 외부 전송 차단 |
@@ -20,10 +22,10 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 | T08 | FR-09; SEC-07 | 대표 일반 조회·설정에서 반복 확인 없음, 제품 거절을 Gateway가 승격하지 않음 |
 | T09 | FR-08; SEC-08 | 정상 Parser/IDS 형식 등록 및 검증; 비정상 파일/경로/자원 위험 입력 차단 |
 | T10 | FR-11 | 성공·실패·정책 거절·확인·만료의 감사 기록과 추적성, 원본 비밀 미기록 |
-| T11 | FR-14 | 동시 사용자 A/B 및 연결별 쿠키/CSRF/응답/승인 격리, 로그아웃의 타 사용자 영향 없음 |
+| T11 | FR-14 | Ten concurrent distinct users, same-DP and mixed-DP matrices, distinct roles/tenants, per-connection cookies/CSRF/approvals/references/artifacts, logout/expiry and isolation; 11th request safely refused or bounded queued, capacity recovery |
 | T12 | FR-06,08,15 | 시간·크기·요청 제한, pagination/partial 결과, timeout 후 불확실 변경은 재전송하지 않음, upstream 오류 명확화 |
 | T13 | SEC-01,03,04,09 | 로그/이메일/Case Comment 등의 Prompt Injection 텍스트가 권한/대상/확인을 변경하지 못함; 임의 OS/DB/비검증 API 미실행 |
-| T14 | FR-13,14 | 실제 설치·설정·업그레이드·제거, 메모리 전용 DP 세션, 로그아웃 시 제거, 디스크/DB/백업/진단에 비밀 미기록, 프로세스 재시작 후 기존 세션 복구 불가 및 정상 재로그인, 장애 후 정상 복구 |
+| T14 | FR-14 (FR-13 later) | 실제 설치·설정·업그레이드·제거, 메모리 전용 DP 세션, 로그아웃 시 제거, 디스크/DB/백업/진단에 비밀 미기록, 프로세스 재시작 후 기존 세션 복구 불가 및 정상 재로그인, 장애 후 정상 복구 |
 | T15 | FR-06,09 | PRODUCT_SPEC 대표 기능 영역의 실사용 검증(조회 또는 지원 변경) 및 적용 결과 확인; 실제 업무 시나리오와 정리 |
 | T16 | FR-06,07,09,15; SEC-01,05,06,07 | 실제 Lab ATH 목록·상세, 쿼리/상관관계·조건·스케줄·지원 옵션으로 생성, 저장 정의 재조회, 승인된 테스트 실행과 결과 확인, 권한·scope 거절 및 상태 불변, 정리 확인 |
 | T17 | FR-06,07,09,15; SEC-01,07 | 실제 Lab Custom Dashboard 목록·상세, 지원 차트/위젯·레이아웃 구성·저장, 구성 재조회와 UI 렌더 확인, 권한·scope 거절 및 상태 불변, 정리 확인 |
@@ -33,6 +35,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 | T21 | FR-16,17,19; SEC-01,03,04,10 | Real native same-user DP navigation: discover menu, filter time, open known Alert and Case, related Alert, Timeline/graph, Dashboard and Sensor; verify visible IDs/scope, viewport and element PNG at useful resolution; stale reference and empty/recovery cases. |
 | T22 | FR-18; SEC-02,03,09 | In each actual ChatGPT and Claude client create PPTX and DOCX from authorized original captured PNG; verify extracted media SHA-256/size and visible rendering. No manual Base64 bridge or preview substitution. Wrong owner, stale/expired/oversized artifact denied; cleanup verified. |
 | T23 | FR-16–19; SEC-01–10 | Native browser scope and same-session isolation across roles/users, TLS/origin/redirect checks, read-only verified POST search, unknown and high-risk effect controls, credential-screen exclusion, prompt injection, secret filtering, logout and resource limits. |
+| T24 | FR-14,16–19 | Real 10-user workload: login, concurrent API/search, UI navigation and PNG capture, same/mixed DP, measure CPU/RSS/tmpfs/swap, latency, failures and complete cleanup; no invented SLO |
 
 권한 거절 검증은 오류 메시지뿐 아니라 데이터 미반환과 변경 후 상태 불변까지 확인한다. Catalog의 검증된 상태는 실제 검증 증적과 버전으로 뒷받침한다. 제품 미지원 또는 계정 미확보로 인한 테스트는 별도 표시하며 임의 통과 처리 금지.
 

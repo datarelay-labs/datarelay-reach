@@ -7,8 +7,8 @@
 | ID | 요구사항 | 관찰 가능한 성공 조건 |
 |---|---|---|
 | FR-01 | 사용자 정상 로그인 | 제품의 정상 Local 로그인과 지원 MFA/SSO 절차 사용; 자격증명을 AI 도구 인자로 받지 않음 |
-| FR-02 | 세션 생명주기 | 로그인 상태·만료·로그아웃 처리; DP 세션은 메모리 전용, 프로세스 재시작 시 재로그인; 무단 자동 재인증 없음 |
-| FR-03 | DP 바인딩 | 작업 세션 하나에 검증된 DP 하나, 요청으로 다른 DP 선택 불가 |
+| FR-02 | 세션 생명주기 | 로그인 상태·만료·로그아웃 처리; DP 세션은 메모리 전용, 프로세스 재시작 시 재로그인; 무단 자동 재인증 없음 ; 30분 미사용 또는 DP 자체 만료 중 먼저 도래한 조건에서 종료, 백그라운드 polling은 활동으로 계산하지 않음 |
+| FR-03 | DP 바인딩 | 사용자가 신뢰된 로그인 흐름에서 DP 주소 직접 지정; 검증·승인된 하나의 DP에 세션 고정; 변경 시 신규 로그인 및 바인딩; 동일/상이 DP 동시 사용자의 세션 독립 |
 | FR-04 | MCP Client 연결 | ChatGPT와 Claude에서 탐색 및 호출이 가능, 배포별 호환 방식 검증 |
 | FR-05 | API 탐색 | 지원 기능, 제품 버전, 검증 상태, 위험, 입력·출력 계약 확인 가능 |
 | FR-06 | 공통 실행 | 검증된 operation ID와 구조화 파라미터 또는 FR-16의 제한된 브라우저 기능으로 조회/변경; API Key 미필수 |
@@ -18,8 +18,8 @@
 | FR-10 | 고위험 확인 | 사용자에게 대상·작업·영향을 제시하고 확인된 작업만 실행 |
 | FR-11 | 감사 | 성공/거절/실패/만료/확인 결과를 비밀정보 없는 작업 메타데이터로 기록 |
 | FR-12 | 확장 | 기존 adapter와 검증된 Catalog 항목 추가로 신규 operation 제공 |
-| FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 |
-| FR-14 | 중앙 서비스 | 사용자/연결/DP별 메모리 세션 격리, 최소 서비스 인증, 동시 사용 및 감사 |
+| FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 ; 1차 서비스형 이후 후속 마일스톤 |
+| FR-14 | 중앙 서비스 (1차) | 승인 SE/파트너, 별도 서비스 계정 없이 DP Native Login 및 MCP OAuth; 최대 동시 사용자 10명(동일 DP/서로 다른 DP), 사용자·연결·DP·권한별 메모리 세션 및 아티팩트 격리, 용량 초과 처리, 감사 |
 | FR-15 | 제품 버전 호환 | 실제 버전 및 계약 확인; 지원 미확인 버전/operation에는 명시적 오류 |
 | FR-16 | Browser navigation | Authenticated same-user DP browser: discover accessible menus, tabs, links, fields, tables; click, select, search, scroll, hover, keyboard and wait as supported; no credentials or arbitrary script; apply SECURITY to all effects. |
 | FR-17 | Evidence capture | Capture current viewport or selected visible element/panel at bounded device-pixel resolution, including Alert detail, Case detail, related Alert, Timeline/graph, dashboards and sensor screens. Return real PNG plus capture metadata; no invented images. |
@@ -79,7 +79,7 @@ The agent reports the initial state, applied changes, readback, applicable propa
 
 ### 최초 연결
 최종 사용자는 일반 웹 브라우저와 MCP Client만 사용한다. SSH/VNC/터미널 및 터미널 승인 코드를 요구하지 않는다. 인증서 예외는 관리자가 검증한 DP별 설정으로 유지한다.
-사용자가 Gateway 설정에서 승인된 대상 DP를 선택 → 신뢰된 로그인 인터페이스에서 제품 계정 인증 및 필요 시 MFA/SSO → Gateway가 세션을 보관 → 사용자 MCP Client 연결 → AI는 로그인 상태와 지원 기능만 조회한다. 인증 URL 또는 사용자용 안전한 로그인 안내 외의 인증정보는 모델로 전달하지 않는다. 중앙 서비스의 접속 인증과 DP 로그인은 별개의 권한 경계이다.
+사용자가 신뢰된 사용자 연결 흐름에서 DP 주소 직접 지정 및 검증 → 신뢰된 로그인 인터페이스에서 제품 계정 인증 및 필요 시 MFA/SSO → Gateway가 세션을 보관 → 사용자 MCP Client 연결 → AI는 로그인 상태와 지원 기능만 조회한다. 인증 URL 또는 사용자용 안전한 로그인 안내 외의 인증정보는 모델로 전달하지 않는다. 중앙 서비스의 접속 인증과 DP 로그인은 별개의 권한 경계이다.
 
 ### 일상 운영
 AI가 Catalog에서 기능을 검색하고 파라미터를 확인 → 대상 DP의 Native 권한으로 요청 실행 → 구조화 결과/페이지/오류 반환 → AI가 다음 작업을 결정. 정상 작업은 Gateway의 독립 RBAC나 반복 승인으로 제한하지 않는다. 계정 권한 변경·만료 시 오래된 권한 캐시로 접근을 허용하지 않는다.
@@ -101,4 +101,4 @@ Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향�
 
 ## 5. 우선순위와 적용 상태
 
-FR-01~03,06~07,15~19는 PoC의 핵심 검증 대상. Owner Revision 12 selects direct Playwright after actual reference login/control/capture; implement the native browser and artifact delivery slices independently, then expand verified API/UI operations per ROADMAP. Steel is a login/hand-back reference only, not a product dependency. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.
+Owner Revision 13 (D09): FR-14 및 FR-01~12,15~19 are first-service acceptance requirements; FR-13 personal installation is a subsequent milestone. Existing requirements and D08 API/browser/capture scope remain. See ROADMAP for priority and ACTIVE Work Packet for current state. Implementation and actual acceptance remain separate.

@@ -1,18 +1,20 @@
 # Development Roadmap
 
-## Current execution order — D08 / Owner Revision 12
+**Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. P1 prioritizes replacement of the single-owner/fixed-account admission path and P3/P5 require 10-user isolation and capacity evidence. P6 (later): personal Linux installation using the same core; not a first-release gate. Do not change existing functional or security requirements.
+
+## Current execution order — D08/D09 / Owner Revision 13
 Browser First, API Optimized. Older numbered phases remain acceptance obligations, not the current implementation priority. Preserve all existing API work, including draft PR #92 and uncommitted changes; no competing product implementation. Claude coordinates Codex; ChatGPT owns documents and bounded feasibility verification.
 
 | Priority | Deliverable | Exit evidence | Current evidence |
 |---|---|---|---|
 | P0 | Select direct Playwright using actual reference PoC | Real human login/MFA, exclusive hand-back, same-session authenticated DP control and capture | Runtime decision COMPLETE by owner; reference feasibility PASS; full PoC NOT_COMPLETE (see evidence) |
-| P1 | Implement trusted native login/session and direct Playwright adapter | Actual product-owned session, bounded UI navigation, Alert/Case/Timeline/Dashboard/Sensor, viewport/element capture; preserve native RBAC | Reference real DP PASS; launcher, owner channel (console + trusted login link), graceful shutdown and `/native-login` routing IMPLEMENTED with synthetic/real-process tests; real DP login through the product NOT_RUN |
+| P1 | Central service native login and direct Playwright | Per-connection trusted enrollment, user-selected validated DP, own native account/role, exclusive hand-back, bounded browser and 30-minute idle expiry | Launcher and single-owner candidate implemented, real-stack synthetic tests PASS; service multi-user path and real DP product login NOT_RUN |
 | P2 | Original artifact delivery (independent of P1 implementation) | Actual ChatGPT + Claude, each PPTX + DOCX using user template, rendered pages and matching embedded PNG bytes; authorization, TTL/cleanup | Server embedding PASS; chunked original delivery (512 KiB) IMPLEMENTED/SYNTHETIC_TEST_PASS; client-native delivery NOT_RUN for the new path; template/render NOT_RUN |
-| P3 | Hybrid API/UI, security and isolation | Structured search/aggregation, same scoped object; read-only and role/tenant/TLS/lifecycle/effect enforcement | Existing candidate fixtures only |
+| P3 | Hybrid API/UI and 10-user isolation | Same-user API/browser; same-DP and mixed-DP concurrent users; capacity saturation/recovery and native role/tenant/TLS/effect tests | Candidate fixtures; service acceptance NOT_RUN |
 | P4 | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92, unaccepted |
-| P5 | Personal/central delivery and final qualification | Exact candidate CI, full actual two-client/DP acceptance, independent security audit and separate release approval | NOT_RUN |
+| P5 | Central service delivery and final qualification | 10 concurrent users, actual two-client/DP acceptance, measured resource sizing, exact candidate CI, independent security audit and separate release approval | NOT_RUN |
 
-Owner Revision 12 authorizes proceeding directly to P1 and independent P2 work using the real-DP reference proof. Steel login/hand-back is reference only; do not ship or continue qualifying Steel/Steel MCP or Playwright MCP. One existing ISOC gateway and direct Playwright, existing Rust Core, one session manager. No additional architecture-freeze gate for Steel MCP or artifact delivery; those actual product artifact and security acceptance requirements remain. Do not reuse the temporary reference viewer as production code or expose raw CDP. Claude coordinates Codex in the existing workstream, preserving PR #92 and dirty files. Continue P3–P5 as dependencies permit; no release or production approval. Scope remains Stellar Cyber only, no report engine or additional LLM.
+D08/D09 authorize proceeding directly to P1 and independent P2 work using the real-DP reference proof. Steel login/hand-back is reference only; do not ship or continue qualifying Steel/Steel MCP or Playwright MCP. One existing ISOC gateway and direct Playwright, existing Rust Core, one session manager. No additional architecture-freeze gate for Steel MCP or artifact delivery; those actual product artifact and security acceptance requirements remain. Do not reuse the temporary reference viewer as production code or expose raw CDP. Claude coordinates Codex in the existing workstream, preserving PR #92 and dirty files. Continue P3–P5 as dependencies permit; no release or production approval. Scope remains Stellar Cyber only, no report engine or additional LLM.
 
 P0 evidence 2026-12-02: user login/MFA, fixed viewer hand-back, same-session Playwright Dashboard/Alert/Case/Panoramic/Analysis, search, 24 PNGs, byte-identical server-side PPTX/DOCX embedding, logout and teardown PASS; client-native binary delivery FAIL; discriminating filter PARTIAL; rendered documents and user templates NOT_RUN. Steel MCP authenticated control NOT_RUN, removed as a required gate by Revision 12. Full product acceptance is still outstanding. See docs/evidence/2026-12-02-steel-real-dp-poc.md.
 
@@ -23,7 +25,7 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 |---|---|---|---|
 | 0. Bootstrap | 확정된 문서 반영, 지정 Public 저장소 생성/확인, Engineering System 채택, 현재 Work Packet | 저장소/기준 SHA/실행 프로파일 확인, PoC 작업의 대상·범위 기록 | COMPLETE (D01 Public 유지 승인 및 실제 상태 확인) |
 | 1. Technical PoC | 정상 로그인/세션, 대표 조회·변경, 권한·scope·MFA·SSO·만료, Client 접근, 코드 재사용 조사 | TECHNICAL_POC 핵심 가설 실증 및 남은 미검증 사항 명시, 최소 설계 확정 | IN_PROGRESS (P02 과거 실제 정상 로그인/조회 성공; P01/P03/P08/P09/P10 부분 검증; P04~P07 실제 미검증; 웹 로그인 연동 미구현) |
-| 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 서버 개인형 설치 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | IN_PROGRESS (독립 Core 후보; 실제 인수 NOT_RUN) |
+| 2. Minimum Viable Gateway | Session Manager, MCP Server, Adapter, Catalog/Tool Discovery, 보호, 감사, Linux 중앙 서비스형 및 메모리 세션 | 실제 AI Client로 기본 조회와 가역 설정, 부정 테스트 및 설치/로그아웃 통과 | IN_PROGRESS (독립 Core 후보; 실제 인수 NOT_RUN) |
 | 3. Product Capability Expansion | 대표 기능과 추가 API 검증/등록, Parser/IDS 관리, ATH 및 Custom Dashboard 생성, 센서 IDS 네트워크 및 IP/Geo Enrichment 관리, Native 권한 일치 | 영역별 실제 검증, API 확장에 불필요한 업무 엔진 없음, 미검증 API 미노출 | IN_PROGRESS (Catalog 및 adapter 후보; 실제 인수 NOT_RUN) |
 | 4. Centralized Deployment | 동일 Core, 서비스 접속 인증, 개인 메모리 세션/승인/감사 분리, 동시 사용 | 실제 중앙형 Client 연결·사용자 격리·동시 요청·비밀 보호 입증 | IN_PROGRESS (격리/전송 후보; 실제 인수 NOT_RUN) |
 | 5. Validation & Release Readiness | 정확한 후보 HEAD 전체 검증, 실사용 E2E, 독립 보안 감사, 문서 및 운영 절차 | TEST_PLAN 최종 게이트, 실제 두 배포 및 두 Client, Owner 릴리즈 승인 | NOT_STARTED |
@@ -42,7 +44,7 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 | 실행 트랙 | 구현 상태 | 실제 인수 상태 | 다음 산출물 |
 |---|---|---|---|
 | A. Native 인증 | IN_PROGRESS | BLOCKED: 정상 웹 로그인 연동 | 정상 로그인과 서버 소유 세션의 신뢰된 연동 |
-| B. 공통 Gateway | IN_PROGRESS | NOT_RUN | 기존 Rust Core 기반 공통 실행 계약 및 개인형 설치 후보 |
+| B. 공통 Gateway | IN_PROGRESS | NOT_RUN | 기존 Rust Core 기반 공통 실행 계약 및 중앙 서비스형 후보 |
 | C. 제품 기능 | IN_PROGRESS | NOT_RUN | 대표 기능별 검증 전 Catalog/adapter 후보, 제한된 공통 실행 |
 | D. 중앙 서비스 | IN_PROGRESS | NOT_RUN | 사용자별 격리, 용량 및 설치/운영 구성 후보 |
 | E. 통합 인수 | NOT_STARTED | NOT_RUN | 실제 인증, 권한, Client, 전체 E2E 및 독립 감사 |

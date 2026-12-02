@@ -1,5 +1,7 @@
 # Surface Reconciliation — release user-gate contract
 
+D09: initial service surface is central Linux deployment only; personal installation is a later milestone. Reconcile trusted user DP address selection, approved-team admission without separate service accounts, ten-user capacity, idle expiry and isolated same/mixed-DP sessions. Preserve all other capabilities and gate authority.
+
 Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, bounded browser tools and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
 
 Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
@@ -17,7 +19,7 @@ Reconcile each capability and every exposed tool/control, installation/configura
 | S03 | Search/describe/execute registered operations, schema, pagination/limits, unknown operations and invalid inputs |
 | S04 | Supported system/sensor/connector/data/detection/events/cases/parser/IDS capabilities, roles/scopes and clear results |
 | S05 | Normal changes without repeat approval; high-risk confirmation/cancel/expiry, forbidden actions rejected |
-| S06 | Central identity, independent user/DP sessions and audit access/isolation |
+| S06 | Central team admission, DP-native identity, independent user/connection/DP sessions (same/mixed DP), 10-user capacity and audit access/isolation, 30-minute idle expiry |
 | S07 | Failure/timeout/stale references/version mismatch/recovery, no hidden/legacy controls or misleading success |
 | S08 | Discover ATH and custom dashboard workflows, supported configuration and outputs, native role/scope checks, and cleanup controls |
 | S09 | Discover IDS Home/External Network options and CIDRs, Private IP Enrichment, and supported built-in GeoIP settings and Custom Geo overrides, including scope and applied-state feedback |

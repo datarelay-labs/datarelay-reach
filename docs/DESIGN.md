@@ -1,5 +1,7 @@
 # Minimal System Design
 
+D09 service design: one Linux Gateway with up to 10 active independent user/DP bindings; user enters approved DP address during trusted enrollment; verify actual DP identity and native permissions before issuing the connection grant. Separate trusted team admission without a second service account, no fixed operator account or shared owner secret. Use existing OAuth transport, Rust/API and direct Playwright in each bound session; same-DP users must be isolated just as mixed-DP users. Capacity counts pending/active resources; 30-minute inactivity cleanup honors earlier DP expiry, background traffic cannot extend it. No raw CDP or arbitrary AI destinations. Personal installation follows central service. Exact implementation and resource budget subject to verification; see D09.
+
 상태: Owner 확정 경계 반영. D07에 따라 성능 민감 서버 Core는 Rust를 우선 적용하며 SDK, 메모리 세션 구현 방식, 정확한 transport, tool 명칭은 미확정.
 
 ## 1. 논리 구조
@@ -11,10 +13,10 @@ flowchart LR
   M --> C[Tool Registry / API Catalog]
   M --> G[Security Guardrails]
   L --> S[Authentication / Session Manager]
-  G --> D[공통 API Adapter]
+  G --> D[공통 API Adapter / Playwright]
   C --> D
   S --> D
-  D --> P[단일 Stellar Cyber DP]
+  D --> P[세션별 지정 Stellar Cyber DP]
   P --> D
   D --> O[응답 검증 및 비밀 제거]
   O --> M

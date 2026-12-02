@@ -4,8 +4,10 @@
 
 사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
 
-## Current direction — Owner Revision 12 (2026-12-02)
+## Current direction — Owner Revision 13 (2026-12-02)
 Browser First, API Optimized: provide authenticated DP Web UI navigation and native evidence capture alongside existing Internal API operations. Prefer structured API search/aggregation for large data; use browser for actual UI and otherwise supported product workflows. ChatGPT/Claude investigate, select evidence and compose reports using user-provided templates; the Gateway is not a document generator. Stellar Cyber only for this release; reusable adapter seam, no separate product. See ROADMAP for execution order, DESIGN for tool boundaries and TEST_PLAN for actual two-client PNG-to-document acceptance.
+
+**Service-first (D09):** SE and approved partners only; users enter their own authorized DP address and authenticate using DP native login (no separate service account). Up to 10 concurrent users on the same or different DPs; isolated sessions, 30-minute idle expiry, native RBAC. See DECISIONS D09.
 
 **Selected runtime:** one ISOC MCP Gateway, direct Playwright library integration, existing Rust Core and one owner-bound session manager. Steel is a login/hand-back reference only, not a deployed dependency. Real DP reference login/MFA, authenticated UI control and PNG capture passed; actual client binary delivery failed. Continue P1/P2 implementation independently without further Steel qualification. Full product acceptance remains outstanding. See [D08](docs/DECISIONS.md) and [real-DP reference evidence](docs/evidence/2026-12-02-steel-real-dp-poc.md).
 
@@ -27,7 +29,7 @@ Browser First, API Optimized: provide authenticated DP Web UI navigation and nat
 ## 확정된 프로젝트 기준
 
 - 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (Public).
-- 개인 설치형: Linux 서버 우선.
+- 1차 제품: Linux 중앙 서비스형, 최대 동시 사용자 10명. 개인 설치형은 후속 개발.
 - 최초 PoC: 기존 AT Secu AIO 7.0.0, Lab 데이터 및 가역적 작업.
 - 사용 범위: Lab 및 회사·고객 정책에 따라 승인된 고객 환경.
 - DP 로그인 세션: 개인형·중앙형 모두 메모리 기반, 재시작 시 재로그인.

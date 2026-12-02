@@ -1,5 +1,7 @@
 # Full User E2E — release user-gate contract
 
+D09 first service release: U01 is central service setup and U07 must prove ten distinct concurrent users on same and mixed DPs, with 30-minute idle/native expiry, capacity handling and recovery; personal installation is a later separate gate. All other missions remain mandatory.
+
 Revision 12: execute against the integrated direct-Playwright product, not Steel or the temporary PoC. U14 still requires actual original-file materialization in both AI clients, user templates, visible rendered output and embedded SHA-256 equality. Reference results do not satisfy any exact-candidate gate; the authenticated Steel MCP test is not required. Keep all missions and existing gate authority unchanged.
 
 Scope: actual supported MCP clients, trusted login UI and Linux deployment, realistic SE/partner missions. Normative behavior: PRODUCT_SPEC.md and SECURITY.md. No authorization for high-risk actions or deployment. Surface Reconciliation alone does not authorize state-changing E2E.
@@ -11,13 +13,13 @@ Start from known clean or namespaced state. Use actual supported ChatGPT and Cla
 ## Mission-first inventory
 | ID | Mandatory mission |
 |---|---|
-| U01 | Linux personal installation, connect client, native login, discover and query without API key; logout/expiry/restart and legitimate reauthentication |
+| U01 | Linux central service installation/start, connect client, native login, discover and query without API key; logout/expiry/restart and legitimate reauthentication |
 | U02 | Investigate system/sensor/connector and security events; same scoped UI result; empty/invalid query recovery |
 | U03 | Admin reversible designated lab setting, readback and restoration; read-only denied and state unchanged; scoped account sees only authorized scope |
 | U04 | Representative data/detection/case/parser/IDS operations; product state/results, invalid artifact and cleanup |
 | U05 | Normal operation no repeat confirmation; safe confirmation/cancel/expiry/replay/wrong target; AI cannot self-approve |
 | U06 | Reject unregistered operation, wrong DP and untrusted input; secret protection and safe errors |
-| U07 | Central two authorized users simultaneously, role/scope isolation, logout/restart and loss/recovery |
+| U07 | Central ten authorized users simultaneously (same DP and mixed DPs), native roles/tenants, isolated login/API/browser/artifact access, idle/native expiry, capacity saturation and recovery, logout/restart, resource measurement and cleanup |
 | U08 | Authorized audit metadata shows outcomes/failures/policy decisions without secrets or unrestricted payloads; cleanup/offboarding |
 | U09 | Create a lab ATH definition with query or correlation, conditions, schedule and supported options; read it back, verify approved test results where supported, check native role/scope denial and clean up |
 | U10 | Create a lab custom dashboard, configure supported charts/widgets and layout, verify saved configuration and native UI render, check native role/scope denial and clean up |
