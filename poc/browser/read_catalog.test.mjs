@@ -5799,3 +5799,62 @@ test("log filter rename preserves native rules and existing assignments",async()
    else globalThis.location=oldLocation;
  }
 });
+
+test("traffic inventory uses native tenant filtering and projects application and group metadata",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",
+   cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"app-1",app_id:20027,app_name:"Native app",proto:"http",in_use:["private-group"],
+   cust_id:identity.cust_id,org_id:identity.org_id,pattern:"private-match"};
+ const group={_id:"group-1",name:"Native group",apps:["20027","584"],system:false,
+   cust_id:identity.cust_id,org_id:identity.org_id};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,calls,application,role=identity;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="expired"&&calls?{...role,user_id:"changed"}:role});
+   assert.equal(url,(application?"/api/user_apps":"/api/traffic_filter_tags")+"?cust_id=tenant-a");
+   assert.equal(options.method,"GET");
+   assert.equal(options.credentials,"same-origin");
+   calls++;
+   if(mode==="denied")return response({},403);
+   const item={...(application?row:group)};
+   if(mode==="foreign")item.cust_id="tenant-b";
+   if(mode==="other-org")item.org_id="org-b";
+   if(mode==="bad-data")item.in_use=false;
+   return response({data:mode==="duplicate"?[item,item]:
+     [item,{...item,_id:"shared",cust_id:"all-tenants",...(application?{}:{system:true})}]});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   for(const op of ["traffic.application.list","traffic.group.list"]){
+     assert.throws(()=>operation(op));
+     application=op==="traffic.application.list";
+     const expected=application?{id:"app-1",name:"Native app",cust_id:"tenant-a",app_id:20027,proto:"http",assigned:true}:
+       {id:"group-1",name:"Native group",cust_id:"tenant-a",app_count:2,assigned:null};
+     for(const [scenario,status] of [["success","OK"],["foreign","FORBIDDEN"],["other-org","FORBIDDEN"],
+       ["denied","FORBIDDEN"],["bad-data","UPSTREAM_ERROR"],["expired","AUTH_REQUIRED"],["duplicate","UPSTREAM_ERROR"]]){
+       [mode,calls]=[scenario,0];
+       const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
+       assert.deepEqual(await proof.inspectInventoryCandidate(op),status==="OK"?
+         {status,data:{items:[expected],completeness:"unverified"}}:{status},scenario);
+       assert.equal(calls,1);
+     }
+     [mode,calls]=["success",0];
+     const proof=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
+     assert.deepEqual(await proof().inspectInventoryCandidate(op,{cust_id:"tenant-b"}),{status:"FORBIDDEN"});
+     assert.deepEqual(await proof().inspectInventoryCandidate(op,{cust_id:"all-tenants"}),{status:"INVALID_INPUT"});
+     assert.equal(calls,0);
+     role={...identity,user_role:"root",cust_id:null};
+     assert.deepEqual(await proof().inspectInventoryCandidate(op,{cust_id:"tenant-a"}),
+       {status:"OK",data:{items:[expected],completeness:"unverified"}});
+     role=identity;
+   }
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

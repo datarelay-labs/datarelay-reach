@@ -16,6 +16,8 @@ const projections=[
  ["ath_definitions","alert.watcher.list",counted],
  ["alert_filters","alert.view_filter.list",counted],
  ["watchlists","watchlist.list",counted],
+ ["traffic_applications","traffic.application.list",counted],
+ ["traffic_groups","traffic.group.list",counted],
  ["enrichments","data.enrichment",data=>({items:data.items.map(({type,configuration_rows})=>({type,configuration_rows})),
    completeness:data.completeness})],
  ["recent_ingestion","event.recent",data=>({...counted(data),window_start:data.window_start,window_end:data.window_end})],

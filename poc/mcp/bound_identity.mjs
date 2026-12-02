@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","traffic.application.list","traffic.group.list","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -150,6 +150,12 @@ export function bindNativeIdentity(proof,expected){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
      if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+   }else if(["traffic.application.list","traffic.group.list"].includes(id)&&parameters!==null){
+     const p=parameters;
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
+        !Object.hasOwn(p,"cust_id")||typeof p.cust_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.cust_id)||
+        p.cust_id==="all-tenants")return {status:"INVALID_INPUT"};
+     search=Object.freeze({cust_id:p.cust_id});
    }else if(id==="data.enrichment"&&parameters!==null){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"type"))return {status:"INVALID_INPUT"};
      enrichmentType=parameters.type;
@@ -294,6 +300,24 @@ export function bindNativeIdentity(proof,expected){
        const d=v?.data,token=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
        if(v?.status!=="OK"||d?.engid!==detailId||!token(d.profile_id)||!token(d.policy_group))return {status:"UPSTREAM_ERROR"};
        return {status:"OK",data:{engid:detailId,profile_id:d.profile_id,policy_group:d.policy_group}};
+     }
+     if(["traffic.application.list","traffic.group.list"].includes(id)){
+       const d=v?.data,application=id==="traffic.application.list";
+       if(v?.status!=="OK"||d?.completeness!=="unverified"||!Array.isArray(d.items))return {status:"UPSTREAM_ERROR"};
+       const items=[],seen=new Set(),token=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+       const text=value=>typeof value==="string"&&!!value.trim()&&Buffer.byteLength(value)<=256&&
+         !/[\x00-\x1f\x7f-\x9f]/u.test(value);
+       for(const row of d.items){
+         if(!token(row?.id)||seen.has(row.id)||!token(row.cust_id)||row.cust_id==="all-tenants"||
+            (search&&row.cust_id!==search.cust_id)||!text(row.name)||
+            (typeof row.assigned!=="boolean"&&(application||row.assigned!==null))||
+            (application?(!Number.isSafeInteger(row.app_id)||row.app_id<1||!["http","https","tcp","udp","any"].includes(row.proto)):
+              (!Number.isSafeInteger(row.app_count)||row.app_count<0)))return {status:"UPSTREAM_ERROR"};
+         seen.add(row.id);
+         items.push({id:row.id,cust_id:row.cust_id,name:row.name,assigned:row.assigned,
+           ...(application?{app_id:row.app_id,proto:row.proto}:{app_count:row.app_count})});
+       }
+       return {status:"OK",data:{items,completeness:"unverified"}};
      }
      if(["watchlist.list","watchlist.detail"].includes(id)){
        if(detailId&&v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
