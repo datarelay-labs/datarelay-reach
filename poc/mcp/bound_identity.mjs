@@ -84,7 +84,7 @@ export function bindNativeIdentity(proof,expected){
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
    if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","traffic.application.list","traffic.group.list","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
-   let search=null,enrichmentType=null,detailId=null;
+   let search=null,enrichmentType=null,detailId=null,caseAlert=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
      const p=parameters,keys=["source","parser","start","end",...(syslogErrors?[]:["event_type"])];
@@ -147,9 +147,19 @@ export function bindNativeIdentity(proof,expected){
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({...p});
    }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","sensor.ids.networks.read","case.detail","watchlist.detail"].includes(id)){
-     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+     const hasAlert=id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
+     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+        Reflect.ownKeys(parameters).length!==(hasAlert?2:1)||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
      if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+     if(hasAlert){
+       const alert=parameters.alert;
+       if(!alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==2||
+          !Object.hasOwn(alert,"id")||!Object.hasOwn(alert,"index")||typeof alert.id!=="string"||
+          !/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||typeof alert.index!=="string"||
+          !/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"INVALID_INPUT"};
+       caseAlert=Object.freeze({id:alert.id,index:alert.index});
+     }
    }else if(["traffic.application.list","traffic.group.list"].includes(id)&&parameters!==null){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -163,7 +173,8 @@ export function bindNativeIdentity(proof,expected){
    }else if(parameters!==null)return {status:"INVALID_INPUT"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
-     const v=await proof.inspectInventory(id,expected,binding,detailId?{id:detailId}:enrichmentType?{type:enrichmentType}:search);
+     const v=await proof.inspectInventory(id,expected,binding,detailId?{id:detailId,...(caseAlert?{alert:caseAlert}:{})}:
+       enrichmentType?{type:enrichmentType}:search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
@@ -174,7 +185,10 @@ export function bindNativeIdentity(proof,expected){
           !["New","In Progress","Escalated","Resolved","Cancelled"].includes(row.status)||
           !["Low","Medium","High","Critical"].includes(row.severity)||
           !Number.isSafeInteger(row.alert_count)||row.alert_count<0)return {status:"UPSTREAM_ERROR"};
-       return {status:"OK",data:{id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,alert_count:row.alert_count}};
+       if(caseAlert&&(row.related_alert?.id!==caseAlert.id||row.related_alert.index!==caseAlert.index))
+         return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,
+         alert_count:row.alert_count,...(caseAlert?{related_alert:caseAlert}:{})}};
      }
      if(id==="tenant.rbac.inventory"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

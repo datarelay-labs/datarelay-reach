@@ -13,7 +13,7 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:60000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0;
+ let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode;
  const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
  const timestamp=Date.UTC(2026,11,1);
@@ -76,6 +76,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
+   if(req.url==="/api/cases/case-1/alerts"&&hasSession(req)){
+     if(relatedMode==="denied")return json({},403);
+     const item={_id:alertId,_index:alertIndex,private:"discard"};
+     return json({data:relatedMode==="duplicate"?[item,item]:[item]});
+   }
    if(req.url==="/home"&&hasSession(req))
      return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture dashboard</main><button>Search</button>");
    return json({},403);
@@ -119,6 +124,17 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
    assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
      status:"New",severity:"Low",alert_count:2}});
+   const related={kind:"case",alert:{id:alertId,index:alertIndex}};
+   assert.deepEqual((await call("browser_inspect_object",related)).data.related_alert,related.alert);
+   assert.deepEqual(await call("browser_inspect_object",{kind:"case",alert:{...related.alert,id:"unrelated"}}),{status:"NOT_OBSERVED"});
+   relatedMode="duplicate";
+   assert.deepEqual(await call("browser_inspect_object",related),{status:"UPSTREAM_ERROR"});
+   relatedMode="denied";
+   assert.deepEqual(await call("browser_inspect_object",related),{status:"FORBIDDEN"});
+   relatedMode=null;
+   alertMode="foreign";
+   assert.deepEqual(await call("browser_inspect_object",related),{status:"FORBIDDEN"});
+   alertMode=null;
    assert.equal((await call("browser_select",{control:"timeline"})).status,"OK");
    assert.equal(await fixturePage.locator("#tab").textContent(),"case timeline");
    const timeline=await call("browser_capture",{kind:"element",control:"timeline"});

@@ -22,8 +22,8 @@ const tools=[
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
      role:choice("heading","tab","region","status","columnheader","rowheader","cell","button"),name:text,
      selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000}})],
- ["inspect_object","Read allowed native API fields for the currently visible Case, Alert or custom Dashboard",
-   model({kind:choice("case","alert","dashboard")})],
+ ["inspect_object","Read native fields for the visible Case, Alert or custom Dashboard and optionally verify an exact Alert in a Case",
+   model({kind:choice("case","alert","dashboard"),alert:model({id:identifier,index:{type:"string",maxLength:133}})},["kind"])],
  ["search_events","Search events in the current native tenant and return Alert references when available",
    model({start:epochMs,end:epochMs,limit:{type:"integer",minimum:1,maximum:50},
      offset:{type:"integer",minimum:0,maximum:499},min_score:{type:"number",minimum:0,maximum:100}},

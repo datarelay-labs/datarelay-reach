@@ -524,9 +524,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
         search={...p};
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
-        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+        const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
+        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+           Reflect.ownKeys(parameters).length!==(hasAlert?2:1)||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+        if(hasAlert){
+          const alert=parameters.alert;
+          if(!alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==2||
+             !Object.hasOwn(alert,"id")||!Object.hasOwn(alert,"index")||typeof alert.id!=="string"||
+             !/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||typeof alert.index!=="string"||
+             !/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"INVALID_INPUT"};
+          alertRef={id:alert.id,index:alert.index};
+        }
       }else if(["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
         const p=parameters;
         const updating=op.id==="enrichment.custom_geo.coordinates.update";
@@ -2536,7 +2546,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:{cust_id:rbacTenant,items,profiles,completeness:"unverified"}};
         }
         if(op.id==="case.detail"){
-          const response=await read(path+"/"+encodeURIComponent(detailId),262144),row=response.body?.data;
+          if(alertRef&&!scopedTenant)return {status:"FORBIDDEN"};
+          const detail=path+"/"+encodeURIComponent(detailId);
+          const response=await read(detail,262144),row=response.body?.data;
           if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
           if(response.status===403)return {status:"FORBIDDEN"};
           if(response.status===404)return {status:"NOT_OBSERVED"};
@@ -2547,16 +2559,29 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!["New","In Progress","Escalated","Resolved","Cancelled"].includes(row.status)||
              !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isSafeInteger(row.size)||row.size<0)
             return {status:"UPSTREAM_ERROR"};
-          return {status:"OK",data:{id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,alert_count:row.size}};
+          const projected={id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,alert_count:row.size};
+          if(alertRef){
+            const related=await read(detail+"/alerts",262144);
+            if(!await sameIdentity()||related.status===401)return {status:"AUTH_REQUIRED"};
+            if(related.status===403)return {status:"FORBIDDEN"};
+            if(related.status===404)return {status:"NOT_OBSERVED"};
+            if(related.status!==200||!Array.isArray(related.body?.data))return {status:"UPSTREAM_ERROR"};
+            const matches=related.body.data.filter(item=>item?._id===alertRef.id&&item._index===alertRef.index);
+            if(matches.length!==1)return {status:matches.length===0?"NOT_OBSERVED":"UPSTREAM_ERROR"};
+            const verified=await readScopedAlert(alertRef);
+            if(verified.status!=="OK")return verified;
+            projected.related_alert=alertRef;
+          }
+          return {status:"OK",data:projected};
         }
-        if(alertRef){
+        if(alertRef)return readScopedAlert(alertRef);
+        async function readScopedAlert({id,index}){
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
-          const {id,index}=alertRef;
           const query={size:1,timeout:"2s",track_total_hits:false,_source:["tenantid","timestamp","score","severity"],
             query:{constant_score:{filter:{bool:{must:[
               {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
-          const result=await read(path,262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
+          const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
           if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
           if(result.status===403)return {status:"FORBIDDEN"};
           if(result.status!==200||data?.timed_out!==false||data?._shards?.failed!==0||!Array.isArray(hits))

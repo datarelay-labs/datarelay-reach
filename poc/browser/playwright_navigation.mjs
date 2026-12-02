@@ -27,7 +27,12 @@ const credentialSelector='iframe, frameset, input[type="password"], input[autoco
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
-const validObject=input=>exact(input,["kind"])&&["case","alert","dashboard"].includes(input.kind);
+function validObject(input){
+  if(exact(input,["kind"]))return ["case","alert","dashboard"].includes(input.kind);
+  return exact(input,["kind","alert"])&&input.kind==="case"&&exact(input.alert,["id","index"])&&
+    typeof input.alert.id==="string"&&idPattern.test(input.alert.id)&&typeof input.alert.index==="string"&&
+    /^aella-ser-[a-z0-9_.-]{1,123}$/u.test(input.alert.index);
+}
 
 const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
 const indexPattern=/^aella-[A-Za-z0-9_.-]{1,127}$/;
@@ -309,7 +314,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated)return {status:"SURFACE_NOT_OBSERVED"};
-        const result=await readVisibleObject(object);
+        const result=await readVisibleObject(object,input.alert);
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
         if(result.status==="OK"&&(result.data?.id!==object.id||(object.kind==="alert"&&result.data?.index!==object.index)))
