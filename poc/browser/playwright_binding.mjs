@@ -62,7 +62,7 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
      },closeBrowser});
    await page.goto(target.origin+"/",{waitUntil:"domcontentloaded",timeout:15000});
    requireActive();
-   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal})).then(async channel=>{
+   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,returnControl:binding.returnControl})).then(async channel=>{
      if(lifecycle.signal.aborted){
        await channel?.close?.();
        throw Error("Playwright allocation cancelled");
