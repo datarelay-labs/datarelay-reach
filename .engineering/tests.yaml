@@ -121,6 +121,7 @@ scenarios:
       - "post-installation IDS audit reads saved Home/External settings and rechecks native sensor assignment without reporting propagation"
       - "focused Private IP audit verifies the exact saved IPv4 CIDR independently of sensor IDS Home Network"
       - "focused Custom Geo audit verifies a tenant-owned override by IPv4 or normalized IPv6 and strips unsanctioned native fields"
+      - "post-install notification audit projects native trigger flags without addresses or delivery claims"
       - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
       - "MCP query preview runs the saved event-type clause and evaluates the native ATH threshold without dispatching playbook actions"
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"

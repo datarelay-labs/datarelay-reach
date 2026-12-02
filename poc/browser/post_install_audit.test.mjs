@@ -9,7 +9,8 @@ test("post-install observations distinguish scoped configuration from untested e
  },inspectInventoryCandidate:async id=>{
    if(id==="system.cluster_health")return {status:"OK",data:{connected:2,disconnected:1,completeness:"unverified"}};
    if(id==="license.overview")return {status:"FORBIDDEN",data:{private:"discard"}};
-   if(id==="system.notification.settings")return {status:"OK",data:{use_recipient:true,private:"discard"}};
+   if(id==="system.notification.settings")return {status:"OK",data:{use_recipient:true,license_expired:false,dp_disk_space_usage:true,
+     license_expiring:true,exceeds_license_limit:false,private:"discard"}};
    if(id==="event.recent")return {status:"OK",data:{items:[{private:"discard"}],completeness:"unverified",window_start:1,window_end:2}};
    return {status:"OK",data:{items:[{private:"discard"}],completeness:"unverified"}};
  }};
@@ -17,6 +18,8 @@ test("post-install observations distinguish scoped configuration from untested e
  assert.equal(result.status,"OK");
  assert.deepEqual(result.data.observations.cluster,{status:"OBSERVED",connected:2,disconnected:1,completeness:"unverified"});
  assert.deepEqual(result.data.observations.license,{status:"FORBIDDEN"});
+ assert.deepEqual(result.data.observations.notifications,{status:"OBSERVED",system_recipients_enabled:true,
+   triggers:{license_expired:false,dp_disk_space_usage:true,license_expiring:true,exceeds_license_limit:false}});
  assert.deepEqual(result.data.observations.custom_dashboards,{status:"OBSERVED",observed:1,completeness:"unverified"});
  for(const key of ["traffic_applications","traffic_groups"])
    assert.deepEqual(result.data.observations[key],{status:"OBSERVED",observed:1,completeness:"unverified"});

@@ -118,6 +118,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      return json({data:[{cust_id:"fixture-tenant",cidr:["198.51.100.0/24"],private:"discard"}]});
    if(req.url==="/api/enrich/custom_geo?cust_id=fixture-tenant"&&hasSession(req))
      return json({data:[{cust_id:"fixture-tenant",ip:"192.0.2.7",latitude:"10",longitude:"-20",city:"Lab",private:"discard"}]});
+   if(req.url==="/api/system-config/system_notification?cust_id=fixture-tenant"&&hasSession(req))
+     return json({data:{cust_id:"fixture-tenant",key:"system_notification",val_str:JSON.stringify({
+       configuration:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false},
+       recipient:{use_recipient:true,recipients:["private-fixture@example.invalid"]}
+     })}});
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
    if(req.url==="/api/cases/case-1/alerts"&&hasSession(req)){
@@ -217,6 +222,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      override:{latitude:10,longitude:-20,city:"Lab",countryName:"",countryCode:"",region:""}});
    const missingEnrichment=await call("browser_post_install_audit",{inventory:false,private_ip:{cidr:"192.0.2.0/24"}});
    assert.deepEqual(missingEnrichment.data.observations.private_ip,{status:"RANGE_NOT_SAVED",cidr:"192.0.2.0/24",event_effect:"NOT_VERIFIED"});
+   const notifications=await call("browser_post_install_audit",{inventory:false,notification_settings:true});
+   assert.deepEqual(notifications.data.observations.notifications,{status:"OBSERVED",system_recipients_enabled:true,
+     triggers:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
+   assert.equal(notifications.data.verification.notification_delivery,"NOT_RUN");
+   assert.doesNotMatch(JSON.stringify(notifications),/private-fixture/u);
    const time={start:timestamp-1000,end:timestamp+1000};
    const evidence={window_start:time.start,window_end:time.end,reported_total:2,match_observed:true,completeness:"unverified"};
    assert.deepEqual(await call("browser_preview_query",{kind:"saved_query",id:"query-1",...time}),

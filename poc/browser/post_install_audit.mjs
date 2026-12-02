@@ -26,6 +26,7 @@ const projections=[
  ["custom_dashboards","dashboard.custom.list",counted],
  ["scheduled_reports","report.config.list",counted]
 ];
+const notificationFlags=["license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
 
 const knownFailure=status=>unavailable.has(status)?status:"UPSTREAM_ERROR";
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
@@ -57,9 +58,11 @@ async function inspectIdsAssignment(read,{sensor_id,profile_id}){
 }
 
 export async function inspectPostInstall(proof,checks={}){
- if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids","private_ip","custom_geo"].includes(key)))return {status:"INVALID_INPUT"};
- const {syslog,ath,alert,sensor_ids,private_ip,custom_geo,inventory=true}=checks;
- if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip&&!custom_geo)||
+ if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids","private_ip","custom_geo",
+   "notification_settings"].includes(key)))return {status:"INVALID_INPUT"};
+ const {syslog,ath,alert,sensor_ids,private_ip,custom_geo,inventory=true,notification_settings=false}=checks;
+ if(typeof inventory!=="boolean"||typeof notification_settings!=="boolean"||
+    (!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip&&!custom_geo&&!notification_settings)||
     (Object.hasOwn(checks,"syslog")&&(!exact(syslog,["source","parser","event_type","start","end"])||
       ![syslog.source,syslog.parser,syslog.event_type].every(scalar)||!timestamp(syslog.start)||!timestamp(syslog.end)||
       syslog.end<=syslog.start||syslog.end-syslog.start>3600000))||
@@ -86,13 +89,19 @@ export async function inspectPostInstall(proof,checks={}){
      observations[key]=result.status==="OK"?{status:"OBSERVED",...project(result.data)}:
        {status:knownFailure(result.status)};
    }
-   const flags=await attempt(()=>proof.inspectInventoryCandidate("system.notification.settings"));
-   if(flags.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
-   observations.notifications=flags.status==="OK"?{status:"OBSERVED",system_recipients_enabled:flags.data.use_recipient}:
-     {status:knownFailure(flags.status)};
+ }
+ if(inventory||notification_settings){
+   const result=await attempt(()=>proof.inspectInventoryCandidate("system.notification.settings"));
+   const flags=result.data;
+   if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
+   observations.notifications=result.status==="OK"&&typeof flags?.use_recipient==="boolean"&&
+     notificationFlags.every(flag=>typeof flags[flag]==="boolean")?{status:"OBSERVED",system_recipients_enabled:flags.use_recipient,
+       triggers:Object.fromEntries(notificationFlags.map(flag=>[flag,flags[flag]]))}:{status:knownFailure(result.status)};
+ }
+ if(inventory){
    configurationReadback=Object.entries(observations).some(([key,value])=>
      key!=="recent_ingestion"&&value.status==="OBSERVED")?"PARTIAL":"NOT_OBSERVED";
- }
+ }else if(observations.notifications?.status==="OBSERVED")configurationReadback="PARTIAL";
  let ingestion="NOT_RUN",detection="NOT_RUN";
  if(syslog){
    const result=await attempt(()=>proof.inspectInventoryCandidate("ingestion.syslog.verify",syslog));
