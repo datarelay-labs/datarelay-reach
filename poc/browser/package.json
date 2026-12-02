@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test surface_probe.test.mjs read_catalog.test.mjs logout_proof.test.mjs playwright_session.test.mjs pinned_transport.test.mjs ../cert-verify/verifier.test.mjs",
-    "test:fixture": "node --test fixture_session.test.mjs",
+    "test:fixture": "node --test fixture_session.test.mjs pinned_browser_proxy.test.mjs",
     "test:cli:fixture": "playwright test --project=fixture",
     "test:cli:dp": "playwright test --project=dp"
   },

@@ -1,0 +1,147 @@
+// Private Chromium proxy. Chromium handles cookies and redirect semantics.
+// The only CONNECT destination is a loopback TLS relay for the configured DP.
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import {execFile} from "node:child_process";
+import {mkdtemp,readFile,rm,statfs} from "node:fs/promises";
+import {join} from "node:path";
+import {promisify} from "node:util";
+import {createHash,randomBytes,timingSafeEqual,X509Certificate} from "node:crypto";
+import {settings} from "./target_settings.mjs";
+import {createPinnedTransport} from "./pinned_transport.mjs";
+
+const exec=promisify(execFile);
+const sizeLimit=32*1024*1024;
+const requestLimit=2*1024*1024;
+const hop=new Set(["connection","keep-alive","proxy-authenticate","proxy-authorization","proxy-connection",
+ "transfer-encoding","upgrade","te","trailer"]);
+
+export async function createRelayCertificate(){
+ // OpenSSL requires reopenable file descriptors here. Generate the ephemeral
+ // relay key on Linux tmpfs and remove its staging directory immediately.
+ const memory="/dev/shm";
+ if((await statfs(memory)).type!==0x01021994)throw Error("Local relay requires tmpfs");
+ const dir=await mkdtemp(join(memory,"isoc-relay-"));
+ const keyPath=join(dir,"key.pem"),certPath=join(dir,"cert.pem");
+ try{
+   await exec("openssl",["req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes",
+    "-days","1","-subj","/CN=ISOC local browser relay","-keyout",keyPath,"-out",certPath],{maxBuffer:16384,timeout:5000});
+   const [key,cert]=await Promise.all([readFile(keyPath),readFile(certPath)]);
+   const spki=new X509Certificate(cert).publicKey.export({type:"spki",format:"der"});
+   return {key,cert,pin:createHash("sha256").update(spki).digest("base64")};
+ }finally{
+   await rm(dir,{recursive:true,force:true});
+ }
+}
+
+function listen(server){
+ return new Promise((resolve,reject)=>{
+   server.once("error",reject);
+   server.listen(0,"127.0.0.1",()=>{
+     server.off("error",reject);
+     resolve(server.address().port);
+   });
+ });
+}
+
+export async function openPinnedBrowserProxy({origin,pin,allowRequest}){
+ const config=settings(origin,pin);
+ if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
+ const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
+ const upstream=createPinnedTransport(config.origin,pin);
+ const ephemeral=await createRelayCertificate().catch(()=>{
+   upstream.close();
+   throw Error("Local browser relay unavailable");
+ });
+ const username="isoc",password=randomBytes(32).toString("base64url");
+ const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));
+ const sockets=new Set(),admittedPorts=new Set();
+ let proxy,relay,relayPort,closed=false,closeResult;
+ const track=socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));};
+ function acknowledge(socket,status,headers=""){
+   socket.end("HTTP/1.1 "+status+"\r\n"+headers+"Connection: close\r\nContent-Length: 0\r\n\r\n");
+ }
+ try{
+   relay=https.createServer(ephemeral,async(req,res)=>{
+     const abort=new AbortController();
+     const timer=setTimeout(()=>abort.abort(),60000);
+     res.once("close",()=>abort.abort());
+     try{
+       if(closed||!admittedPorts.has(req.socket.remotePort)||(req.headers.host!==target.host&&req.headers.host!==authority)||
+          typeof req.url!=="string"||!req.url.startsWith("/")||req.url.startsWith("//")||
+          /[\\\x00-\x20]/u.test(req.url))return res.writeHead(403).end();
+       const url=new URL(req.url,config.origin);
+       if(url.origin!==config.origin||url.hash||req.headers.upgrade)return res.writeHead(403).end();
+       const chunks=[];
+       let length=0;
+       for await(const chunk of req){
+         length+=chunk.length;
+         if(length>requestLimit){res.writeHead(413).end();return;}
+         chunks.push(chunk);
+       }
+       const body=Buffer.concat(chunks,length);
+       if(closed||abort.signal.aborted||allowRequest({url,method:req.method,contentType:req.headers["content-type"],body})!==true)
+         return res.writeHead(403).end();
+       const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)));
+       const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
+       if(/\battachment\b/i.test(response.headers["content-disposition"]??""))return res.writeHead(403).end();
+       const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([key])=>!hop.has(key)));
+       // The proxy receives every redirect hop, including ones that bypass
+       // Playwright route callbacks. Deny cross-origin redirects at the source.
+       if(typeof responseHeaders.location==="string"&&response.status>=300&&response.status<400){
+         const redirect=new URL(responseHeaders.location,url);
+         if(redirect.origin!==config.origin||redirect.username||redirect.password)return res.writeHead(403).end();
+       }
+       res.writeHead(response.status,responseHeaders).end(response.body);
+     }catch{
+       if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
+       else res.destroy();
+     }finally{clearTimeout(timer);}
+   });
+   relay.on("connection",track);
+   relay.on("upgrade",(_req,socket)=>socket.destroy());
+   relayPort=await listen(relay);
+   proxy=http.createServer((_req,res)=>res.writeHead(403).end());
+   proxy.on("connection",track);
+   proxy.on("connect",(req,socket,head)=>{
+     if(closed||req.url!==authority||head.length)return acknowledge(socket,"403 Forbidden");
+     const actual=Buffer.from(req.headers["proxy-authorization"]??"");
+     if(actual.length!==expected.length||!timingSafeEqual(actual,expected))
+       return acknowledge(socket,"407 Proxy Authentication Required",'Proxy-Authenticate: Basic realm="ISOC"\r\n');
+     const local=net.connect(relayPort,"127.0.0.1");
+     track(local);
+     local.once("error",()=>socket.destroy());
+     socket.once("error",()=>local.destroy());
+     socket.once("close",()=>local.destroy());
+     local.once("close",()=>socket.destroy());
+     local.once("connect",()=>{
+       if(closed)return local.destroy();
+       const sourcePort=local.localPort;
+       admittedPorts.add(sourcePort);
+       local.once("close",()=>admittedPorts.delete(sourcePort));
+       socket.write("HTTP/1.1 200 Connection established\r\n\r\n");
+       socket.pipe(local).pipe(socket);
+     });
+   });
+   const port=await listen(proxy);
+   return Object.freeze({
+     proxy:Object.freeze({server:"http://127.0.0.1:"+port,username,password}),
+     args:Object.freeze(["--ignore-certificate-errors-spki-list="+ephemeral.pin,"--proxy-bypass-list=<-loopback>",
+       "--disable-quic","--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]),
+     close
+   });
+ }catch(error){
+   await close();
+   throw error;
+ }
+ function close(){
+   if(closeResult)return closeResult;
+   closed=true;
+   upstream.close();
+   for(const socket of sockets)socket.destroy();
+   closeResult=Promise.all([proxy,relay].map(server=>server?.listening?
+     new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve())):undefined));
+   return closeResult;
+ }
+}
