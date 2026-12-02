@@ -6,7 +6,7 @@ import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
 import {waitNativeReady} from "./native_login_ready.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openRemoteGateway({resource,redirects=[],clientMetadata={},approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
+export async function openRemoteGateway({resource,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
@@ -52,6 +52,7 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
    try{return await Promise.race([entry.disposal,new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
    finally{clearTimeout(timer);}
  }
+ const note=reason=>{if(typeof onDiagnostic==="function")try{onDiagnostic({kind:"native_approval",reason});}catch{}};
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
@@ -65,20 +66,22 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
      }
      const status=await binding.proof.status();
      return current()&&status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
-   }catch{return false;}
+   }catch{note("binding_failed");return false;}
  }
  async function approveNative(request){
-   if(browserConsent&&!consent?.approved(request))return false;
+   if(browserConsent&&!consent?.approved(request)){note("consent_not_approved");return false;}
    // Service mode: the member who signed in on the trusted consent page rides along.
    const context=Object.freeze({member:consent?.member()??null});
-   if(await approve(request,context)!==true||closed||request.signal.aborted)return false;
+   if(await approve(request,context)!==true||closed||request.signal.aborted){note(request.signal.aborted?"aborted":"admission_refused");return false;}
    const owner=request.connection_id;
-   if(native.has(owner)||native.size>=maxSessions)return false;
+   if(native.has(owner)||native.size>=maxSessions){note("capacity");return false;}
    const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
    native.set(owner,entry);preparing.add(owner);
    if(typeof context.member==="string")memberOf.set(owner,context.member);
    try{
      const verified=await verifyPrepared(owner,request.signal,true);
+     if(!(verified&&!request.signal.aborted))note(request.signal.aborted?"aborted":"login_not_verified");
+     else note("login_verified");
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }
@@ -125,7 +128,7 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
    };
    next();
  });
- if(browserConsent){consent=createBrowserConsent({resource,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed,identify:consentIdentify,signInPath:consentSignInPath,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null});app.use("/authorize",consent.router);}
+ if(browserConsent){consent=createBrowserConsent({resource,resumeTtlMs:consentResumeTtlMs,knownOrigins:enrollment.httpsOrigins,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed,identify:consentIdentify,signInPath:consentSignInPath,...(typeof consentLoginLink==="function"&&prepareNativeBinding?{loginLink:consentLoginLink,startAuthorization:(client,params,res)=>enrollment.provider.authorize(client,params,res),issuer:issuerId,flightTtlMs:approvalTimeoutMs+30000}:{}),onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null});app.use("/authorize",consent.router);}
  if(nativeLoginRouter!==null)app.use("/native-login",nativeLoginRouter);
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));

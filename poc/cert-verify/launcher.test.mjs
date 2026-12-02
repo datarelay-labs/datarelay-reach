@@ -128,3 +128,11 @@ test("client metadata discovery diagnostics log the reason only",()=>{
  assert.deepEqual(JSON.parse(lines[0]),{event:"client_metadata",reason:"address_forbidden"});
  assert.deepEqual(JSON.parse(lines[1]),{event:"client_metadata",reason:"r".repeat(64)});
 });
+
+test("MCP boundary rejections log the status and a fixed reason name",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(line));
+ log({status:429,reason:"capacity",token:"secret"});
+ log({status:401,reason:"x".repeat(200)});
+ assert.deepEqual(JSON.parse(lines[0]),{event:"gateway",status:429,reason:"capacity"});
+ assert.equal(JSON.parse(lines[1]).reason,"x".repeat(64));
+});

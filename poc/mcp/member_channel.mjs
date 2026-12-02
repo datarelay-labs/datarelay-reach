@@ -172,6 +172,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  return Object.freeze({
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
+  // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.
+  loginLink:member=>{sweep();return [...pending.values()].filter(entry=>entry.member===member&&!entry.signal.aborted).at(-1)?.url??null;},
   memberIds:()=>[...roster.keys()].sort(),
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists

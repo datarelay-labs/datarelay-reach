@@ -1,0 +1,37 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync,readdirSync,statSync} from "node:fs";
+import {join,basename,dirname} from "node:path";
+import {fileURLToPath} from "node:url";
+
+// Every node test file under poc/ must be named by a package.json script or a
+// CI scenario in .engineering/tests.yaml, so a new test cannot silently stay
+// outside the default `npm test` and the CI gate.
+const root=join(dirname(fileURLToPath(import.meta.url)),"..","..");
+function walk(dir,out=[]){
+ for(const name of readdirSync(dir)){
+  if(name==="node_modules"||name==="target"||name.startsWith("."))continue;
+  const path=join(dir,name),stat=statSync(path);
+  if(stat.isDirectory())walk(path,out);
+  else if(/\.test\.mjs$/u.test(name))out.push(path);
+ }
+ return out;
+}
+function registered(){
+ const sources=[readFileSync(join(root,".engineering","tests.yaml"),"utf8")];
+ for(const dir of readdirSync(join(root,"poc"),{withFileTypes:true}))
+  if(dir.isDirectory()){try{sources.push(readFileSync(join(root,"poc",dir.name,"package.json"),"utf8"));}catch{}}
+ const names=new Set();
+ for(const source of sources)for(const token of source.split(/[\s"'`]+/u))if(/\.test\.mjs$/u.test(token))names.add(basename(token));
+ return names;
+}
+test("every poc test file is registered in npm test or a CI scenario",()=>{
+ const names=registered();
+ const missing=walk(join(root,"poc")).filter(file=>!names.has(basename(file))).map(file=>file.slice(root.length+1));
+ assert.deepEqual(missing,[]);
+});
+test("the redirect, client-metadata and OAuth gateway tests run in the default mcp test script",()=>{
+ const script=JSON.parse(readFileSync(join(root,"poc","mcp","package.json"),"utf8")).scripts.test.split(/\s+/u);
+ for(const name of ["redirect_policy.test.mjs","redirect_policy_defaults.test.mjs","client_metadata.test.mjs","client_metadata_gateway.test.mjs","browser_consent.test.mjs","test_registration.test.mjs"])
+  assert.ok(script.includes(name),name);
+});

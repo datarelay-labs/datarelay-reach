@@ -31,8 +31,9 @@ form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: 
 button, input { font: inherit; padding: .45rem .65rem; }
 `;
 
-export const loginScript=`
+const loginScriptSource=`
 "use strict";
+const CONTINUE = __CONTINUE__;
 const screen = document.getElementById("screen");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
@@ -108,12 +109,28 @@ document.getElementById("input").addEventListener("submit",event=>{
 });
 submit.addEventListener("click",async()=>{
   if (stopped || busy) return;
-  stop("Returning control…");
+  stop("Returning control\u2026");
+  let returned = false;
   try {
     const response = await fetch("return",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-    status.textContent = response.ok ? "Control returned. Continue in your assistant." : "Native sign-in could not be verified. Reconnect from your assistant.";
-  } catch { status.textContent = "Native sign-in could not be verified. Reconnect from your assistant."; }
+    returned = response.ok;
+  } catch {}
+  if (returned) {
+    status.textContent = CONTINUE ? "Control returned. Continuing your connection\u2026" : "Control returned. Continue in your assistant.";
+    if (CONTINUE) location.assign(CONTINUE);
+  } else {
+    status.textContent = "Native sign-in could not be verified. Reconnect from your assistant.";
+    if (CONTINUE) setTimeout(() => location.assign(CONTINUE), 2500);
+  }
 });
 window.addEventListener("pagehide",()=>stop(""));
 void refresh();
 `;
+// `continueUrl` (a fixed same-origin path) sends this tab on to finish the OAuth connection after a hand-back.
+// Without it the viewer keeps its original messages.
+export const loginScriptFor=(continueUrl=null)=>{
+  if(continueUrl!==null&&!/^\/(?!\/)[A-Za-z0-9\/?=&._-]{1,64}$/u.test(continueUrl))throw Error("Invalid continuation path");
+  return loginScriptSource.replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl));
+};
+export const loginScript=loginScriptFor(null);
+

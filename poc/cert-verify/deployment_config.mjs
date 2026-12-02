@@ -84,5 +84,7 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
  return openPlaywrightRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    ownerChannel,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true,
    // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.
-   approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000)});
+   approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000),
+   // The pre-approval member sign-in window follows the human login window, never the 120 s approval click.
+   consentResumeTtlMs:Math.min(Math.max(ownerChannel?.loginTtlMs??600000,120000),900000)});
 }

@@ -6,11 +6,12 @@ import {checkRustExecution,openRustExecution} from "./native_execution.mjs";
 function unavailable(code){const e=Error(code);e.code=code;return e;}
 export async function openNativeRuntime({resource,redirects,controller,port=0,maxSessions=1,
  approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,
- nativeLoginWaitMs=30000,nativeLoginPollMs=500,browserConsent=false,rustProfile="debug",onDiagnostic=null}={}){
+ nativeLoginWaitMs=30000,nativeLoginPollMs=500,consentResumeTtlMs=600000,browserConsent=false,rustProfile="debug",onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function")||
     (controller.nativeLoginRouter!==undefined&&typeof controller.nativeLoginRouter!=="function")||
-    (controller.consentIdentify!==undefined&&controller.consentIdentify!==null&&typeof controller.consentIdentify!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
+    (controller.consentIdentify!==undefined&&controller.consentIdentify!==null&&typeof controller.consentIdentify!=="function")||
+    (controller.consentLoginLink!==undefined&&controller.consentLoginLink!==null&&typeof controller.consentLoginLink!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
  const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
  let gateway,closePromise,runtimeStarts=0,state="STARTING",controllerCleanup="NOT_RUN";
@@ -34,9 +35,9 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    }finally{clearTimeout(timer);stop.abort();}
    // ready only attests controller availability. Actual native identity is
    // independently checked before issuing a code and again before token.
-   gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,browserConsent,onDiagnostic,
+   gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
      consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,
-     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,
+     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,
      approve:(request,context)=>controller.approve(request,context),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});

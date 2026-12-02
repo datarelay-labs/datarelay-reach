@@ -1,7 +1,7 @@
 // Same Gateway HTTP surface, independently authenticated by the trusted
 // deployment. Login frames and input are never attached to an MCP binding.
 import express from "express";
-import {loginCss,loginHtml,loginScript} from "./native_login_view.mjs";
+import {loginCss,loginHtml,loginScriptFor} from "./native_login_view.mjs";
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -10,10 +10,11 @@ const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 
-export function createNativeHumanChannel({origin,authorizeOwner}){
+export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null}){
  const browserOrigin=new URL(origin);
  if(browserOrigin.protocol!=="https:"||browserOrigin.origin!==origin||typeof authorizeOwner!=="function")
    throw Error("Trusted human origin and authenticator required");
+ const loginScript=loginScriptFor(continueUrl);
  const router=express.Router(),active=new Map();
  let closed=false;
  router.use((_req,res,next)=>{
@@ -47,8 +48,15 @@ export function createNativeHumanChannel({origin,authorizeOwner}){
      return entry;
    }catch{return null;}
  }
- async function action(entry,operation){
-   if(entry.flight||!entry.enabled)return {busy:true};
+ async function action(entry,operation,{wait=false}={}){
+   if(!entry.enabled)return {busy:true};
+   if(entry.flight){
+     // A screen refresh is routinely in flight. Typing and clicking wait their turn instead of being dropped;
+     // a refresh simply skips. The queue is bounded: the viewer sends one input at a time.
+     if(!wait)return {busy:true};
+     for(let turn=0;entry.flight&&entry.enabled&&turn<8;turn++)await entry.flight.catch(()=>{});
+     if(!entry.enabled||entry.flight)return {busy:true};
+   }
    const pending=Promise.resolve().then(()=>entry.enabled?operation():undefined);
    entry.flight=pending;
    try{return {value:await pending};}
@@ -97,7 +105,7 @@ export function createNativeHumanChannel({origin,authorizeOwner}){
      invoke=()=>page.mouse.wheel(0,input.pixels);
    if(!invoke)return res.sendStatus(422);
    try{
-     const result=await action(entry,invoke);
+     const result=await action(entry,invoke,{wait:true});
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
      return res.sendStatus(result.busy?409:204);
    }catch{return res.sendStatus(502);}

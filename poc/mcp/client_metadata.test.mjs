@@ -127,3 +127,38 @@ test("the cache is bounded to 128 documents",async()=>{
  for(let i=0;i<200;i++)assert.ok(await h.resolver.resolve("https://chatgpt.com/oauth/c"+i+".json"));
  assert.ok(h.resolver.size()<=128);
 });
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const okResponse=()=>json(doc());
+test("one deadline bounds DNS, connection and response together",async()=>{
+ const events=[];
+ const hang=createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs:60,onDiagnostic:event=>events.push(event),
+  lookup:()=>new Promise(()=>{}),request:async()=>okResponse()});
+ const started=Date.now();
+ assert.equal(await hang.resolve(ID),undefined);
+ assert.ok(Date.now()-started<1000,"a stalled resolver cannot hold the authorization request");
+ assert.ok(events.some(event=>event.reason==="deadline"));
+ // The slot is released at the deadline: more than eight stalled lookups in a row never wedge the resolver.
+ for(let i=0;i<12;i++)assert.equal(await hang.resolve("https://chatgpt.com/oauth/h"+i+".json"),undefined);
+ assert.equal(events.filter(event=>event.reason==="busy").length,0);
+});
+test("work that finishes after the deadline is discarded, not fetched or cached",async()=>{
+ const requests=[];
+ const late=createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs:40,
+  lookup:async()=>{await sleep(120);return ["104.18.1.1"];},request:async args=>{requests.push(args);return okResponse();}});
+ assert.equal(await late.resolve(ID),undefined);
+ await sleep(250);
+ assert.equal(requests.length,0,"no request after the deadline");
+ assert.equal(late.size(),0);
+});
+test("the request only gets the time left after DNS",async()=>{
+ const seen=[];
+ const resolver=createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs:2000,
+  lookup:async()=>{await sleep(80);return ["104.18.1.1"];},request:async args=>{seen.push(args);return okResponse();}});
+ assert.ok(await resolver.resolve(ID));
+ assert.ok(seen[0].timeoutMs>0&&seen[0].timeoutMs<=1920,String(seen[0].timeoutMs));
+ assert.ok(seen[0].connectTimeoutMs<=seen[0].timeoutMs);
+});
+test("the deadline is validated",()=>{
+ for(const deadlineMs of [0,-1,1.5,"8000",30001])assert.throws(()=>createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs}),/Trusted client metadata configuration required/u);
+});

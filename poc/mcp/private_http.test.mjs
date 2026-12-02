@@ -38,7 +38,7 @@ test("reusable HTTP boundary validates each request and disposes isolated bindin
    await request(keys[1],a.t.sessionId,read,404);
    await request(null,a.t.sessionId,list,401);
    await request(keys[1],a.t.sessionId,list,404);
-   await request(keys[0],null,init,409);
+   // A second initialize for the same connection now supersedes its session (see protocol_compat.test.mjs).
    await request(keys[2],null,init,429);
    await request(keys[0],a.t.sessionId,{...list,extra:"x".repeat(65536)},413);
    active.delete(keys[0]);await request(keys[0],a.t.sessionId,list,401);

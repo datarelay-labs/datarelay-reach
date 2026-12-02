@@ -84,8 +84,15 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        }
        await entry.transport.handleRequest(req,res,parsed);return;}
      if(req.method!=="POST"||parsed?.method!=="initialize")return reject(res,400);
-     if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409);
-     if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429);
+     // A client that reconnects (a new conversation or tab) without ending its old MCP session is the same
+     // authenticated connection: the new session supersedes the old one rather than locking it out. The
+     // native binding is owned by the OAuth connection, so only the old MCP session is closed here.
+     if(owners.has(owner)&&!pending.has(owner)&&!quarantined.has(owner)){
+       const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
+       if(previous){await previous.server.close().catch(()=>{});await previous.dispose().catch(()=>{});}
+     }
+     if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409,"session_exists");
+     if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429,"capacity");
      pending.add(owner);
      const controller=new AbortController();
      let abort,done;

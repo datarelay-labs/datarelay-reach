@@ -170,7 +170,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    const dpPort=label==="A"?dpPortA:dpPortB;
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
    const state={name,account,label,context,callbackUrl:null};
-   context.on("response",response=>{if(response.status()===302&&new URL(response.url()).pathname==="/authorize")state.callbackUrl=response.headers().location??null;});
+   context.on("response",response=>{if(response.status()===302&&new URL(response.url()).pathname==="/authorize"){const target=response.headers().location??"";if(target&&!target.startsWith(origin))state.callbackUrl=target;}});
    state.console=await context.newPage();
    // The anonymous request can return to consent after same-browser member
    // sign-in and DP selection. It cannot skip either step.
@@ -254,11 +254,13 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   await foreign.close();
 
   // Each member reaches their own DP through their own viewer.
-  const view=async(state,link)=>{
-   await Promise.all([state.console.waitForURL(/\/native-login\/[0-9a-f-]{36}\/$/),link.link.click()]);
-   await state.console.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:30000});
+  // "Continue" moves the SAME tab to the member's own trusted sign-in; nobody hunts for a link.
+  const view=async state=>{
+   await state.consent.waitForURL(/\/native-login\/[0-9a-f-]{36}\/$/,{timeout:60000});
+   await state.consent.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:30000});
+   state.listing=state.console;state.console=state.consent;
   };
-  await Promise.all([view(a,aliceLink),view(b,bobLink)]);
+  await Promise.all([view(a),view(b)]);
   assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
 
   if(authenticate){
@@ -307,7 +309,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    if(saturate){
     const connect=async state=>{
      await approve(state);
-     await view(state,await linkOf(state));
+     await linkOf(state);await view(state);
      await activate(state);
     };
     for(const state of members.slice(2,10))await connect(state);

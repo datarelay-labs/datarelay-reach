@@ -19,3 +19,22 @@ Development only. Not a production deployment, release or security audit.
 ## Not verified
 
 Real DP login and MFA through the product, native identity and role checks on a real DP, real tool use, capture and original-file delivery to ChatGPT and Claude, rendered PPTX/DOCX with user templates, ten real users, host egress firewall for the DP policy, independent audit.
+
+## 후속 1: 감사 F-01..F-07 처리 (HEAD 4ce82a2 이후)
+
+| 항목 | 상태 | 근거 |
+|---|---|---|
+| F-02 | 완료 | `poc/mcp/package.json` test 스크립트에 3종 등록, `test_registration.test.mjs`가 모든 `poc/**/*.test.mjs`의 등록 여부를 강제 |
+| F-05 | 완료 | 로그인 복귀 창(`resumeTtlMs`)을 승인 클릭 nonce(120초)와 분리, 배포값은 member loginTtl과 동기화(기본 10분) |
+| F-06 | 완료 | CIMD DNS+연결+응답 단일 deadline(기본 8초), 초과 시 슬롯 즉시 반납, 단위 테스트 4종 |
+| F-07 | 완료 | OAuth 진단은 고정 범주만 기록(사용자 입력 문자열 미포함, 테스트로 고정) |
+| F-01 | 호환 구현·테스트 / stateless 프로파일 PLANNED | `protocol_compat.test.mjs`: 2026-07-28 modern 탐색 요청은 400(비-modern 본문)으로 응답해 클라이언트가 `initialize`로 폴백, 2025-11-25/2025-06-18 클라이언트 정상 |
+| F-03 | 코드·실측 완료 / 네트워크 격리 NOT_RUN | dev-atlas 실 DNS로 `127.0.0.1.nip.io`, `10.0.0.1.nip.io`, `169.254.169.254.nip.io`, `192.168.1.1.nip.io`, `localtest.me` 모두 `address_forbidden`. 방화벽 수준 egress 강제는 운영자 설정 |
+| F-04 | NOT_RUN | 실제 ChatGPT/Claude 사용자 E2E 필요 |
+
+## 후속 2: Continue 후 연결 미완료 (사용자 E2E 1차 실패)
+
+- 같은 탭 연속 흐름(Continue → 대기 → 본인 Trusted login → DP 로그인/MFA → Return control → 자동 복귀 → callback)으로 변경. 상세와 NOT_RUN은 ROADMAP "실사용 E2E 1차 결과 후속".
+- 실제 DP(`remote.isoc.ooo:6002`, pin 일치)와 CIMD(ChatGPT)로 로컬 HTTPS 앞단에서 재현: 링크 게시 약 8초, 같은 탭에서 뷰어가 실제 DP 화면(1280x720)을 표시, 로그인 없이 Return control 시 같은 탭이 `error=access_denied&state&iss`와 함께 client callback으로 복귀.
+- 새 진단 로그: `native_approval`(단계), `consent_flight`(실패 코드), `consent_rejected`(`flight_unknown` 등).
+- 같은 연결의 두 번째 `initialize`는 409 대신 이전 MCP 세션을 대체(재접속 막힘 방지).

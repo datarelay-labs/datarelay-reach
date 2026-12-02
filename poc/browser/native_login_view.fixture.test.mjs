@@ -21,7 +21,7 @@ test("real Chromium can type into and hand back from the owner-scoped login view
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1]});
+   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:"/authorize?continue=1&returned=1"});
    app.use("/native-login",channel.router);
    const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,
      mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},insertText:async text=>{texts.push(text);}}};
@@ -47,14 +47,12 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    await view.waitForFunction(()=>document.getElementById("status").textContent==="","",{timeout:10000});
    assert.deepEqual(keys,["Enter"]);
 
-   await view.getByRole("button",{name:"Return control"}).click();
-   await view.waitForFunction(()=>document.getElementById("status").textContent!=="Returning control…"&&
-     document.getElementById("status").textContent!=="",null,{timeout:10000});
-   assert.equal(await view.locator("#status").innerText(),"Control returned. Continue in your assistant.");
+   // A verified hand-back sends this same tab on to finish the connection (the Gateway serves that page).
+   await Promise.all([view.waitForURL(origin+"/authorize?continue=1&returned=1",{waitUntil:"commit",timeout:10000}),view.getByRole("button",{name:"Return control"}).click()]);
    assert.equal(handbacks,1);
 
    // After hand-back the lease is closed: the same owner can no longer read frames or send input.
-   const after=await view.evaluate(async()=>(await fetch("frame",{cache:"no-store"})).status);
+   const after=(await context.request.get(base+"frame",{ignoreHTTPSErrors:true})).status();
    assert.equal(after,404);
  }finally{
    controller.abort();

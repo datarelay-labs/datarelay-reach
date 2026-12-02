@@ -77,14 +77,20 @@ export function diagnosticLogger(write){
      write(JSON.stringify({event:"consent_rejected",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,status:safeNumber(event.status),detail:event.detail&&typeof event.detail==="object"?event.detail:undefined}));
      return;
    }
-   if(event?.kind==="client_metadata"){
+   if(event?.kind==="native_approval"||event?.kind==="consent_flight"){
+   // Stage or failure name from a fixed vocabulary; never an identifier, URL or user value.
+   write(JSON.stringify({event:event.kind,reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,code:typeof event.code==="string"?event.code.slice(0,64):undefined}));
+   return;
+ }
+  if(event?.kind==="client_metadata"){
    // Discovery outcome name only; never the document, URL or resolved address.
    write(JSON.stringify({event:"client_metadata",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined}));
    return;
  }
    const record={event:"gateway",path:typeof event?.path==="string"?event.path.slice(0,64):undefined,
      method:typeof event?.method==="string"?event.method.slice(0,8):undefined,status:safeNumber(event?.status),
-     code:typeof event?.code==="string"?event.code.slice(0,64):undefined};
+     code:typeof event?.code==="string"?event.code.slice(0,64):undefined,
+     reason:typeof event?.reason==="string"?event.reason.slice(0,64):undefined};
    write(JSON.stringify(record));
  };
 }

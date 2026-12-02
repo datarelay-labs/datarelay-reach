@@ -65,3 +65,58 @@ test("human frames and input are owner-scoped and the server revokes before hand
    await new Promise(resolve=>listener.close(resolve));
  }
 });
+
+test("the viewer continues the connection only when the deployment names a fixed same-origin path",async()=>{
+ const origin="https://fixture.invalid";
+ const script=async continueUrl=>{
+   const channel=createNativeHumanChannel({origin,authorizeOwner:async()=>"owner-a",continueUrl});
+   const controller=new AbortController();
+   const lease=channel.attach({page:{viewportSize:()=>({width:1,height:1}),screenshot:async()=>Buffer.alloc(1)},owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+   const app=express();app.use("/native-login",channel.router);
+   const listener=app.listen(0,"127.0.0.1");
+   try{
+     await new Promise(resolve=>listener.once("listening",resolve));
+     const response=await fetch("http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/view.js");
+     assert.equal(response.status,200);
+     return await response.text();
+   }finally{controller.abort();await channel.close();listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
+ };
+ const legacy=await script(null);
+ assert.match(legacy,/const CONTINUE = null;/);
+ assert.match(legacy,/Control returned\. Continue in your assistant\./);
+ const member=await script("/authorize?continue=1&returned=1");
+ assert.match(member,/const CONTINUE = "\/authorize\?continue=1&returned=1";/);
+ // A hand-back that was refused also returns the tab, so the client hears the refusal.
+ assert.match(member,/location\.assign\(CONTINUE\)/);
+ for(const bad of ["https://evil.invalid/","//evil.invalid/x","javascript:alert(1)","/a b","/"+"a".repeat(80)])
+   assert.throws(()=>createNativeHumanChannel({origin,authorizeOwner:async()=>"x",continueUrl:bad}),/continuation/i);
+});
+
+test("typing and clicking wait for a screen refresh in flight instead of being dropped",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid";
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async()=>"owner-a"});
+ const controller=new AbortController();
+ let keys=0,startFrame,releaseFrame;
+ const observed=new Promise(resolve=>{startFrame=resolve;});
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>{startFrame();await new Promise(resolve=>{releaseFrame=resolve;});return Buffer.from("frame");},keyboard:{press:async()=>{keys++;}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+   await new Promise(resolve=>listener.once("listening",resolve));
+   const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/";
+   const frame=fetch(url+"frame");
+   await observed;
+   // A second refresh while one is in flight simply skips.
+   assert.equal((await fetch(url+"frame")).status,409);
+   // The user's keystroke is held, not refused.
+   const input=fetch(url+"input",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({kind:"key",key:"Enter"})});
+   const early=await Promise.race([input.then(()=>"answered"),new Promise(resolve=>setTimeout(()=>resolve("waiting"),150))]);
+   assert.equal(early,"waiting");
+   assert.equal(keys,0);
+   releaseFrame();
+   assert.equal((await input).status,204);
+   assert.equal(keys,1);
+   assert.equal((await frame).status,200);
+ }finally{controller.abort();await channel.close();listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
+});

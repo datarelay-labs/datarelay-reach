@@ -47,7 +47,7 @@ test("member-bound consent: pre-sign-in return is browser-bound and consent belo
  const {createBrowserConsent}=await import("./browser_consent.mjs");const {default:express}=await import("express");
  const identify=req=>{const m=/(?:^|; )member=([a-z]+)/.exec(req.headers.cookie??"");return m?m[1]:null;};
  let now=1;
- const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,clock:()=>now,ttlMs:1000,signInPath:"/native-login/member/"});
+ const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,clock:()=>now,ttlMs:1000,resumeTtlMs:1000,signInPath:"/native-login/member/"});
  const seen=[];const app=express();app.use("/authorize",consent.router);
  app.post("/authorize",(req,res)=>{seen.push({member:consent.member(),approved:consent.approved({client_id:req.body.client_id,redirect_uri:req.body.redirect_uri,resource,scope:"mcp:tools"})});res.status(204).end();});
  const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});const base="http://127.0.0.1:"+server.address().port;
@@ -148,10 +148,106 @@ test("OAuth request compatibility: unrecognized parameters and an empty scope ar
    assert.equal(rejected.length,before+1,reason);assert.equal(rejected.at(-1).reason,reason);
   }
   const redirectEvent=events.filter(event=>event.kind==="consent_rejected").find(event=>event.reason==="redirect_uri_not_allowed");
-  assert.deepEqual([redirectEvent.detail.origin,redirectEvent.detail.path,redirectEvent.detail.requested_is_registered],["https://chatgpt.com","/connector/oauth/<id>",false]);
+  assert.deepEqual([redirectEvent.detail.origin,redirectEvent.detail.path,redirectEvent.detail.requested_is_registered,redirectEvent.detail.redirect_kind],["https://chatgpt.com",undefined,false,"https_known_origin"]);
   assert.equal(events.find(event=>event.reason==="client_unknown").detail.client_id_kind,"opaque");
   // Diagnostics never carry the state, PKCE challenge, client id, or the callback's identifier.
   const logged=JSON.stringify(events);
   for(const forbidden of [secret,challenge,client.client_id,"AbCdEf123456","Other999999"])assert.ok(!logged.includes(forbidden),forbidden);
  }finally{await g.close();}
+});
+
+async function harness(options){
+ const {createBrowserConsent}=await import("./browser_consent.mjs");const {default:express}=await import("express");
+ const identify=req=>{const m=/(?:^|; )member=([a-z]+)/.exec(req.headers.cookie??"");return m?m[1]:null;};
+ const clock={now:1};
+ const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,clock:()=>clock.now,signInPath:"/native-login/member/",...options});
+ const app=express();app.use("/authorize",consent.router);app.post("/authorize",(_req,res)=>res.status(204).end());
+ const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});const base="http://127.0.0.1:"+server.address().port;
+ const args={client_id:"fixture",redirect_uri:redirect,response_type:"code",code_challenge:randomBytes(32).toString("base64url"),code_challenge_method:"S256",resource};
+ return {clock,consent,base,page:cookie=>fetch(base+"/authorize?"+new URLSearchParams(args),{headers:cookie?{Cookie:cookie}:{}}),
+  resume:(token,cookie)=>fetch(base+"/authorize?resume="+token,{headers:{Cookie:cookie}}),
+  submit:(request,cookie)=>fetch(base+"/authorize",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded",...(cookie?{Cookie:cookie}:{})},body:new URLSearchParams({request,decision:"approve"})}),
+  close:async()=>{consent.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}};
+}
+test("the sign-in return window covers a human sign-in while the approval click stays short",{timeout:10000},async()=>{
+ const h=await harness({});
+ try{
+  const anonymous=await h.page();assert.equal(anonymous.status,401);
+  assert.match(anonymous.headers.get("set-cookie"),/Max-Age=600(;|$)/u);
+  const token=(await anonymous.text()).match(/resume=([A-Za-z0-9_-]{43})/)[1],cookie=anonymous.headers.get("set-cookie").split(";")[0];
+  h.clock.now+=5*60*1000;
+  const resumed=await h.resume(token,cookie+"; member=alice");
+  assert.equal(resumed.status,200,"typing an invitation and a DP address may take minutes");
+  const nonce=(await resumed.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  h.clock.now+=121*1000;
+  const late=await h.submit(nonce,"member=alice");assert.equal(late.status,403,"the approval click keeps its own short lifetime");await late.body.cancel();
+  const again=await h.page();const second=(await again.text()).match(/resume=([A-Za-z0-9_-]{43})/)[1];
+  h.clock.now+=601*1000;
+  const expired=await h.resume(second,cookie+"; member=alice");assert.equal(expired.status,403,"the return window is still bounded");await expired.body.cancel();
+ }finally{await h.close();}
+});
+test("return windows are validated, bounded and swept independently of approval capacity",{timeout:10000},async()=>{
+ const {createBrowserConsent}=await import("./browser_consent.mjs");
+ const base={resource,lookupClient:()=>null,callbackAllowed:()=>false};
+ for(const resumeTtlMs of [999,900001,1.5,"600000"])assert.throws(()=>createBrowserConsent({...base,resumeTtlMs}),/Invalid trusted consent configuration/u,String(resumeTtlMs));
+ assert.throws(()=>createBrowserConsent({...base,ttlMs:60000,resumeTtlMs:30000}),/Invalid trusted consent configuration/u);
+ const h=await harness({resumeCapacity:2,capacity:1,ttlMs:1000,resumeTtlMs:5000});
+ try{
+  for(let i=0;i<2;i++){const r=await h.page();assert.equal(r.status,401);await r.body.cancel();}
+  const full=await h.page();assert.equal(full.status,429);await full.body.cancel();
+  h.clock.now+=5001;
+  const recovered=await h.page();assert.equal(recovered.status,401,"expired return entries free their capacity");await recovered.body.cancel();
+ }finally{await h.close();}
+});
+
+test("diagnostics never echo values an attacker chose; they carry fixed categories only",{timeout:20000},async()=>{
+ const events=[];
+ const g=await openRemoteGateway({resource,redirects:[redirect],maxSessions:4,browserConsent:true,onDiagnostic:event=>events.push(event),
+  approve:async()=>true,prepareNativeBinding:async()=>({proof:{status:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{}})});
+ const base=new URL(g.url).origin,MARK="ZZ-ATTACKER";
+ try{
+  const registered=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+  const client=await registered.json();
+  const good={client_id:client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(randomBytes(32)).digest("base64url"),code_challenge_method:"S256",resource};
+  const open=params=>fetch(base+"/authorize?"+new URLSearchParams(params),{redirect:"manual"});
+  const cases={
+   resource_mismatch:[{...good,resource:"https://fixture.invalid/"+MARK},{...good,resource:"https://"+MARK+".invalid/mcp"},{...good,resource:"not a url "+MARK}],
+   scope_not_supported:[{...good,scope:"mcp:tools "+MARK}],
+   response_type_not_code:[{...good,response_type:MARK}],
+   code_challenge_method_not_s256:[{...good,code_challenge_method:MARK}],
+   redirect_uri_not_allowed:[{...good,redirect_uri:"https://"+MARK.toLowerCase()+".invalid/"+MARK+"/cb"},{...good,redirect_uri:"http://"+MARK.toLowerCase()+".invalid/cb"},{...good,redirect_uri:"javascript:"+MARK}],
+   client_unknown:[{...good,client_id:"https://"+MARK.toLowerCase()+".invalid/"+MARK+".json"}],
+  };
+  for(const [reason,list] of Object.entries(cases))for(const params of list){
+   const answer=await open({...params,[MARK+"-param"]:MARK});assert.equal(answer.status,400,reason);await answer.body.cancel();
+  }
+  const open2=await open({...good,[MARK+"-param"]:MARK,nonce:"n",prompt:"consent"});assert.equal(open2.status,200);await open2.body.cancel();
+  const forged=await fetch(base+"/authorize",{method:"POST",headers:{Origin:"https://"+MARK.toLowerCase()+".invalid","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request:"x",decision:"approve"})});
+  assert.equal(forged.status,403);await forged.body.cancel();
+  const logged=JSON.stringify(events);
+  assert.ok(events.some(event=>event.kind==="consent_rejected"));
+  assert.equal(logged.toLowerCase().includes(MARK.toLowerCase()),false,"no attacker-chosen text in diagnostics");
+  const by=reason=>events.filter(event=>event.reason===reason).map(event=>event.detail);
+  assert.deepEqual(by("resource_mismatch").map(detail=>detail.resource_kind),["same_origin_other_path","other_origin","invalid"]);
+  assert.deepEqual(by("scope_not_supported").map(detail=>[detail.scope_count,detail.includes_mcp_tools]),[[2,true]]);
+  assert.deepEqual(by("response_type_not_code").map(detail=>detail.response_type_kind),["other"]);
+  assert.deepEqual(by("code_challenge_method_not_s256").map(detail=>detail.method_kind),["other"]);
+  assert.deepEqual(by("redirect_uri_not_allowed").map(detail=>detail.redirect_kind),["https_other_origin","http_other","invalid"]);
+  assert.ok(by("client_unknown").every(detail=>detail.client_id_kind==="https_url"&&detail.ignored_count===1));
+  const fixed=JSON.stringify(events.filter(event=>event.kind==="consent_rejected").map(event=>event.detail));
+  assert.ok(!/"ignored":/u.test(fixed),"parameter names are counted, not echoed");
+ }finally{await g.close();}
+});
+
+test("a rejected consent POST logs only the kind of Origin it carried",{timeout:10000},async()=>{
+ const events=[];
+ const h=await harness({onDiagnostic:event=>events.push(event)});
+ try{
+  for(const [origin_,kind] of [["https://zz-attacker.invalid/ZZ-ATTACKER","other"],["null","null"],[undefined,"absent"]]){
+   const response=await fetch(h.base+"/authorize",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",...(origin_===undefined?{}:{Origin:origin_})},body:new URLSearchParams({request:"x",decision:"approve"})});
+   assert.equal(response.status,403);await response.body.cancel();
+   assert.equal(events.at(-1).reason,"post_origin");assert.equal(events.at(-1).detail.origin_kind,kind);
+  }
+  assert.equal(JSON.stringify(events).toLowerCase().includes("zz-attacker"),false);
+ }finally{await h.close();}
 });

@@ -135,8 +135,8 @@ async function defaultLookup(hostname){
  return (await dns.lookup(hostname,{all:true,verbatim:true})).map(entry=>entry.address);
 }
 
-export function createClientMetadataResolver({callbackAllowed,lookup=defaultLookup,request=httpsRequest,clock=()=>Date.now(),onDiagnostic=null}={}){
- if(typeof callbackAllowed!=="function"||typeof lookup!=="function"||typeof request!=="function")throw Error("Trusted client metadata configuration required");
+export function createClientMetadataResolver({callbackAllowed,lookup=defaultLookup,request=httpsRequest,clock=()=>Date.now(),deadlineMs=8000,onDiagnostic=null}={}){
+ if(typeof callbackAllowed!=="function"||typeof lookup!=="function"||typeof request!=="function"||!Number.isSafeInteger(deadlineMs)||deadlineMs<1||deadlineMs>30000)throw Error("Trusted client metadata configuration required");
  const cache=new Map(),flights=new Map();
  let active=0;
  const note=reason=>{try{if(typeof onDiagnostic==="function")onDiagnostic({kind:"client_metadata",reason});}catch{}};
@@ -147,13 +147,16 @@ export function createClientMetadataResolver({callbackAllowed,lookup=defaultLook
   while(cache.size>=MAX_CACHE)cache.delete(cache.keys().next().value);
   cache.set(id,{client,until:now+seconds*1000});
  }
- async function discover(id,u){
+ // One budget covers DNS, connect, TLS and the response. Work that outlives it is discarded.
+ async function discover(id,u,ctx){
   let addresses;
   try{addresses=await lookup(u.hostname);}catch{note("unresolved");return undefined;}
+  if(ctx.expired)return undefined;
   if(!Array.isArray(addresses)||addresses.length<1||addresses.length>16||!addresses.every(publicAddress)){note("address_forbidden");return undefined;}
   let response;
-  try{response=await request({address:normalize(addresses[0]),hostname:u.hostname,path:u.pathname,maxBytes:MAX_DOCUMENT});}
+  try{const timeoutMs=ctx.remaining();response=await request({address:normalize(addresses[0]),hostname:u.hostname,path:u.pathname,maxBytes:MAX_DOCUMENT,timeoutMs,connectTimeoutMs:Math.min(4000,timeoutMs)});}
   catch(error){note(error?.message==="too_large"?"too_large":"fetch_failed");return undefined;}
+  if(ctx.expired)return undefined;
   if(response?.status!==200){note("status");return undefined;}
   const mime=String(response.headers?.["content-type"]??"").split(";")[0].trim().toLowerCase();
   if(mime!=="application/json"&&!(mime.startsWith("application/")&&mime.endsWith("+json"))){note("content_type");return undefined;}
@@ -162,6 +165,7 @@ export function createClientMetadataResolver({callbackAllowed,lookup=defaultLook
   try{document=JSON.parse(response.body.toString("utf8"));}catch{note("json_invalid");return undefined;}
   const client=validate(document,id,callbackAllowed);
   if(!client){note("document_invalid");return undefined;}
+  if(ctx.expired)return undefined;
   remember(id,client,cacheSeconds(response.headers));
   note("ok");
   return client;
@@ -174,7 +178,11 @@ export function createClientMetadataResolver({callbackAllowed,lookup=defaultLook
   if(flights.has(id))return flights.get(id);
   if(active>=MAX_IN_FLIGHT){note("busy");return undefined;}
   active++;
-  const flight=discover(id,u).catch(()=>{note("fetch_failed");return undefined;}).finally(()=>{active--;flights.delete(id);});
+  const flight=new Promise(resolve=>{
+   const started=Date.now(),ctx={expired:false,remaining:()=>Math.max(1,deadlineMs-(Date.now()-started))};
+   const timer=setTimeout(()=>{ctx.expired=true;note("deadline");resolve(undefined);},deadlineMs);
+   discover(id,u,ctx).then(client=>{clearTimeout(timer);resolve(ctx.expired?undefined:client);},()=>{clearTimeout(timer);if(!ctx.expired)note("fetch_failed");resolve(undefined);});
+  }).finally(()=>{active--;flights.delete(id);});
   flights.set(id,flight);
   return flight;
  }

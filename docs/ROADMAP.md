@@ -38,6 +38,36 @@ ISOC MCP는 ChatGPT/Claude 전용이 아니라 표준 원격 MCP로 개발한다
 
 남은 검증: 실제 ChatGPT·Claude·Claude Code·Codex 클라이언트 연결은 사용자 재시도 또는 클라이언트 설치 환경이 필요하므로 NOT_RUN으로 유지한다. 거부 원인은 `journalctl -u isoc-mcp-dev | grep -E 'consent_rejected|client_metadata'`로 확인한다.
 
+
+## 실사용 E2E 1차 결과 후속 (ChatGPT: Continue 후 "Connection wasn't completed")
+
+관측(사용자 보고 2026-12-02 18:43 KST): 플러그인 등록·회원 인증·DP 주소 등록 성공 → Continue → ChatGPT로 복귀하며 오류. 서버 로그는 `POST /authorize 302` 뒤 `/token` 없음, 회원 화면에 Pending trusted logins 없음.
+
+| 항목 | 내용 |
+|---|---|
+| 확인된 구조 결함 | Continue(`POST /authorize`)가 Native DP 로그인 완료까지 최대 5분간 열린 채로 대기했고, 로그인 링크는 별도 탭의 회원 화면에서 찾아야 했다. 장시간 열린 요청은 ChatGPT 웹뷰·프록시·브라우저의 연결 종료에 취약하며, 종료되면 승인이 abort → 바인딩 폐기 → 오류 302가 되고 로그에는 사유가 남지 않았다(관측 증상과 일치). |
+| 원인 확정 여부 | **미확정.** 같은 서버 코드·실제 DP(`remote.isoc.ooo:6002`)·CIMD(ChatGPT) 조합을 로컬 HTTPS 앞단으로 재현했을 때는 링크가 약 8초 뒤 정상 게시됨(바인딩·DP 접속·상태 조회 모두 정상, systemd 샌드박스 제약 하에서도 Chromium 기동 확인). 실서버 nginx 경로 재현은 운영 로스터를 변경해야 해 수행하지 않음. 따라서 근본 원인을 추측으로 단정하지 않고, 취약한 구조 자체를 제거하고 거부 단계 진단을 추가했다. |
+| 수정 1: 같은 탭 연속 흐름 | Continue는 즉시 `303 → /authorize?continue=1`. 서버는 승인(Native DP 바인딩·로그인 대기)을 서버 내부에서 진행. 같은 탭이 "Preparing your DP sign-in" 대기 화면(1초 자동 갱신) → 회원 본인의 Trusted login 뷰어로 자동 이동 → DP 로그인/MFA → Return control → 같은 탭이 Gateway로 복귀 → 인증 코드와 함께 ChatGPT/Claude callback으로 `302`. 별도 탭에서 링크를 찾을 필요 없음(회원 화면 링크는 보조로 유지). |
+| 보안(유지/추가) | 인증·권한 검증 약화 없음. 연속 페이지는 로그인한 회원 + 같은 브라우저(HttpOnly·Secure·SameSite=Strict 쿠키) + 해당 회원의 진행 중 승인 1건에만 응답. 최종 redirect는 기존과 동일 규칙으로 봉인(등록 callback·code xor error·RFC 9207 `iss`), 코드는 1회용 hand-off(120초). 로그인 링크는 이 Gateway의 `/native-login/` 경로일 때만 따라감. 뷰어의 복귀 경로는 고정 same-origin 경로만 허용(`//host` 형태 거부 테스트 포함). 같은 회원의 새 Continue는 이전 시도를 취소하고 DP 슬롯 반납을 기다린 뒤 시작. |
+| 수정 2: 거부 사유 진단 | 로그에 고정 어휘만 기록: `native_approval`(`consent_not_approved`/`admission_refused`/`capacity`/`aborted`/`binding_failed`/`login_not_verified`/`login_verified`), `consent_flight`(`failed` + OAuth 오류 코드), `consent_rejected`(`flight_unknown` 등). 사용자 입력값·토큰·주소 미기록. |
+| 검증 | `same_tab_flow.test.mjs`(5 tests, 변이 5종 모두 검출), 뷰어/채널 테스트, 실제 DP 화면이 같은 탭 뷰어에 표시되는 재현(1280x720), 로그인 검증 실패 시 같은 탭이 `…?error=access_denied&state=…&iss=…`로 복귀 확인. |
+| NOT_RUN | 실제 ChatGPT/Claude에서의 Continue→DP 로그인→MFA→Return control→`/token`→MCP 연결 완료(사용자 E2E). 실제 DP 계정 로그인·MFA는 사용자만 가능. 서버 nginx 경유 재현. |
+
+## 독립 감사 후속 (ChatGPT 감사, 기준 HEAD 4ce82a2: CI PASS, 43/43 PASS, CONDITIONAL PASS)
+
+D07/D08/D09, Native DP 인증·RBAC, Rust Core, 직접 Playwright, 최대 동시 사용자 10명은 그대로 유지한다. 전체 재설계 없이 아래 항목만 처리한다.
+
+| ID | 발견 사항 | 처리 | 상태 |
+|---|---|---|---|
+| F-01 | MCP 2026-07-28(stateless: `initialize`·`Mcp-Session-Id`·GET stream 제거, `server/discover`, `Mcp-Method`/`Mcp-Name` 헤더, `resultType`, DCR deprecated → CIMD 권장) 호환성 | 현재 서버는 SDK 1.32.2(최대 2025-11-25)로 2025 era만 제공. 규격상 신규 클라이언트는 modern 요청 후 400이면서 modern 오류 본문(-32020..-32099)이 아닐 때 `initialize`로 폴백하므로, 폴백 계약을 `protocol_compat.test.mjs`로 고정(modern 요청 → 400 비-modern 본문, `server/discover` 4xx, `initialize` 2026-07-28 제안 시 2025-11-25로 협상, 2025-11-25·2025-06-18 SDK 클라이언트 정상). CIMD/RFC 9207 `iss`는 이미 구현. 재연결 시 이전 MCP 세션을 대체(이전: 409 잠김). Stateless 프로파일(SDK v2 `createMcpHandler` 또는 per-request 핸들러, `server/discover`, 헤더 검증, `resultType`)은 실제 ChatGPT/Claude의 2026-07-28 협상이 관찰되고 v2 안정성이 확인되면 별도 작업으로 진행(OAuth connection이 이미 native binding을 소유하므로 세션 제거와 충돌하지 않음) | 폴백 호환 구현·테스트 완료 / stateless 프로파일 PLANNED |
+| F-02 | 신규 테스트 3종이 기본 `npm test`·CI에 미등록 | `poc/mcp/package.json` test 스크립트 등록 + `test_registration.test.mjs`가 모든 `poc/**/*.test.mjs`가 package.json 또는 `.engineering/tests.yaml`에 등록됐는지 강제 | 완료 |
+| F-03 | 중앙 서비스 Egress 격리·SSRF 방어 검증 | 코드 방어: DP 주소(dp_target: 금지/비공인 대역 차단, 검증된 IP로만 연결·pin)·CIMD(공인 주소만, 검증 주소로 연결, 리다이렉트·쿠키·프록시 없음, 전체 deadline) 단위 테스트 PASS. 실 DNS 실측(dev-atlas): `127.0.0.1.nip.io`, `10.0.0.1.nip.io`, `169.254.169.254.nip.io`, `192.168.1.1.nip.io`, `localtest.me` 모두 `address_forbidden` 거부. **네트워크 계층 egress 강제(방화벽/nftables/systemd IPAddressDeny, Chromium 포함)는 운영자 설정이며 NOT_RUN** — 허용 DP 대역은 `members.json` dpPolicy(allowCidrs/allowHosts)와 일치하도록 별도 승인 후 적용 | 코드·실측 완료 / 네트워크 강제 NOT_RUN |
+| F-04 | 실제 ChatGPT/Claude 원본 파일 materialization | 서버측 바이트 동일성·SHA-256·512 KiB 분할은 합성/실스택 PASS. 클라이언트가 실제 로컬 파일로 저장하는지는 클라이언트 동작이므로 사용자 E2E(시나리오 C, ChatGPT·Claude 각각 PPTX+DOCX)가 필요 | NOT_RUN(사용자 E2E) |
+| F-05 | OAuth resume token 120초 vs 로그인 제한시간 | 로그인 복귀 창(`resumeTtlMs`, 기본 10분, 1초~15분, 배포에서는 member loginTtl과 동기화)과 승인 클릭 nonce(120초)를 분리. 복귀 목록은 별도 용량(256)·만료 정리 | 완료 |
+| F-06 | CIMD DNS 조회 포함 전체 deadline | DNS+연결+응답 단일 deadline(기본 8초, 1ms~30s), 초과 시 작업 폐기·슬롯 즉시 반납, 요청에는 남은 시간만 부여 | 완료 |
+| F-07 | OAuth 진단 로그의 사용자 입력값 | 진단은 고정 범주만 기록: resource/scope/response_type/method/redirect/Origin은 종류(kind)·개수, redirect origin은 서버가 아는 origin만, 알 수 없는 파라미터는 개수와 널리 알려진 이름만. 공격자 문자열 미포함을 테스트로 고정 | 완료 |
+| 추가 | 같은 연결의 재접속(새 대화/탭)이 `409`로 잠기던 문제 | `private_http`가 같은 OAuth 연결의 새 `initialize`를 이전 MCP 세션 대체로 처리(capacity는 연결 수 기준 유지, native binding은 OAuth 연결이 소유). 거부 사유(`session_exists`/`capacity`)를 로그에 기록 | 완료(실제 클라이언트 관찰 대기) |
+
 Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
 | 단계 | 작업 단위 | 완료 기준 | 상태 |
