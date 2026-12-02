@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import https from "node:https";
 import http from "node:http";
 import {createServer} from "node:net";
-import {spawn} from "node:child_process";
+import {execFileSync,spawn} from "node:child_process";
 import {mkdtemp,writeFile,readFile,rm,readdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -46,7 +46,19 @@ const owned=async pid=>{
  return mine;
 };
 
-async function runService(t,{authenticate=false}={}){
+function memorySnapshot(pid){
+ const rows=execFileSync("ps",["-eo","pid=,ppid=,rss="],{encoding:"utf8"})
+  .trim().split("\n").map(line=>line.trim().split(/\s+/u).map(Number));
+ const tree=new Set([pid]);
+ let previous;
+ do{
+  previous=tree.size;
+  for(const [processId,parent] of rows)if(tree.has(parent))tree.add(processId);
+ }while(tree.size!==previous);
+ return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0)};
+}
+
+async function runService(t,{authenticate=false,saturate=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -56,35 +68,45 @@ async function runService(t,{authenticate=false}={}){
  let child,browser,service,out="",err="";
  const servers=[];
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
+ const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
+  .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
+ const byDp=label=>users.filter(user=>user.label===label);
  const build="synthetic-d09-service-build";
  const digest=createHash("sha256").update(build).digest("hex");
  try{
-  const synthetic=(cert,label)=>https.createServer({key:cert.key,cert:cert.cert},(req,res)=>{
+  const synthetic=(cert,label)=>https.createServer({key:cert.key,cert:cert.cert},async(req,res)=>{
    hits[label]++;
    const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
-   const hasSession=loggedIn.has(label)&&req.headers.cookie?.includes("fixture_login="+label);
+   const name=req.headers.cookie?.match(/(?:^|; )fixture_login=([a-z0-9-]+)(?:;|$)/u)?.[1];
+   const hasSession=byDp(label).some(user=>user.account===name)&&loggedIn.has(name);
    if(req.url==="/auth/is_authenticated")return json({isAuthenticated:!!hasSession});
    if(authenticate){
     if(req.url==="/auth/build_hash")return json({data:build});
     if(req.url==="/auth/getcurrentuser"&&hasSession){
-     const name=label==="A"?"alice-dp":"bob-dp";
-     return json({data:{user_id:"user-"+label,name,user_role:"tenant",cust_id:"tenant-"+label,org_id:"org-"+label}});
+     return json({data:{user_id:"user-"+name,name,user_role:"tenant",cust_id:"tenant-"+name,org_id:"org-"+label}});
     }
     if(req.url==="/local/login/callback"&&req.method==="POST"){
-     loggedIn.add(label);
-     return res.writeHead(204,{"set-cookie":"fixture_login="+label+"; HttpOnly; Secure; Path=/"}).end();
+     let account="";
+     for await(const chunk of req)account+=chunk;
+     if(!byDp(label).some(user=>user.account===account))return res.writeHead(403).end();
+     loggedIn.add(account);
+     return res.writeHead(204,{"set-cookie":"fixture_login="+account+"; HttpOnly; Secure; Path=/"}).end();
     }
     if(req.url==="/api/auth/logout"&&req.method==="POST"&&hasSession){
-     loggedIn.delete(label);
-     logouts.push(label);
+     loggedIn.delete(name);
+     logouts.push(name);
      return json({});
     }
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end("<main>Dashboard "+label+"</main><button>Search</button>");
    }
-   if(req.url==="/"||req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end(
-    '<!doctype html><title>Synthetic DP '+label+'</title><body style="margin:0"><button style="position:fixed;inset:0;font-size:40px"'+
-    (authenticate?` onclick="fetch('/local/login/callback',{method:'POST'}).then(()=>location.assign('/home'))"`:"")+
-    '>Synthetic DP '+label+' sign in</button></body>');
+   if(req.url==="/"||req.url==="/login"){
+    const accounts=byDp(label);
+    const buttons=accounts.map(({account},index)=>
+     `<button style="position:fixed;left:0;right:0;top:${index*100/accounts.length}%;height:${100/accounts.length}%;font-size:24px"`+
+     (authenticate?` onclick="fetch('/local/login/callback',{method:'POST',body:'${account}'}).then(()=>location.assign('/home'))"`:"")+
+     `>Synthetic DP ${label} ${account}</button>`).join("");
+    return res.writeHead(200,{"content-type":"text/html"}).end('<!doctype html><title>Synthetic DP '+label+'</title><body>'+buttons+'</body>');
+   }
    return res.writeHead(403,{"content-type":"application/json"}).end("{}");
   });
   const dpServerA=synthetic(dpA,"A"),dpServerB=synthetic(dpB,"B");
@@ -100,7 +122,8 @@ async function runService(t,{authenticate=false}={}){
 
   // Operator: one independent invitation per member and a DP destination policy (no shared secret).
   const rosterPath=join(dir,"members.json");
-  const alice=await addMember(rosterPath,"alice"),bob=await addMember(rosterPath,"bob");
+  for(const user of users)user.invitation=(await addMember(rosterPath,user.name)).invitation;
+  const [alice,bob]=users;
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
   roster.captureSurfaces=["dashboard"];
@@ -143,9 +166,10 @@ async function runService(t,{authenticate=false}={}){
   const clientId=JSON.parse(registered.body).client_id;
 
   browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+front.pin]});
-  const member=async(name,invitation,dpPort,account)=>{
+  const member=async({name,invitation,label,account})=>{
+   const dpPort=label==="A"?dpPortA:dpPortB;
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
-   const state={name,context,callbackUrl:null};
+   const state={name,account,label,context,callbackUrl:null};
    context.on("response",response=>{if(response.status()===302&&new URL(response.url()).pathname==="/authorize")state.callbackUrl=response.headers().location??null;});
    state.console=await context.newPage();
    // Connecting before signing in is refused with guidance, not a consent page.
@@ -172,7 +196,10 @@ async function runService(t,{authenticate=false}={}){
   assert.equal(await intruderPage.getByRole("heading",{name:/Signed in as/}).count(),0);
   await intruder.close();
 
-  const [a,b]=await Promise.all([member("alice",alice.invitation,dpPortA,"alice-dp"),member("bob",bob.invitation,dpPortB,"bob-dp")]);
+  const [a,b]=await Promise.all([member(alice),member(bob)]);
+  const members=[a,b];
+  for(const user of users.slice(2))members.push(await member(user));
+  const baseline=saturate?memorySnapshot(pid):null;
 
   // Each member approves their own connection at the same time.
   const approve=async state=>{
@@ -216,11 +243,15 @@ async function runService(t,{authenticate=false}={}){
   assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
 
   if(authenticate){
-   const activate=async(state,label)=>{
-    await state.console.locator("#screen").click();
+   const activate=async state=>{
+    const accounts=byDp(state.label);
+    const index=accounts.findIndex(user=>user.account===state.account);
+    const screen=state.console.locator("#screen");
+    const box=await screen.boundingBox();
+    await screen.click({position:{x:Math.floor(box.width/2),y:Math.floor(box.height*(index+0.5)/accounts.length)}});
     await state.console.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
-    for(let attempt=0;attempt<100&&!loggedIn.has(label);attempt++)await pause(50);
-    assert.ok(loggedIn.has(label),"the fixture DP received the viewer click");
+    for(let attempt=0;attempt<100&&!loggedIn.has(state.account);attempt++)await pause(50);
+    assert.ok(loggedIn.has(state.account),"the fixture DP received the viewer click");
     await state.console.getByRole("button",{name:"Return control"}).click();
     for(let attempt=0;attempt<100&&!state.callbackUrl;attempt++)await pause(100);
     assert.ok(state.callbackUrl,"authorization ended");
@@ -253,8 +284,46 @@ async function runService(t,{authenticate=false}={}){
     assert.ok(body.result,JSON.stringify(body));
     return body.result;
    };
-   await Promise.all([activate(a,"A"),activate(b,"B")]);
-   for(const [owner,foreign] of [[a,b],[b,a]]){
+   await Promise.all([activate(a),activate(b)]);
+   if(saturate){
+    const connect=async state=>{
+     await approve(state);
+     await view(state,await linkOf(state));
+     await activate(state);
+    };
+    for(const state of members.slice(2,10))await connect(state);
+    const active=members.slice(0,10);
+    assert.equal((await owned(pid)).length,10);
+    assert.deepEqual([...loggedIn].sort(),active.map(state=>state.account).sort());
+    for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
+    const loaded=memorySnapshot(pid);
+    const profiles=await owned(pid);
+    const profileBytes=execFileSync("du",["-s","-B1",...profiles.map(profile=>join("/dev/shm",profile))],{encoding:"utf8"})
+     .trim().split("\n").reduce((total,line)=>total+Number(line.split(/\s+/u)[0]),0);
+    assert.ok(loaded.rssKiB>baseline.rssKiB);
+    t.diagnostic(JSON.stringify({active:10,baseline,loaded,profileBytes}));
+    const extra=members[10];
+    await approve(extra);
+    for(let attempt=0;attempt<100&&!extra.callbackUrl;attempt++)await pause(100);
+    assert.ok(extra.callbackUrl,"over-capacity request terminates");
+    const refusal=new URL(extra.callbackUrl);
+    assert.equal(refusal.searchParams.get("error"),"temporarily_unavailable");
+    assert.equal(refusal.searchParams.has("code"),false);
+    assert.equal(await extra.console.getByRole("link",{name:/Open trusted login/}).count(),0);
+    assert.equal((await owned(pid)).length,10);
+    for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
+    const logout=await call(a,"logout",{});
+    assert.equal(logout.isError,false,logout.content[0].text);
+    for(let attempt=0;attempt<100&&(await owned(pid)).length!==9;attempt++)await pause(100);
+    assert.equal((await owned(pid)).length,9);
+    assert.deepEqual(logouts,[a.account]);
+    assert.equal((await rpc(a,"tools/list",{})).status(),401);
+    await connect(extra);
+    assert.equal((await call(extra,"browser_snapshot",{})).isError,false);
+    for(const state of active.slice(1))assert.equal((await call(state,"browser_snapshot",{})).isError,false);
+    assert.equal((await owned(pid)).length,10);
+   }
+   for(const [owner,foreign] of (saturate?[[members[2],members[4]],[b,members[2]]]:[[a,b],[b,a]])){
     const capture=await call(owner,"browser_capture",{kind:"viewport"});
     assert.equal(capture.isError,false);
     const {id,uri,sha256}=JSON.parse(capture.content[0].text).data;
@@ -277,7 +346,7 @@ async function runService(t,{authenticate=false}={}){
    }
    assert.equal(await service.shutdown.stop("SIGTERM"),0);
    assert.equal(exitCode,0);
-   assert.deepEqual(logouts.sort(),["A","B"]);
+   assert.deepEqual(logouts.sort(),users.map(user=>user.account).sort());
    assert.deepEqual(await owned(pid),[]);
    return;
   }
@@ -320,3 +389,5 @@ test("two members connect at once to different DPs, stay isolated, and each refu
  {timeout:180000},t=>runService(t));
 test("D09 members cannot fetch each other's original PNGs over MCP and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true}));
+test("D09 ten simultaneous bindings across two DPs refuse an eleventh and recover one slot",
+ {timeout:240000},t=>runService(t,{authenticate:true,saturate:true}));

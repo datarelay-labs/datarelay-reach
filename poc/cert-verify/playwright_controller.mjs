@@ -53,8 +53,8 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      if(closed||!target||request.signal.aborted){target?.release();throw Error("Native login admission unavailable");}
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
-     return await open({origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
-       onClosed:()=>{target.release();onClosed();},idleTtlMs:idleTtlMs??null,
+     const binding=await open({origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
+       onClosed,idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:allowPlaywrightRequest,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,signal,returnControl})=>{
@@ -71,7 +71,14 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
          }
        }
      });
-     }catch(error){target.release();throw error;}
+     const afterCleanup=fn=>async(...args)=>{
+       const result=await fn(...args);
+       target.release();
+       return result;
+     };
+     return Object.freeze({...binding,dispose:afterCleanup(binding.dispose),
+       ...(typeof binding.logoutCurrent==="function"?{logoutCurrent:afterCleanup(binding.logoutCurrent)}:{})});
+     }catch(error){if(error?.code!=="NATIVE_CLEANUP_INCOMPLETE")target.release();throw error;}
    },
    // Member identification for the trusted consent page (service mode); null in single-owner mode.
    consentIdentify:identify??null,

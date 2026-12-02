@@ -61,6 +61,7 @@ test("service launcher refuses personal mode, loose permissions, malformed roste
  const run=paths=>startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
  const cases=[
   [await workspace(roster(),0o600,{...config,mode:"personal",maxSessions:1}),"SERVICE_MODE_REQUIRES_CENTRAL"],
+  [await workspace(roster(),0o600,{...config,maxSessions:11}),"SERVICE_CAPACITY_EXCEEDS_TEN"],
   [await workspace(roster(),0o644),"ROSTER_FILE_NOT_PRIVATE"],
   [await workspace("{not json"),"INVALID_LAUNCHER_INPUT"],
   [await workspace({...roster(),extra:1}),"INVALID_LAUNCHER_INPUT"],

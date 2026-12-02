@@ -74,6 +74,14 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      if(entry){
        try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
        if(closing||entries.get(sid)!==entry)return reject(res,404);
+       if(req.method==="POST"){
+         let finish;
+         const completed=new Promise(resolve=>{finish=resolve;});
+         const settled=()=>{res.off("finish",settled);res.off("close",settled);entry.responses.delete(completed);finish();};
+         entry.responses.add(completed);
+         res.once("finish",settled);
+         res.once("close",settled);
+       }
        await entry.transport.handleRequest(req,res,parsed);return;}
      if(req.method!=="POST"||parsed?.method!=="initialize")return reject(res,400);
      if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409);
@@ -120,7 +128,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
            entries.set(id,fresh);owners.add(owner);
          }});
        let disposePromise;
-       fresh={owner,server,gateway,transport,dispose:()=>{
+       fresh={owner,server,gateway,transport,responses:new Set(),dispose:()=>{
          if(!disposePromise){
            gateway.close();
            if(transport.sessionId)entries.delete(transport.sessionId);
@@ -161,9 +169,12 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      pending_allocations:allocations.size,disposing:disposing.size,quarantined:quarantined.size,
      complete:listenerClosed&&entries.size===0&&owners.size===0&&pending.size===0&&allocations.size===0&&disposing.size===0&&quarantined.size===0&&openSockets===0});
  }
- return Object.freeze({url:bound.href,cleanupStatus,revokeOwner:async owner=>{
+ return Object.freeze({url:bound.href,cleanupStatus,revokeOwner:async(owner,{drainResponses=false}={})=>{
    const flight=allocations.get(owner);flight?.cancel("revoked");
    const targets=[...entries.values()].filter(e=>e.owner===owner);
+   // A terminal tool can finish sending its result after its credentials have
+   // already been invalidated. Other revocations close the transport immediately.
+   if(drainResponses)await waitCleanup(targets.flatMap(entry=>[...entry.responses]));
    // Invalidate synchronously, before waiting on any adapter or transport.
    // The reservation remains held by dispose() until actual cleanup settles.
    const tasks=targets.flatMap(e=>[e.dispose(),Promise.resolve().then(()=>e.server.close())]);

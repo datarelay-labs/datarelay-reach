@@ -14,7 +14,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
  let http,closed=false,consent;
  const native=new Map();
- const preparing=new Set(),invalidOwners=new Set();
+ const preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
  // Service-private, bounded metadata only. No tool exposes this buffer.
  const audit=[];
  function record(owner,event){
@@ -38,7 +38,10 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
        // Trusted execution runtime close owns and acknowledges native disposal.
        if(runtime)try{await runtime.close();nativeClean=true;}catch{runtimeClean=false;}}
      if(!nativeClean)try{if(typeof b?.dispose!=="function")return;await b.dispose();}catch{return;}
-     if(runtimeClean&&native.get(owner)===entry)native.delete(owner);
+     if(runtimeClean&&native.get(owner)===entry){
+       native.delete(owner);
+       if(terminalOwners.has(owner))void enrollment.revokeConnection(owner).catch(()=>{});
+     }
    })();
    // Return within the configured deadline even if the trusted factory has
    // not settled. The reserved entry remains until disposal really finishes.
@@ -80,7 +83,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
    onAbandon:prepareNativeBinding?disposeNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
-   onRevoke:async id=>{try{await http?.revokeOwner(id);}finally{try{await disposeNative(id);}finally{invalidOwners.delete(id);}}}});
+   onRevoke:async id=>{try{await http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});}finally{try{await disposeNative(id);}finally{invalidOwners.delete(id);terminalOwners.delete(id);}}}});
  const app=express();app.disable("x-powered-by");
  const options={provider:enrollment.provider,issuerUrl:issuer,resourceServerUrl:u,scopesSupported:["mcp:tools"]};
  // RFC 9207: stable issuer in metadata and every authorization redirect,
@@ -142,7 +145,10 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
        if(!invalidOwners.has(owner)){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}
        // Terminal Rust proof starts by disabling grant access, then reports
        // its outcome before the parent closes the execution process.
-       if(!["LOGOUT_START","CLEANUP_START"].includes(reason)&&(reason!=="LOGOUT"||createExecutionBackend))void disposeNative(owner).catch(()=>{});
+       if(!["LOGOUT_START","CLEANUP_START"].includes(reason)&&(reason!=="LOGOUT"||createExecutionBackend)){
+         terminalOwners.add(owner);
+         void disposeNative(owner).catch(()=>{});
+       }
      };
      let executionBackend=null;
      if(createExecutionBackend){
@@ -153,7 +159,7 @@ export async function openRemoteGateway({resource,redirects,approve,createNative
      }
      return {proof:b.proof,executionBackend,readArtifact:b.readArtifact??null,browserUi:b.ui??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
        logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
-         try{return await b.logoutCurrent();}finally{void disposeNative(owner).catch(()=>{});}
+         try{return await b.logoutCurrent();}finally{invalidate("DISPOSED");}
        }:undefined,dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that

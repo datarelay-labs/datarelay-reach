@@ -38,7 +38,7 @@ test("a service lease is released exactly when its request can no longer become 
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
   identify:()=> "alice",
   admit:async(request,context)=>{contexts.push(context);return next(request);},
-  openBinding:async options=>{opened.push(options);if(failOpen)throw Error("browser unavailable");return {options};}});
+  openBinding:async options=>{opened.push(options);if(failOpen)throw Error("browser unavailable");return {options,dispose:async()=>{}};}});
  const make=()=>{const abort=new AbortController();return {abort,request:{request_id:"r"+Math.random(),resource,signal:abort.signal}};};
  // the member context from consent reaches admission untouched
  let one=make();
@@ -66,13 +66,15 @@ test("a service lease is released exactly when its request can no longer become 
  failOpen=false;
  let closedCalls=0;
  one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
- await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
+ const binding=await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
  assert.equal(opened.at(-1).idleTtlMs,1800000);
  assert.equal(opened.at(-1).connectAddress,"93.184.216.34");
  one.abort.abort();
  assert.equal(released,4);
  opened.at(-1).onClosed();opened.at(-1).onClosed();
- assert.equal(released,5);assert.equal(closedCalls,2);
+ assert.equal(released,4);assert.equal(closedCalls,2);
+ await binding.dispose();await binding.dispose();
+ assert.equal(released,5);
  // closing the controller frees leases that were approved but not yet prepared
  one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
  await controller.close();

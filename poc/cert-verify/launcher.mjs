@@ -101,6 +101,7 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
+ if(config.maxSessions>10)throw fail("SERVICE_CAPACITY_EXCEEDS_TEN");
  const roster=await readRoster(membersPath,{uid});
  const ready=await preflight(config);
  if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");

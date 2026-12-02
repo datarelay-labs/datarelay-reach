@@ -90,8 +90,12 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
      throw Error("Authenticated human control lease required");
    return binding;
  }catch(error){
-   if(binding)await binding.dispose();
-   else await closeBrowser();
+   try{
+     if(binding)await binding.dispose();
+     else await closeBrowser();
+   }catch(cause){
+     throw Object.assign(Error("Native Playwright cleanup incomplete",{cause}),{code:"NATIVE_CLEANUP_INCOMPLETE"});
+   }
    throw error;
  }finally{
    signal?.removeEventListener("abort",cancel);
