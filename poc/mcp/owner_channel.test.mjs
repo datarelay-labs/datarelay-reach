@@ -44,6 +44,8 @@ test("owner signs in once with the operator secret and only then is admitted and
    assert.equal(form.status,200);
    assert.match(form.text,/type="password"/);
    assert.equal(form.headers["cache-control"],"no-store");
+   // Form POSTs carry "Origin: null" under no-referrer, which the Origin check would refuse (seen in real Chromium).
+   assert.equal(form.headers["referrer-policy"],"same-origin");
    assert.match(form.headers["content-security-policy"],/default-src 'none'/);
    assert.equal(await channel.authorizeOwner({headers:{}}),null);
 

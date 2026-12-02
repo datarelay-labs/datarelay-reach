@@ -55,7 +55,9 @@ export function createOwnerChannel({origin,secret,target,loginTtlMs,sessionTtlMs
    return consoles.has(key)?key:null;
  }
  function headers(res){
-   res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
+   // same-origin, not no-referrer: browsers send "Origin: null" on form POSTs under no-referrer,
+   // which the Origin check would reject. No referrer ever leaves this origin.
+   res.set({"Cache-Control":"no-store","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff",
      "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
  }
  function page(res,body,status=200){
