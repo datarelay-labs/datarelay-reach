@@ -55,6 +55,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateCaseStatusCandidate==="function"?{updateCaseStatusCandidate:writeGuard(proof.updateCaseStatusCandidate)}:{}),
     ...(typeof proof.renameCaseCandidate==="function"?{renameCaseCandidate:writeGuard(proof.renameCaseCandidate)}:{}),
     ...(typeof proof.updateAdIntervalCandidate==="function"?{updateAdIntervalCandidate:writeGuard(proof.updateAdIntervalCandidate)}:{}),
+    ...(typeof proof.finalizeParserDraftCandidate==="function"?{finalizeParserDraftCandidate:writeGuard(proof.finalizeParserDraftCandidate)}:{}),
     ...(typeof proof.saveParserDraftCandidate==="function"?{saveParserDraftCandidate:writeGuard(proof.saveParserDraftCandidate)}:{}),
     ...(typeof proof.updateRecipientTimezoneCandidate==="function"?{updateRecipientTimezoneCandidate:writeGuard(proof.updateRecipientTimezoneCandidate)}:{}),
     ...(typeof proof.updateSystemRuleDescriptionCandidate==="function"?{updateSystemRuleDescriptionCandidate:writeGuard(proof.updateSystemRuleDescriptionCandidate)}:{}),

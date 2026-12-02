@@ -5181,7 +5181,7 @@ test("Parser Studio draft creation requires exact approval, native sample valida
    sha256:createHash("sha256").update(JSON.stringify(canonical(config_json))).digest("hex")};
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
- let mode,role,previews,writes,saved;
+ let mode,role,previews,writes,saved,detailReads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
@@ -5216,7 +5216,17 @@ test("Parser Studio draft creation requires exact approval, native sample valida
      return response({id:saved.id},201);
    }
    assert.equal(url,path+"/saved-parser"+query);
-   return response(saved);
+   if(options.method==="PUT"){
+     writes++;
+     const body=JSON.parse(options.body);
+     assert.equal(body.status,"inactive");
+     assert.deepEqual(body.config_json,config_json);
+     if(mode==="finalize-denied")return response({},403);
+     saved={...body,id:"saved-parser",status:mode==="finalize-mismatch"?"active":"inactive"};
+     return response({id:saved.id});
+   }
+   detailReads++;
+   return response(mode==="finalize-race"&&detailReads===2?{...saved,version:"changed"}:saved);
  };
  try{
    const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
@@ -5241,6 +5251,19 @@ test("Parser Studio draft creation requires exact approval, native sample valida
    assert.deepEqual(await invoke({...request,config_json:{steps:[...config_json.steps,
      {module_id:"ruby",step_type:"enrichment",enabled:true,parameters:{}}]}}),{status:"INVALID_INPUT"});
    assert.deepEqual([previews,writes],[0,0]);
+   const finalize=input=>bindNativeIdentity(proof,identity.name).finalizeParserDraftCandidate(input);
+   for(const [scenario,status,checks,posts] of [["finalize","OK",1,1],["finalize-race","CONFLICT",1,0],
+     ["finalize-denied","FORBIDDEN",1,1],["finalize-mismatch","OUTCOME_UNKNOWN",1,1],
+     ["already-active","CONFLICT",0,0],["validation-failed","VALIDATION_FAILED",1,0]]){
+     mode=scenario;
+     previews=writes=detailReads=0;
+     saved={id:"saved-parser",org_id:"org-a",cust_id:"tenant-a",type:"custom",mode:"modular",
+       status:mode==="already-active"?"active":"draft",parser_name:request.parser_name,config_json,version:"fixture"};
+     assert.deepEqual(await finalize({...request,id:saved.id}),status==="OK"?
+       {status,data:{id:"saved-parser",cust_id:"tenant-a",parser_name:request.parser_name,status:"inactive",
+         sample_validation:"SUCCESS",deployment:"NOT_RUN"}}:{status},scenario);
+     assert.deepEqual([previews,writes],[checks,posts],scenario);
+   }
  }finally{
    globalThis.fetch=oldFetch;
    if(oldLocation===undefined)delete globalThis.location;
