@@ -39,7 +39,7 @@ const owned=async pid=>{
  return mine;
 };
 
-test("owner completes the trusted login front half and a non-DP page is refused with full cleanup",{timeout:120000},async t=>{
+async function runFlow(t,scenario){
  const [gatewayPort,frontPort,dpPort]=[await freePort(),await freePort(),await freePort()];
  const dp=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort,dpOrigin="https://127.0.0.1:"+dpPort;
@@ -117,6 +117,17 @@ test("owner completes the trusted login front half and a non-DP page is refused 
    assert.equal(await owner.locator("#text").getAttribute("type"),"password");
    assert.equal((await owner.evaluate(()=>fetch("../../mcp",{method:"POST"}).then(r=>r.status))),401,"viewer session is not an MCP credential");
 
+   if(scenario==="shutdown"){
+     // Stopping the service while a human login is pending must close the binding:
+     // profile removed, held authorization released, clean exit within the deadline.
+     assert.equal((await owned(child.pid)).length,1);
+     child.kill("SIGTERM");
+     assert.deepEqual(await Promise.race([exited,new Promise((_,reject)=>setTimeout(()=>reject(Error("launcher did not stop")),30000))]),{code:0,signal:null});
+     assert.deepEqual(await owned(child.pid),[]);
+     assert.match(out,/"event":"shutdown","signal":"SIGTERM","exit_code":0/);
+     assert.ok(!out.includes(secret)&&!err.includes(secret));
+     return;
+   }
    // Hand back without a real DP identity: the product must refuse and clean up.
    await owner.getByRole("button",{name:"Return control"}).click();
    await owner.waitForFunction(()=>{const text=document.getElementById("status").textContent;return text&&text!=="Returning control…";},null,{timeout:30000});
@@ -144,4 +155,6 @@ test("owner completes the trusted login front half and a non-DP page is refused 
    await new Promise(resolve=>dpServer?.close(resolve)??resolve());
    await rm(dir,{recursive:true,force:true});
  }
-});
+}
+test("owner completes the trusted login front half and a non-DP page is refused with full cleanup",{timeout:120000},t=>runFlow(t,"refuse"));
+test("stopping the service during a pending human login closes the binding and exits cleanly",{timeout:120000},t=>runFlow(t,"shutdown"));
