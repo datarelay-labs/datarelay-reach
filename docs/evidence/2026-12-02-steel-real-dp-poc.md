@@ -25,4 +25,25 @@ Scope: user-authenticated live DP session (`https://remote.isoc.ooo:6002`) contr
 3. Fixed-window design leaves the AI ~4 minutes after login before the temporary service ends; the gateway needs an explicit session TTL independent of the human-login window.
 
 ## PoC completion
-Not complete. Open: Steel lease hand-back on a real login, search/filter, Panoramic/Analysis, rendered document check with a user template, native binary delivery to the client. Do not treat the architecture as frozen on this evidence alone.
+Not complete (see Run 2 for the hand-back, search, Panoramic and Analysis results). Open: rendered document check with a user template, native binary delivery to the client, discriminating filter proof, Steel MCP control of the authenticated session. Do not treat the architecture as frozen on this evidence alone.
+
+
+## Run 2 (KST 09:47-09:58) - gate v4 with `Referrer-Policy: same-origin`
+
+Second owner-paired real login on the same DP, read-only, then logout and teardown.
+
+| Item | Result | Evidence / note |
+|---|---|---|
+| User login (MFA) through the viewer | PASS | DP `/home` loaded in the Steel session |
+| Viewer hand-back button on a real login | PASS | page showed the return message; gate phase `returned` (viewer's Steel MCP `live_view release` succeeded, otherwise `failed`); Steel session stayed `live`; public gate returned 403 without the owner cookie afterwards. Run 1 defect confirmed fixed |
+| AI continues in the same session after hand-back | PASS (Playwright over CDP) | Steel MCP tools still not used against the authenticated session: NOT_RUN |
+| Panoramic View | PASS | `/investigate/panoramic/suspect_private`, full + 2x PNG |
+| Analysis | PASS | Case 2312 Analysis tab (Timeline, Observables, 3 IPs), full + 2x PNG |
+| Search | PASS | dashboard Content Search "Uncommon": Alerts total 3 -> 1 |
+| Filter | PARTIAL | dashboard kill-chain tile -> `/alerts?view=hits&killchain=Initial Attempts`; result count unchanged (2 of 2) because all alerts are Initial Attempts, so the filter was applied but not discriminating. The `/alerts` toolbar "search" icon is the hits-view toggle, not a text box |
+| DP logout | PASS | user menu Logout -> `/logout`; reopening `/alerts` redirects to `/login` |
+| Teardown | PASS | `stop` on the control socket, unit inactive, 19300/19301/9222 closed, no Chromium, run dir gone, nginx `/steel-poc/` location removed (HTTP 404) |
+
+Totals: 24 PNGs with SHA-256 in `/tmp/isoc-poc-out/SHA256SUMS.txt`; PPTX/DOCX built from Run 1 captures only.
+
+Still open: rendered PPTX/DOCX check, user-provided template, native binary delivery of PNG/PPTX/DOCX to the client, Steel MCP control of the authenticated session, discriminating filter proof.
