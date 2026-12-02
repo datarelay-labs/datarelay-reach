@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {waitNativeReady} from "./native_login_ready.mjs";
-const settings=signal=>({signal,timeoutMs:100,pollMs:1});
+// The deadline is generous so that a contended CI runner cannot expire the polling window before the probe is read; deadline behaviour is covered separately with an explicit tiny timeout.
+const settings=signal=>({signal,timeoutMs:10000,pollMs:1});
 test("waits for native proof, not just a login indicator",async()=>{
  let n=0;const signal=new AbortController().signal;
  assert.equal(await waitNativeReady(async()=>++n<3?{authenticated:false}:{authenticated:true,current_user_read:true},settings(signal)),true);assert.equal(n,3);
