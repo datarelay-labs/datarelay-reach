@@ -35,7 +35,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
  if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch the original PNG bytes from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
- if(readArtifact)listed.push({name:"artifact_view",description:"View a bounded original PNG capture from this authorized browser session as an image for visual inspection; use artifact_fetch for the original file",
+ if(readArtifact)listed.push({name:"artifact_view",description:"Inspect a saved original report capture from this session. Use artifact_fetch to retrieve the original file or browser_preview to inspect the live viewport.",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
  for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
@@ -131,11 +131,25 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
        try{
          result=browserTool.operation==="snapshot"&&emptyArgs(args)?
            await browserUi.snapshot():await browserUi[browserTool.operation](args);
-         if(!canUseBinding())result={status:"AUTH_REQUIRED"};
+         if(!canUseBinding()){
+           if(Buffer.isBuffer(result.image))result.image.fill(0);
+           result={status:"AUTH_REQUIRED"};
+         }
        }catch{result={status:"BROWSER_UNAVAILABLE"};}
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:browserTool.name,operation:null,
        status:result.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
+     if(browserTool.operation==="preview"&&result.status==="OK"){
+       const {image,data}=result;
+       if(!Buffer.isBuffer(image)||image.length<4||image.length>512*1024||image.readUInt16BE(0)!==0xffd8||
+          image.readUInt16BE(image.length-2)!==0xffd9){
+         if(Buffer.isBuffer(image))image.fill(0);
+         return {isError:true,content:[{type:"text",text:JSON.stringify({status:"BROWSER_UNAVAILABLE"})}]};
+       }
+       try{return {isError:false,content:[{type:"image",mimeType:"image/jpeg",data:image.toString("base64")},
+         {type:"text",text:JSON.stringify({status:"OK",data})}]};}
+       finally{image.fill(0);}
+     }
      return {isError:result.status!=="OK",content:[{type:"text",text:JSON.stringify(result)}]};
    }
    let body;

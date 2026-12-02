@@ -27,6 +27,7 @@ const credentialSelector='iframe, frameset, input[type="password"], input[autoco
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
+const validObject=input=>exact(input,["kind"])&&["case","alert","dashboard"].includes(input.kind);
 
 const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
 const indexPattern=/^aella-[A-Za-z0-9_.-]{1,127}$/;
@@ -80,10 +81,11 @@ const validReady=input=>exact(input,["target","witnesses","wait_ms"])&&navigatio
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
   (typeof input.control==="string"&&Object.hasOwn(controls,input.control)));
-const batchValidators=Object.freeze({navigate:navigationTarget,ready:validReady,act_ref:validAction,observe:validObserve,capture:validBrowserCapture});
+const batchValidators=Object.freeze({navigate:navigationTarget,ready:validReady,act_ref:validAction,observe:validObserve,
+  capture:validBrowserCapture,inspect_object:validObject});
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null}={}){
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null;
   const semantics=createSemanticObserver(page);
@@ -214,10 +216,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }finally{page.off("framenavigated",onNavigate);}
     },reservation);
   }
-  async function capture(input,reservation=null){
-    if(!validBrowserCapture(input))return invalid();
-    const control=input.kind==="element"?controls[input.control]:null;
-    const output=await run(async()=>{
+  function captureSurface(control,reservation,render){
+    return run(async()=>{
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
@@ -229,13 +229,50 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       page.on?.("framenavigated",navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
-        const output=await renderOriginalPng(page,input,{locator:control?.locator(page),mask,dpr:deviceScaleFactor,
+        const output=await render({locator:control?.locator(page),mask,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
       }finally{page.off?.("framenavigated",navigation);}
     },reservation);
+  }
+  async function capture(input,reservation=null){
+    if(!validBrowserCapture(input))return invalid();
+    const control=input.kind==="element"?controls[input.control]:null;
+    const output=await captureSurface(control,reservation,options=>renderOriginalPng(page,input,options));
     return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
       output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};
+  }
+  async function preview(input){
+    if(!exact(input,[]))return invalid();
+    const output=await captureSurface(null,null,async({mask,timeout:limit})=>{
+      const size=page.viewportSize();
+      if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
+      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",mask:[mask],timeout:limit});
+      if(image.length>512*1024)return {status:"PREVIEW_TOO_LARGE"};
+      return {status:"OK",image,size};
+    });
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status};
+  }
+  function inspectObject(input,reservation=null){
+    if(!validObject(input))return invalid();
+    return run(async()=>{
+      const shown=scope(),object=shown?.object;
+      if(object?.kind!==input.kind)return {status:"SURFACE_NOT_OBSERVED"};
+      const protectedView=()=>page.locator(credentialSelector).count();
+      let navigated=false;
+      const onNavigate=frame=>{if(page.mainFrame()===frame)navigated=true;};
+      page.on("framenavigated",onNavigate);
+      try{
+        if(await protectedView())return {status:"FORBIDDEN"};
+        if(navigated)return {status:"SURFACE_NOT_OBSERVED"};
+        const result=await readVisibleObject(object);
+        if(await protectedView())return {status:"FORBIDDEN"};
+        if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
+        if(result.status==="OK"&&(result.data?.id!==object.id||(object.kind==="alert"&&result.data?.index!==object.index)))
+          return {status:"SURFACE_NOT_OBSERVED"};
+        return result;
+      }finally{page.off("framenavigated",onNavigate);}
+    },reservation);
   }
   function observe(input,reservation=null){
     if(!validObserve(input))return invalid();
@@ -252,11 +289,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"OK",data:scope()};
     },reservation);
   }
-  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture});
+  const objectTool=typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture,...objectTool});
   async function batch(input){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
-         typeof step.op==="string"&&Object.hasOwn(batchValidators,step.op)&&batchValidators[step.op](step.args)&&
+         typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&
          (!Object.hasOwn(step,"expect")||navigationTarget(step.expect))))
       return invalid();
     if(busy||batchReservation)return {status:"BROWSER_BUSY"};
@@ -276,7 +314,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{batchReservation=null;}
   }
   return Object.freeze({
-    capture,act_ref:actRef,ready,observe,navigate,batch,
+    capture,preview,act_ref:actRef,ready,observe,navigate,batch,...objectTool,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

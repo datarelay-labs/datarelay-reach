@@ -118,23 +118,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       return (await verifyAI()).authenticated===true?result:unavailable();
     })
   ])));
-  const ui=Object.freeze(Object.fromEntries(Object.entries(createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}))
-    .map(([name,fn])=>[name,markActivity(fn)])));
-  async function inspectVisibleObject(kind){
-    const before=await ui.snapshot();
-    if(before.status!=="OK")return before;
-    const object=before.data.object;
-    if(object?.kind!==kind)return {status:"SURFACE_NOT_OBSERVED"};
-    const {id,index,view}=object;
+  function readVisibleObject({kind,id,index}){
     const operation=kind==="dashboard"?"dashboard.custom.detail":kind+".detail";
-    const result=await guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
-    if(result.status!=="OK")return result;
-    const after=await ui.snapshot();
-    if(after.status!=="OK")return after;
-    const current=after.data.object;
-    if(current?.kind!==kind||current.id!==id||current.index!==index||current.view!==view)return {status:"SURFACE_NOT_OBSERVED"};
-    return result;
+    return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
   }
+  const ui=Object.freeze(Object.fromEntries(Object.entries(createBrowserNavigation(page,origin,verifyAI,
+    {captureAllowed,artifacts,readVisibleObject})).map(([name,fn])=>[name,markActivity(fn)])));
   function returnControl(){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
@@ -163,8 +152,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>inspectVisibleObject("case"),
-    inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectVisibleDashboard:()=>inspectVisibleObject("dashboard"),
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
+    inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),humanReady,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();

@@ -20,6 +20,9 @@ const tools=[
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
      role:choice("heading","tab","region","status","columnheader","rowheader","cell","button"),name:text,
      selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000}})],
+ ["inspect_object","Read allowed native API fields for the currently visible Case, Alert or custom Dashboard",
+   model({kind:choice("case","alert","dashboard")})],
+ ["preview","Return a separate masked image of the current approved DP viewport for model inspection",model()],
  ["click","Click a reviewed control on the current DP surface",model({control})],
  ["select","Select the reviewed Analysis or Timeline tab",model({control:choice("analysis","timeline")})],
  ["hover","Hover over a reviewed control",model({control})],
@@ -33,7 +36,7 @@ const tools=[
      rect:model({x:{type:"integer",minimum:0},y:{type:"integer",minimum:0},
        width:{type:"integer",minimum:1},height:{type:"integer",minimum:1}})},["kind"])]
 ];
-const batchable=new Set(["navigate","ready","act_ref","observe","capture"]);
+const batchable=new Set(["navigate","ready","act_ref","observe","capture","inspect_object"]);
 tools.push(["batch","Run an ordered batch of reviewed browser steps. The batch stops at the first failed step or unmet readiness check.",
  model({steps:{type:"array",minItems:1,maxItems:4,items:{oneOf:tools.filter(([op])=>batchable.has(op)).map(([op,,args])=>
    model({op:choice(op),args,expect:target},["op","args"]))}}})]);

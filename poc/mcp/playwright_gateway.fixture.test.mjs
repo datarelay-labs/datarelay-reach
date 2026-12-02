@@ -95,6 +95,8 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    await client.connect(ct);
    const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
    assert.deepEqual(await call("browser_snapshot"),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"AUTH_REQUIRED"});
    assert.equal(await binding.returnControl(),true);
    assert.equal(revoked,true);
    assert.equal(tokens,1);
@@ -103,7 +105,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await binding.inspectVisibleCase(),{status:"SURFACE_NOT_OBSERVED"});
    assert.deepEqual(await call("browser_navigate",{surface:"case_detail",id:"case-1"}),
      {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
-   assert.deepEqual(await binding.inspectVisibleCase(),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
+   assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
      status:"New",severity:"Low",alert_count:2}});
    assert.equal((await call("browser_select",{control:"timeline"})).status,"OK");
    assert.equal(await fixturePage.locator("#tab").textContent(),"case timeline");
@@ -116,7 +118,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      {status:"OK",data:{surface:"alert_detail",object:{kind:"alert",id:alertId,index:alertIndex}}});
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
    alertMode="foreign";
-   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("browser_inspect_object",{kind:"alert"}),{status:"FORBIDDEN"});
    alertMode="missing";
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
@@ -142,6 +144,14 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    const retrieved=(await client.readResource({uri:capture.data.uri})).contents[0];
    const bytes=Buffer.from(retrieved.blob,"base64");
    assert.equal(createHash("sha256").update(bytes).digest("hex"),capture.data.sha256);
+   const preview=await client.callTool({name:"browser_preview",arguments:{}});
+   assert.equal(preview.isError,false);
+   assert.equal(preview.content[0].type,"image");
+   assert.equal(preview.content[0].mimeType,"image/jpeg");
+   assert.equal(Buffer.from(preview.content[0].data,"base64").readUInt16BE(0),0xffd8);
+   const previewInfo=JSON.parse(preview.content[1].text).data;
+   assert.deepEqual(previewInfo,{surface:"dashboard",width:1280,height:720,masked:true});
+   assert.notEqual(preview.content[0].data,retrieved.blob);
    // A model can inspect the same capture visually; the image content is the unmodified original (no re-encoding).
    const viewed=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
    assert.equal(viewed.isError,false);
@@ -151,6 +161,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal((await call("logout")).status,"OK");
    assert.equal(logouts,1);
    assert.equal(fixturePage.isClosed(),true);
+   assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
    await assert.rejects(client.readResource({uri:capture.data.uri}),/Artifact unavailable/);
    const afterLogout=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
    assert.equal(afterLogout.isError,true);
