@@ -15,17 +15,17 @@ export function installGracefulShutdown(runtime,{signals=["SIGTERM","SIGINT"],ti
  const handlers=new Map();
  function stop(signal="MANUAL"){
    stopping??=(async()=>{
-     let timer,code=1;
+     let timer,code=1,reason="CLOSE_FAILED";
      try{
        const finished=await Promise.race([
          Promise.resolve().then(()=>runtime.close()).then(()=>true),
          new Promise(resolve=>{timer=setTimeout(()=>resolve(false),timeoutMs);timer.unref?.();})
        ]);
-       code=finished?0:1;
-     }catch{code=1;}
+       code=finished?0:1;reason=finished?undefined:"TIMEOUT";
+     }catch(error){code=1;reason=typeof error?.code==="string"&&/^[A-Z0-9_]{1,64}$/.test(error.code)?error.code:"CLOSE_FAILED";}
      finally{clearTimeout(timer);}
-     // Only the signal name and exit status are reported: never session or error detail.
-     try{onResult({signal,exit_code:code});}catch{}
+     // Only the signal name, exit status and a fixed reason code are reported: never session or error detail.
+     try{onResult(code===0?{signal,exit_code:code}:{signal,exit_code:code,reason});}catch{}
      target.exit(code);
      return code;
    })();

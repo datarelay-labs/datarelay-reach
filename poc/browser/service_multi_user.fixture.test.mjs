@@ -434,7 +434,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   await Promise.all([linkOf(a),linkOf(b)]);
 
   child.kill("SIGTERM");
-  assert.deepEqual(await Promise.race([exited,new Promise((_,reject)=>setTimeout(()=>reject(Error("service did not stop")),30000))]),{code:0,signal:null});
+  const stopped=await Promise.race([exited,new Promise((_,reject)=>setTimeout(()=>reject(Error("service did not stop")),30000))]);
+  assert.deepEqual(stopped,{code:0,signal:null},"launcher log tail: "+(out+err).split("\n").filter(line=>/"event":"(shutdown|consent_flight|native_approval)"/.test(line)).slice(-6).join(" | "));
   assert.deepEqual(await owned(pid),[]);
   for(const secret of [alice.invitation,bob.invitation])assert.ok(!out.includes(secret)&&!err.includes(secret));
  }finally{

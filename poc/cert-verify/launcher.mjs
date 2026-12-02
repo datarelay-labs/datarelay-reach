@@ -150,10 +150,20 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
  const stopReload=()=>processHandle.removeListener("SIGHUP",onReload);
  processHandle.on("SIGHUP",onReload);
  const installed=installGracefulShutdown(runtime,{process:processHandle,
-   onResult:result=>{stopReload();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code}));}});
+   onResult:result=>{stopReload();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code,...(result.reason?{reason:result.reason,cleanup:cleanupCounts(runtime)}:{})}));}});
  const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopReload();return installed.dispose(...args);}});
  log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions}));
  return Object.freeze({runtime,shutdown});
+}
+
+// Aggregate, non-identifying cleanup counters for a shutdown that did not finish.
+function cleanupCounts(runtime){
+ try{
+  const health=runtime?.health?.(),cleanup=health?.cleanup,count=value=>Number.isSafeInteger(value)?value:undefined;
+  return {transport_complete:cleanup?.transport?.complete===true,native_reservations:count(cleanup?.native_reservations),
+   pending_native_preparation:count(cleanup?.pending_native_preparation),
+   controller_cleanup:["NOT_RUN","PENDING","ACKNOWLEDGED","INCOMPLETE","FAILED"].includes(health?.controller_cleanup)?health.controller_cleanup:undefined};
+ }catch{return undefined;}
 }
 
 function parseArguments(argv){

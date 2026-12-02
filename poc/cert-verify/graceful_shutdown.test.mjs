@@ -38,14 +38,21 @@ test("failed or hung cleanup exits non-zero without leaking error detail",async(
  failing.target.emit("SIGTERM");
  await settle();
  assert.deepEqual(failing.exits,[1]);
- assert.deepEqual(failures,[{signal:"SIGTERM",exit_code:1}]);
+ assert.deepEqual(failures,[{signal:"SIGTERM",exit_code:1,reason:"CLOSE_FAILED"}]);
  assert.ok(!JSON.stringify(failures).includes("session-token-abc"));
 
- const hung=fakeProcess();
- installGracefulShutdown({close:()=>new Promise(()=>{})},{process:hung.target,timeoutMs:25});
+ const coded=fakeProcess(),codedResults=[];
+ installGracefulShutdown({close:async()=>{throw Object.assign(Error("token=abc"),{code:"RUNTIME_CLEANUP_INCOMPLETE"});}},{process:coded.target,onResult:value=>codedResults.push(value)});
+ coded.target.emit("SIGTERM");
+ await settle();
+ assert.deepEqual(codedResults,[{signal:"SIGTERM",exit_code:1,reason:"RUNTIME_CLEANUP_INCOMPLETE"}]);
+
+ const hung=fakeProcess(),hungResults=[];
+ installGracefulShutdown({close:()=>new Promise(()=>{})},{process:hung.target,timeoutMs:25,onResult:value=>hungResults.push(value)});
  hung.target.emit("SIGINT");
  await new Promise(resolve=>setTimeout(resolve,80));
  assert.deepEqual(hung.exits,[1]);
+ assert.deepEqual(hungResults,[{signal:"SIGINT",exit_code:1,reason:"TIMEOUT"}]);
 });
 
 test("an onResult failure cannot prevent exit, dispose removes handlers, and bad configuration is refused",async()=>{

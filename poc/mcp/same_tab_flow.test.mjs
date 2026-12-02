@@ -8,13 +8,13 @@ const resource="https://fixture.invalid/mcp",origin=new URL(resource).origin,red
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 async function harness(options={}){
- const state={link:null,authenticated:false,approvals:0,allocations:0,disposed:0,disposeMs:0,allow:true,members:[]};
+ const state={link:null,authenticated:false,approvals:0,allocations:0,disposed:0,disposeMs:0,statusMs:0,allow:true,members:[]};
  const gateway=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,maxSessions:3,nativeLoginWaitMs:15000,nativeLoginPollMs:20,
   consentIdentify:req=>/(?:^|; )m=(alice|bob)/.exec(req.headers.cookie??"")?.[1]??null,
   consentSignInPath:"/native-login/member/",
   consentLoginLink:member=>member==="alice"?state.link:null,
   approve:async(_request,context)=>{state.approvals++;state.members.push(context?.member);return state.allow;},
-  prepareNativeBinding:async()=>{state.allocations++;return {proof:{status:async()=>({authenticated:state.authenticated,current_user_read:state.authenticated})},dispose:async()=>{await pause(state.disposeMs);state.disposed++;},close:async()=>{}};},
+  prepareNativeBinding:async()=>{state.allocations++;return {proof:{status:async()=>{if(state.statusMs)await pause(state.statusMs);return {authenticated:state.authenticated,current_user_read:state.authenticated};}},dispose:async()=>{await pause(state.disposeMs);state.disposed++;},close:async()=>{}};},
   ...options});
  const base=new URL(gateway.url).origin;
  const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
@@ -178,4 +178,15 @@ test("closing the Gateway during a pending sign-in returns only after the DP bin
  assert.equal(h.state.allocations,1);
  await h.gateway.close();
  assert.equal(h.state.disposed,h.state.allocations,"close() must not return while a detached attempt still holds its binding");
+});
+
+test("close() returns only when no approval is still preparing, even if the DP status check is slow",{timeout:20000},async()=>{
+ const h=await harness();
+ h.state.statusMs=500;
+ const first=await h.submit("alice");await first.body.cancel();
+ for(let attempt=0;attempt<100&&h.state.allocations<1;attempt++)await pause(20);
+ assert.equal(h.state.allocations,1);
+ await pause(100); // the approval is now inside a slow DP status check
+ await h.gateway.close();
+ assert.deepEqual(h.gateway.cleanupStatus(),{...h.gateway.cleanupStatus(),native_reservations:0,pending_native_preparation:0,complete:true});
 });

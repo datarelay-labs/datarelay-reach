@@ -170,3 +170,24 @@ test("no SIGHUP handler is left behind when startup fails",async()=>{
   assert.equal(f.proc.listenerCount("SIGHUP"),0);
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("an incomplete shutdown logs a fixed reason and aggregate cleanup counts only",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+  const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,
+   openRuntime:async(raw,options)=>{
+    const runtime=await f.openRuntime(raw,options);
+    return {...runtime,close:async()=>{throw Object.assign(Error("owner-token-abc"),{code:"RUNTIME_CLEANUP_INCOMPLETE"});},
+     health:()=>({state:"STOP_INCOMPLETE",controller_cleanup:"ACKNOWLEDGED",secret:"leak",
+      cleanup:{transport:{complete:true},native_reservations:0,pending_native_preparation:1,complete:false}})};
+   }});
+  f.proc.emit("SIGTERM");await settle();
+  assert.deepEqual(f.exits,[1]);
+  const shutdown=JSON.parse(f.lines.find(line=>line.includes('"event":"shutdown"')));
+  assert.deepEqual(shutdown,{event:"shutdown",signal:"SIGTERM",exit_code:1,reason:"RUNTIME_CLEANUP_INCOMPLETE",
+   cleanup:{transport_complete:true,native_reservations:0,pending_native_preparation:1,controller_cleanup:"ACKNOWLEDGED"}});
+  const output=f.lines.join("\n");
+  assert.ok(!output.includes("owner-token-abc")&&!output.includes("leak"));
+  started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
