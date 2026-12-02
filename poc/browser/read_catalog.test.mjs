@@ -5359,3 +5359,84 @@ test("case comment creation verifies new native comment and case scope without r
    else globalThis.location=oldLocation;
  }
 });
+
+test("case creation checks exact scoped SER alert references and verifies saved links",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const alerts=[{_id:"alert-1",_index:"aella-ser-2026.12.01"},{_id:"alert-1",_index:"aella-ser-2026.12.02"},
+   {_id:"alert-2",_index:"aella-ser-2026.12.02"}];
+ const row={_id:"case-1",cust_id:identity.cust_id,org_id:identity.org_id};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,lookups,reads;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="identity-swapped"&&writes?
+     {...identity,user_id:"other"}:identity});
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(url==="/api/asset_events"){
+     lookups++;
+     assert.equal(options.method,"POST");
+     const {query}=JSON.parse(options.body);
+     assert.deepEqual(query._source,["tenantid"]);
+     assert.equal(query.size,alerts.length);
+     assert.deepEqual(query.query.constant_score.filter.bool,{
+       must:[{term:{"tenantid.keyword":"tenant-a"}}],minimum_should_match:1,
+       should:[{bool:{filter:[{term:{_index:alerts[0]._index}},{ids:{values:["alert-1"]}}]}},
+               {bool:{filter:[{term:{_index:alerts[1]._index}},{ids:{values:["alert-1","alert-2"]}}]}}]});
+     if(mode==="read-denied")return response({},403);
+     const hits=alerts.map(ref=>({...ref,_source:{tenantid:mode==="foreign"?"tenant-b":"tenant-a"}}));
+     if(mode==="missing")hits.pop();
+     if(mode==="wrong-index")hits[0]._index="aella-ser-unrequested";
+     return response({data:{timed_out:mode==="timeout",_shards:{failed:0},hits:{hits}}});
+   }
+   if(url==="/api/cases"){
+     assert.equal(options.method,"POST");
+     writes++;
+     assert.deepEqual(JSON.parse(options.body),{cust_id:row.cust_id,alerts});
+     if(mode==="edit-denied")return response({},403);
+     if(mode==="invalid-native")return response({},422);
+     return response({data:row});
+   }
+   assert.equal(options.method,"GET");
+   reads++;
+   if(url===detail)return response({data:mode==="scope-changed"?{...row,cust_id:"tenant-b"}:row});
+   assert.equal(url,detail+"/alerts");
+   return response({data:mode==="wrong-links"?[alerts[0],alerts[0],alerts[2]]:alerts.toReversed()});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).createCase,undefined);
+   assert.throws(()=>operation("case.create"));
+   for(const [scenario,status,count] of [["success","OK",1],["missing","NOT_OBSERVED",0],["wrong-index","NOT_OBSERVED",0],
+     ["foreign","FORBIDDEN",0],["read-denied","FORBIDDEN",0],["timeout","UPSTREAM_ERROR",0],
+     ["edit-denied","FORBIDDEN",1],["invalid-native","INVALID_INPUT",1],["wrong-links","OUTCOME_UNKNOWN",1],
+     ["scope-changed","OUTCOME_UNKNOWN",1],["identity-swapped","OUTCOME_UNKNOWN",1]]){
+     [mode,writes,lookups,reads]=[scenario,0,0,0];
+     const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
+     const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCaseCreate:true}),identity.name));
+     const request={alerts};
+     assert.deepEqual(await proof.createCaseCandidate(request),status==="OK"?
+       {status,data:{id:row._id,alert_count:alerts.length}}:{status},scenario);
+     assert.equal(lookups,1,scenario);
+     assert.equal(writes,count,scenario);
+     if(status==="OK")assert.equal(reads,2);
+     await lifecycle.dispose();
+     assert.deepEqual(await proof.createCaseCandidate(request),{status:"AUTH_REQUIRED"});
+   }
+   [mode,writes,lookups,reads]=["success",0,0,0];
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowCaseCreate:true}),identity.name);
+   for(const invalid of [{alerts:[],cust_id:"other"},{alerts:[]},{alerts:[alerts[0],alerts[0]]},
+     {alerts:[{...alerts[0],_index:"aella-ser-*"}]},{alerts:[{...alerts[0],_id:"a/b"}]}])
+     assert.deepEqual(await proof.createCaseCandidate(invalid),{status:"INVALID_INPUT"});
+   assert.equal(lookups,0);
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

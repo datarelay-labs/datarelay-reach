@@ -52,6 +52,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateNotificationRecipientsCandidate==="function"?{updateNotificationRecipientsCandidate:writeGuard(proof.updateNotificationRecipientsCandidate)}:{}),
     ...(typeof proof.updateNotificationFlagCandidate==="function"?{updateNotificationFlagCandidate:writeGuard(proof.updateNotificationFlagCandidate)}:{}),
     ...(typeof proof.enableTipFeedCandidate==="function"?{enableTipFeedCandidate:writeGuard(proof.enableTipFeedCandidate)}:{}),
+    ...(typeof proof.createCaseCandidate==="function"?{createCaseCandidate:writeGuard(proof.createCaseCandidate)}:{}),
     ...(typeof proof.createCaseCommentCandidate==="function"?{createCaseCommentCandidate:writeGuard(proof.createCaseCommentCandidate)}:{}),
     ...(typeof proof.updateCaseStatusCandidate==="function"?{updateCaseStatusCandidate:writeGuard(proof.updateCaseStatusCandidate)}:{}),
     ...(typeof proof.renameCaseCandidate==="function"?{renameCaseCandidate:writeGuard(proof.renameCaseCandidate)}:{}),
