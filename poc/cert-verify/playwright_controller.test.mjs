@@ -27,3 +27,53 @@ test("the Playwright controller requires trusted owner admission bound to one en
  assert.equal(await controller.ready({}),false);
  assert.equal(await controller.approve(request),false);
 });
+
+test("a service lease is released exactly when its request can no longer become a binding",async()=>{
+ const resource="https://fixture.invalid/mcp";
+ const pin="sha256//"+Buffer.alloc(32).toString("base64");
+ let released=0,contexts=[],opened=[],failOpen=false;
+ const target=(extra={})=>({origin:"https://dp-fixture.invalid",pin,owner:"alice",account:"alice-dp",release:()=>{released++;},...extra});
+ let next=()=>target();
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
+  authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
+  admit:async(request,context)=>{contexts.push(context);return next(request);},
+  openBinding:async options=>{opened.push(options);if(failOpen)throw Error("browser unavailable");return {options};}});
+ const make=()=>{const abort=new AbortController();return {abort,request:{request_id:"r"+Math.random(),resource,signal:abort.signal}};};
+ // the member context from consent reaches admission untouched
+ let one=make();
+ assert.equal(await controller.approve(one.request,{member:"alice"}),true);
+ assert.deepEqual(contexts,[{member:"alice"}]);
+ // approved but never prepared: aborting the request releases the lease once
+ one.abort.abort();one.abort.abort();
+ assert.equal(released,1);
+ // an admission the controller refuses is released immediately
+ next=()=>target({account:"bad account"});
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),false);
+ assert.equal(released,2);
+ next=()=>target({origin:"http://insecure.invalid"});
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),false);
+ assert.equal(released,3);
+ next=()=>null;
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),false);
+ assert.equal(released,3);
+ // a failed browser launch releases the lease
+ next=()=>target();failOpen=true;
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
+ await assert.rejects(controller.prepareNativeBinding(one.request,()=>{}),/browser unavailable/);
+ assert.equal(released,4);
+ // a bound session keeps its lease until the binding itself closes; abort afterwards does not free it
+ failOpen=false;
+ let closedCalls=0;
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
+ await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
+ assert.equal(opened.at(-1).idleTtlMs,1800000);
+ one.abort.abort();
+ assert.equal(released,4);
+ opened.at(-1).onClosed();opened.at(-1).onClosed();
+ assert.equal(released,5);assert.equal(closedCalls,2);
+ // closing the controller frees leases that were approved but not yet prepared
+ one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),true);
+ await controller.close();
+ assert.equal(released,6);
+ assert.equal(controller.consentIdentify,null);assert.equal(controller.consentSignInPath,null);
+});

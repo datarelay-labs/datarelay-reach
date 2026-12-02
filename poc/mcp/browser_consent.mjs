@@ -7,17 +7,21 @@ const keys=new Set(["client_id","redirect_uri","response_type","code_challenge",
 const opaque=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const hash=s=>createHash("sha256").update(s).digest("hex");
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;", "'":"&#39;"}[c]));
-export function createBrowserConsent({resource,lookupClient,callbackAllowed,registeredCallbackAllowed=(registered,requested)=>registered.includes(requested)&&callbackAllowed(requested),clock=()=>Date.now(),ttlMs=120000,capacity=32}){
+export function createBrowserConsent({resource,lookupClient,callbackAllowed,registeredCallbackAllowed=(registered,requested)=>registered.includes(requested)&&callbackAllowed(requested),clock=()=>Date.now(),ttlMs=120000,capacity=32,identify=null,signInPath=null}){
  const target=new URL(resource),origin=target.origin;
  if(target.protocol!=="https:"||target.href!==resource||target.pathname!=="/mcp"||target.username||target.password||target.search||target.hash||typeof lookupClient!=="function"||typeof callbackAllowed!=="function"||typeof registeredCallbackAllowed!=="function"||typeof clock!=="function"||!Number.isSafeInteger(ttlMs)||ttlMs<1000||ttlMs>120000||!Number.isSafeInteger(capacity)||capacity<1||capacity>64)throw Error("Invalid trusted consent configuration");
+ if((identify!==null&&typeof identify!=="function")||(signInPath!==null&&!/^\/[A-Za-z0-9\/_.-]{0,128}$/u.test(signInPath)))throw Error("Invalid trusted consent configuration");
  const pending=new Map(),local=new AsyncLocalStorage();let closed=false;
  function sweep(){const now=clock();for(const [k,v] of pending)if(v.expires<=now)pending.delete(k);}
  function headers(res,callbackOrigin){res.set({"Cache-Control":"no-store","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"+(callbackOrigin?" "+callbackOrigin:"")});}
+ function signInRequired(res){headers(res);return res.status(401).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title><h1>Sign in first</h1><p>Open <a href="'+esc(signInPath)+'">the team sign-in page</a>, sign in with your own invitation, then start the connection again from your assistant.</p>');}
  function reject(res,status=400){headers(res);return res.status(status).type("text").send("Connection approval unavailable.");}
  const router=express.Router();
  router.use((req,res,next)=>["GET","POST"].includes(req.method)?next():reject(res,405));
  router.get("/",async(req,res)=>{
    sweep();if(closed)return reject(res,503);if(pending.size>=capacity)return reject(res,429);
+   // Service mode: only a signed-in member can open an approval; the nonce is bound to them.
+   const member=identify?identify(req):null;if(identify&&!member)return signInPath?signInRequired(res):reject(res,401);
    const q=req.query;
    if(Object.keys(q).some(k=>!keys.has(k)||typeof q[k]!=="string"||q[k].length>2048)||typeof q.client_id!=="string"||!q.client_id||q.response_type!=="code"||q.code_challenge_method!=="S256"||!opaque(q.code_challenge)||(q.resource!==undefined&&q.resource!==resource)||(q.scope!==undefined&&q.scope!=="mcp:tools")||(q.state?.length??0)>512)return reject(res);
    let client;try{client=await lookupClient(q.client_id);}catch{return reject(res);}
@@ -25,7 +29,7 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    if(!client||!redirect||!registeredCallbackAllowed(client.redirect_uris,redirect))return reject(res);
    if(closed)return reject(res,503);if(pending.size>=capacity)return reject(res,429);
    const nonce=randomBytes(32).toString("base64url"),params=Object.freeze({...q,redirect_uri:redirect});
-   pending.set(hash(nonce),{params,expires:clock()+ttlMs});
+   pending.set(hash(nonce),{params,member,expires:clock()+ttlMs});
    headers(res,new URL(redirect).origin);
    res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title><h1>Approve MCP connection</h1><p>Gateway: <strong>'+esc(origin)+'</strong><br>Client callback: <strong>'+esc(new URL(redirect).origin)+'</strong></p><p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method="post" action="/authorize"><input type="hidden" name="request" value="'+nonce+'"><button type="submit" name="decision" value="approve">Continue</button> <button type="submit" name="decision" value="deny">Cancel</button></form></html>');
  });
@@ -35,12 +39,13 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    const b=req.body;if(!b||Object.keys(b).length!==2||!opaque(b.request)||!["approve","deny"].includes(b.decision))return reject(res);
    const key=hash(b.request),entry=pending.get(key);if(!entry)return reject(res,403);
    pending.delete(key);headers(res,new URL(entry.params.redirect_uri).origin);
+   if(identify){const current=identify(req);if(!current||current!==entry.member)return reject(res,403);}
    req.body={...entry.params};
    // Only the exact registered request gets a one-time consent context.
-   local.run({params:entry.params,approved:b.decision==="approve",used:false},next);
+   local.run({params:entry.params,approved:b.decision==="approve",used:false,member:entry.member??null},next);
  });
  // Body-parser errors can contain submitted content: never log them.
  router.use((_error,_req,res,_next)=>reject(res,400));
  function approved(request){const a=local.getStore();if(closed||!a||a.used)return false;a.used=true;return a.approved&&a.params.client_id===request.client_id&&a.params.redirect_uri===request.redirect_uri&&request.resource===resource&&request.scope==="mcp:tools";}
- return Object.freeze({router,approved,close:()=>{closed=true;pending.clear();}});
+ return Object.freeze({router,approved,member:()=>local.getStore()?.member??null,close:()=>{closed=true;pending.clear();}});
 }

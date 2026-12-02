@@ -10,7 +10,7 @@ import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 
 export async function openPlaywrightBinding({origin,pin,account,allowRequest,attachHuman,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,captureAllowed=()=>false,headless=true}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
@@ -61,7 +61,7 @@ export async function openPlaywrightBinding({origin,pin,account,allowRequest,att
    const page=context.pages()[0]??await context.newPage();
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="AI";

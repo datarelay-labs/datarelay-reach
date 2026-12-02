@@ -7,42 +7,52 @@ import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
 
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,router:ownerRouter,close:closeOwner}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,openBinding}){
  const url=new URL(resource);
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
     url.username||url.password||url.search||url.hash||
     ![authorizeOwner,admit,publishLogin,ownerChannelReady].every(value=>typeof value==="function")||
     ![loginTtlMs,sessionTtlMs].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647)||
-    (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function"))
+    (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function")||
+    (idleTtlMs!==undefined&&!(Number.isSafeInteger(idleTtlMs)&&idleTtlMs>0&&idleTtlMs<=2147483647))||
+    (identify!==undefined&&typeof identify!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner});
- const approved=new WeakMap();
+ const approved=new WeakMap(),outstanding=new Set();
  let closed=false;
  return Object.freeze({
    // The owner console (when supplied) is served first on /native-login/owner;
    // every other path reaches the human login channel unchanged.
    nativeLoginRouter:ownerRouter?(req,res,next)=>ownerRouter(req,res,error=>error?next(error):human.router(req,res,next)):human.router,
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
-   approve:async request=>{
+   approve:async(request,context)=>{
      if(closed||request?.resource!==resource||!(request.signal instanceof AbortSignal)||request.signal.aborted)
        return false;
-     const target=await admit(request);
+     // Service mode: `context` carries the member who signed in on the trusted consent page.
+     const target=await admit(request,context);
+     // A lease taken by admission is owed back on every path that does not end in a live binding.
+     let freed=false;
+     const release=()=>{if(freed)return;freed=true;outstanding.delete(release);try{target?.release?.();}catch{}};
+     if(typeof target?.release==="function")outstanding.add(release);
      if(closed||request.signal.aborted||typeof target?.owner!=="string"||!target.owner||
         typeof target.account!=="string"||!target.account||target.account.length>256||
-        /[\s/\x00-\x1f\x7f]/u.test(target.account))return false;
+        /[\s/\x00-\x1f\x7f]/u.test(target.account)){release();return false;}
      const {origin,pin,owner,account,captureSurfaces}=target;
-     try{if(!settings(origin,pin).pin)return false;}catch{return false;}
-     if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string")))
-       return false;
-     approved.set(request,{origin,pin,owner,account,captureSurfaces:new Set(captureSurfaces)});
+     try{if(!settings(origin,pin).pin){release();return false;}}catch{release();return false;}
+     if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string"))){release();return false;}
+     const entry={origin,pin,owner,account,captureSurfaces:new Set(captureSurfaces),release};
+     approved.set(request,entry);
+     request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
      return true;
    },
    prepareNativeBinding:async(request,onClosed)=>{
      const target=approved.get(request);
      approved.delete(request);
-     if(closed||!target||request.signal.aborted)throw Error("Native login admission unavailable");
-     const {openPlaywrightBinding}=await import("../browser/playwright_binding.mjs");
-     return openPlaywrightBinding({origin:target.origin,pin:target.pin,account:target.account,onClosed,
+     if(closed||!target||request.signal.aborted){target?.release();throw Error("Native login admission unavailable");}
+     try{
+     const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
+     return await open({origin:target.origin,pin:target.pin,account:target.account,
+       onClosed:()=>{target.release();onClosed();},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:allowPlaywrightRequest,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,signal,returnControl})=>{
@@ -59,8 +69,12 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
          }
        }
      });
+     }catch(error){target.release();throw error;}
    },
-   close:async()=>{closed=true;await human.close();await closeOwner?.();}
+   // Member identification for the trusted consent page (service mode); null in single-owner mode.
+   consentIdentify:identify??null,
+   consentSignInPath:signInPath??null,
+   close:async()=>{closed=true;for(const release of [...outstanding])release();await human.close();await closeOwner?.();}
  });
 }
 

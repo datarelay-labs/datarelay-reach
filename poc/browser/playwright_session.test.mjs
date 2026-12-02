@@ -88,3 +88,42 @@ test("login and session expiration close the private browser and reject late han
    assert.ok(session.state.evaluations.includes("logout"));
  }finally{clearTimeout(keepAlive);}
 });
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+test("idle expiry: background status polling never extends a session, real tool use does, native expiry still caps it",async()=>{
+ const keepAlive=setTimeout(()=>{},5000);
+ try{
+  // 1. only background polling: closes at the idle limit
+  const polled=fixture({sessionTtlMs:5000,idleTtlMs:150});
+  assert.equal(await polled.binding.returnControl(),true);
+  const started=Date.now(),cleanup=once(polled.state.notifications,"cleanup");
+  const poll=setInterval(()=>{void polled.binding.proof.status();},30);
+  await cleanup;clearInterval(poll);
+  assert.ok(Date.now()-started<450,"polling kept the session alive");
+  assert.equal(polled.state.closed,1);
+  // 2. real activity inside the idle window keeps it open; silence then closes it
+  const used=fixture({sessionTtlMs:5000,idleTtlMs:150});
+  assert.equal(await used.binding.returnControl(),true);
+  const begin=Date.now();
+  while(Date.now()-begin<500){
+   const result=await used.binding.proof.inspectSystemCandidate("system.version");
+   assert.notEqual(result.authenticated,false);
+   await sleep(60);
+  }
+  assert.equal(used.state.closed,0);
+  await once(used.state.notifications,"cleanup");
+  assert.equal(used.state.closed,1);
+  // 3. the absolute session limit (native expiry) still wins over activity
+  const capped=fixture({sessionTtlMs:350,idleTtlMs:300});
+  assert.equal(await capped.binding.returnControl(),true);
+  const t0=Date.now(),done=once(capped.state.notifications,"cleanup");
+  const busy=setInterval(()=>{void capped.binding.proof.inspectSystemCandidate("system.version").catch(()=>{});},50);
+  await done;clearInterval(busy);
+  assert.ok(Date.now()-t0<700,"activity extended past the native expiry");
+ }finally{clearTimeout(keepAlive);}
+});
+
+test("idle limit configuration is validated",()=>{
+ for(const idleTtlMs of [0,-1,1.5,"1",2**31])assert.throws(()=>fixture({idleTtlMs}),/Invalid trusted Playwright binding/);
+});

@@ -14,14 +14,14 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{}}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
      ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed].every(fn=>typeof fn==="function")||
-     !duration(loginTtlMs)||!duration(sessionTtlMs))throw Error("Invalid trusted Playwright binding");
+     !duration(loginTtlMs)||!duration(sessionTtlMs)||(idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
-  let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult;
+  let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult,absoluteEnd=0;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
@@ -46,6 +46,15 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     timer=setTimeout(browserClosed,ms);
     timer.unref?.();
   }
+  // Inactivity limit (service mode): only real tool use counts. Background proof
+  // polling (`status`) never extends a session, and the session's own absolute
+  // limit (native expiry) always wins.
+  function touch(){
+    if(idleTtlMs===null||phase!=="AI")return;
+    deadline(Math.max(1,Math.min(idleTtlMs,absoluteEnd-Date.now())));
+  }
+  const touching=functions=>Object.freeze(Object.fromEntries(Object.entries(functions).map(([name,fn])=>
+    [name,typeof fn==="function"?(...args)=>{touch();return fn(...args);}:fn])));
   function fixedPage(allowed,functions){
     return {
       url:()=>page.url(),
@@ -90,12 +99,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   const artifacts=createSessionArtifacts({origin,verify:verifyAI});
   const guarded=lifecycle.wrapProof(Object.fromEntries(Object.entries(bound).map(([operation,fn])=>[operation,
     operation==="status"?verifyAI:async(...args)=>{
+      touch();
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:unavailable();
     }
   ])));
-  const ui=createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts});
+  const ui=touching(createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}));
   async function inspectVisibleCase(){
     const before=await ui.snapshot();
     if(before.status!=="OK")return before;
@@ -120,7 +130,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
            !/^[a-f0-9]{64}$/.test(result.binding))return false;
         fingerprint=result.binding;
         phase="AI";
-        deadline(sessionTtlMs);
+        absoluteEnd=Date.now()+sessionTtlMs;
+        deadline(idleTtlMs===null?sessionTtlMs:Math.min(idleTtlMs,sessionTtlMs));
         return true;
       }catch{return false;}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
@@ -136,7 +147,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:(...args)=>{touch();return artifacts.read(...args);},returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

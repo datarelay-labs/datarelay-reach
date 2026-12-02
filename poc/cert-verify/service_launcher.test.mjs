@@ -1,0 +1,129 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
+import {mkdtemp,writeFile,readFile,stat,chmod,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {startServiceLauncher,readRoster} from "./launcher.mjs";
+import {addMember,removeMember,listMembers} from "./members_cli.mjs";
+import {hashInvitation} from "../mcp/member_channel.mjs";
+
+const config={version:1,mode:"central",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18547,maxSessions:10};
+const code=letter=>letter.repeat(43);
+const roster=(extra={})=>({version:1,members:[{id:"alice",codeHash:hashInvitation(code("a"))},{id:"bob",codeHash:hashInvitation(code("b"))}],
+ dp:{allowCidrs:["10.0.0.0/8"],allowHosts:["*.example.invalid"],approvedPins:{}},captureSurfaces:["dashboard"],...extra});
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+async function workspace(content=roster(),mode=0o600,cfg=config){
+ const dir=await mkdtemp(join(tmpdir(),"isoc-service-launcher-"));
+ const paths={dir,configPath:join(dir,"deployment.json"),membersPath:join(dir,"members.json")};
+ await writeFile(paths.configPath,JSON.stringify(cfg));
+ await writeFile(paths.membersPath,typeof content==="string"?content:JSON.stringify(content),{mode});
+ await chmod(paths.membersPath,mode);
+ return paths;
+}
+function fakes(){
+ const lines=[],proc=new EventEmitter(),exits=[];
+ proc.exit=code=>{exits.push(code);};
+ const state={opened:0,closed:0};
+ return {lines,proc,exits,state,log:line=>lines.push(line),
+  preflight:async()=>({prerequisites_ready:true}),
+  openRuntime:async(raw,{ownerChannel,onDiagnostic})=>{
+   state.opened++;state.raw=raw;state.channel=ownerChannel;state.onDiagnostic=onDiagnostic;
+   return {url:"https://gateway.example.invalid/mcp",close:async()=>{state.closed++;}};
+  }};
+}
+const refused=(promise,expected)=>assert.rejects(promise,error=>error.code===expected&&!/[a-f0-9]{64}/u.test(error.message));
+
+test("service launcher builds the member channel from the roster and stops cleanly",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+  const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+  assert.equal(f.state.opened,1);
+  const channel=f.state.channel;
+  assert.equal(channel.idleTtlMs,30*60*1000);
+  assert.equal(channel.sessionTtlMs,30*60*1000);
+  assert.equal(typeof channel.identify,"function");
+  assert.equal(typeof channel.router,"function");
+  assert.equal(await channel.ownerChannelReady(),true);
+  assert.deepEqual(JSON.parse(f.lines[0]),{event:"started",mode:"central",port:18547,max_sessions:10});
+  f.proc.emit("SIGTERM");await settle();
+  assert.equal(f.state.closed,1);assert.deepEqual(f.exits,[0]);
+  assert.equal(await channel.ownerChannelReady(),true);   // runtime close owns the channel close via the controller
+  started.shutdown.dispose();
+  const output=f.lines.join("\n");
+  assert.ok(!output.includes(hashInvitation(code("a")))&&!output.includes(code("a")));
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("service launcher refuses personal mode, loose permissions, malformed rosters and unready prerequisites",async()=>{
+ const f=fakes();
+ const run=paths=>startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+ const cases=[
+  [await workspace(roster(),0o600,{...config,mode:"personal",maxSessions:1}),"SERVICE_MODE_REQUIRES_CENTRAL"],
+  [await workspace(roster(),0o644),"ROSTER_FILE_NOT_PRIVATE"],
+  [await workspace("{not json"),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),extra:1}),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),members:[]}),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),members:[{id:"alice",codeHash:"short"}]}),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),dp:{allowCidrs:["nope"]}}),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),dp:{unknown:true}}),"INVALID_LAUNCHER_INPUT"],
+  [await workspace({...roster(),captureSurfaces:["Bad Name"]}),"INVALID_LAUNCHER_INPUT"],
+ ];
+ try{
+  for(const [paths,expected] of cases)await refused(run(paths),expected);
+  const ok=await workspace();
+  cases.push([ok]);
+  await refused(startServiceLauncher({...ok,log:f.log,processHandle:f.proc,preflight:async()=>({prerequisites_ready:false}),openRuntime:f.openRuntime}),"PREREQUISITES_NOT_READY");
+  assert.equal(f.state.opened,0);
+  assert.equal(f.proc.listenerCount("SIGTERM"),0);
+ }finally{for(const [paths] of cases)await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("a runtime start failure closes the member channel and reports only a code",async()=>{
+ const paths=await workspace(),f=fakes();
+ let channel;
+ try{
+  await refused(startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,
+   openRuntime:async(_raw,{ownerChannel})=>{channel=ownerChannel;throw Object.assign(Error("token-abc"),{code:"TRUSTED_LOGIN_CONTROLLER_NOT_READY"});}}),"TRUSTED_LOGIN_CONTROLLER_NOT_READY");
+  assert.equal(await channel.ownerChannelReady(),false);
+  assert.equal(f.proc.listenerCount("SIGTERM"),0);
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("readRoster returns frozen, validated roster data",async()=>{
+ const paths=await workspace();
+ try{
+  const value=await readRoster(paths.membersPath);
+  assert.deepEqual(value.members.map(member=>member.id),["alice","bob"]);
+  assert.deepEqual(value.dp.allowHosts,["*.example.invalid"]);
+  assert.ok(Object.isFrozen(value));
+  await assert.rejects(readRoster(join(paths.dir,"missing.json")),error=>error.code==="INVALID_LAUNCHER_INPUT");
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("roster admin issues per-member invitations whose plain code is shown once and never stored",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"isoc-roster-admin-"));
+ const path=join(dir,"members.json");
+ try{
+  const alice=await addMember(path,"alice");
+  const bob=await addMember(path,"bob");
+  assert.match(alice.invitation,/^[A-Za-z0-9_-]{43}$/u);
+  assert.notEqual(alice.invitation,bob.invitation);
+  assert.equal((await stat(path)).mode&0o777,0o600);
+  const text=await readFile(path,"utf8");
+  assert.ok(!text.includes(alice.invitation)&&!text.includes(bob.invitation));
+  assert.ok(text.includes(hashInvitation(alice.invitation)));
+  assert.deepEqual(await listMembers(path),["alice","bob"]);
+  await assert.rejects(addMember(path,"alice"),/already exists/u);
+  await assert.rejects(addMember(path,"bad id"),/Invalid member id/u);
+  const rotated=await addMember(path,"alice",{rotate:true});
+  assert.notEqual(rotated.invitation,alice.invitation);
+  assert.equal((await readRoster(path)).members.find(member=>member.id==="alice").codeHash,hashInvitation(rotated.invitation));
+  assert.equal(await removeMember(path,"bob"),true);
+  assert.equal(await removeMember(path,"bob"),false);
+  assert.deepEqual(await listMembers(path),["alice"]);
+  // the file is loadable by the launcher without further edits
+  await assert.doesNotReject(readRoster(path));
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

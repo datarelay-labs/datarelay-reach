@@ -42,3 +42,46 @@ test("approval requests expire and capacity is bounded",{timeout:10000},async()=
  now=1000;const expired=await submit(n);assert.equal(expired.status,403);await expired.body.cancel();const fresh=await page();assert.equal(fresh.status,200);const m=(await fresh.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];assert.notEqual(n,m);consent.close();const shut=await submit(m);assert.equal(shut.status,503);await shut.body.cancel();
  }finally{consent.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test("member-bound consent: anonymous requests are refused and a nonce belongs to its member",{timeout:10000},async()=>{
+ const {createBrowserConsent}=await import("./browser_consent.mjs");const {default:express}=await import("express");
+ const identify=req=>{const m=/(?:^|; )member=([a-z]+)/.exec(req.headers.cookie??"");return m?m[1]:null;};
+ const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,signInPath:"/native-login/member/"});
+ const seen=[];const app=express();app.use("/authorize",consent.router);
+ app.post("/authorize",(req,res)=>{seen.push({member:consent.member(),approved:consent.approved({client_id:req.body.client_id,redirect_uri:req.body.redirect_uri,resource,scope:"mcp:tools"})});res.status(204).end();});
+ const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});const base="http://127.0.0.1:"+server.address().port;
+ const args={client_id:"fixture",redirect_uri:redirect,response_type:"code",code_challenge:randomBytes(32).toString("base64url"),code_challenge_method:"S256",resource};
+ const page=cookie=>fetch(base+"/authorize?"+new URLSearchParams(args),{headers:cookie?{Cookie:cookie}:{}});
+ const submit=(request,cookie)=>fetch(base+"/authorize",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded",...(cookie?{Cookie:cookie}:{})},body:new URLSearchParams({request,decision:"approve"})});
+ const nonce=async cookie=>(await (await page(cookie)).text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+ try{
+  const anonymous=await page();assert.equal(anonymous.status,401);
+  const guide=await anonymous.text();assert.match(guide,/href="\/native-login\/member\/"/);assert.match(anonymous.headers.get("content-type"),/html/);assert.doesNotMatch(guide,/fixture|code_challenge/);
+  const n=await nonce("member=alice");
+  const wrong=await submit(n,"member=bob");assert.equal(wrong.status,403);await wrong.body.cancel();assert.equal(seen.length,0);
+  const retry=await submit(n,"member=alice");assert.equal(retry.status,403);await retry.body.cancel();
+  const m=await nonce("member=alice");const none=await submit(m);assert.equal(none.status,403);await none.body.cancel();
+  const k=await nonce("member=alice");const ok=await submit(k,"member=alice");assert.equal(ok.status,204);await ok.arrayBuffer();
+  assert.deepEqual(seen,[{member:"alice",approved:true}]);assert.equal(consent.member(),null);
+ }finally{consent.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test("gateway hands the signed-in member to approve and refuses anonymous consent",{timeout:15000},async()=>{
+ const members=[];
+ const g=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,
+  consentIdentify:req=>/(?:^|; )m=(alice|bob)/.exec(req.headers.cookie??"")?.[1]??null,
+  approve:async(_request,context)=>{members.push(context?.member);return true;},
+  prepareNativeBinding:async()=>({proof:{status:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{},close:async()=>{}})});
+ const base=new URL(g.url).origin;
+ try{
+  const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+  const c=await reg.json();
+  const args={client_id:c.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(randomBytes(32)).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
+  const anonymous=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual"});assert.equal(anonymous.status,401);await anonymous.body.cancel();
+  const page=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:"m=alice"}});assert.equal(page.status,200);
+  const nonce=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  const done=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m=alice","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request:nonce,decision:"approve"})});
+  assert.equal(done.status,302);assert.ok(new URL(done.headers.get("location")).searchParams.get("code"));await done.body.cancel();
+  assert.deepEqual(members,["alice"]);
+ }finally{await g.close();}
+});

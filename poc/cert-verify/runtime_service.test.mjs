@@ -20,3 +20,24 @@ test("private runtime metadata and bearer denial; controller close exactly once"
  }finally{const a=service.close(),b=service.close();assert.equal(a,b);await a;}
  assert.equal(closed,1);
 });
+
+test("a service controller makes consent member-bound and its approval sees the member",{timeout:15000},async()=>{
+ const seen=[];
+ const controller={ready:async()=>true,prepareNativeBinding:async()=>{throw Error("not reached");},close:async()=>{},
+  consentIdentify:req=>/(?:^|; )m=(alice)/.exec(req.headers.cookie??"")?.[1]??null,consentSignInPath:"/native-login/member/",
+  approve:async(_request,context)=>{seen.push(context);return false;}};
+ const service=await openNativeRuntime({resource,redirects,controller,browserConsent:true});
+ try{
+  const base=new URL(service.url).origin;const origin=new URL(resource).origin;
+  const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:redirects,token_endpoint_auth_method:"none"})});
+  const client=await reg.json();
+  const args=new URLSearchParams({client_id:client.client_id,redirect_uri:redirects[0],response_type:"code",code_challenge:"A".repeat(43),code_challenge_method:"S256",resource,state:"s"});
+  const anonymous=await fetch(base+"/authorize?"+args,{redirect:"manual"});assert.equal(anonymous.status,401);assert.match(await anonymous.text(),/href="\/native-login\/member\/"/);
+  const page=await fetch(base+"/authorize?"+args,{redirect:"manual",headers:{Cookie:"m=alice"}});assert.equal(page.status,200);
+  const nonce=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  const done=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m=alice","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request:nonce,decision:"approve"})});
+  assert.equal(done.status,302);assert.equal(new URL(done.headers.get("location")).searchParams.get("error"),"access_denied");await done.body.cancel();
+  assert.deepEqual(seen,[{member:"alice"}]);
+ }finally{await service.close();}
+ await assert.rejects(openNativeRuntime({resource,redirects,controller:{...controller,consentIdentify:"x"}}),error=>error.code==="TRUSTED_LOGIN_CONTROLLER_REQUIRED");
+});

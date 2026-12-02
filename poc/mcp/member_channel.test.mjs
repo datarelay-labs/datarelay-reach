@@ -1,0 +1,232 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import {createHash} from "node:crypto";
+import express from "express";
+import {createMemberChannel,hashInvitation} from "./member_channel.mjs";
+
+const origin="https://gateway.example.test";
+const pinFor=byte=>"sha256//"+Buffer.alloc(32,byte).toString("base64");
+const code=letter=>letter.repeat(40);
+const uuid=n=>"11111111-2222-3333-4444-"+String(n).padStart(12,"0");
+const loginUrl=n=>origin+"/native-login/"+uuid(n)+"/";
+
+function fakePolicy(){
+ const calls=[];
+ const known={"dp-a.example.test":pinFor(1),"dp-b.example.test":pinFor(2)};
+ return {calls,pins:known,policy:{validate:async address=>{
+  calls.push(address);
+  const host=String(address).replace(/^https:\/\//u,"").replace(/[:/].*$/u,"");
+  if(!known[host]){const error=new Error("refused");error.code="DP_ADDRESS_FORBIDDEN";throw error;}
+  return {origin:"https://"+host,pin:known[host],source:"ca"};
+ }}};
+}
+function build(extra={}){
+ let now=1000;
+ const dp=fakePolicy();
+ const members=[{id:"alice",codeHash:hashInvitation(code("a"))},{id:"bob",codeHash:hashInvitation(code("b"))},{id:"carol",codeHash:hashInvitation(code("c"))}];
+ const channel=createMemberChannel({origin,members,dpPolicy:dp.policy,loginTtlMs:60000,sessionTtlMs:60000,maxSessions:3,
+  captureSurfaces:["dashboard"],clock:()=>now,...extra});
+ return {channel,dp,advance:ms=>{now+=ms;}};
+}
+async function serve(router){
+ const app=express();
+ app.use("/native-login",router);
+ const server=http.createServer(app);
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const port=server.address().port;
+ const call=(method,path,{headers={},body}={})=>new Promise((resolve,reject)=>{
+  const req=http.request({host:"127.0.0.1",port,method,path,headers:{...headers,...(body?{"content-type":"application/x-www-form-urlencoded","content-length":Buffer.byteLength(body)}:{})}},res=>{
+   const chunks=[];res.on("data",chunk=>chunks.push(chunk));
+   res.on("end",()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString()}));
+  });
+  req.on("error",reject);req.end(body);
+ });
+ return {call,close:()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);})};
+}
+const form=values=>new URLSearchParams(values).toString();
+const signIn=(web,member,secret,headers={Origin:origin})=>web.call("POST","/native-login/member/session",{headers,body:form({member,code:secret})});
+const cookieOf=response=>response.headers["set-cookie"][0].split(";")[0];
+const setTarget=(web,cookie,values)=>web.call("POST","/native-login/member/target",{headers:{Origin:origin,Cookie:cookie},body:form(values)});
+const asRequest=cookie=>({headers:{cookie}});
+
+async function member(web,name,secret,address,account){
+ const login=await signIn(web,name,secret);
+ assert.equal(login.status,303);
+ const cookie=cookieOf(login);
+ const saved=await setTarget(web,cookie,{address,account});
+ assert.equal(saved.status,303,saved.text);
+ return cookie;
+}
+
+test("each member signs in with their own invitation; there is no shared secret",async()=>{
+ const {channel}=build(),web=await serve(channel.router);
+ try{
+  const page=await web.call("GET","/native-login/member/");
+  assert.equal(page.status,200);assert.match(page.text,/name="member"/);assert.match(page.text,/type="password"/);
+  assert.equal(page.headers["cache-control"],"no-store");assert.equal(page.headers["referrer-policy"],"same-origin");
+  const wrong=await signIn(web,"alice",code("b"));           // another member's invitation
+  const unknown=await signIn(web,"mallory",code("a"));
+  assert.equal(wrong.status,403);assert.equal(unknown.status,403);assert.equal(wrong.text,unknown.text);
+  assert.equal((await signIn(web,"alice",code("a"),{Origin:"https://evil.example.test"})).status,403);
+  assert.equal((await signIn(web,"alice",code("a"),{})).status,403);
+  const ok=await signIn(web,"alice",code("a"));
+  assert.equal(ok.status,303);
+  const cookie=ok.headers["set-cookie"][0];
+  assert.match(cookie,/^__Host-isoc_member=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+  assert.equal(await channel.authorizeOwner(asRequest(cookieOf(ok))),"alice");
+  assert.equal(channel.identify(asRequest(cookieOf(ok))),"alice");
+  assert.equal(channel.identify({headers:{}}),null);
+  assert.equal(channel.idleTtlMs,30*60*1000);assert.equal(channel.signInPath,"/native-login/member/");
+  assert.equal(channel.identify(asRequest("__Host-isoc_member="+"x".repeat(43))),null);
+ }finally{await web.close();}
+});
+
+test("failed sign-ins lock out only the targeted member",async()=>{
+ const {channel,advance}=build({maxFailures:3,lockoutMs:30000}),web=await serve(channel.router);
+ try{
+  for(let i=0;i<3;i++)assert.equal((await signIn(web,"alice",code("x"))).status,403);
+  assert.equal((await signIn(web,"alice",code("a"))).status,429);   // even the right invitation waits
+  assert.equal((await signIn(web,"bob",code("b"))).status,303);     // others are unaffected
+  advance(30001);
+  assert.equal((await signIn(web,"alice",code("a"))).status,303);
+ }finally{await web.close();}
+});
+
+test("a member enters their own DP address and DP account on the trusted page",async()=>{
+ const {channel,dp}=build(),web=await serve(channel.router);
+ try{
+  const anonymous=await setTarget(web,"__Host-isoc_member="+"y".repeat(43),{address:"dp-a.example.test",account:"alice-dp"});
+  assert.equal(anonymous.status,401);assert.equal(dp.calls.length,0);
+  const cookie=cookieOf(await signIn(web,"alice",code("a")));
+  const refused=await setTarget(web,cookie,{address:"169.254.169.254",account:"alice-dp"});
+  assert.equal(refused.status,400);assert.doesNotMatch(refused.text,/169\.254/);
+  for(const account of ["","a b","a/b","x".repeat(300)])
+   assert.equal((await setTarget(web,cookie,{address:"dp-a.example.test",account})).status,400,account);
+  assert.equal((await setTarget(web,cookie,{address:"dp-a.example.test",account:"alice-dp",extra:"1"})).status,400);
+  assert.equal(await channel.admit({},{member:"alice"}),null);        // nothing saved yet
+  assert.equal((await setTarget(web,cookie,{address:"dp-a.example.test",account:"alice-dp"})).status,303);
+  const shown=await web.call("GET","/native-login/member/",{headers:{Cookie:cookie}});
+  assert.match(shown.text,/dp-a\.example\.test/);assert.match(shown.text,/alice-dp/);
+  assert.doesNotMatch(shown.text,/sha256\/\//);
+ }finally{await web.close();}
+});
+
+test("admission is per member: own DP, own account, one binding each, bounded in total",async()=>{
+ const {channel,dp}=build(),web=await serve(channel.router);
+ try{
+  await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  await member(web,"bob",code("b"),"dp-a.example.test","bob-dp");      // same DP, different user
+  await member(web,"carol",code("c"),"dp-b.example.test","carol-dp");  // different DP
+  const a=await channel.admit({},{member:"alice"});
+  const b=await channel.admit({},{member:"bob"});
+  const c=await channel.admit({},{member:"carol"});
+  assert.deepEqual([a.owner,a.account,a.origin,a.pin],["alice","alice-dp","https://dp-a.example.test",pinFor(1)]);
+  assert.deepEqual([b.owner,b.account,b.origin],["bob","bob-dp","https://dp-a.example.test"]);
+  assert.deepEqual([c.owner,c.account,c.origin,c.pin],["carol","carol-dp","https://dp-b.example.test",pinFor(2)]);
+  assert.deepEqual(a.captureSurfaces,["dashboard"]);
+  assert.equal(typeof a.release,"function");
+  assert.equal(await channel.admit({},{member:"alice"}),null);           // one binding per member
+  assert.equal(await channel.admit({},{member:"mallory"}),null);
+  assert.equal(await channel.admit({},{}),null);
+  assert.equal(await channel.admit({}),null);
+  assert.equal(channel.stats().leases,3);
+  a.release();a.release();                                               // idempotent
+  assert.equal(channel.stats().leases,2);
+  const again=await channel.admit({},{member:"alice"});
+  assert.equal(again.owner,"alice");
+  assert.ok(dp.calls.length>=6);                                         // DP is re-validated at admission
+ }finally{await web.close();}
+});
+
+test("total capacity stops further members without evicting anyone",async()=>{
+ const {channel}=build({maxSessions:2}),web=await serve(channel.router);
+ try{
+  await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  await member(web,"bob",code("b"),"dp-a.example.test","bob-dp");
+  await member(web,"carol",code("c"),"dp-b.example.test","carol-dp");
+  const a=await channel.admit({},{member:"alice"}),b=await channel.admit({},{member:"bob"});
+  assert.ok(a&&b);
+  assert.equal(await channel.admit({},{member:"carol"}),null);
+  assert.equal(channel.stats().leases,2);
+  a.release();
+  assert.equal((await channel.admit({},{member:"carol"})).owner,"carol");
+  assert.equal((await channel.admit({},{member:"bob"})),null);           // bob still holds his
+ }finally{await web.close();}
+});
+
+test("admission refuses a DP whose key changed after the member saved it",async()=>{
+ const {channel,dp}=build(),web=await serve(channel.router);
+ try{
+  await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  dp.pins["dp-a.example.test"]=pinFor(9);
+  assert.equal(await channel.admit({},{member:"alice"}),null);
+  assert.equal(channel.stats().leases,0);
+ }finally{await web.close();}
+});
+
+test("login links are listed only to the member they belong to",async()=>{
+ const {channel,advance}=build({maxPendingPerMember:2}),web=await serve(channel.router);
+ try{
+  const alice=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  const bob=await member(web,"bob",code("b"),"dp-b.example.test","bob-dp");
+  const live=()=>new AbortController();
+  const one=live();
+  assert.equal(await channel.publishLogin({owner:"alice",url:loginUrl(1),signal:one.signal}),true);
+  assert.equal(await channel.publishLogin({owner:"alice",url:loginUrl(2),signal:live().signal}),true);
+  assert.equal(await channel.publishLogin({owner:"alice",url:loginUrl(3),signal:live().signal}),false);   // per-member cap
+  assert.equal(await channel.publishLogin({owner:"bob",url:loginUrl(4),signal:live().signal}),true);      // bob unaffected
+  assert.equal(await channel.publishLogin({owner:"mallory",url:loginUrl(5),signal:live().signal}),false);
+  assert.equal(await channel.publishLogin({owner:"bob",url:"https://evil.example.test/native-login/x/",signal:live().signal}),false);
+  assert.equal(await channel.publishLogin({owner:"bob",url:loginUrl(6)+"?x=1",signal:live().signal}),false);
+  const a=(await web.call("GET","/native-login/member/",{headers:{Cookie:alice}})).text;
+  const b=(await web.call("GET","/native-login/member/",{headers:{Cookie:bob}})).text;
+  assert.ok(a.includes(uuid(1))&&a.includes(uuid(2))&&!a.includes(uuid(4)));
+  assert.ok(b.includes(uuid(4))&&!b.includes(uuid(1))&&!b.includes(uuid(2)));
+  one.abort();
+  assert.ok(!(await web.call("GET","/native-login/member/",{headers:{Cookie:alice}})).text.includes(uuid(1)));
+  advance(60001);
+  assert.ok(!(await web.call("GET","/native-login/member/",{headers:{Cookie:alice}})).text.includes(uuid(2)));
+ }finally{await web.close();}
+});
+
+test("sign-out and expiry end a member's console but not their running binding",async()=>{
+ const {channel,advance}=build({consoleTtlMs:5000}),web=await serve(channel.router);
+ try{
+  const cookie=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  const lease=await channel.admit({},{member:"alice"});
+  const out=await web.call("POST","/native-login/member/logout",{headers:{Origin:origin,Cookie:cookie}});
+  assert.equal(out.status,303);
+  assert.equal(await channel.authorizeOwner(asRequest(cookie)),null);
+  assert.equal(channel.stats().leases,1);lease.release();
+  const second=cookieOf(await signIn(web,"alice",code("a")));
+  advance(5001);
+  assert.equal(channel.identify(asRequest(second)),null);
+ }finally{await web.close();}
+});
+
+test("closing the channel refuses everything and drops links and sessions",async()=>{
+ const {channel}=build(),web=await serve(channel.router);
+ try{
+  const cookie=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  await channel.close();
+  assert.equal(await channel.ownerChannelReady(),false);
+  assert.equal(await channel.admit({},{member:"alice"}),null);
+  assert.equal(channel.identify(asRequest(cookie)),null);
+  assert.equal((await signIn(web,"alice",code("a"))).status,503);
+ }finally{await web.close();}
+});
+
+test("configuration is validated",()=>{
+ const dp=fakePolicy().policy;
+ const base={origin,members:[{id:"alice",codeHash:hashInvitation(code("a"))}],dpPolicy:dp,loginTtlMs:1000,sessionTtlMs:1000,maxSessions:2};
+ createMemberChannel(base);
+ for(const extra of [{origin:"http://x.test"},{members:[]},{members:[{id:"a b",codeHash:hashInvitation(code("a"))}]},
+   {members:[{id:"alice",codeHash:"short"}]},
+   {members:[{id:"alice",codeHash:hashInvitation(code("a"))},{id:"alice",codeHash:hashInvitation(code("b"))}]},
+   {members:[{id:"alice",codeHash:hashInvitation(code("a"))},{id:"bob",codeHash:hashInvitation(code("a"))}]},
+   {dpPolicy:{}},{maxSessions:0},{maxSessions:65},{loginTtlMs:0},{captureSurfaces:["Bad Name"]}])
+  assert.throws(()=>createMemberChannel({...base,...extra}),/Trusted member channel configuration required/);
+ assert.throws(()=>hashInvitation("too-short"),/Trusted member channel configuration required/);
+ assert.equal(hashInvitation(code("a")),createHash("sha256").update(code("a")).digest("hex"));
+});
