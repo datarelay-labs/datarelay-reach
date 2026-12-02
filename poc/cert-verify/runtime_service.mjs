@@ -11,6 +11,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function")||
     (controller.nativeLoginRouter!==undefined&&typeof controller.nativeLoginRouter!=="function")||
     (controller.consentIdentify!==undefined&&controller.consentIdentify!==null&&typeof controller.consentIdentify!=="function")||
+    (controller.consentAdoptionKey!==undefined&&controller.consentAdoptionKey!==null&&typeof controller.consentAdoptionKey!=="function")||
     (controller.consentLoginLink!==undefined&&controller.consentLoginLink!==null&&typeof controller.consentLoginLink!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
  const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
@@ -37,7 +38,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    // independently checked before issuing a code and again before token.
    gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
      consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,
-     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,
+     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,
      approve:(request,context)=>controller.approve(request,context),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});

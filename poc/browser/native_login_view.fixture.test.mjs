@@ -61,3 +61,52 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    await new Promise(resolve=>server.close(resolve));
  }
 });
+
+async function viewer(options){
+ const {key,cert,pin}=await createRelayCertificate();
+ const app=express(),server=https.createServer({key,cert},app),controller=new AbortController();
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ const origin="https://127.0.0.1:"+server.address().port;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:options.continueUrl??null});
+ app.use("/native-login",channel.router);
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:options.returnControl});
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
+ const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+ await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
+ const view=await context.newPage();
+ await view.goto(origin+"/native-login/"+lease.id+"/");
+ await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:10000});
+ return {view,controller,close:async()=>{controller.abort();await channel.close();await browser.close();await new Promise(resolve=>server.close(resolve));}};
+}
+
+test("after Return control the viewer shows a clear completion state instead of a blank screen",{timeout:30000},async()=>{
+ const v=await viewer({returnControl:async()=>true});
+ try{
+  // The product's own screens are read-only here on purpose; the page says so before anyone tries them.
+  assert.match(await v.view.locator("main").innerText(),/read-only|blocked/i);
+  assert.equal(await v.view.locator("#notice").isVisible(),false);
+  await v.view.getByRole("button",{name:"Return control"}).click();
+  await v.view.locator("#notice").waitFor({state:"visible",timeout:10000});
+  assert.match(await v.view.locator("#notice-title").innerText(),/sign-in complete/i);
+  assert.match(await v.view.locator("#notice-text").innerText(),/assistant/i);
+  assert.equal(await v.view.locator("#stage").isVisible(),false,"no dead, blank screen area is left");
+ }finally{await v.close();}
+});
+
+test("a viewer whose sign-in session ended, or could not be verified, says so and what to do",{timeout:30000},async()=>{
+ let v=await viewer({returnControl:async()=>false});
+ try{
+  await v.view.getByRole("button",{name:"Return control"}).click();
+  await v.view.locator("#notice").waitFor({state:"visible",timeout:10000});
+  assert.match(await v.view.locator("#notice-title").innerText(),/could not be verified/i);
+  assert.match(await v.view.locator("#notice-text").innerText(),/reconnect/i);
+ }finally{await v.close();}
+ v=await viewer({returnControl:async()=>true});
+ try{
+  v.controller.abort();
+  await v.view.locator("#notice").waitFor({state:"visible",timeout:10000});
+  assert.match(await v.view.locator("#notice-title").innerText(),/ended/i);
+  assert.equal(await v.view.locator("#stage").isVisible(),false);
+ }finally{await v.close();}
+});

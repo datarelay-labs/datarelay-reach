@@ -175,6 +175,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.
   loginLink:member=>{sweep();return [...pending.values()].filter(entry=>entry.member===member&&!entry.signal.aborted).at(-1)?.url??null;},
   memberIds:()=>[...roster.keys()].sort(),
+  // Identity of the member's current DP target; a kept DP session is only taken over for the same target.
+  profileKey:member=>{const p=state.get(member)?.profile;return p?[p.origin,p.pin,p.account].join("|"):null;},
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists
   // those members so the caller can end their running connections (gateway revokeMember).

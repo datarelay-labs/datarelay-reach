@@ -71,7 +71,10 @@ test("Continue returns at once, the same tab reaches the member's DP sign-in, an
   // Coming back from the viewer after a hand-back, the tab waits for the result: it is never sent back to the closed viewer.
   const back=await fetch(h.base+"/authorize?continue=1&returned=1",{redirect:"manual",headers:{Cookie:["m=alice",cookie].join("; ")}});
   assert.equal(back.status,200);
-  assert.match(await back.text(),/http-equiv="refresh"/);
+  const backPage=await back.text();
+  assert.match(backPage,/http-equiv="refresh"/);
+  assert.match(backPage,/Sign-in complete/,"after the hand-back the tab says the sign-in is done");
+  assert.doesNotMatch(backPage,/Preparing your DP sign-in/);
   const odd=await fetch(h.base+"/authorize?continue=1&returned=2",{redirect:"manual",headers:{Cookie:["m=alice",cookie].join("; ")}});
   assert.equal(odd.status,403);await odd.body.cancel();
 

@@ -8,16 +8,18 @@ import {AccessDeniedError,InvalidClientMetadataError,InvalidGrantError,InvalidSc
 const digest=s=>createHash("sha256").update(s).digest("hex");
 const secret=()=>randomBytes(32).toString("base64url");
 const opaque=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const SCOPE="mcp:tools",CLIENT_IDLE_SECONDS=3600,MAX_CLIENTS=32;
+const ISSUED=Symbol("issued"),SCOPE="mcp:tools",CLIENT_IDLE_SECONDS=3600,MAX_CLIENTS=32;
 function resourceUrl(s){
  const u=new URL(s);
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
-export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
+export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
  if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
+ !Number.isSafeInteger(refreshRetryMs)||refreshRetryMs<0||refreshRetryMs>300000||!Number.isSafeInteger(accessGraceSeconds)||accessGraceSeconds<0||accessGraceSeconds>120||
+ !Number.isSafeInteger(grantTtlSeconds)||grantTtlSeconds<60||grantTtlSeconds>86400||!Number.isSafeInteger(maxGrantLifetimeSeconds)||maxGrantLifetimeSeconds<grantTtlSeconds||maxGrantLifetimeSeconds>172800||
  !Array.isArray(allowedRedirects)||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
  const {callbackAllowed,registeredCallbackAllowed,httpsOrigins}=createRedirectPolicy(allowedRedirects);
  // CIMD (HTTPS client_id metadata documents) is on by default; pass clientMetadata:false to disable.
@@ -40,7 +42,9 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
  }
  function sameResource(r){return r===undefined||r.href===target;}
  function scope(s){if(s!==undefined&&s.length&&!(s.length===1&&s[0]===SCOPE))throw new InvalidScopeError("Unsupported scope");}
- async function revoke(id){
+ // `reason` tells the trusted runtime why the grant ended. Only a security event ("replay", or the default
+ // terminal revocation) is final for the product session behind it; see the gateway for the policy.
+ async function revoke(id,reason="terminal"){
    const controller=pendingControllers.get(id);controller?.abort();refreshFlights.get(id)?.abort();
    const flight=exchangeFlights.get(id);if(flight){flight.controller.abort();await flight.abandon();return;}
    const g=grants.get(id);
@@ -52,13 +56,14 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    }
    grants.delete(id);
    for(const m of [access,refresh,spent,codes])for(const [k,v] of m)if(v.owner===id)m.delete(k);
-   await onRevoke(id);
+   await onRevoke(id,reason);
  }
  async function reap(){
    const t=now();
    for(const [k,v] of codes)if(v.expires<=t){codes.delete(k);await onAbandon(v.owner);}
    for(const [k,v] of access)if(v.expires<=t)access.delete(k);
-   for(const [id,g] of grants)if(g.expires<=t)await revoke(id);
+   for(const rec of spent.values())if(rec.result&&clock()-rec.at>refreshRetryMs)rec.result=null;
+   for(const [id,g] of grants)if(g.expires<=t)await revoke(id,"expired");
    reapClients();
  }
  function getCode(c,k){
@@ -68,11 +73,15 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    return v;
  }
  function issue(g){
+   // The grant slides with every successful issue, bounded by its absolute lifetime.
+   g.expires=Math.min(g.hard,now()+grantTtlSeconds);
    const a=secret(),r=secret(),expires=Math.min(now()+600,g.expires);
    access.set(digest(a),{owner:g.id,client:g.client,expires});
    refresh.set(digest(r),{owner:g.id,client:g.client,expires:g.expires});
-   return {access_token:a,token_type:"Bearer",expires_in:Math.max(0,expires-now()),refresh_token:r,scope:SCOPE};
+   return {access_token:a,token_type:"Bearer",expires_in:Math.max(0,expires-now()),refresh_token:r,scope:SCOPE,[ISSUED]:{expires,successor:digest(r)}};
  }
+ // The same tokens for the same client, with an expiry that reflects the time left.
+ const copyResult=result=>{const {[ISSUED]:meta,...rest}=result;return {...rest,expires_in:Math.max(0,meta.expires-now())};};
  const provider={
    clientsStore:{
      getClient:id=>{if(closed)return undefined;if(cimd&&typeof id==="string"&&id.startsWith("https://"))return cimd.resolve(id);reapClients();const entry=clients.get(id);if(!entry)return undefined;entry.lastUsed=now();return entry.metadata;},
@@ -129,33 +138,50 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      try{
        const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(v.owner,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
        if(valid!==true||closed||controller.signal.aborted||v.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
-       const g={id:v.owner,client:v.client,expires:now()+3600,rotations:0};grants.set(g.id,g);
-       const result=issue(g);issued=true;return result;
+       const g={id:v.owner,client:v.client,expires:now()+grantTtlSeconds,hard:now()+maxGrantLifetimeSeconds,rotations:0};grants.set(g.id,g);
+       const result=issue(g);issued=true;return copyResult(result);
      }finally{clearTimeout(timer);try{if(!issued){controller.abort();await flight.abandon();}}finally{exchangeFlights.delete(v.owner);exchanging--;}}
    },
    async exchangeRefreshToken(c,k,scopes,r){
      if(closed||!opaque(k)||!sameResource(r))throw new InvalidGrantError("Invalid refresh token");
      scope(scopes);
      const hash=digest(k),replayed=spent.get(hash);
-     if(replayed?.client===c.client_id){await revoke(replayed.owner);throw new InvalidGrantError("Invalid refresh token");}
+     if(replayed?.client===c.client_id){
+       // A refresh that is still being validated, or whose successor nobody has used yet, is the same client
+       // asking again (parallel request, lost response, reconnect): answer it with the same result. Anything
+       // else is a stale or stolen copy: the whole grant ends.
+       const live=grants.get(replayed.owner);
+       if(live&&live.invalidated!==true&&live.expires>now()){
+         if(replayed.flight)return replayed.flight.then(copyResult);
+         if(replayed.result&&clock()-replayed.at<=refreshRetryMs&&refresh.has(replayed.result[ISSUED].successor))return copyResult(replayed.result);
+       }
+       await revoke(replayed.owner,"replay");throw new InvalidGrantError("Invalid refresh token");
+     }
      const v=refresh.get(hash),g=v&&grants.get(v.owner);
      if(!v||!g||g.invalidated===true||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
-     if(g.rotations>=64){await revoke(g.id);throw new InvalidGrantError("New authorization required");}
-     // Consume before awaiting proof. Replay during validation revokes the
-     // entire grant, and a late successful proof cannot resurrect it.
-     g.rotations++;refresh.delete(hash);spent.set(hash,v);
-     for(const [id,a] of access)if(a.owner===g.id)access.delete(id);
+     if(g.rotations>=64){await revoke(g.id,"rotation_limit");throw new InvalidGrantError("New authorization required");}
+     // Consume before awaiting proof. A different, later use of this token revokes the grant, and a late
+     // successful proof cannot resurrect it.
+     g.rotations++;refresh.delete(hash);
+     const record={...v,at:clock(),result:null,flight:null};spent.set(hash,record);
+     // Requests already in flight on the previous access token may finish; they do not outlive a short grace.
+     const grace=now()+accessGraceSeconds;
+     for(const a of access.values())if(a.owner===g.id&&a.expires>grace)a.expires=grace;
      const controller=new AbortController();refreshFlights.set(g.id,controller);
-     let timer,issued=false;
      const cancelled=new Promise(resolve=>controller.signal.addEventListener("abort",()=>resolve(false),{once:true}));
-     try{
-       const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(g.id,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
-       if(valid!==true||closed||controller.signal.aborted||grants.get(g.id)!==g||g.invalidated===true||g.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
-       const result=issue(g);issued=true;return result;
-     }finally{
-       clearTimeout(timer);refreshFlights.delete(g.id);
-       if(!issued){controller.abort();await revoke(g.id);}
-     }
+     const flight=(async()=>{
+       let timer,issued=false;
+       try{
+         const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(g.id,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
+         if(valid!==true||closed||controller.signal.aborted||grants.get(g.id)!==g||g.invalidated===true||g.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
+         const result=issue(g);issued=true;record.result=result;return result;
+       }finally{
+         clearTimeout(timer);refreshFlights.delete(g.id);record.flight=null;
+         if(!issued){controller.abort();await revoke(g.id,"refresh_failed");}
+       }
+     })();
+     record.flight=flight;
+     return flight.then(copyResult);
    },
    async verifyAccessToken(k){
      if(closed||!opaque(k))throw new InvalidTokenError("Invalid access token");
@@ -166,7 +192,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    async revokeToken(c,request){
      const k=request.token;if(!opaque(k))return;
      const v=access.get(digest(k))??refresh.get(digest(k))??spent.get(digest(k));
-     if(v?.client===c.client_id)await revoke(v.owner);
+     if(v?.client===c.client_id)await revoke(v.owner,"client_revoke");
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
@@ -174,6 +200,6 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();for(const c of refreshFlights.values())c.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
-   await Promise.allSettled([...grants.keys()].map(revoke).concat(unexchanged.map(onAbandon),exchangeCleanup));
+   await Promise.allSettled([...grants.keys()].map(id=>revoke(id,"closed")).concat(unexchanged.map(onAbandon),exchangeCleanup));
  }});
 }

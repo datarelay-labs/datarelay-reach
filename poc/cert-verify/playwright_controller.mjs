@@ -8,7 +8,7 @@ import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
 
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,openBinding}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -17,11 +17,25 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
     !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
     (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function")||
     (idleTtlMs!==undefined&&!duration(idleTtlMs))||
-    (identify!==undefined&&typeof identify!=="function")||(loginLink!==undefined&&typeof loginLink!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
+    (identify!==undefined&&typeof identify!=="function")||(profileKey!==undefined&&typeof profileKey!=="function")||(onDiagnostic!==undefined&&onDiagnostic!==null&&typeof onDiagnostic!=="function")||(loginLink!==undefined&&typeof loginLink!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  // Member mode: after a hand-back this same tab returns to the Gateway to finish the OAuth connection.
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner,continueUrl:typeof loginLink==="function"?"/authorize?continue=1&returned=1":null});
  const approved=new WeakMap(),outstanding=new Set();
+ // What the browser policy refuses is reported once per mode and short path: no query, identifier or body.
+ const refused=new Set();
+ const guardedAllow=request=>{
+   const allowed=allowPlaywrightRequest(request);
+   if(allowed===true||typeof onDiagnostic!=="function")return allowed;
+   try{
+     const mode=typeof request?.mode==="string"?request.mode.replace(/[^A-Za-z_]/gu,"").slice(0,16):"";
+     const parts=String(request?.url?.pathname??"").split("/").filter(Boolean).map(part=>/^[A-Za-z0-9_.-]{1,32}$/u.test(part)?part:"?");
+     const path="/"+parts.slice(0,["api","auth"].includes(parts[0])?2:1).join("/");
+     const key=mode+" "+path;
+     if(!refused.has(key)&&refused.size<64){refused.add(key);onDiagnostic({kind:"native_policy",reason:"denied",mode,path});}
+   }catch{}
+   return allowed;
+ };
  let closed=false;
  return Object.freeze({
    // The owner console (when supplied) is served first on /native-login/owner;
@@ -57,7 +71,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
      const binding=await open({origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed,idleTtlMs:idleTtlMs??null,
-       signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:allowPlaywrightRequest,
+       signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,signal,returnControl})=>{
          if(closed||signal.aborted)throw Error("Native login admission unavailable");
@@ -86,11 +100,12 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
    consentIdentify:identify??null,
    consentSignInPath:signInPath??null,
    consentLoginLink:loginLink??null,
+   consentAdoptionKey:profileKey??null,
    close:async()=>{closed=true;for(const release of [...outstanding])release();await human.close();await closeOwner?.();}
  });
 }
 
 export async function openPlaywrightRuntime({ownerChannel,...options}){
- const controller=createPlaywrightController({...ownerChannel,resource:options.resource});
+ const controller=createPlaywrightController({...ownerChannel,resource:options.resource,onDiagnostic:options.onDiagnostic??undefined});
  return openNativeRuntime({...options,controller});
 }

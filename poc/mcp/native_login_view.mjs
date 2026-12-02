@@ -8,7 +8,9 @@ export const loginHtml=`<!doctype html>
 <link rel="stylesheet" href="view.css">
 <main>
   <h1>Stellar Cyber sign-in</h1>
+  <section id="work">
   <p>Click a field on the screen below, then type, paste, or use Tab, Enter and Backspace, as you would on the sign-in page itself. Some sign-in pages ask for the account first and show the password after Next. Enter verification codes the same way. When you are signed in, choose Return control.</p>
+  <p>This screen is for signing in only. After you are signed in, the product's own pages are read-only here and their data requests are blocked on purpose, so they may look empty or refuse clicks. Do not use them: just choose Return control.</p>
   <div id="stage">
     <img id="screen" alt="Stellar Cyber browser">
     <textarea id="capture" rows="1" aria-label="Keyboard input for the screen above" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
@@ -19,6 +21,11 @@ export const loginHtml=`<!doctype html>
     <button>Send text</button>
   </form>
   <button id="return" type="button">Return control</button>
+  </section>
+  <section id="notice" hidden>
+    <h2 id="notice-title"></h2>
+    <p id="notice-text"></p>
+  </section>
   <p id="status" role="status"></p>
 </main>
 <script src="view.js"></script>
@@ -49,6 +56,12 @@ const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
   "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"]);
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+function notice(title,text) {
+  document.getElementById("work").hidden = true;
+  document.getElementById("notice-title").textContent = title;
+  document.getElementById("notice-text").textContent = text;
+  document.getElementById("notice").hidden = false;
+}
 function stop(message) {
   stopped = true;
   queue.length = 0;
@@ -66,7 +79,7 @@ async function refresh() {
     if (!pumping && !queue.length) {
       frameRequest = new AbortController();
       const response = await fetch("frame",{cache:"no-store",signal:frameRequest.signal});
-      if (response.status === 404) return stop("The sign-in session has ended.");
+      if (response.status === 404) { stop(""); return notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); }
       if (response.ok) {
         const bytes = await response.blob();
         if (stopped) return;
@@ -85,7 +98,7 @@ async function post(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
       const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(action)});
-      if (response.status === 404) { stop("The sign-in session has ended."); return false; }
+      if (response.status === 404) { stop(""); notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) { status.textContent = ""; return true; }
       if (response.status !== 409) break;
     } catch { break; }
@@ -162,10 +175,12 @@ submit.addEventListener("click",async()=>{
     returned = response.ok;
   } catch {}
   if (returned) {
-    status.textContent = CONTINUE ? "Control returned. Continuing your connection\u2026" : "Control returned. Continue in your assistant.";
+    status.textContent = "";
+    notice("Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.");
     if (CONTINUE) location.assign(CONTINUE);
   } else {
-    status.textContent = "Native sign-in could not be verified. Reconnect from your assistant.";
+    status.textContent = "";
+    notice("Sign-in could not be verified","Reconnect from your assistant to sign in again.");
     if (CONTINUE) setTimeout(() => location.assign(CONTINUE), 2500);
   }
 });

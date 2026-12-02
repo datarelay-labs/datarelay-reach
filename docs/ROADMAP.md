@@ -53,6 +53,21 @@ ISOC MCP는 ChatGPT/Claude 전용이 아니라 표준 원격 MCP로 개발한다
 | 검증 | `same_tab_flow.test.mjs`(5 tests, 변이 5종 모두 검출), 뷰어/채널 테스트, 실제 DP 화면이 같은 탭 뷰어에 표시되는 재현(1280x720), 로그인 검증 실패 시 같은 탭이 `…?error=access_denied&state=…&iss=…`로 복귀 확인. |
 | NOT_RUN | 실제 ChatGPT/Claude에서의 Continue→DP 로그인→MFA→Return control→`/token`→MCP 연결 완료(사용자 E2E). 실제 DP 계정 로그인·MFA는 사용자만 가능. 서버 nginx 경유 재현. |
 
+## 인증·세션 수명주기 재검토 (실사용 E2E 3차: 로그인 후 약 2분 뒤 Reconnect)
+
+세 수명을 분리한다. 상세 원인·수정·테스트는 `docs/evidence/2026-12-02-dev-service-e2e-readiness.md` 후속 4.
+
+| 수명 | 단위 | 끝나는 조건 | 끝나도 유지되는 것 |
+|---|---|---|---|
+| MCP transport | HTTP 세션(`Mcp-Session-Id`) | 재`initialize`(새 세션이 대체), Grant 종료, 서비스 종료 | OAuth Grant, DP 세션 |
+| OAuth Grant | 토큰(Access 10분, Refresh 회전) | 사용된 Refresh의 Replay(보안), 1시간 무갱신, 절대 8시간, 클라이언트 revoke, 회전 한도 | **DP 세션**(Replay 제외) |
+| DP Native Session | 회원별 서버 측 브라우저 | DP 세션 종료·30분 유휴(binding 자체 종료), explicit logout, 멤버 제거·키 교체, 서비스 종료, Replay | 없음 |
+
+- 갱신: 같은 Refresh Token의 병렬 요청은 하나의 갱신에 합류, 응답 유실 재시도는 60초 이내·후속 토큰 미사용 시 같은 응답. 이전 Access Token은 30초 유예. 그 밖의 재사용은 Grant 폐기(`replay`, DP 세션도 폐기)를 유지한다.
+- 재인가: Grant가 보안 이벤트 없이 끝나면 DP 세션을 회원 기준으로 보관하고, 같은 회원이 다시 승인하면(회원 로그인·동의 유지) DP 로그인 없이 이어받는다. DP 로그인 상태·DP 대상이 달라졌으면 폐기 후 새 로그인.
+- 정책 결정(오너 확인 필요): Grant 슬라이딩 1시간·절대 8시간, 클라이언트 revoke를 소프트(DP 세션 유지, 30분 유휴로 한정)로 취급, Replay는 DP 세션도 폐기. 기존 Web MCP는 연결 30일·Access 15분·사용된 Refresh 재사용 시 연결 폐기.
+- 한계(NOT_RUN): 실제 ChatGPT/Claude 장시간 연결·재연결, 실제 DP에서 로그인 유지 시간, 로그인 뒤 DP 화면 차단(HUMAN 모드 403)의 실제 DP 거동.
+
 ## 독립 감사 후속 (ChatGPT 감사, 기준 HEAD 4ce82a2: CI PASS, 43/43 PASS, CONDITIONAL PASS)
 
 D07/D08/D09, Native DP 인증·RBAC, Rust Core, 직접 Playwright, 최대 동시 사용자 10명은 그대로 유지한다. 전체 재설계 없이 아래 항목만 처리한다.

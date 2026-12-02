@@ -81,3 +81,25 @@ test("a service lease is released exactly when its request can no longer become 
  assert.equal(released,6);
  assert.equal(controller.consentIdentify(),"alice");assert.equal(controller.consentSignInPath,null);
 });
+
+test("requests the browser policy refuses are reported by mode and two path segments only, once each",async()=>{
+ const resource="https://fixture.invalid/mcp";
+ const pin="sha256//"+Buffer.alloc(32).toString("base64");
+ const events=[],opened=[];
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
+  authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,identify:()=>"alice",
+  onDiagnostic:event=>events.push(event),
+  admit:async()=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",account:"alice-dp",release:()=>{}}),
+  openBinding:async options=>{opened.push(options);return {dispose:async()=>{}};}});
+ const abort=new AbortController(),request={request_id:"r1",resource,signal:abort.signal};
+ assert.equal(await controller.approve(request,{member:"alice"}),true);
+ await controller.prepareNativeBinding(request,()=>{});
+ const allow=opened[0].allowRequest;
+ const ask=(mode,path,search="")=>allow({url:new URL("https://dp-fixture.invalid"+path+search),method:"GET",mode,contentType:undefined,body:Buffer.alloc(0)});
+ assert.equal(ask("HUMAN","/api/devices","?feature=sensor"),false);
+ assert.equal(ask("HUMAN","/api/devices","?feature=sensor"),false);
+ assert.equal(ask("HUMAN","/api/cases/9f8e7d6c5b4a3210","?token=secret"),false);
+ assert.equal(ask("HUMAN","/login"),true);
+ assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices"},{kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/cases"}]);
+ assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor/);
+});

@@ -82,6 +82,11 @@ export function diagnosticLogger(write){
    write(JSON.stringify({event:event.kind,reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,code:typeof event.code==="string"?event.code.slice(0,64):undefined}));
    return;
  }
+  if(event?.kind==="native_policy"){
+   // A refused browser request: mode and a short path, never a query, identifier or body.
+   write(JSON.stringify({event:"native_policy",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,mode:typeof event.mode==="string"?event.mode.slice(0,16):undefined,path:typeof event.path==="string"?event.path.slice(0,64):undefined}));
+   return;
+  }
   if(event?.kind==="client_metadata"){
    // Discovery outcome name only; never the document, URL or resolved address.
    write(JSON.stringify({event:"client_metadata",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined}));

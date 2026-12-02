@@ -43,7 +43,10 @@ test("SDK OAuth enrollment requires operator approval and enforces PKCE, binding
    assert.equal((await post("/token",exchange)).status,400);
    const refresh={grant_type:"refresh_token",client_id:c.client_id,refresh_token:t.refresh_token,resource};
    const rotated=await post("/token",refresh);assert.equal(rotated.status,200);const next=await rotated.json();
-   assert.equal(await e.authorizeToken(t.access_token),null);
+   // A request already in flight on the previous token may finish within a short grace.
+   assert.equal(await e.authorizeToken(t.access_token),owner);
+   assert.equal(await e.authorizeToken(next.access_token),owner);
+   offset=31000;assert.equal(await e.authorizeToken(t.access_token),null);
    assert.equal(await e.authorizeToken(next.access_token),owner);
    offset=601000;assert.equal(await e.authorizeToken(next.access_token),null);
    const refreshed=await post("/token",{...refresh,refresh_token:next.refresh_token});assert.equal(refreshed.status,200);const last=await refreshed.json();
@@ -96,7 +99,7 @@ test("revoking a consumed code during native grant verification cancels exchange
 });
 
 test("refresh requires current native proof and cannot resurrect a revoked grant",{timeout:10000},async()=>{
- for(const mode of ["valid","expired","timeout","replay","revoke","invalidate","close"]){
+ for(const mode of ["valid","expired","timeout","joined","revoke","invalidate","close"]){
   let owner,location,phase="initial",release,started,signal,revoked=0;
   const ready=new Promise(r=>started=r);
   const e=createEnrollmentProvider({resource,allowedRedirects:[callback],approve:async req=>{owner=req.connection_id;return true;},maxGrants:1,validationTimeoutMs:100,
@@ -113,15 +116,16 @@ test("refresh requires current native proof and cannot resurrect a revoked grant
    phase="refresh";
    const rotate=()=>e.provider.exchangeRefreshToken(c,token.refresh_token,undefined,new URL(resource));
    if(mode==="valid"){
-    const next=await rotate();assert.ok(next.access_token);assert.equal(await e.authorizeToken(next.access_token),owner);assert.equal(await e.authorizeToken(token.access_token),null);continue;
+    const next=await rotate();assert.ok(next.access_token);assert.equal(await e.authorizeToken(next.access_token),owner);assert.equal(await e.authorizeToken(token.access_token),owner);continue;
    }
    const rejected=assert.rejects(rotate());
    await ready;
-   if(mode==="replay")await assert.rejects(rotate());
-   if(mode==="revoke")await e.revokeConnection(owner);
+   // The same refresh token asked for again while its proof is pending joins that refresh instead of racing it.
+   const joined=mode==="joined"?assert.rejects(rotate()):null;
+   if(mode==="revoke"||mode==="joined")await e.revokeConnection(owner);
    if(mode==="invalidate")e.invalidateConnection(owner);
    if(mode==="close")await e.close();
-   await rejected;
+   await rejected;await joined;
    assert.equal(signal.aborted,true,mode);
    assert.equal(revoked,1,mode);
    release?.(true);

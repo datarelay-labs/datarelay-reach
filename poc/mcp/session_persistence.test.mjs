@@ -1,0 +1,255 @@
+// Three lifetimes, kept apart: the MCP transport (one HTTP session), the OAuth grant (tokens) and the member's
+// DP native session (the trusted browser signed in to the DP). Token refresh, parallel calls, a reconnect or a
+// lost grant must not end the DP session; only a real DP-session end, explicit logout, idle limit, removal of the
+// member, shutdown or a replayed refresh token (a security event) does.
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {randomBytes,createHash} from "node:crypto";
+import {openRemoteGateway} from "./remote_gateway.mjs";
+const resource="https://fixture.invalid/mcp",origin=new URL(resource).origin,redirect="https://client.invalid/callback";
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function until(check,what,ms=5000){
+ for(let waited=0;waited<ms;waited+=10){if(await check())return;await pause(10);}
+ assert.fail("timed out: "+what);
+}
+
+async function harness(options={}){
+ const state={authenticated:true,approvals:0,allocations:0,disposed:0,onClosed:null,members:[]};
+ const gateway=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,maxSessions:3,nativeLoginWaitMs:15000,nativeLoginPollMs:20,
+  consentIdentify:req=>/(?:^|; )m=(alice|bob)/.exec(req.headers.cookie??"")?.[1]??null,
+  consentSignInPath:"/native-login/member/",consentLoginLink:()=>null,
+  approve:async(_request,context)=>{state.approvals++;state.members.push(context?.member);return true;},
+  prepareNativeBinding:async(_request,onClosed)=>{state.allocations++;state.onClosed=onClosed;
+   const status=async()=>({authenticated:state.authenticated,current_user_read:state.authenticated});
+   return {proof:{status,compareVisibleIdentifier:status},dispose:async()=>{state.disposed++;},close:async()=>{}};},
+  ...options});
+ const base=new URL(gateway.url).origin;
+ const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
+ const client=await reg.json();
+ const form=body=>({method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(body)});
+ // One complete connection of a member: consent, the same-tab flight, then the token exchange.
+ async function authorize(member){
+  const verifier=randomBytes(32).toString("base64url");
+  const args={client_id:client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
+  const page=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:"m="+member}});
+  assert.equal(page.status,200);
+  const request=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  const post=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m="+member,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision:"approve"})});
+  const cookie=post.headers.getSetCookie().find(value=>value.startsWith("__Host-isoc_oauth_return="))?.split(";")[0];
+  await post.body.cancel();
+  let location=null;
+  for(let attempt=0;attempt<300&&!location;attempt++){
+   const next=await fetch(base+"/authorize?continue=1",{redirect:"manual",headers:{Cookie:["m="+member,cookie].join("; ")}});
+   if(next.status===302&&next.headers.get("location").startsWith(redirect))location=new URL(next.headers.get("location"));
+   await next.body.cancel();
+   if(!location)await pause(20);
+  }
+  assert.ok(location,"the authorization completes");
+  const response=await fetch(base+"/token",form({grant_type:"authorization_code",client_id:client.client_id,code:location.searchParams.get("code"),code_verifier:verifier,redirect_uri:redirect,resource}));
+  assert.equal(response.status,200);
+  return response.json();
+ }
+ const refresh=token=>fetch(base+"/token",form({grant_type:"refresh_token",client_id:client.client_id,refresh_token:token,resource}));
+ const mcp=(token,body,sid)=>fetch(gateway.url,{method:"POST",headers:{Authorization:"Bearer "+token,Accept:"application/json, text/event-stream","Content-Type":"application/json",
+  ...(sid?{"Mcp-Session-Id":sid,"MCP-Protocol-Version":"2025-06-18"}:{})},body:JSON.stringify(body)});
+ const init={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}};
+ const initialize=async token=>{
+  const response=await mcp(token,init);
+  assert.equal(response.status,200);
+  const sid=response.headers.get("mcp-session-id");
+  await response.body.cancel();
+  const done=await mcp(token,{jsonrpc:"2.0",method:"notifications/initialized"},sid);await done.body.cancel();
+  return sid;
+ };
+ const list=async(token,sid,id)=>{const r=await mcp(token,{jsonrpc:"2.0",id,method:"tools/list"},sid);const status=r.status;await r.body.cancel();return status;};
+ return {gateway,state,base,client,authorize,refresh,mcp,initialize,list};
+}
+
+test("refresh, parallel calls and a lost refresh response keep one MCP session and one DP session",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  const sid=await h.initialize(first.access_token);
+  const sequential=[];for(let id=2;id<7;id++)sequential.push(await h.list(first.access_token,sid,id));
+  assert.deepEqual(sequential,[200,200,200,200,200]);
+  assert.deepEqual(await Promise.all([10,11,12,13,14].map(id=>h.list(first.access_token,sid,id))),[200,200,200,200,200]);
+
+  // The client refreshes while requests on the previous token are still running; one response is lost and retried.
+  const [a,b]=await Promise.all([h.refresh(first.refresh_token),h.refresh(first.refresh_token)]);
+  assert.equal(a.status,200);assert.equal(b.status,200);
+  const tokenA=await a.json(),tokenB=await b.json();
+  assert.equal(tokenA.access_token,tokenB.access_token);assert.equal(tokenA.refresh_token,tokenB.refresh_token);
+  assert.deepEqual(await Promise.all([20,21,22].map(id=>h.list(first.access_token,sid,id))),[200,200,200],"in flight on the previous token");
+  assert.deepEqual(await Promise.all([30,31,32].map(id=>h.list(tokenA.access_token,sid,id))),[200,200,200],"on the new token, same MCP session");
+  const retry=await h.refresh(first.refresh_token);
+  assert.equal(retry.status,200);assert.equal((await retry.json()).refresh_token,tokenA.refresh_token);
+  const next=await h.refresh(tokenA.refresh_token);
+  assert.equal(next.status,200);const tokenC=await next.json();
+  assert.equal(await h.list(tokenC.access_token,sid,40),200);
+  assert.equal(h.state.allocations,1,"one DP native session");
+  assert.equal(h.state.disposed,0,"token churn never ends it");
+ }finally{await h.gateway.close();}
+});
+
+test("a reconnect supersedes the MCP session and keeps the DP session",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const tokens=await h.authorize("alice");
+  const before=await h.initialize(tokens.access_token);
+  const after=await h.initialize(tokens.access_token);
+  assert.notEqual(before,after);
+  assert.equal(await h.list(tokens.access_token,after,2),200);
+  assert.equal(await h.list(tokens.access_token,before,3),404,"the replaced transport session is gone");
+  assert.equal(h.state.allocations,1);assert.equal(h.state.disposed,0);
+ }finally{await h.gateway.close();}
+});
+
+test("a grant that ends without a security event keeps the member's DP session, and the next authorization adopts it",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  const sid=await h.initialize(first.access_token);
+  // The client disconnects (token revocation): the connection and its MCP session end, the DP session stays.
+  const revoked=await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:first.refresh_token})});
+  assert.equal(revoked.status,200);await revoked.body.cancel();
+  assert.equal(await h.list(first.access_token,sid,2),401);
+  await pause(100);
+  assert.equal(h.state.disposed,0,"the DP session was not logged out");
+
+  const second=await h.authorize("alice");
+  assert.equal(h.state.allocations,1,"no new DP login or browser");
+  assert.equal(h.state.approvals,1,"no second DP admission");
+  const again=await h.initialize(second.access_token);
+  assert.equal(await h.list(second.access_token,again,2),200);
+
+  // Another member never adopts it.
+  const other=await h.authorize("bob");
+  assert.equal(h.state.allocations,2);assert.ok(other.access_token);
+
+  // Removing the member ends the DP session, including one that no grant currently uses.
+  await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:second.refresh_token})}).then(r=>r.body.cancel());
+  assert.equal(h.state.disposed,0);
+  assert.equal(await h.gateway.revokeMember("alice"),1);
+  assert.equal(h.state.disposed,1);
+ }finally{await h.gateway.close();}
+});
+
+test("a DP session that is no longer signed in is not adopted: the member signs in again",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  // The refresh finds the DP session gone: the grant ends, the DP session record stays until it is checked.
+  h.state.authenticated=false;
+  const failed=await h.refresh(first.refresh_token);
+  assert.equal(failed.status,400);await failed.body.cancel();
+  await pause(100);
+  assert.equal(h.state.disposed,0);
+  // The next authorization verifies it, finds it dead, ends it and starts a fresh DP login.
+  const second=h.authorize("alice");
+  await until(()=>h.state.allocations===2,"a new DP login starts");
+  assert.equal(h.state.disposed,1,"the dead DP session was ended first");
+  h.state.authenticated=true;
+  assert.ok((await second).access_token);
+ }finally{await h.gateway.close();}
+});
+
+test("a replayed refresh token is a security event: grant and DP session both end",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  const one=await (await h.refresh(first.refresh_token)).json();
+  const two=await (await h.refresh(one.refresh_token)).json();
+  assert.ok(two.access_token);
+  const replay=await h.refresh(first.refresh_token);
+  assert.equal(replay.status,400);await replay.body.cancel();
+  await until(()=>h.state.disposed===1,"DP session ended by the replay");
+  const stale=await h.refresh(two.refresh_token);assert.equal(stale.status,400);await stale.body.cancel();
+ }finally{await h.gateway.close();}
+});
+
+test("the DP session ending by itself (idle limit, DP logout) ends the grant too",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  const sid=await h.initialize(first.access_token);
+  h.state.onClosed();
+  await until(()=>h.state.disposed===1,"disposed");
+  assert.equal(await h.list(first.access_token,sid,2),401);
+  const refreshed=await h.refresh(first.refresh_token);assert.equal(refreshed.status,400);await refreshed.body.cancel();
+ }finally{await h.gateway.close();}
+});
+
+test("a DP session adopted by a flight that never completes goes back to waiting, it is not logged out",{timeout:30000},async()=>{
+ const h=await harness();
+ try{
+  const first=await h.authorize("alice");
+  await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:first.refresh_token})}).then(r=>r.body.cancel());
+  // The DP session is checked again at the token exchange; if that fails the exchange is abandoned.
+  const verifier=randomBytes(32).toString("base64url");
+  const args={client_id:h.client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
+  const page=await fetch(h.base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:"m=alice"}});
+  const request=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  const post=await fetch(h.base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m=alice","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision:"approve"})});
+  const cookie=post.headers.getSetCookie().find(value=>value.startsWith("__Host-isoc_oauth_return="))?.split(";")[0];await post.body.cancel();
+  let location=null;
+  for(let attempt=0;attempt<300&&!location;attempt++){
+   const next=await fetch(h.base+"/authorize?continue=1",{redirect:"manual",headers:{Cookie:["m=alice",cookie].join("; ")}});
+   if(next.status===302&&next.headers.get("location").startsWith(redirect))location=new URL(next.headers.get("location"));
+   await next.body.cancel();if(!location)await pause(20);
+  }
+  h.state.authenticated=false;
+  const exchange=await fetch(h.base+"/token",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:h.client.client_id,code:location.searchParams.get("code"),code_verifier:verifier,redirect_uri:redirect,resource})});
+  assert.equal(exchange.status,400);await exchange.body.cancel();
+  await pause(100);
+  assert.equal(h.state.disposed,0);
+  h.state.authenticated=true;
+  const third=await h.authorize("alice");
+  assert.ok(third.access_token);
+  assert.equal(h.state.allocations,1);
+ }finally{await h.gateway.close();}
+});
+
+test("a request that needs an MCP session says why it was refused, with fixed vocabulary only",{timeout:30000},async()=>{
+ const events=[];
+ const h=await harness({onDiagnostic:event=>events.push(event)});
+ try{
+  const tokens=await h.authorize("alice");
+  const noSession=await h.mcp(tokens.access_token,{jsonrpc:"2.0",id:5,method:"tools/call",params:{name:"anything"}});
+  assert.equal(noSession.status,400);await noSession.body.cancel();
+  const probe=await fetch(h.gateway.url,{headers:{Authorization:"Bearer "+tokens.access_token,Accept:"text/event-stream"}});
+  assert.equal(probe.status,400);await probe.body.cancel();
+  const odd=await h.mcp(tokens.access_token,{jsonrpc:"2.0",id:6,method:"x".repeat(300)});
+  assert.equal(odd.status,400);await odd.body.cancel();
+  const reasons=events.filter(event=>event.reason).map(event=>event.reason);
+  assert.ok(reasons.includes("session_required_post_tools_call"),String(reasons));
+  assert.ok(reasons.includes("session_required_get"),String(reasons));
+  assert.ok(reasons.includes("session_required_post_other"),String(reasons));
+ }finally{await h.gateway.close();}
+});
+
+test("a kept DP session is taken over only by its own member and only for the same DP target",{timeout:30000},async()=>{
+ const keys={};
+ const h=await harness({adoptionKey:member=>keys[member]??"target-one"});
+ try{
+  const first=await h.authorize("alice");
+  const revoke=token=>fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token})}).then(r=>r.body.cancel());
+  await revoke(first.refresh_token);
+  assert.equal(h.state.disposed,0);
+
+  // Another member connecting meanwhile starts their own DP session and never touches alice's.
+  await h.authorize("bob");
+  assert.equal(h.state.allocations,2);assert.equal(h.state.disposed,0);
+
+  // Alice changed her DP target: the kept session belongs to the old one, so it is ended and she signs in again.
+  keys.alice="target-two";
+  const second=await h.authorize("alice");
+  assert.ok(second.access_token);
+  assert.equal(h.state.disposed,1,"the session of the previous DP target was ended");
+  assert.equal(h.state.allocations,3);
+
+  // Same target afterwards: adopted again, no new login.
+  await revoke(second.refresh_token);
+  await h.authorize("alice");
+  assert.equal(h.state.allocations,3);assert.equal(h.state.disposed,1);
+ }finally{await h.gateway.close();}
+});

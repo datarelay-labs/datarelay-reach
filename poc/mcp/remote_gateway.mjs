@@ -6,9 +6,10 @@ import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
 import {waitNativeReady} from "./native_login_ready.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openRemoteGateway({resource,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
+export async function openRemoteGateway({resource,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
+ if(adoptionKey!==null&&typeof adoptionKey!=="function")throw Error("Trusted adoption key required");
  if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
  if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
@@ -16,6 +17,11 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
  const native=new Map();
  const memberOf=new Map();   // connection -> signed-in member (service mode), for revocation by member
  const preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
+ // A member's DP native session outlives the OAuth grant that opened it. When a grant ends without a security
+ // event the session is kept here, keyed by member, until the member authorizes again (adoption) or the session
+ // itself ends (idle limit, DP sign-out, explicit logout, member removal, shutdown).
+ const detached=new Map();
+ const SOFT_REVOCATIONS=new Set(["refresh_failed","expired","rotation_limit","client_revoke"]);
  // Service-private, bounded metadata only. No tool exposes this buffer.
  const audit=[];
  function record(owner,event){
@@ -25,7 +31,8 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  async function disposeNative(owner){
    const entry=native.get(owner);if(!entry)return;
-   memberOf.delete(owner);
+   {const member=memberOf.get(owner);if(member!==undefined&&detached.get(member)===owner)detached.delete(member);}
+   memberOf.delete(owner);entry.detached=false;
    if(!entry.disposal)entry.disposal=(async()=>{
      let b;
      try{b=await entry.binding;}catch(e){
@@ -52,6 +59,44 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
    try{return await Promise.race([entry.disposal,new Promise(resolve=>{timer=setTimeout(resolve,cleanupTimeoutMs);})]);}
    finally{clearTimeout(timer);}
  }
+ function detach(owner){
+   const entry=native.get(owner),member=memberOf.get(owner);
+   if(!entry||entry.disposal||closed||typeof member!=="string"||preparing.has(owner)||invalidOwners.has(owner)||terminalOwners.has(owner))return false;
+   const previous=detached.get(member);
+   entry.detached=true;entry.adopted=false;detached.set(member,owner);
+   if(previous!==undefined&&previous!==owner)void disposeNative(previous).catch(()=>{});
+   return true;
+ }
+ async function checkSignedIn(entry){
+   const status=await (await entry.binding).proof.status();
+   return status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
+ }
+ // A member who authorizes again takes over the live DP session that their previous connection left. The
+ // consent page (member sign-in and approval) still ran; only the DP login is not repeated. A session that is no
+ // longer signed in, or was opened for another DP target, is ended instead and the member signs in again.
+ async function adopt(member,owner,request){
+   if(typeof member!=="string")return false;
+   const old=detached.get(member),entry=old===undefined?undefined:native.get(old);
+   if(!entry||entry.disposal||entry.detached!==true){detached.delete(member);return false;}
+   let key;try{key=adoptionKey===null?null:adoptionKey(member);}catch{key=undefined;}
+   if(key===undefined||key!==entry.profileKey){await disposeNative(old);return false;}
+   // Taken before any await: no second flight can adopt the same session.
+   detached.delete(member);entry.detached=false;entry.adopted=true;
+   native.delete(old);memberOf.delete(old);entry.owner=owner;native.set(owner,entry);memberOf.set(owner,member);
+   preparing.add(owner);
+   let signedIn=false;
+   try{signedIn=await checkSignedIn(entry);}catch{signedIn=false;}finally{preparing.delete(owner);}
+   if(native.get(owner)!==entry||closed)return false;
+   if(signedIn&&!request.signal.aborted){note("native_adopted");return true;}
+   if(signedIn){detach(owner);return false;}
+   entry.adopted=false;await disposeNative(owner);
+   return false;
+ }
+ // An attempt that never became a grant must not log out a session that was the member's before it.
+ async function abandonNative(owner){
+   if(native.get(owner)?.adopted===true&&detach(owner))return;
+   return disposeNative(owner);
+ }
  const note=reason=>{if(typeof onDiagnostic==="function")try{onDiagnostic({kind:"native_approval",reason});}catch{}};
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
@@ -65,17 +110,22 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
        return ready&&current();
      }
      const status=await binding.proof.status();
-     return current()&&status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
+     const ok=current()&&status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
+     if(ok)entry.adopted=false;
+     return ok;
    }catch{note("binding_failed");return false;}
  }
  async function approveNative(request){
    if(browserConsent&&!consent?.approved(request)){note("consent_not_approved");return false;}
    // Service mode: the member who signed in on the trusted consent page rides along.
    const context=Object.freeze({member:consent?.member()??null});
+   if(prepareNativeBinding&&typeof context.member==="string"&&await adopt(context.member,request.connection_id,request)&&!closed&&!request.signal.aborted)return true;
    if(await approve(request,context)!==true||closed||request.signal.aborted){note(request.signal.aborted?"aborted":"admission_refused");return false;}
    const owner=request.connection_id;
    if(native.has(owner)||native.size>=maxSessions){note("capacity");return false;}
-   const entry={binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{void enrollment.revokeConnection(owner).catch(()=>{});void disposeNative(owner).catch(()=>{});}))};
+   // The binding reports its own end (idle limit, DP sign-out); `entry.owner` follows an adoption.
+   const entry={owner,profileKey:null,binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>{const current=entry.owner;void enrollment.revokeConnection(current).catch(()=>{});void disposeNative(current).catch(()=>{});}))};
+   try{entry.profileKey=adoptionKey===null||typeof context.member!=="string"?null:adoptionKey(context.member);}catch{entry.profileKey=undefined;}
    native.set(owner,entry);preparing.add(owner);
    if(typeof context.member==="string")memberOf.set(owner,context.member);
    try{
@@ -87,9 +137,15 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
  }
  const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,clientMetadata,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
-   onAbandon:prepareNativeBinding?disposeNative:async()=>{},
+   onAbandon:prepareNativeBinding?abandonNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
-   onRevoke:async id=>{try{await http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});}finally{try{await disposeNative(id);}finally{invalidOwners.delete(id);terminalOwners.delete(id);}}}});
+   onRevoke:async(id,reason)=>{
+     // Only a security event or a native-side end is final for the DP session. Token expiry, a client
+     // disconnect or a failed refresh end the grant and its MCP sessions; the DP session stays for the member.
+     const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id);
+     try{await http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});}
+     finally{try{if(!(keep&&detach(id)))await disposeNative(id);}finally{invalidOwners.delete(id);terminalOwners.delete(id);}}
+   }});
  const app=express();app.disable("x-powered-by");
  const options={provider:enrollment.provider,issuerUrl:issuer,resourceServerUrl:u,scopesSupported:["mcp:tools"]};
  // RFC 9207: stable issuer in metadata and every authorization redirect,
@@ -133,6 +189,7 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
  async function acquire(owner){
+   const ownerAtAcquire=owner;
    if(invalidOwners.has(owner))throw Error("Native connection invalidated");
    // A new MCP transport is NOT a new product session. The authenticated
    // OAuth connection owns the native binding, not the MCP session ID.
@@ -148,6 +205,7 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
      // Terminal native state belongs to the OAuth connection, not a
      // transient MCP transport. Keep its tombstone until grant revocation.
      const invalidate=reason=>{
+       const owner=entry.owner??ownerAtAcquire;
        if(native.get(owner)!==entry)return;
        if(!invalidOwners.has(owner)){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}
        // Terminal Rust proof starts by disabling grant access, then reports

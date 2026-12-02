@@ -153,7 +153,9 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    let link=null;
    try{link=returned?null:loginLink(member);}catch{link=null;}
    if(typeof link==="string"&&link.startsWith(origin+"/native-login/"))return res.status(302).set("Location",link).end();
-   return res.status(200).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>Stellar Cyber ISOC MCP</title><h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>');
+   const head='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>Stellar Cyber ISOC MCP</title>';
+   return res.status(200).type("html").send(returned?head+"<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
+     :head+"<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>");
  }
  const router=express.Router();
  router.use((req,res,next)=>["GET","POST"].includes(req.method)?next():reject(res,405,"method",{method:req.method}));

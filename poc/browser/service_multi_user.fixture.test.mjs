@@ -415,8 +415,9 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   // Hand-back without a real DP identity is refused for each member independently.
   const handBack=async state=>{
    await state.console.getByRole("button",{name:"Return control"}).click();
-   await state.console.waitForFunction(()=>{const text=document.getElementById("status").textContent;return text&&text!=="Returning control…";},null,{timeout:30000});
-   assert.equal(await state.console.locator("#status").innerText(),"Native sign-in could not be verified. Reconnect from your assistant.");
+   await state.console.locator("#notice").waitFor({state:"visible",timeout:30000});
+   assert.equal(await state.console.locator("#notice-title").innerText(),"Sign-in could not be verified");
+   assert.equal(await state.console.locator("#notice-text").innerText(),"Reconnect from your assistant to sign in again.");
    for(let attempt=0;attempt<300&&!state.callbackUrl;attempt++)await pause(200);
    assert.ok(state.callbackUrl,state.name+" authorization ended");
    const callback=new URL(state.callbackUrl);

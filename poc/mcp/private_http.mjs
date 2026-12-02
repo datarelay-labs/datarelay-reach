@@ -83,7 +83,12 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
          res.once("close",settled);
        }
        await entry.transport.handleRequest(req,res,parsed);return;}
-     if(req.method!=="POST"||parsed?.method!=="initialize")return reject(res,400);
+     if(req.method!=="POST"||parsed?.method!=="initialize"){
+       // Fixed vocabulary only: the HTTP method and, for POST, a known JSON-RPC method name.
+       const known=["tools/call","tools/list","notifications/initialized","ping","resources/list","prompts/list"];
+       const rpc=typeof parsed?.method==="string"&&known.includes(parsed.method)?parsed.method.replace(/[^a-z]+/gu,"_"):"other";
+       return reject(res,400,"session_required_"+(["POST","GET","DELETE"].includes(req.method)?req.method.toLowerCase():"other")+(req.method==="POST"?"_"+rpc:""));
+     }
      // A client that reconnects (a new conversation or tab) without ending its old MCP session is the same
      // authenticated connection: the new session supersedes the old one rather than locking it out. The
      // native binding is owned by the OAuth connection, so only the old MCP session is closed here.

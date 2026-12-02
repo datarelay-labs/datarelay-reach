@@ -83,7 +83,7 @@ test("the viewer continues the connection only when the deployment names a fixed
  };
  const legacy=await script(null);
  assert.match(legacy,/const CONTINUE = null;/);
- assert.match(legacy,/Control returned\. Continue in your assistant\./);
+ assert.match(legacy,/You are signed in\. Go back to your assistant/);
  const member=await script("/authorize?continue=1&returned=1");
  assert.match(member,/const CONTINUE = "\/authorize\?continue=1&returned=1";/);
  // A hand-back that was refused also returns the tab, so the client hears the refusal.

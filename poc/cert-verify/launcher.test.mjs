@@ -136,3 +136,11 @@ test("MCP boundary rejections log the status and a fixed reason name",()=>{
  assert.deepEqual(JSON.parse(lines[0]),{event:"gateway",status:429,reason:"capacity"});
  assert.equal(JSON.parse(lines[1]).reason,"x".repeat(64));
 });
+
+test("browser policy denials log mode and a short path only",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(line));
+ log({kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices",url:"https://dp.invalid/api/devices?token=x",cookie:"c"});
+ log({kind:"native_policy",reason:"denied",mode:"m".repeat(100),path:"p".repeat(200)});
+ assert.deepEqual(JSON.parse(lines[0]),{event:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices"});
+ assert.equal(JSON.parse(lines[1]).mode.length,16);assert.equal(JSON.parse(lines[1]).path.length,64);
+});
