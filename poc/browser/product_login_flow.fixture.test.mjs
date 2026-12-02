@@ -128,11 +128,12 @@ async function runFlow(t,scenario){
      assert.ok(!out.includes(secret)&&!err.includes(secret));
      return;
    }
-   // Hand back without a real DP identity: the product must refuse and clean up.
-   await owner.getByRole("button",{name:"Return control"}).click();
+   await owner.getByText("Waiting for Stellar Cyber to confirm sign-in.").waitFor();
+   assert.equal(await owner.getByRole("button",{name:"Return control"}).isDisabled(),true);
+   assert.equal(await owner.evaluate(()=>fetch("return",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.status)),425);
+   await owner.getByRole("button",{name:"Cancel sign-in"}).click();
    await owner.locator("#notice").waitFor({state:"visible",timeout:30000});
-   assert.equal(await owner.locator("#notice-title").innerText(),"Sign-in could not be verified");
-   assert.equal(await owner.locator("#notice-text").innerText(),"Reconnect from your assistant to sign in again.");
+   assert.equal(await owner.locator("#notice-title").innerText(),"Sign-in cancelled");
    // The held authorization ends in a denial redirect, never an authorization code.
    for(let attempt=0;attempt<300&&!callbackUrl;attempt++)await new Promise(resolve=>setTimeout(resolve,200));
    assert.ok(callbackUrl,"authorization ended");

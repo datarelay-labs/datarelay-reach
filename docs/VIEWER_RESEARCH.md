@@ -36,3 +36,7 @@ The credential-free fixture exercises four click-driven color changes in each in
 | 10 | JPEG Screencast | 116.9 / 195.6 / 195.6 | 101 / 234.4 / 285 | 54 / 0 | 330,248 | 440.3 | 1,539,524 |
 
 SYNTHETIC_TEST_PASS for JPEG callbacks, viewport metadata, changed frames and context cleanup. This sample used one Chromium process with separate contexts. CPU is for the Node test driver and RSS includes shared pages. Gateway transport, isolated process capacity, WAN behavior and real-product login remain NOT_RUN.
+
+## Native readiness and cancellation
+
+IMPLEMENTED / SYNTHETIC_TEST_PASS. Readiness uses the fixed native identity proof against the approved DP account in HUMAN mode. The viewer gets only a readiness status. Product data requests remain blocked. Hand-back independently verifies readiness, closes human input and streaming, then verifies native identity again before granting AI control. Cancellation and expiry close the isolated browser and discard the pending authorization. The Gateway owns OS signal handling so Playwright leaves browsers open until ordered shutdown runs. The real-launcher fixture proved cancellation denies the OAuth grant, the member can reopen a viewer, and shutdown removes the reopened browser profiles. Real DP login and MFA through this candidate are NOT_RUN.

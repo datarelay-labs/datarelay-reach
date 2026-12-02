@@ -37,10 +37,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,signal,owner,returnControl}){
+ function attach({page,signal,owner,returnControl,ready=null,cancelSignIn=null}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
-      typeof returnControl!=="function")throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,signal,owner,returnControl,enabled:true,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
+      typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
+      (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
+   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,cancelSignIn,
+     enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
    signal.addEventListener("abort",entry.cancel,{once:true});
@@ -57,11 +59,26 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    }catch{return null;}
  }
  function queueInput(entry,operation){
-   if(!entry.enabled||entry.pendingInputs>=inputLimit)return null;
+   if(!entry.enabled||entry.returning||entry.pendingInputs>=inputLimit)return null;
    entry.pendingInputs++;
    const task=entry.inputTail.then(()=>entry.enabled?operation():undefined);
    entry.inputTail=task.then(()=>{},()=>{}).finally(()=>{entry.pendingInputs--;});
    return task;
+ }
+ function readiness(entry,{fresh=false}={}){
+   if(!entry.ready)return Promise.resolve(true);
+   if(entry.readinessPending)return entry.readinessPending;
+   if(!fresh&&Date.now()<entry.nextReadiness)return Promise.resolve(entry.lastReadiness);
+   entry.readinessPending=entry.inputTail.then(async()=>{
+     const ready=entry.enabled&&!entry.signal.aborted&&await entry.ready()===true;
+     return ready&&entry.enabled&&!entry.signal.aborted;
+   }).catch(()=>false).then(ready=>{
+     entry.lastReadiness=ready;
+     entry.nextReadiness=Date.now()+1000;
+     entry.readinessPending=null;
+     return ready;
+   });
+   return entry.readinessPending;
  }
 
  function streamFrames(entry,req,res){
@@ -128,6 +145,14 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  });
  router.get("/:id/view.js",async(req,res)=>await admitted(req)?res.type("js").send(loginScript):res.sendStatus(404));
  router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
+ router.get("/:id/ready",async(req,res)=>{
+   if(req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin")return res.sendStatus(403);
+   const entry=await admitted(req);
+   if(!entry)return res.sendStatus(404);
+   const ready=await readiness(entry);
+   if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+   return res.sendStatus(ready?204:425);
+ });
  router.get("/:id/stream",async(req,res)=>{
    if((req.get("origin")&&req.get("origin")!==origin)||
       (req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin"))return res.sendStatus(403);
@@ -171,13 +196,26 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  router.post("/:id/return",async(_req,res)=>{
    const entry=res.locals.human;
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
-   // Close input admission before informing the binding. Its revoke callback
-   // also drains any frame or input started before admission was closed.
-   const drained=end(entry);
+   if(entry.returning)return res.sendStatus(409);
+   entry.returning=true;
    try{
-     const complete=await drained;
+     const ready=await readiness(entry,{fresh:true});
+     if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+     if(!ready)return res.sendStatus(425);
+     const complete=await end(entry);
      const verified=await entry.returnControl();
      return res.sendStatus(complete&&verified===true?204:409);
+   }catch{return res.sendStatus(409);}
+   finally{entry.returning=false;}
+ });
+ router.post("/:id/cancel",async(_req,res)=>{
+   const entry=res.locals.human;
+   if(!entry?.enabled||entry.signal.aborted||!entry.cancelSignIn)return res.sendStatus(404);
+   const drained=end(entry);
+   try{
+     await entry.cancelSignIn();
+     await drained;
+     return res.sendStatus(204);
    }catch{return res.sendStatus(409);}
  });
  // Parser errors can carry raw login input. Discard error objects entirely.

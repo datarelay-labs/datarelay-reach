@@ -71,6 +71,16 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }
   const nativePage=fixedPage(()=>["VERIFYING","AI"].includes(phase),[browserRead]);
   const raw=createReadProof(nativePage,origin);
+  const humanProof=createReadProof(fixedPage(()=>phase==="HUMAN",[browserRead]),origin);
+  const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
+    result.current_user_read===true&&typeof result.binding==="string"&&/^[a-f0-9]{64}$/.test(result.binding);
+  async function humanReady(){
+    if(phase!=="HUMAN")return false;
+    try{
+      const result=await humanProof.identityBinding(account);
+      return phase==="HUMAN"&&verifiedIdentity(result);
+    }catch{return false;}
+  }
   const bound=bindNativeIdentity({...raw,identityBinding:async(expected,previous)=>{
     if(fingerprint===null)return {authenticated:false};
     const value=await raw.identityBinding(expected,previous??fingerprint);
@@ -133,8 +143,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
         if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
         phase="VERIFYING";
         const result=await raw.identityBinding(account);
-        if(phase!=="VERIFYING"||result.authenticated!==true||result.identity_match!==true||result.current_user_read!==true||
-           !/^[a-f0-9]{64}$/.test(result.binding))return false;
+        if(phase!=="VERIFYING"||!verifiedIdentity(result))return false;
         fingerprint=result.binding;
         phase="AI";
         absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
@@ -156,7 +165,15 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   deadline(loginTtlMs);
   return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>inspectVisibleObject("case"),
     inspectVisibleAlert:()=>inspectVisibleObject("alert"),inspectVisibleDashboard:()=>inspectVisibleObject("dashboard"),
-    inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
+    inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),humanReady,
+    cancelHuman:()=>{
+      if(phase!=="HUMAN")return Promise.resolve();
+      phase="CLOSED";
+      artifacts.close();
+      clearTimeout(timer);
+      return lifecycle.nativeClosed();
+    },
+    returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

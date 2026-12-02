@@ -8,11 +8,11 @@ test("human frames and input are owner-scoped and the server revokes before hand
  const origin="https://fixture.invalid";
  const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
  const controller=new AbortController();
- let handbacks=0,keys=0,casts=0,stops=0,sendFrame;
+ let handbacks=0,keys=0,casts=0,stops=0,sendFrame,signedIn=false;
  const page={viewportSize:()=>({width:640,height:480}),screencast:{
    start:async({onFrame})=>{casts++;sendFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});sendFrame();},
    stop:async()=>{stops++;}},keyboard:{press:async()=>{keys++;}}};
- const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>signedIn,returnControl:async()=>{
    handbacks++;
    return true;
  }});
@@ -32,6 +32,10 @@ test("human frames and input are owner-scoped and the server revokes before hand
    assert.match(await viewer.text(),/Return control/);
    assert.equal((await get("view.js","owner-b")).status,404);
    assert.equal((await get("view.js","owner-a")).status,200);
+   assert.equal((await get("ready","owner-b")).status,404);
+   assert.equal((await get("ready","owner-a")).status,425);
+   assert.equal((await post("return","owner-a",{})).status,425);
+   assert.equal(handbacks,0);
    assert.equal((await get("stream")).status,404);
    assert.equal((await get("stream","owner-b")).status,404);
    const foreign=await fetch(url+"/stream",{headers:{"x-fixture-owner":"owner-a",origin:"https://foreign.invalid"}});
@@ -52,6 +56,7 @@ test("human frames and input are owner-scoped and the server revokes before hand
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"},"https://foreign.invalid")).status,403);
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"})).status,204);
    assert.equal(keys,1);
+   signedIn=true;
    assert.equal((await post("return","owner-a",{})).status,204);
    sendFrame();
    await assert.rejects(reader.read());

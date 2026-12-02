@@ -10,7 +10,8 @@ export const loginHtml=`<!doctype html>
   <h1>Stellar Cyber sign-in</h1>
   <section id="work">
   <p>Click a field on the screen below, then type, paste, or use Tab, Enter and Backspace, as you would on the sign-in page itself. Some sign-in pages ask for the account first and show the password after Next. Enter verification codes the same way. When you are signed in, choose Return control.</p>
-  <p>This screen is for signing in only. After you are signed in, the product's own pages are read-only here and their data requests are blocked on purpose, so they may look empty or refuse clicks. Do not use them: just choose Return control.</p>
+  <p>Product data requests are blocked in this sign-in viewer.</p>
+  <p id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</p>
   <div id="stage">
     <img id="screen" alt="Stellar Cyber browser">
     <textarea id="capture" rows="1" aria-label="Keyboard input for the screen above" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
@@ -20,7 +21,8 @@ export const loginHtml=`<!doctype html>
     <input id="text" type="password" autocomplete="off" spellcheck="false">
     <button>Send text</button>
   </form>
-  <button id="return" type="button">Return control</button>
+  <button id="return" type="button" disabled>Return control</button>
+  <button id="cancel" type="button">Cancel sign-in</button>
   </section>
   <section id="notice" hidden>
     <h2 id="notice-title"></h2>
@@ -50,6 +52,8 @@ const capture = document.getElementById("capture");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
 const submit = document.getElementById("return");
+const cancel = document.getElementById("cancel");
+const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
@@ -68,7 +72,7 @@ function stop(message) {
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   screen.removeAttribute("src");
   input.value = capture.value = "";
-  input.disabled = capture.disabled = submit.disabled = true;
+  input.disabled = capture.disabled = submit.disabled = cancel.disabled = true;
   status.textContent = message;
 }
 async function showStream(response) {
@@ -123,18 +127,18 @@ async function connect() {
     try {
       frameRequest = new AbortController();
       const response = await fetch("stream",{cache:"no-store",signal:frameRequest.signal});
-      if (response.status === 404 || response.status === 403) {
+      if ((response.status === 404 || response.status === 403) && !returning) {
         stop("");
         notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
       if (response.ok && response.body) await showStream(response);
     } catch {}
-    if (!stopped) {
+    if (!stopped && !returning) {
       geometry = null;
       status.textContent = "Reconnecting to the sign-in screen…";
       await pause(350);
-    }
+    } else if (!stopped) await pause(350);
   }
 }
 // Every click, key and piece of text goes out in the order it happened. Nothing is dropped while a screen
@@ -208,17 +212,40 @@ document.getElementById("input").addEventListener("submit",event=>{
   input.value = "";
   sendText(text);
 });
+function setReady(ready) {
+  submit.disabled = !ready || returning || stopped;
+  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control." : "Waiting for Stellar Cyber to confirm sign-in.";
+}
+async function checkReadiness() {
+  while (!stopped) {
+    if (!returning) {
+      try {
+        const response = await fetch("ready",{cache:"no-store"});
+        if (!returning && !stopped) setReady(response.status === 204);
+      } catch { if (!returning && !stopped) setReady(false); }
+    }
+    await pause(1250);
+  }
+}
 submit.addEventListener("click",async()=>{
   if (stopped || returning) return;
   returning = true;
+  submit.disabled = cancel.disabled = true;
   // What was typed just before the hand-back must reach the product first.
   for (let waited = 0; (pumping || queue.length) && waited < 5000; waited += 25) await pause(25);
-  stop("Returning control\u2026");
+  status.textContent = "Verifying sign-in…";
   let returned = false;
   try {
     const response = await fetch("return",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    if (response.status === 425) {
+      returning = cancel.disabled = false;
+      status.textContent = "";
+      setReady(false);
+      return;
+    }
     returned = response.ok;
   } catch {}
+  stop("");
   if (returned) {
     status.textContent = "";
     notice("Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.");
@@ -229,8 +256,22 @@ submit.addEventListener("click",async()=>{
     if (CONTINUE) setTimeout(() => location.assign(CONTINUE), 2500);
   }
 });
+cancel.addEventListener("click",async()=>{
+  if (stopped || returning) return;
+  returning = true;
+  stop("Cancelling sign-in…");
+  let cancelled = false;
+  try {
+    const response = await fetch("cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    cancelled = response.ok;
+  } catch {}
+  status.textContent = "";
+  notice(cancelled ? "Sign-in cancelled" : "Sign-in session unavailable","Go back to your assistant to reconnect when you are ready.");
+  if (CONTINUE) setTimeout(() => location.assign(CONTINUE),2500);
+});
 window.addEventListener("pagehide",()=>stop(""));
 void connect();
+void checkReadiness();
 `;
 // `continueUrl` (a fixed same-origin path) sends this tab on to finish the OAuth connection after a hand-back.
 // Without it the viewer keeps its original messages.

@@ -69,6 +69,26 @@ test("identity mismatch, failed hand-back and unexpected page origin deny or rev
  assert.ok(!foreign.state.evaluations.includes("logout"));
 });
 
+test("trusted sign-in readiness checks the approved identity and is invalidated by cancellation",async()=>{
+ const {binding,state}=fixture();
+ state.auth=false;
+ assert.equal(await binding.humanReady(),false);
+ state.auth=true;
+ state.identity=false;
+ assert.equal(await binding.humanReady(),false);
+ state.identity=true;
+ state.origin="https://other.invalid";
+ assert.equal(await binding.humanReady(),false);
+ state.origin=origin;
+ assert.equal(await binding.humanReady(),true);
+ assert.deepEqual(await binding.proof.status(),{authenticated:false});
+ const pending=binding.humanReady();
+ await binding.cancelHuman();
+ assert.equal(await pending,false);
+ assert.equal(await binding.returnControl(),false);
+ assert.equal(state.closed,1);
+});
+
 test("login and session expiration close the private browser and reject late hand-back",async()=>{
  let release;
  const login=fixture({loginTtlMs:10,sessionTtlMs:1000,revokeHuman:()=>new Promise(resolve=>{release=resolve;})});

@@ -55,7 +55,10 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    requireActive();
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,allowRequest:request=>allowRequest({...request,mode})});
    requireActive();
+   // The Gateway owns signal handling so native logout and ordered cleanup
+   // can complete before Playwright terminates Chromium.
    context=await chromium.launchPersistentContext(profile,{headless,chromiumSandbox:true,proxy:proxy.proxy,
+     handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});
    requireActive();
    const page=context.pages()[0]??await context.newPage();
@@ -69,7 +72,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
      },closeBrowser});
    await page.goto(target.origin+"/",{waitUntil:"domcontentloaded",timeout:15000});
    requireActive();
-   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,returnControl:async()=>{
+   const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,
+     ready:binding.humanReady,cancelSignIn:binding.cancelHuman,returnControl:async()=>{
      await attached;
      return binding.returnControl();
    }})).then(async channel=>{

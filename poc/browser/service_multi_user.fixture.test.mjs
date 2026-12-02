@@ -412,12 +412,13 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    return;
   }
 
-  // Hand-back without a real DP identity is refused for each member independently.
+  // An unverified member cannot hand back control and may cancel independently.
   const handBack=async state=>{
-   await state.console.getByRole("button",{name:"Return control"}).click();
+   assert.equal(await state.console.getByRole("button",{name:"Return control"}).isDisabled(),true);
+   assert.equal(await state.console.evaluate(()=>fetch("return",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.status)),425);
+   await state.console.getByRole("button",{name:"Cancel sign-in"}).click();
    await state.console.locator("#notice").waitFor({state:"visible",timeout:30000});
-   assert.equal(await state.console.locator("#notice-title").innerText(),"Sign-in could not be verified");
-   assert.equal(await state.console.locator("#notice-text").innerText(),"Reconnect from your assistant to sign in again.");
+   assert.equal(await state.console.locator("#notice-title").innerText(),"Sign-in cancelled");
    for(let attempt=0;attempt<300&&!state.callbackUrl;attempt++)await pause(200);
    assert.ok(state.callbackUrl,state.name+" authorization ended");
    const callback=new URL(state.callbackUrl);
