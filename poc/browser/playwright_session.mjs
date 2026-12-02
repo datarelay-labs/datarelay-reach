@@ -1,0 +1,123 @@
+// Private composition point for a product-owned Playwright Page. The browser
+// opener owns transport policy and the authenticated human input channel.
+import {browserRead,createReadProof} from "./read_catalog.mjs";
+import {browserLogout,requestCurrentSessionLogout} from "./native_logout.mjs";
+import {verifyNativeLogout} from "./logout_proof.mjs";
+import {settings} from "./target_settings.mjs";
+import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
+import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
+
+const unavailable=()=>({authenticated:false,binding_invalid:true});
+const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+
+export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+  onClosed=()=>{}}){
+  origin=settings(origin).origin;
+  if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
+     typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
+     ![revokeHuman,closeBrowser,onClosed].every(fn=>typeof fn==="function")||
+     !duration(loginTtlMs)||!duration(sessionTtlMs))throw Error("Invalid trusted Playwright binding");
+
+  let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult;
+  const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
+    phase="CLOSED";
+    clearTimeout(timer);
+    page.off("close",browserClosed);
+    page.off("crash",browserClosed);
+    // A human lease that was never returned is terminated by closing the
+    // private browser. A late acknowledgement cannot publish a proof.
+    try{
+      if(fingerprint)await logoutOnce();
+    }finally{
+      await closeBrowser();
+    }
+  }});
+  function browserClosed(){
+    phase="CLOSED";
+    clearTimeout(timer);
+    void lifecycle.nativeClosed().catch(()=>{});
+  }
+  function deadline(ms){
+    clearTimeout(timer);
+    timer=setTimeout(browserClosed,ms);
+    timer.unref?.();
+  }
+  function fixedPage(allowed,functions){
+    return {
+      url:()=>page.url(),
+      evaluate:(fn,args)=>{
+        if(!allowed()||new URL(page.url()).origin!==origin||!functions.includes(fn))
+          throw Error("Native Playwright proof unavailable");
+        return page.evaluate(fn,args);
+      }
+    };
+  }
+  const nativePage=fixedPage(()=>["VERIFYING","AI"].includes(phase),[browserRead]);
+  const raw=createReadProof(nativePage,origin);
+  const bound=bindNativeIdentity({...raw,identityBinding:async(expected,previous)=>{
+    if(fingerprint===null)return {authenticated:false};
+    const value=await raw.identityBinding(expected,previous??fingerprint);
+    return previous===null&&value.identity_match===true?{...value,binding:fingerprint}:value;
+  }},account);
+  const logoutPage=fixedPage(()=>phase==="CLOSED"&&fingerprint!==null,[browserRead,browserLogout]);
+  const logoutProof=createReadProof(logoutPage,origin);
+  const unknown=()=>({native_logout_verified:false,post_logout_read_denied:false});
+  function logoutOnce(){
+    logoutResult??=(async()=>{
+      try{
+        const identity=await logoutProof.identityBinding(account,fingerprint);
+        if(identity.identity_match!==true||identity.current_user_read!==true)return unknown();
+        await requestCurrentSessionLogout(logoutPage,origin,logoutProof);
+        return await verifyNativeLogout(logoutProof,{attempts:1});
+      }catch{return unknown();}
+    })();
+    return logoutResult;
+  }
+  async function verifyAI(){
+    if(phase!=="AI")return phase==="CLOSED"?unavailable():{authenticated:false};
+    try{
+      const value=await bound.status();
+      if(phase==="AI"&&value.authenticated===true)return value;
+    }catch{}
+    if(phase==="AI")browserClosed();
+    return unavailable();
+  }
+  const guarded=lifecycle.wrapProof(Object.fromEntries(Object.entries(bound).map(([operation,fn])=>[operation,
+    operation==="status"?verifyAI:async(...args)=>{
+      if((await verifyAI()).authenticated!==true)return unavailable();
+      const result=await fn(...args);
+      return (await verifyAI()).authenticated===true?result:unavailable();
+    }
+  ])));
+  function returnControl(){
+    if(handBack)return handBack;
+    if(phase!=="HUMAN")return Promise.resolve(false);
+    handBack=(async()=>{
+      try{
+        if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
+        phase="VERIFYING";
+        const result=await raw.identityBinding(account);
+        if(phase!=="VERIFYING"||result.authenticated!==true||result.identity_match!==true||result.current_user_read!==true||
+           !/^[a-f0-9]{64}$/.test(result.binding))return false;
+        fingerprint=result.binding;
+        phase="AI";
+        deadline(sessionTtlMs);
+        return true;
+      }catch{return false;}
+      finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
+    })();
+    return handBack;
+  }
+  function dispose(){
+    phase="CLOSED";
+    clearTimeout(timer);
+    return lifecycle.dispose();
+  }
+  page.once("close",browserClosed);
+  page.once("crash",browserClosed);
+  deadline(loginTtlMs);
+  return Object.freeze({proof:guarded,returnControl,dispose,logoutCurrent:async()=>{
+    await dispose();
+    return logoutResult??unknown();
+  }});
+}
