@@ -74,6 +74,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      return json({data:{id:"dash-1",name:"Fixture custom dashboard",object_type:"dashboard",cust_id:"fixture-tenant",
        data:{id:"dash-1",version:"v2",charts:[{id:"chart-1"}]}}});
    if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
+   if(req.url==="/api/devices/sensor-1"&&hasSession(req))
+     return json({data:{engid:"sensor-1",cust_id:"fixture-tenant",sifter_policy_id:"profile-1",sifter_policy:"fixture-policy"}});
+   if(req.url==="/api/sifter_policies/profile-1?cust_id=fixture-tenant"&&hasSession(req))
+     return json({data:{id:"profile-1",name:"Fixture sensor",cust_id:"fixture-tenant",type:"",receiver_ids:["receiver-1"],
+       dev_conf:JSON.stringify({ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any"},private:"discard"})}});
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
    if(req.url==="/api/cases/case-1/alerts"&&hasSession(req)){
@@ -164,6 +169,9 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(audit.data.verification.configuration_readback,"NOT_RUN");
    assert.equal(audit.data.verification.notification_delivery,"NOT_RUN");
    assert.deepEqual(audit.data.observations.detection,{status:"ALERT_OBSERVED",window_start:timestamp-1000,window_end:timestamp+1000,timestamp});
+   const sensorAudit=await call("browser_post_install_audit",{inventory:false,sensor_ids:{sensor_id:"sensor-1",profile_id:"profile-1"}});
+   assert.deepEqual(sensorAudit.data.observations.sensor_ids,{status:"SAVED_AND_ASSIGNED",sensor_id:"sensor-1",profile_id:"profile-1",
+     networks:{home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}},propagation:"NOT_VERIFIED"});
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});

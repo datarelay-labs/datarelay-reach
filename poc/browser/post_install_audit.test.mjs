@@ -113,3 +113,32 @@ test("post-install detection checks observe only the exact scoped alert within i
  state="AUTH_REQUIRED";
  assert.deepEqual(await inspectPostInstall(proof,{alert}),{status:"AUTH_REQUIRED"});
 });
+
+test("IDS audit discloses saved networks only while the expected sensor assignment holds",async()=>{
+ const sensor_ids={sensor_id:"sensor-1",profile_id:"profile-1"};
+ const networks={home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}};
+ let checks=[],mode;
+ const proof={status:async()=>({authenticated:true}),inspectSystemCandidate:async()=>({status:"NOT_OBSERVED"}),
+   inspectInventoryCandidate:async(operation,input)=>{
+     checks.push(operation);
+     if(operation==="sensor.profile.assigned"){
+       assert.deepEqual(input,{id:sensor_ids.sensor_id});
+       const changed=mode==="stale"||mode==="reassigned"&&checks.length===3;
+       return {status:"OK",data:{engid:sensor_ids.sensor_id,profile_id:changed?"different":sensor_ids.profile_id}};
+     }
+     assert.equal(operation,"sensor.ids.networks.read");
+     assert.deepEqual(input,{id:sensor_ids.profile_id});
+     return mode==="denied"?{status:"FORBIDDEN"}:{status:"OK",data:{id:sensor_ids.profile_id,networks,propagation:"NOT_VERIFIED"}};
+   }};
+ const audit=()=>inspectPostInstall(proof,{inventory:false,sensor_ids});
+ const saved=await audit();
+ assert.deepEqual(saved.data.observations.sensor_ids,{status:"SAVED_AND_ASSIGNED",...sensor_ids,networks,propagation:"NOT_VERIFIED"});
+ assert.equal(saved.data.verification.configuration_readback,"PARTIAL");
+ for(const [scenario,status,count] of [["stale","ASSIGNMENT_MISMATCH",1],["denied","FORBIDDEN",2],["reassigned","ASSIGNMENT_MISMATCH",3]]){
+   mode=scenario;
+   checks=[];
+   assert.deepEqual((await audit()).data.observations.sensor_ids,{status});
+   assert.equal(checks.length,count);
+ }
+ assert.deepEqual(await inspectPostInstall(proof,{sensor_ids:{...sensor_ids,cust_id:"foreign"}}),{status:"INVALID_INPUT"});
+});

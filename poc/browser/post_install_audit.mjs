@@ -36,10 +36,29 @@ const attempt=async operation=>{
  try{return await operation();}catch{return {status:"UPSTREAM_ERROR"};}
 };
 
+async function inspectIdsAssignment(read,{sensor_id,profile_id}){
+ const failure=result=>({status:result.status==="AUTH_REQUIRED"?result.status:knownFailure(result.status)});
+ const assignment=async()=>{
+   const result=await read("sensor.profile.assigned",{id:sensor_id});
+   if(result.status!=="OK")return failure(result);
+   if(result.data?.engid!==sensor_id||!id(result.data.profile_id))return {status:"UPSTREAM_ERROR"};
+   return result.data.profile_id===profile_id?{status:"OK"}:{status:"ASSIGNMENT_MISMATCH"};
+ };
+ const before=await assignment();
+ if(before.status!=="OK")return before;
+ const profile=await read("sensor.ids.networks.read",{id:profile_id});
+ if(profile.status!=="OK")return failure(profile);
+ if(profile.data?.id!==profile_id||profile.data.propagation!=="NOT_VERIFIED"||!plain(profile.data.networks))
+   return {status:"UPSTREAM_ERROR"};
+ const after=await assignment();
+ if(after.status!=="OK")return after;
+ return {status:"SAVED_AND_ASSIGNED",sensor_id,profile_id,networks:profile.data.networks,propagation:"NOT_VERIFIED"};
+}
+
 export async function inspectPostInstall(proof,checks={}){
- if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert"].includes(key)))return {status:"INVALID_INPUT"};
- const {syslog,ath,alert,inventory=true}=checks;
- if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert)||
+ if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids"].includes(key)))return {status:"INVALID_INPUT"};
+ const {syslog,ath,alert,sensor_ids,inventory=true}=checks;
+ if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert&&!sensor_ids)||
     (Object.hasOwn(checks,"syslog")&&(!exact(syslog,["source","parser","event_type","start","end"])||
       ![syslog.source,syslog.parser,syslog.event_type].every(scalar)||!timestamp(syslog.start)||!timestamp(syslog.end)||
       syslog.end<=syslog.start||syslog.end-syslog.start>3600000))||
@@ -47,7 +66,9 @@ export async function inspectPostInstall(proof,checks={}){
       !["manual","scheduled"].includes(ath.kind)||!timestamp(ath.since)||ath.since===0))||
     (Object.hasOwn(checks,"alert")&&(!exact(alert,["id","index","start","end"])||!id(alert.id)||
       typeof alert.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index)||
-      !timestamp(alert.start)||!timestamp(alert.end)||alert.end<=alert.start)))return {status:"INVALID_INPUT"};
+      !timestamp(alert.start)||!timestamp(alert.end)||alert.end<=alert.start))||
+    (Object.hasOwn(checks,"sensor_ids")&&(!exact(sensor_ids,["sensor_id","profile_id"])||
+      !id(sensor_ids.sensor_id)||!id(sensor_ids.profile_id))))return {status:"INVALID_INPUT"};
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  const version=await attempt(()=>proof.inspectSystemCandidate("system.version"));
  if(version.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
@@ -104,6 +125,12 @@ export async function inspectPostInstall(proof,checks={}){
      detection=knownFailure(result.status);
      observations.detection={status:detection};
    }
+ }
+ if(sensor_ids){
+   const result=await inspectIdsAssignment((operation,input)=>attempt(()=>proof.inspectInventoryCandidate(operation,input)),sensor_ids);
+   if(result.status==="AUTH_REQUIRED")return result;
+   observations.sensor_ids=result;
+   if(result.status==="SAVED_AND_ASSIGNED")configurationReadback="PARTIAL";
  }
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  return {status:"OK",data:{observations,verification:{configuration_readback:configurationReadback,ingestion,

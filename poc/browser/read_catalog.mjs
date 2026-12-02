@@ -4720,8 +4720,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="sensor.profile.assigned"){
           if(r.status===404)return {status:"NOT_OBSERVED"};
           const token=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
-          if(r.status!==200||d?.engid!==detailId||(scopedTenant&&d.cust_id!==scopedTenant)||
-             !token(d.sifter_policy_id)||!token(d.sifter_policy))return {status:"UPSTREAM_ERROR"};
+          if(r.status!==200||d?.engid!==detailId)return {status:"UPSTREAM_ERROR"};
+          if((scopedTenant&&d.cust_id!==scopedTenant)||(d.org_id!==undefined&&d.org_id!==scopedOrganization))
+            return {status:"FORBIDDEN"};
+          if(!token(d.sifter_policy_id)||!token(d.sifter_policy))return {status:"UPSTREAM_ERROR"};
           return {status:"OK",data:{engid:detailId,profile_id:d.sifter_policy_id,policy_group:d.sifter_policy}};
         }
         if(op.id==="sensor.profile.defaults"){

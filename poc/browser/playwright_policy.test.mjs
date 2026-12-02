@@ -15,6 +15,14 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/cases"),true);
  assert.equal(allow("/api/cases/fixture/alerts"),true);
  assert.equal(allow("/api/cases/fixture","PUT","AI",{}),false);
+ for(const path of ["/api/devices/sensor-1","/api/sifter_policies/profile-1?cust_id=fixture"]){
+   assert.equal(allow(path),true);
+   assert.equal(allow(path,"GET","HUMAN"),false);
+   assert.equal(allow(path,"PUT","AI",{}),false);
+ }
+ assert.equal(allow("/api/devices/sensor-1?cust_id=foreign"),false);
+ assert.equal(allow("/api/sifter_policies/profile-1"),false);
+ assert.equal(allow("/api/sifter_policies/profile-1?cust_id=fixture&extra=true"),false);
  assert.equal(allow("/api/unknown","GET","AI"),false);
  assert.equal(allow("/dashboards/visualize/dash-1"),true);
  assert.equal(allow("/visualize/creation/dashboards/custom?dashboard=dash-1"),true);
