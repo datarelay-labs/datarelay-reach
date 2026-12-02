@@ -1495,6 +1495,18 @@ export function bindNativeIdentity(proof,expected){
      return {id:result.id,cust_id,mode:result.mode,status:"active",propagation:"NOT_VERIFIED"};
    });
  }
+ async function updateTrafficApplicationCandidate(parameters){
+   let request;
+   try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
+   if(!request||typeof request.id!=="string"||typeof request.cust_id!=="string"||!request.criteria)
+     return {status:"INVALID_INPUT"};
+   return dispatchWrite("updateTrafficApplication",request,null,result=>{
+     if(result?.id!==request.id||!Number.isSafeInteger(result.app_id)||result.app_id<1||
+        typeof result.app_name!=="string"||result.cust_id!==request.cust_id||result.proto!==request.criteria.proto||
+        result.assigned!==false)return null;
+     return {id:result.id,app_id:result.app_id,app_name:result.app_name,cust_id:result.cust_id,proto:result.proto,assigned:false};
+   });
+ }
  async function createTrafficApplicationCandidate(parameters){
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       !Reflect.ownKeys(parameters).every(key=>typeof key==="string")||
@@ -1533,7 +1545,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["renameDashboard","runAthManual","renameCase","updateCaseStatus","createCaseComment","updateCaseComment","createCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","changeReportScheduleDay","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","activateApprovedParser","saveParserDraft","finalizeParserDraft","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","renameLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["renameDashboard","runAthManual","renameCase","updateCaseStatus","createCaseComment","updateCaseComment","createCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","changeReportScheduleDay","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","updateTrafficApplication","activateBuiltinParser","activateApprovedParser","saveParserDraft","finalizeParserDraft","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","renameLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="createCase"&&result?.status==="UPSTREAM_ERROR")return {status:"UPSTREAM_ERROR"};
      if(["updateAssetTags","runAthManual"].includes(method)&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
@@ -1551,6 +1563,7 @@ export function bindNativeIdentity(proof,expected){
  return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
    ...(typeof proof.createTrafficGroup==="function"?{createTrafficGroupCandidate}:{}),
    ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
+   ...(typeof proof.updateTrafficApplication==="function"?{updateTrafficApplicationCandidate}:{}),
    ...(typeof proof.createTrafficApplication==="function"?{createTrafficApplicationCandidate}:{}),
    ...(typeof proof.finalizeParserDraft==="function"?{finalizeParserDraftCandidate}:{}),
    ...(typeof proof.saveParserDraft==="function"?{saveParserDraftCandidate}:{}),

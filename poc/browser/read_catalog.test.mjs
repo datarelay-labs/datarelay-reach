@@ -5858,3 +5858,75 @@ test("traffic inventory uses native tenant filtering and projects application an
    else globalThis.location=oldLocation;
  }
 });
+
+test("custom traffic application update verifies native criteria without altering identity or usage",async()=>{
+ const origin="https://fixture.invalid",target="/api/user_apps/app-1?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const before={proto:"http",is_src:false,dst_ip:"any",dst_port:"any",src_ip:"any",
+   attribute:"server",operate:"contains",pattern:"old.invalid"};
+ const after={...before,pattern:"new.invalid"};
+ const baseline={_id:"app-1",app_id:20027,app_name:"Native app",cust_id:"tenant-a",org_id:"org-a",in_use:[],...before};
+ const input={id:"app-1",cust_id:"tenant-a",expected:before,criteria:after};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,stored,writes,desired=after;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:mode==="expired"&&writes?
+     {...identity,user_id:"changed"}:mode==="tenant"?{...identity,user_role:"tenant",cust_id:"tenant-a"}:identity});
+   assert.equal(url,target);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET")return mode==="missing"?response({},404):response({data:stored});
+   assert.equal(options.method,"PUT");
+   const payload=JSON.parse(options.body);
+   assert.deepEqual(payload,{cust_id:"tenant-a",...desired});
+   writes++;
+   if(mode==="native-deny")return response({},403);
+   if(mode==="native-conflict")return response({},409);
+   if(mode==="native-invalid")return response({},422);
+   stored={...stored,...payload};
+   if(mode==="renumbered")stored.app_id++;
+   if(mode==="incorrect-saved")stored.pattern="bad.invalid";
+   if(mode==="new-usage")stored.in_use=["group-1"];
+   if(mode==="protocol-change"){
+     delete stored.pattern;
+     delete stored.attribute;
+     delete stored.operate;
+   }
+   return response({data:stored});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateTrafficApplication,undefined);
+   assert.throws(()=>operation("traffic.application.update"));
+   const tcp={proto:"tcp",is_src:false,src_ip:"any",dst_ip:"192.0.2.1",dst_port:"443"};
+   for(const [scenario,status,count] of [["success","OK",1],["protocol-change","OK",1],["unchanged","UNCHANGED",0],
+     ["stale","CONFLICT",0],["foreign","FORBIDDEN",0],["tenant","FORBIDDEN",0],["assigned","FORBIDDEN",0],
+     ["missing","NOT_OBSERVED",0],["native-deny","FORBIDDEN",1],["native-conflict","CONFLICT",1],["native-invalid","INVALID_INPUT",1],
+     ["renumbered","OUTCOME_UNKNOWN",1],["incorrect-saved","OUTCOME_UNKNOWN",1],["new-usage","OUTCOME_UNKNOWN",1],
+     ["expired","OUTCOME_UNKNOWN",1]]){
+     [mode,stored,writes]=[scenario,structuredClone(baseline),0];
+     if(mode==="stale")stored.pattern="different.invalid";
+     if(mode==="foreign")stored.org_id="other";
+     if(mode==="assigned")stored.in_use=["group-1"];
+     desired=mode==="unchanged"?before:mode==="protocol-change"?tcp:after;
+     const proof=bindNativeIdentity(createReadProof(page,origin,{allowTrafficApplicationUpdate:true}),identity.name);
+     assert.deepEqual(await proof.updateTrafficApplicationCandidate({...input,criteria:desired}),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:input.id,app_id:baseline.app_id,app_name:baseline.app_name,cust_id:input.cust_id,
+         proto:desired.proto,assigned:false}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   [mode,stored,writes]=["success",structuredClone(baseline),0];
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowTrafficApplicationUpdate:true}),identity.name);
+   for(const arg of [{...input,criteria:{...after,app_name:"injected"}},{...input,criteria:{...after,attribute:"invalid"}}])
+     assert.deepEqual(await proof.updateTrafficApplicationCandidate(arg),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

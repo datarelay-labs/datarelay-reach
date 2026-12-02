@@ -59,6 +59,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 - Custom traffic inventory (real DP NOT_RUN): compare the tenant-scoped application IDs, protocols and group entry counts with the native Traffic Filter editor. Verify that an absent group usage field is reported as unknown and native read denial and foreign-scope records are rejected.
 - Custom traffic applications: create an unassigned definition in a concrete lab tenant with native Root scope. Verify the assigned app ID, protocol, saved match criteria and empty usage list. Exercise native read-only denial. Verify native IPv4 and IPv6 support before certifying address matching for either family.
 - Traffic application groups: create an unassigned group with built-in and tenant-visible custom applications, then edit its name and membership. Compare the entire saved membership and empty usage list in native detail and UI readback. Exercise native denial, a stale baseline and an application ID outside the tenant catalog.
+- Custom traffic application match-criteria update (real DP NOT_RUN): edit an unassigned, unused definition in a concrete lab tenant with native Root scope. Compare the prior native detail, the baseline, the saved criteria and the unchanged name, app ID and empty usage list in native detail and UI readback. Exercise native denial, a stale baseline, an application already used by a group, a foreign tenant scope and an unchanged request. Verify the native PUT contract and IPv4 and IPv6 behavior before certifying address matching.
 
 ### Current branch evidence
 
