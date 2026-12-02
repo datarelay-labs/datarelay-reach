@@ -44,7 +44,7 @@ node poc/cert-verify/deployment_preflight.mjs --playwright deploy/personal.examp
 node poc/cert-verify/deployment_preflight.mjs --playwright deploy/central.example.json
 ```
 
-The Playwright preflight also checks the pinned library and browser executable, Linux tmpfs, and OpenSSL. Start the existing Gateway with `openConfiguredPlaywrightRuntime(config, {ownerChannel})`. The deployment supplies the independently authenticated owner-channel readiness check, enrollment admission, owner lookup, and login-link delivery. Configure login and session TTLs separately. Each admitted browser profile and its artifacts are removed when the session closes. A passing preflight establishes local prerequisites. Real DP login and client delivery require their own acceptance evidence.
+The Playwright preflight also checks the pinned library and browser executable, Linux tmpfs, and OpenSSL. Start the existing Gateway with `openConfiguredPlaywrightRuntime(config, {ownerChannel})`. Pass the returned runtime to `installGracefulShutdown(runtime)` from `poc/cert-verify/graceful_shutdown.mjs` so SIGTERM/SIGINT closes every binding (native logout, profile removal) once within a deadline and exits non-zero if cleanup fails or times out. The deployment supplies the independently authenticated owner-channel readiness check, enrollment admission, owner lookup, and login-link delivery. Configure login and session TTLs separately. Each admitted browser profile and its artifacts are removed when the session closes. A passing preflight establishes local prerequisites. Real DP login and client delivery require their own acceptance evidence.
 
 ## Dedicated development ingress candidate
 
