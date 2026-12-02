@@ -14,6 +14,7 @@ Group=isoc-mcp
 WorkingDirectory=/opt/stellar-cyber-isoc-mcp
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/isoc-mcp-playwright-browsers
 ExecStart=/usr/bin/node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
+ExecReload=/bin/kill -HUP $MAINPID
 # Signal the Gateway first so Rust and Chromium remain available for native logout.
 KillMode=mixed
 KillSignal=SIGTERM

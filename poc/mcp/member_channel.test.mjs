@@ -231,3 +231,51 @@ test("configuration is validated",()=>{
  assert.throws(()=>hashInvitation("too-short"),/Trusted member channel configuration required/);
  assert.equal(hashInvitation(code("a")),createHash("sha256").update(code("a")).digest("hex"));
 });
+
+test("roster reload adds, rotates and removes members without a restart",async()=>{
+ const {channel}=build(),web=await serve(channel.router);
+ try{
+  const entry=(id,letter)=>({id,codeHash:hashInvitation(code(letter))});
+  const aliceCookie=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  const bobCookie=await member(web,"bob",code("b"),"dp-b.example.test","bob-dp");
+  const carolCookie=await member(web,"carol",code("c"),"dp-a.example.test","carol-dp");
+  const leaseOfBob=await channel.admit({},{member:"bob"});
+  assert.ok(await channel.publishLogin({owner:"carol",url:loginUrl(1),signal:new AbortController().signal}));
+  assert.deepEqual(channel.memberIds(),["alice","bob","carol"]);
+  // alice unchanged, bob removed, carol's invitation rotated, dave added
+  const result=channel.reload([entry("alice","a"),entry("carol","x"),entry("dave","d")]);
+  assert.deepEqual(result,{added:1,removed:1,rotated:1});
+  assert.deepEqual(channel.memberIds(),["alice","carol","dave"]);
+  assert.equal(channel.identify(asRequest(aliceCookie)),"alice");                 // untouched member keeps their console
+  assert.equal(channel.identify(asRequest(bobCookie)),null);                      // removed: console gone
+  assert.equal(channel.identify(asRequest(carolCookie)),null);                    // rotated: old console gone
+  assert.equal((await web.call("GET","/native-login/member/",{headers:{Cookie:aliceCookie}})).status,200);
+  assert.equal((await signIn(web,"bob",code("b"))).status,403);                   // removed cannot sign in
+  assert.equal((await signIn(web,"carol",code("c"))).status,403);                 // old code is dead
+  assert.equal((await signIn(web,"carol",code("x"))).status,303);                 // new code works
+  assert.equal((await signIn(web,"dave",code("d"))).status,303);
+  assert.equal(await channel.admit({},{member:"bob"}),null);                      // no new connection for a removed member
+  assert.equal(await channel.publishLogin({owner:"bob",url:loginUrl(2),signal:new AbortController().signal}),false);
+  assert.equal(channel.stats().pending,0);                                        // carol's stale link was dropped
+  assert.equal(channel.stats().leases,1);                                         // bob's running binding ends on its own limits
+  leaseOfBob.release();
+  assert.equal(channel.stats().leases,0);
+  // the saved DP of an unchanged member survives the reload
+  assert.equal((await channel.admit({},{member:"alice"})).account,"alice-dp");
+ }finally{await web.close();}
+});
+
+test("an invalid roster reload leaves the current roster untouched",async()=>{
+ const {channel}=build(),web=await serve(channel.router);
+ try{
+  const good=hashInvitation(code("a"));
+  for(const members of [[],"x",[{id:"a b",codeHash:good}],[{id:"alice",codeHash:"short"}],
+    [{id:"alice",codeHash:good},{id:"alice",codeHash:hashInvitation(code("z"))}],
+    [{id:"alice",codeHash:good},{id:"bob",codeHash:good}]])
+   assert.throws(()=>channel.reload(members),/Trusted member channel configuration required/);
+  assert.deepEqual(channel.memberIds(),["alice","bob","carol"]);
+  assert.equal((await signIn(web,"bob",code("b"))).status,303);
+  await channel.close();
+  assert.throws(()=>channel.reload([{id:"alice",codeHash:good}]),/Trusted member channel configuration required/);
+ }finally{await web.close();}
+});

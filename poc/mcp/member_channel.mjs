@@ -28,6 +28,17 @@ export function hashInvitation(invitation){
  return digest(invitation).toString("hex");
 }
 
+function parseRoster(members){
+ if(!Array.isArray(members)||members.length<1||members.length>64)throw bad();
+ const roster=new Map(),seenHashes=new Set();
+ for(const entry of members){
+  if(!entry||typeof entry.id!=="string"||!ID.test(entry.id)||typeof entry.codeHash!=="string"||!/^[a-f0-9]{64}$/u.test(entry.codeHash)||
+     roster.has(entry.id)||seenHashes.has(entry.codeHash))throw bad();
+  roster.set(entry.id,Buffer.from(entry.codeHash,"hex"));seenHashes.add(entry.codeHash);
+ }
+ return roster;
+}
+
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
   consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
@@ -38,12 +49,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     typeof clock!=="function"||!Array.isArray(captureSurfaces)||captureSurfaces.length>16||
     !captureSurfaces.every(value=>typeof value==="string"&&/^[a-z_]{1,32}$/u.test(value)))throw bad();
  try{const base=new URL(origin);if(base.protocol!=="https:"||base.origin!==origin)throw bad();}catch{throw bad();}
- const roster=new Map(),seenHashes=new Set();
- for(const entry of members){
-  if(!entry||typeof entry.id!=="string"||!ID.test(entry.id)||typeof entry.codeHash!=="string"||!/^[a-f0-9]{64}$/u.test(entry.codeHash)||
-     roster.has(entry.id)||seenHashes.has(entry.codeHash))throw bad();
-  roster.set(entry.id,Buffer.from(entry.codeHash,"hex"));seenHashes.add(entry.codeHash);
- }
+ let roster=parseRoster(members);
  const decoy=digest("not-a-member");
  const state=new Map([...roster.keys()].map(id=>[id,{profile:null,validating:false,failures:0,lockedUntil:0}]));
  const consoles=new Map();   // session key -> {member, expires}
@@ -166,6 +172,26 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  return Object.freeze({
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
+  memberIds:()=>[...roster.keys()].sort(),
+  // Roster reload without a restart: new sign-ins and new connections change at once.
+  // Consoles and pending links of removed or re-keyed members are dropped; a running
+  // binding of a removed member keeps its lease and ends on its own limits.
+  reload:members=>{
+   if(closed)throw bad();
+   const next=parseRoster(members);
+   const dropSessions=id=>{
+    for(const [key,entry] of consoles)if(entry.member===id)consoles.delete(key);
+    for(const [key,entry] of pending)if(entry.member===id)remove(key);
+   };
+   let added=0,removed=0,rotated=0;
+   for(const [id,hash] of next){
+    if(!roster.has(id)){state.set(id,{profile:null,validating:false,failures:0,lockedUntil:0});added++;}
+    else if(!roster.get(id).equals(hash)){dropSessions(id);rotated++;}
+   }
+   for(const id of roster.keys())if(!next.has(id)){dropSessions(id);state.delete(id);removed++;}
+   roster=next;
+   return Object.freeze({added,removed,rotated});
+  },
   authorizeOwner:async req=>session(req)?.member??null,
   ownerChannelReady:async()=>!closed,
   stats:()=>{sweep();return Object.freeze({leases:leases.size,consoles:consoles.size,pending:pending.size});},

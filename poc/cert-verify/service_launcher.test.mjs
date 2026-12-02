@@ -128,3 +128,45 @@ test("roster admin issues per-member invitations whose plain code is shown once 
   await assert.doesNotReject(readRoster(path));
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("SIGHUP reloads the member roster in place; a bad file keeps the current roster",async()=>{
+ const paths=await workspace(),f=fakes();
+ const waitFor=async predicate=>{for(let attempt=0;attempt<100&&!predicate();attempt++)await new Promise(resolve=>setTimeout(resolve,20));assert.ok(predicate(),f.lines.join("\n"));};
+ try{
+  const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+  const channel=f.state.channel;
+  assert.deepEqual(channel.memberIds(),["alice","bob"]);
+  assert.equal(f.proc.listenerCount("SIGHUP"),1);
+  // operator removes bob and adds carol, then signals the Gateway
+  assert.equal(await removeMember(paths.membersPath,"bob"),true);
+  const carol=await addMember(paths.membersPath,"carol");
+  f.proc.emit("SIGHUP");
+  await waitFor(()=>f.lines.some(line=>line.includes("roster_reloaded")));
+  assert.deepEqual(channel.memberIds(),["alice","carol"]);
+  assert.deepEqual(JSON.parse(f.lines.find(line=>line.includes("roster_reloaded"))),{event:"roster_reloaded",members:2,added:1,removed:1,rotated:0});
+  // a corrupt or loose file is refused and logged with a code only
+  await writeFile(paths.membersPath,"{broken",{mode:0o600});
+  f.proc.emit("SIGHUP");
+  await waitFor(()=>f.lines.some(line=>line.includes('"code":"INVALID_LAUNCHER_INPUT"')));
+  assert.deepEqual(channel.memberIds(),["alice","carol"]);
+  await writeFile(paths.membersPath,JSON.stringify(roster()),{mode:0o600});await chmod(paths.membersPath,0o644);
+  f.proc.emit("SIGHUP");
+  await waitFor(()=>f.lines.some(line=>line.includes('"code":"ROSTER_FILE_NOT_PRIVATE"')));
+  assert.deepEqual(channel.memberIds(),["alice","carol"]);
+  const output=f.lines.join("\n");
+  assert.ok(!output.includes(carol.invitation)&&!output.includes(hashInvitation(code("a"))));
+  // overlapping signals do not stack reloads; shutdown removes the handler
+  f.proc.emit("SIGTERM");await settle();
+  assert.equal(f.proc.listenerCount("SIGHUP"),0);
+  started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("no SIGHUP handler is left behind when startup fails",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+  await assert.rejects(startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,
+   openRuntime:async()=>{throw Object.assign(Error("x"),{code:"RUNTIME_START_FAILED"});}}));
+  assert.equal(f.proc.listenerCount("SIGHUP"),0);
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});

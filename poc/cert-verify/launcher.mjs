@@ -114,8 +114,25 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
  let runtime;
  try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
- const shutdown=installGracefulShutdown(runtime,{process:processHandle,
-   onResult:result=>log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code}))});
+ // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
+ // A bad file is refused (code only) and the current roster stays in force.
+ let reloading=false;
+ const onReload=async()=>{
+  if(reloading)return;
+  reloading=true;
+  try{
+   const fresh=await readRoster(membersPath,{uid});
+   const result=ownerChannel.reload(fresh.members);
+   log(JSON.stringify({event:"roster_reloaded",members:ownerChannel.memberIds().length,...result}));
+  }catch(error){
+   log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
+  }finally{reloading=false;}
+ };
+ const stopReload=()=>processHandle.removeListener("SIGHUP",onReload);
+ processHandle.on("SIGHUP",onReload);
+ const installed=installGracefulShutdown(runtime,{process:processHandle,
+   onResult:result=>{stopReload();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code}));}});
+ const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopReload();return installed.dispose(...args);}});
  log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions}));
  return Object.freeze({runtime,shutdown});
 }

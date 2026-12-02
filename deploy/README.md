@@ -72,7 +72,7 @@ The single-owner launcher above is the fixed-DP development path. The central se
 # Operator: one independent invitation per member (shown once; only its SHA-256 is stored, file mode 0600)
 node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json add alice
 node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json rotate alice
-node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json remove alice   # restart the Gateway to end access
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json remove alice   # then: systemctl reload isoc-mcp-playwright (SIGHUP) to apply
 node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json list
 # Service: deployment mode "central", maxSessions up to 10 (pending + active)
 node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json

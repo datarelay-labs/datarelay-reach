@@ -2,7 +2,8 @@
 // Each member gets an independent random invitation code. The plain code is
 // printed once to the operator's terminal; only its SHA-256 is stored, in a
 // 0600 file. There is no shared secret. Removing a member or rotating a code
-// takes effect when the Gateway is restarted.
+// takes effect when the running Gateway receives SIGHUP (systemctl reload) or restarts;
+// a running binding of a removed member ends on its own inactivity/session limit.
 //
 //   node poc/cert-verify/members_cli.mjs --members-file roster.json add alice
 //   node poc/cert-verify/members_cli.mjs --members-file roster.json rotate alice
@@ -67,7 +68,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    const result=await addMember(path,id,{rotate:command==="rotate"});
    process.stdout.write("member: "+result.id+"\ninvitation (shown once, give it only to this member): "+result.invitation+"\n");
   }else if(command==="remove"){
-   process.stdout.write((await removeMember(path,id))?"removed; restart the Gateway to end access\n":"no such member\n");
+   process.stdout.write((await removeMember(path,id))?"removed; send SIGHUP to the Gateway (or restart it) to apply\n":"no such member\n");
   }else if(command==="list"&&id===undefined){
    for(const member of await listMembers(path))process.stdout.write(member+"\n");
   }else throw Error("usage");
