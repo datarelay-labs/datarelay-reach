@@ -43,13 +43,13 @@ Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4
 
 | 실행 트랙 | 구현 상태 | 실제 인수 상태 | 다음 산출물 |
 |---|---|---|---|
-| A. Native 인증 | IN_PROGRESS | BLOCKED: 정상 웹 로그인 연동 | 정상 로그인과 서버 소유 세션의 신뢰된 연동 |
+| A. Native 인증 | IMPLEMENTED / SYNTHETIC_TEST_PASS | REAL_PRODUCT_VERIFIED: NOT_RUN | 실제 DP 로그인·MFA와 서버 소유 세션의 신뢰된 연동 검증 |
 | B. 공통 Gateway | IN_PROGRESS | NOT_RUN | 기존 Rust Core 기반 공통 실행 계약 및 중앙 서비스형 후보 |
 | C. 제품 기능 | IN_PROGRESS | NOT_RUN | 대표 기능별 검증 전 Catalog/adapter 후보, 제한된 공통 실행 |
 | D. 중앙 서비스 | IN_PROGRESS | NOT_RUN | 사용자별 격리, 용량 및 설치/운영 구성 후보 |
 | E. 통합 인수 | NOT_STARTED | NOT_RUN | 실제 인증, 권한, Client, 전체 E2E 및 독립 감사 |
 
-2026-12-02 확인 기준: main 99652a6; draft PR #92 branch 340b456 with existing uncommitted work; no real product acceptance. 최신 상태는 ACTIVE Issue를 참조한다. 개발 endpoint의 별도 서비스 포트 충돌은 배포 트랙에 한정한다.
+2026-12-02 D09 구현 및 합성 테스트 결과는 [Draft PR #92](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/pull/92)와 [서비스 근거](evidence/2026-12-02-d09-service-member-path.md)에 기록한다. 실제 DP·Client 통합 인수는 NOT_RUN이다.
 
 ## 개발 운영 방식
 

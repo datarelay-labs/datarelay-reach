@@ -402,7 +402,9 @@ Stellar Cyber's 7.0.0s release notes identify a Parser Studio dry-run operation.
 
 [Stellar Cyber 7.0.0s release notes](https://docs.stellarcyber.ai/7.0.xs/Release-Notes/Stellar-Cyber-7.0.0-Release-Notes.htm) · [Parser Studio guide](https://docs.stellarcyber.ai/7.0.xs/Configure/LogParser/Parser-Studio-Parsers.htm)
 
-The Sensor Overview guide documents a separate IDS import workflow. It describes sensor feedback after upload and deployment, so that feedback cannot establish a validation-only contract. Review any candidate IDS validator independently of Parser Studio, including whether validation stages a rule or changes a sensor. [Stellar Cyber Sensor Overview](https://docs.stellarcyber.ai/prod-docs/7.0.x/Configure/Sensors/Sensor-List-Main.htm)
+The deployed `SecurityRulesCtrl` exposes `GET /api/custom-rules/exists` and a multipart `POST /api/custom-rules` with field `file`. The POST passes the file to the native `uploadcustom_rules` repository operation. The existence check reports a boolean. The Sensor Overview workflow deploys the imported rules to selected sensors and replaces their existing custom rule sets. The inspected controller provides no validation-only route or atomic replacement guard. The write remains gated on an approved replacement and a safe native validation and readback contract. [Stellar Cyber Sensor Overview](https://docs.stellarcyber.ai/prod-docs/7.0.x/Configure/Sensors/Sensor-List-Main.htm)
+
+The legacy custom-log upload persists files before parser metadata readback. Its inspected validation checks the exact extensionless parser and companion `.conf` names and can screen regex patterns when the native flag is enabled. The standalone legacy path does not establish a non-persisting CONFIG validator. The implemented modular Parser Studio draft flow uses its own dry-run, staged creation and separate activation. [Stellar Cyber Parser Studio](https://docs.stellarcyber.ai/7.0.xs/Configure/LogParser/Parser-Studio-Parsers.htm)
 
 ## ATH and Custom Dashboard contract discovery
 
