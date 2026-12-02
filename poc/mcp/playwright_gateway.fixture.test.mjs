@@ -97,6 +97,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await call("browser_snapshot"),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("browser_post_install_audit"),{status:"AUTH_REQUIRED"});
    assert.equal(await binding.returnControl(),true);
    assert.equal(revoked,true);
    assert.equal(tokens,1);
@@ -121,6 +122,14 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await call("browser_inspect_object",{kind:"alert"}),{status:"FORBIDDEN"});
    alertMode="missing";
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});
+   alertMode="current";
+   const audit=await call("browser_post_install_audit",{inventory:false,
+     alert:{id:alertId,index:alertIndex,start:timestamp-1000,end:timestamp+1000}});
+   assert.equal(audit.status,"OK");
+   assert.equal(audit.data.verification.detection,"ALERT_OBSERVED");
+   assert.equal(audit.data.verification.configuration_readback,"NOT_RUN");
+   assert.equal(audit.data.verification.notification_delivery,"NOT_RUN");
+   assert.deepEqual(audit.data.observations.detection,{status:"ALERT_OBSERVED",window_start:timestamp-1000,window_end:timestamp+1000,timestamp});
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});

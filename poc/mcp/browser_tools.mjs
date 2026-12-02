@@ -4,6 +4,8 @@ const model=(properties={},required=Object.keys(properties))=>({type:"object",pr
 const choice=(...values)=>({type:"string",enum:values});
 const control=choice("search","content_search","analysis","timeline");
 const text={type:"string",maxLength:256};
+const identifier={type:"string",maxLength:128};
+const epochMs={type:"integer",minimum:0};
 const target=model({surface:choice("dashboard","dashboard_detail","alerts","alert_detail","cases","case_detail","sensors","panoramic","threat_hunting"),
  id:{type:"string",maxLength:128},index:{type:"string",maxLength:133},view:choice("hub","classic")},["surface"]);
 const tools=[
@@ -23,6 +25,10 @@ const tools=[
  ["inspect_object","Read allowed native API fields for the currently visible Case, Alert or custom Dashboard",
    model({kind:choice("case","alert","dashboard")})],
  ["preview","Return a separate masked image of the current approved DP viewport for model inspection",model()],
+ ["post_install_audit","Collect native post-installation readback and optionally check a known Syslog sample, ATH run or Alert time window",
+   model({inventory:{type:"boolean",default:true},syslog:model({source:text,parser:text,event_type:text,start:epochMs,end:epochMs}),
+     ath:model({id:identifier,kind:choice("manual","scheduled"),since:epochMs}),
+     alert:model({id:identifier,index:{type:"string",maxLength:133},start:epochMs,end:epochMs})},[])],
  ["click","Click a reviewed control on the current DP surface",model({control})],
  ["select","Select the reviewed Analysis or Timeline tab",model({control:choice("analysis","timeline")})],
  ["hover","Hover over a reviewed control",model({control})],

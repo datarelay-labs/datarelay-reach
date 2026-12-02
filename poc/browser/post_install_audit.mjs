@@ -28,35 +28,47 @@ const projections=[
 
 const knownFailure=status=>unavailable.has(status)?status:"UPSTREAM_ERROR";
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
+const exact=(value,keys)=>plain(value)&&Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const id=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
+const timestamp=value=>Number.isSafeInteger(value)&&value>=0&&value<=Date.now();
+const scalar=value=>typeof value==="string"&&!!value.trim()&&Buffer.byteLength(value)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const attempt=async operation=>{
  try{return await operation();}catch{return {status:"UPSTREAM_ERROR"};}
 };
 
 export async function inspectPostInstall(proof,checks={}){
- if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["syslog","ath"].includes(key)))return {status:"INVALID_INPUT"};
- const {syslog,ath}=checks;
- if((Object.hasOwn(checks,"syslog")&&!plain(syslog))||
-    (Object.hasOwn(checks,"ath")&&(!plain(ath)||Reflect.ownKeys(ath).length!==3||
-      !["id","kind","since"].every(key=>Object.hasOwn(ath,key))||!Number.isSafeInteger(ath.since)||ath.since<1||
-      ath.since>Date.now())))return {status:"INVALID_INPUT"};
+ if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert"].includes(key)))return {status:"INVALID_INPUT"};
+ const {syslog,ath,alert,inventory=true}=checks;
+ if(typeof inventory!=="boolean"||(!inventory&&!syslog&&!ath&&!alert)||
+    (Object.hasOwn(checks,"syslog")&&(!exact(syslog,["source","parser","event_type","start","end"])||
+      ![syslog.source,syslog.parser,syslog.event_type].every(scalar)||!timestamp(syslog.start)||!timestamp(syslog.end)||
+      syslog.end<=syslog.start||syslog.end-syslog.start>3600000))||
+    (Object.hasOwn(checks,"ath")&&(!exact(ath,["id","kind","since"])||!id(ath.id)||
+      !["manual","scheduled"].includes(ath.kind)||!timestamp(ath.since)||ath.since===0))||
+    (Object.hasOwn(checks,"alert")&&(!exact(alert,["id","index","start","end"])||!id(alert.id)||
+      typeof alert.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index)||
+      !timestamp(alert.start)||!timestamp(alert.end)||alert.end<=alert.start)))return {status:"INVALID_INPUT"};
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  const version=await attempt(()=>proof.inspectSystemCandidate("system.version"));
  if(version.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
  const observations={version:version.status==="OK"?{status:"OBSERVED",software_version:version.data.software_version}:
    {status:knownFailure(version.status)}};
- for(const [key,operation,project] of projections){
-   const result=await attempt(()=>proof.inspectInventoryCandidate(operation));
-   if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
-   observations[key]=result.status==="OK"?{status:"OBSERVED",...project(result.data)}:
-     {status:knownFailure(result.status)};
+ let configurationReadback="NOT_RUN";
+ if(inventory){
+   for(const [key,operation,project] of projections){
+     const result=await attempt(()=>proof.inspectInventoryCandidate(operation));
+     if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
+     observations[key]=result.status==="OK"?{status:"OBSERVED",...project(result.data)}:
+       {status:knownFailure(result.status)};
+   }
+   const flags=await attempt(()=>proof.inspectInventoryCandidate("system.notification.settings"));
+   if(flags.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
+   observations.notifications=flags.status==="OK"?{status:"OBSERVED",system_recipients_enabled:flags.data.use_recipient}:
+     {status:knownFailure(flags.status)};
+   configurationReadback=Object.entries(observations).some(([key,value])=>
+     key!=="recent_ingestion"&&value.status==="OBSERVED")?"PARTIAL":"NOT_OBSERVED";
  }
- const flags=await attempt(()=>proof.inspectInventoryCandidate("system.notification.settings"));
- if(flags.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
- observations.notifications=flags.status==="OK"?{status:"OBSERVED",system_recipients_enabled:flags.data.use_recipient}:
-   {status:knownFailure(flags.status)};
- const configurationReadback=Object.entries(observations).some(([key,value])=>
-   key!=="recent_ingestion"&&value.status==="OBSERVED")?"PARTIAL":"NOT_OBSERVED";
- let ingestion="NOT_RUN";
+ let ingestion="NOT_RUN",detection="NOT_RUN";
  if(syslog){
    const result=await attempt(()=>proof.inspectInventoryCandidate("ingestion.syslog.verify",syslog));
    if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
@@ -78,7 +90,22 @@ export async function inspectPostInstall(proof,checks={}){
      observations.ath_run={status:"HISTORY_OBSERVED",start_ts,end_ts,stages};
    }else observations.ath_run={status:result.status==="OK"?"NOT_OBSERVED":knownFailure(result.status)};
  }
+ if(alert){
+   const {id,index,start,end}=alert;
+   const result=await attempt(()=>proof.inspectInventoryCandidate("alert.detail",{id,index}));
+   if(result.status==="AUTH_REQUIRED")return {status:"AUTH_REQUIRED"};
+   if(result.status==="OK"){
+     const row=result.data;
+     if(row?.id!==id||row.index!==index||!timestamp(row.timestamp))detection="UPSTREAM_ERROR";
+     else detection=row.timestamp>=start&&row.timestamp<=end?"ALERT_OBSERVED":"NOT_OBSERVED";
+     observations.detection={status:detection,window_start:start,window_end:end,
+       ...(detection==="ALERT_OBSERVED"?{timestamp:row.timestamp}:{})};
+   }else{
+     detection=knownFailure(result.status);
+     observations.detection={status:detection};
+   }
+ }
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  return {status:"OK",data:{observations,verification:{configuration_readback:configurationReadback,ingestion,
-   detection:"NOT_RUN",notification_delivery:"NOT_RUN"}}};
+   detection,notification_delivery:"NOT_RUN"}}};
 }

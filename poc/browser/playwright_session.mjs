@@ -122,8 +122,14 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     const operation=kind==="dashboard"?"dashboard.custom.detail":kind+".detail";
     return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id});
   }
-  const ui=Object.freeze(Object.fromEntries(Object.entries(createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject})).map(([name,fn])=>[name,markActivity(fn)])));
+  let auditing=false;
+  const browser=createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts,readVisibleObject});
+  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,post_install_audit:async checks=>{
+    if(auditing)return {status:"BROWSER_BUSY"};
+    auditing=true;
+    try{return await inspectPostInstall(guarded,checks);}
+    finally{auditing=false;}
+  }}).map(([name,fn])=>[name,markActivity(fn)])));
   function returnControl(){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
@@ -154,7 +160,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   deadline(loginTtlMs);
   return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
-    inspectPostInstall:checks=>inspectPostInstall(guarded,checks),readArtifact:markActivity(artifacts.read),humanReady,
+    inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
       phase="CLOSED";

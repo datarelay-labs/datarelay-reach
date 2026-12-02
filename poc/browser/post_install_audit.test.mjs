@@ -78,3 +78,38 @@ test("post-install audit records explicit parsing and current ATH observations w
  assert.deepEqual(await inspectPostInstall(proof,{ath:{...ath,cust_id:"foreign"}}),{status:"INVALID_INPUT"});
  assert.deepEqual(await inspectPostInstall(proof,{syslog:null}),{status:"INVALID_INPUT"});
 });
+
+test("post-install detection checks observe only the exact scoped alert within its requested window",async()=>{
+ const alert={id:"fixture-alert",index:"aella-ser-2026.12.01",start:100,end:200};
+ let state="OK",sample=150,returnedId=alert.id,active=true,checked=0;
+ const proof={
+   status:async()=>({authenticated:active}),
+   inspectSystemCandidate:async()=>({status:"FORBIDDEN"}),
+   inspectInventoryCandidate:async(id,args)=>{
+     if(id!=="alert.detail")return {status:"FORBIDDEN"};
+     assert.deepEqual(args,{id:alert.id,index:alert.index});
+     checked++;
+     if(state==="AUTH_REQUIRED")active=false;
+     return {status:state,data:{id:returnedId,index:alert.index,timestamp:sample,tenantid:"discard",score:100}};
+   }
+ };
+ for(const invalid of [{...alert,cust_id:"foreign"},{...alert,index:"unapproved"},{...alert,end:alert.start}]){
+   assert.deepEqual(await inspectPostInstall(proof,{alert:invalid}),{status:"INVALID_INPUT"});
+ }
+ assert.equal(checked,0);
+ assert.deepEqual(await inspectPostInstall(proof,{inventory:false}),{status:"INVALID_INPUT"});
+ const observed=await inspectPostInstall(proof,{inventory:false,alert});
+ assert.equal(observed.data.verification.detection,"ALERT_OBSERVED");
+ assert.equal(observed.data.verification.configuration_readback,"NOT_RUN");
+ assert.deepEqual(Object.keys(observed.data.observations),["version","detection"]);
+ assert.deepEqual(observed.data.observations.detection,{status:"ALERT_OBSERVED",window_start:100,window_end:200,timestamp:150});
+ assert.doesNotMatch(JSON.stringify(observed),/fixture-alert|tenantid|discard|score/);
+ sample=201;
+ assert.equal((await inspectPostInstall(proof,{alert})).data.verification.detection,"NOT_OBSERVED");
+ returnedId="different-alert";
+ assert.equal((await inspectPostInstall(proof,{alert})).data.verification.detection,"UPSTREAM_ERROR");
+ state="FORBIDDEN";
+ assert.equal((await inspectPostInstall(proof,{alert})).data.verification.detection,"FORBIDDEN");
+ state="AUTH_REQUIRED";
+ assert.deepEqual(await inspectPostInstall(proof,{alert}),{status:"AUTH_REQUIRED"});
+});
