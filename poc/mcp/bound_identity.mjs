@@ -1323,6 +1323,18 @@ export function bindNativeIdentity(proof,expected){
      result?.id===id&&result.name===name.trim()&&Number.isSafeInteger(result.tenant_count)&&result.tenant_count>=0?
        {id,name:result.name,tenant_count:result.tenant_count}:null);
  }
+ async function saveParserDraftCandidate(parameters){
+   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==4||
+      !["cust_id","parser_name","raw_log","config_json"].every(key=>Object.hasOwn(parameters,key))||
+      typeof parameters.cust_id!=="string"||typeof parameters.parser_name!=="string")return {status:"INVALID_INPUT"};
+   let request;
+   try{request=structuredClone(parameters);}catch{return {status:"INVALID_INPUT"};}
+   const {cust_id,parser_name}=request;
+   return dispatchWrite("saveParserDraft",request,false,result=>
+     typeof result?.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(result.id)&&result.cust_id===cust_id&&
+     result.parser_name===parser_name&&result.status==="draft"&&result.sample_validation==="SUCCESS"&&result.deployment==="NOT_RUN"?
+       {id:result.id,cust_id,parser_name,status:"draft",sample_validation:"SUCCESS",deployment:"NOT_RUN"}:null);
+ }
  async function activateBuiltinParserCandidate(parameters){
    const keys=["id","cust_id","expected"];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
@@ -1375,9 +1387,10 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["runAthManual","renameCase","updateCaseStatus","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["runAthManual","renameCase","updateCaseStatus","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","saveParserDraft","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(["updateAssetTags","runAthManual"].includes(method)&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
+     if(method==="saveParserDraft"&&result?.status==="VALIDATION_FAILED")return {status:"VALIDATION_FAILED"};
      if(method==="runAthManual"&&result?.status==="EXECUTION_FAILED")return {status:"EXECUTION_FAILED"};
      if(["FORBIDDEN","CONFLICT","NOT_OBSERVED","OUTCOME_UNKNOWN"].includes(result?.status))return {status:result.status};
      if(unchanged===null?["OK","UNCHANGED"].includes(result?.status):result?.status===(unchanged?"UNCHANGED":"OK")){
@@ -1392,6 +1405,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createTrafficGroup==="function"?{createTrafficGroupCandidate}:{}),
    ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
    ...(typeof proof.createTrafficApplication==="function"?{createTrafficApplicationCandidate}:{}),
+   ...(typeof proof.saveParserDraft==="function"?{saveParserDraftCandidate}:{}),
    ...(typeof proof.activateBuiltinParser==="function"?{activateBuiltinParserCandidate}:{}),
    ...(typeof proof.updateAlertSuppression==="function"?{updateAlertSuppressionCandidate}:{}),
    ...(typeof proof.assignDetectionProfile==="function"?{assignDetectionProfileCandidate}:{}),

@@ -5165,3 +5165,85 @@ test("packet forwarding uses the native VXLAN fields and a fixed approved receiv
    else globalThis.location=oldLocation;
  }
 });
+
+test("Parser Studio draft creation requires exact approval, native sample validation and draft readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/connector-dl/api/v1/parsers",query="?org_id=org-a&cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const config_json={steps:[
+   {module_id:"in_http_v2",step_type:"routing",enabled:true,parameters:{protocol:"http",port:7000}},
+   {module_id:"generic_parsing_v1",step_type:"parsing",enabled:true,parameters:{parsing:[],store_raw_msg:false}},
+   {module_id:"output_v1",step_type:"output",enabled:true,parameters:{}}
+ ]};
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+   Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+ const request={cust_id:"tenant-a",parser_name:"Fixture parser",raw_log:"fixture sample",config_json};
+ const approval={cust_id:request.cust_id,parser_name:request.parser_name,
+   sha256:createHash("sha256").update(JSON.stringify(canonical(config_json))).digest("hex")};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,role,previews,writes,saved;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
+   assert.equal(options.redirect,"error");
+   if(url==="/api/tenants/tenant-a")return response({data:{cust_id:request.cust_id,org_id:mode==="foreign"?"other":"org-a"}});
+   if(url.startsWith(path+query+"&")){
+     assert.equal(options.method,"GET");
+     const matching=mode==="duplicate"?[{parser_name:request.parser_name}]:[];
+     return response({parsers:matching,total:matching.length});
+   }
+   if(url===path+"/dryrun"){
+     assert.equal(options.method,"POST");
+     previews++;
+     const {parser_name,...remaining}=request;
+     assert.deepEqual(JSON.parse(options.body),{...remaining,org_id:"org-a",mode:"modular"});
+     if(mode==="validation-denied")return response({},403);
+     return response({results:[{step_type:"parsing",status:mode==="validation-failed"?"failed":"success",
+       output:"private sample result"}]});
+   }
+   if(url===path+query){
+     assert.equal(options.method,"POST");
+     writes++;
+     const body=JSON.parse(options.body);
+     const {version,...selected}=body;
+     assert.ok(Number.isFinite(Date.parse(version)));
+     assert.deepEqual(selected,{org_id:"org-a",cust_id:"tenant-a",parser_name:request.parser_name,mode:"modular",
+       type:"custom",status:"draft",config_json});
+     if(mode==="write-denied")return response({},403);
+     saved={...body,id:"saved-parser",status:mode==="mismatch"?"active":"draft"};
+     return response({id:saved.id},201);
+   }
+   assert.equal(url,path+"/saved-parser"+query);
+   return response(saved);
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).saveParserDraft,undefined);
+   assert.throws(()=>operation("parser.modular.draft.create"));
+   const proof=createReadProof(page,origin,{approvedParserDrafts:[approval]});
+   const invoke=input=>bindNativeIdentity(proof,identity.name).saveParserDraftCandidate(input);
+   for(const [scenario,status,checks,posts] of [["ok","OK",1,1],["duplicate","CONFLICT",0,0],["foreign","FORBIDDEN",0,0],
+     ["validation-denied","FORBIDDEN",1,0],["validation-failed","VALIDATION_FAILED",1,0],
+     ["write-denied","FORBIDDEN",1,1],["tenant-role","FORBIDDEN",0,0],["unapproved","FORBIDDEN",0,0],["mismatch","OUTCOME_UNKNOWN",1,1]]){
+     mode=scenario;
+     role=mode==="tenant-role"?"tenant":"root";
+     previews=writes=0;
+     const input=mode==="unapproved"?{...request,parser_name:"Other parser"}:request;
+     assert.deepEqual(await invoke(input),status==="OK"?{status,data:{id:"saved-parser",cust_id:request.cust_id,
+       parser_name:request.parser_name,status:"draft",sample_validation:"SUCCESS",deployment:"NOT_RUN"}}:{status},scenario);
+     assert.deepEqual([previews,writes],[checks,posts],scenario);
+   }
+   mode="ok";
+   previews=writes=0;
+   assert.deepEqual(await invoke({...request,raw_log:"x".repeat(65537)}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await invoke({...request,config_json:{steps:[...config_json.steps,
+     {module_id:"ruby",step_type:"enrichment",enabled:true,parameters:{}}]}}),{status:"INVALID_INPUT"});
+   assert.deepEqual([previews,writes],[0,0]);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
