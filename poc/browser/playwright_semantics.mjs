@@ -5,10 +5,10 @@ import {randomUUID} from "node:crypto";
 const roles=new Set(["heading","main","navigation","region","status","alert","group","list","listitem",
  "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell",
  "button","link","tab","tablist","tabpanel","menu","menuitem","checkbox","radio","combobox",
- "listbox","option","textbox","switch","slider","spinbutton","text"]);
+ "listbox","option","textbox","searchbox","switch","slider","spinbutton","text"]);
 const interactive=new Set(["button","link","tab","menuitem","checkbox","radio","combobox","listbox",
- "option","textbox","switch","slider","spinbutton"]);
-const formFields=new Set(["textbox","combobox","spinbutton","slider"]);
+ "option","textbox","searchbox","switch","slider","spinbutton"]);
+const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
 const credentialSurface='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"], [data-secret]';
@@ -45,13 +45,13 @@ export function createSemanticObserver(page){
        if(role==="iframe"||role==="document"||(typeof ref==="string"&&!internalRef.test(ref)))continue;
        const actionable=interactive.has(role),rawName=typeof node.name==="string"?node.name:"";
        const form=formFields.has(role);
-       const fieldName=form?"":clean(node.name);
+       const fieldName=form&&!(observed?.surface==="dashboard"&&rawName==="Content Search")?"":clean(node.name);
        const text=form?"":clean(node.text);
        if(roles.has(role)&&(view!=="interactive"||actionable)){
          const item={role,depth,...(fieldName?{name:fieldName}:{}),...(text?{text}:{})};
          for(const key of flags)if(typeof node[key]==="boolean"||(["checked","pressed"].includes(key)&&node[key]==="mixed"))item[key]=node[key];
          const box=node.box;
-         if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(ref)&&plain(box)&&
+       if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(ref)&&plain(box)&&
             ["x","y","width","height"].every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0){
            const opaque=randomUUID();
            item.ref=opaque;
@@ -71,7 +71,7 @@ export function createSemanticObserver(page){
    return {status:"OK",data:{...observed,revision,view,items,truncated}};
  }
 
- async function resolve({revision,ref},scope){
+ async function resolve({revision,ref},scope,useElement=null){
    const current=active,before=scope();
    const valid=()=>active===current&&current?.revision===revision&&Date.now()<current.expires&&
      epoch===current.documentEpoch&&sameScope(scope(),current.observed)&&sameScope(before,current.observed);
@@ -100,16 +100,21 @@ export function createSemanticObserver(page){
    const locator=page.locator("aria-ref="+selected.ref);
    if(await locator.count()!==1||!await locator.isVisible())return {status:"STALE_REFERENCE"};
    const element=await locator.elementHandle({timeout:caps.timeout});
-   try{if(await element?.ownerFrame()!==page.mainFrame())return {status:"STALE_REFERENCE"};}
-   finally{await element?.dispose();}
-   if(!valid()||node?.ref!==selected.ref||node.role!==selected.role||(node.name??"")!==selected.name||
-      await protectedView())return {status:"STALE_REFERENCE"};
-   const box=node.box;
-   if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0)
-     return {status:"STALE_REFERENCE"};
-   return {status:"OK",data:{...before,ref,role:node.role,
-     ...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
-     box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true}};
+   try{
+     const stillCurrent=async()=>valid()&&!await protectedView()&&
+       (await element.evaluate(node=>node.isConnected))===true&&valid();
+     if(await element?.ownerFrame()!==page.mainFrame()||node?.ref!==selected.ref||
+        node.role!==selected.role||(node.name??"")!==selected.name||!await stillCurrent())return {status:"STALE_REFERENCE"};
+     const box=node.box;
+     if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0)
+       return {status:"STALE_REFERENCE"};
+     const data={...before,ref,role:node.role,...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
+       box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true};
+     return useElement?await useElement({data,element,stillCurrent}):{status:"OK",data};
+   }catch(error){
+     if(!valid())return {status:"STALE_REFERENCE"};
+     throw error;
+   }finally{await element?.dispose();}
  }
  return Object.freeze({snapshot,resolve});
 }

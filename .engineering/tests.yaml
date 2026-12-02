@@ -102,6 +102,7 @@ scenarios:
       - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
       - "pinned Chromium projects bounded semantic metadata, drops input values and URLs, and refuses stale, foreign and credential-view references"
+      - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"

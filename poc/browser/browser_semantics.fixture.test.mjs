@@ -71,3 +71,53 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    assert.equal(browser.contexts().length,0);
  }finally{await browser.close();}
 });
+
+test("reference actions use the exact reviewed element and verify a native UI outcome",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+     <main><div role="tablist">
+       <button role="tab" aria-selected="true">Analysis</button>
+       <button role="tab" aria-selected="false">Timeline</button>
+       <button role="tab" aria-selected="false">Unknown</button>
+     </div><input placeholder="Content Search" type="search"></main>
+     <script>document.querySelectorAll("[role=tab]").forEach(tab=>tab.addEventListener("click",()=>{
+       window.clicked=tab.textContent;
+       if (tab.textContent === "Timeline") {
+         document.querySelector("[aria-selected=true]").setAttribute("aria-selected","false");
+         tab.setAttribute("aria-selected","true");
+       }
+     }))</script>`}));
+   await page.goto(origin+"/cases");
+   const verify=async()=>({authenticated:true});
+   const ui=createBrowserNavigation(page,origin,verify);
+   let observed=await ui.observe({view:"interactive"});
+   const get=(name,kind="select")=>({kind,revision:observed.data.revision,
+     ref:observed.data.items.find(item=>item.name===name)?.ref});
+   const timeline=get("Timeline");
+   const unknown=get("Unknown");
+   assert.equal((await ui.act_ref({...unknown,kind:"wait"})).data.outcome,"VISIBLE_STABLE");
+   assert.deepEqual(await ui.act_ref(unknown),{status:"EFFECT_NOT_REVIEWED"});
+   assert.equal(await page.evaluate(()=>window.clicked),undefined);
+   const button=page.getByRole("tab",{name:"Timeline",exact:true});
+   await button.evaluate(element=>{element.disabled=true;});
+   assert.deepEqual(await ui.act_ref(timeline),{status:"CONTROL_NOT_READY"});
+   await button.evaluate(element=>{element.disabled=false;element.after(element.cloneNode(true));});
+   assert.deepEqual(await ui.act_ref(timeline),{status:"EFFECT_NOT_REVIEWED"});
+   assert.equal(await page.evaluate(()=>window.clicked),undefined);
+   await page.getByRole("tab",{name:"Timeline",exact:true}).last().evaluate(element=>element.remove());
+   assert.equal((await ui.act_ref(timeline)).data.outcome,"TAB_SELECTED");
+   assert.equal(await button.getAttribute("aria-selected"),"true");
+   assert.equal((await ui.act_ref(timeline)).data.outcome,"ALREADY_SELECTED");
+   assert.deepEqual(await ui.act_ref(get("Analysis")),{status:"OUTCOME_UNVERIFIED"});
+   await button.evaluate(element=>element.replaceWith(element.cloneNode(true)));
+   assert.deepEqual(await ui.act_ref(timeline),{status:"STALE_REFERENCE"});
+
+   await page.goto(origin+"/home");
+   observed=await ui.observe({view:"interactive"});
+   const field=observed.data.items.find(item=>item.role==="searchbox");
+   assert.equal((await ui.act_ref({revision:observed.data.revision,ref:field.ref,kind:"fill",text:"example query"})).data.outcome,"VALUE_CONFIRMED");
+   assert.equal(await page.getByPlaceholder("Content Search").inputValue(),"example query");
+ }finally{await browser.close();}
+});

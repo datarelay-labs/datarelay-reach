@@ -20,6 +20,8 @@ const controls=Object.freeze({
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
+const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[]});
 const timeout=5000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
@@ -105,6 +107,55 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
     });
   }
+  async function matchesReviewed(element,reviewed){
+    if(await reviewed.count()!==1)return false;
+    const candidate=await reviewed.elementHandle({timeout});
+    try{return await element.evaluate((node,other)=>node===other&&node.isConnected,candidate)&&await reviewed.count()===1;}
+    finally{await candidate?.dispose();}
+  }
+  async function actRef(input){
+    if(typeof input?.kind!=="string"||!Object.hasOwn(reviewedRefActions,input.kind)||
+       !exact(input,["kind","revision","ref",...(input.kind==="fill"?["text"]:[])])||
+       !opaque(input.revision)||!opaque(input.ref)||(input.kind==="fill"&&!text(input.text)))
+      return {status:"INVALID_INPUT"};
+    return run(()=>location()?semantics.resolve(input,scope,async({data,element,stillCurrent})=>{
+      if(input.kind==="wait"){
+        try{await element.waitForElementState("stable",{timeout});}catch{return {status:"CONTROL_NOT_READY"};}
+        return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
+      }
+      let matched;
+      for(const id of reviewedRefActions[input.kind]){
+        const control=controls[id];
+        if(!control.surfaces.includes(data.surface))continue;
+        const reviewed=control.locator(page);
+        if(await matchesReviewed(element,reviewed)){matched=reviewed;break;}
+      }
+      if(!matched)return {status:"EFFECT_NOT_REVIEWED"};
+      if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
+      try{
+        if(input.kind==="select")await element.click({trial:true,timeout});
+        else if(!await element.isEditable())return {status:"CONTROL_NOT_READY"};
+      }catch{return {status:"CONTROL_NOT_READY"};}
+      if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+      if(!await matchesReviewed(element,matched))return {status:"EFFECT_NOT_REVIEWED"};
+      const result=outcome=>({status:"OK",data:{surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref,outcome}});
+      try{
+        if(input.kind==="select"){
+          if(await element.getAttribute("aria-selected")==="true")
+            return await stillCurrent()?result("ALREADY_SELECTED"):{status:"STALE_REFERENCE"};
+          await element.click({timeout});
+          const verified=await page.waitForFunction(node=>node.isConnected&&node.getAttribute("aria-selected")==="true",
+            element,{timeout});
+          await verified.dispose();
+        }else{
+          await element.fill(input.text,{timeout});
+          if(await element.inputValue({timeout})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
+        }
+        if(!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
+        return result(input.kind==="select"?"TAB_SELECTED":"VALUE_CONFIRMED");
+      }catch{return {status:"OUTCOME_UNVERIFIED"};}
+    }):{status:"SURFACE_NOT_OBSERVED"});
+  }
   async function capture(input){
     const element=input?.kind==="element";
     if(!validCapture(input)||
@@ -132,13 +183,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   return Object.freeze({
     capture,
+    act_ref:actRef,
     observe:input=>{
       if(!exact(input,["view"])||!["compact","interactive"].includes(input.view))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"});
     },
     inspect_ref:input=>{
-      const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"});
