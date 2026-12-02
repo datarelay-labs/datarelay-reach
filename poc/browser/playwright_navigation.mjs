@@ -7,11 +7,17 @@ const surfaces=Object.freeze({
  panoramic:"/investigate/panoramic/suspect_private",
  threat_hunting:"/investigate/threat-hunting"
 });
-const controls=Object.freeze([
- {id:"search",role:"button",name:"Search"},
- {id:"analysis",role:"tab",name:"Analysis"},
- {id:"timeline",role:"tab",name:"Timeline"}
-]);
+const controls=Object.freeze({
+ content_search:{surfaces:["dashboard"],locator:page=>page.getByPlaceholder("Content Search",{exact:true})
+   .and(page.locator('input:is([type="text"],[type="search"],:not([type]))')),editable:true},
+ search:{surfaces:["dashboard","alerts"],locator:page=>page.getByRole("button",{name:"Search",exact:true})},
+ analysis:{surfaces:["cases"],locator:page=>page.getByRole("tab",{name:"Analysis",exact:true})},
+ timeline:{surfaces:["cases"],locator:page=>page.getByRole("tab",{name:"Timeline",exact:true})}
+});
+const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+  Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
+const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+const timeout=5000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
 export function createBrowserNavigation(page,origin,verify){
@@ -31,6 +37,20 @@ export function createBrowserNavigation(page,origin,verify){
       return (await verify()).authenticated===true?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{busy=false;}
   }
+  function action(parameters,fields,validate,perform){
+    if(!exact(parameters,["control",...fields])||typeof parameters.control!=="string"||
+       !Object.hasOwn(controls,parameters.control)||!validate(parameters))return Promise.resolve({status:"INVALID_INPUT"});
+    const input={...parameters},control=controls[input.control];
+    return run(async()=>{
+      const surface=location();
+      if(!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
+      const locator=control.locator(page);
+      if(await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
+      await perform(locator,input);
+      const updated=location();
+      return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
+    });
+  }
   return Object.freeze({
     navigate:parameters=>{
       if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
@@ -49,12 +69,33 @@ export function createBrowserNavigation(page,origin,verify){
       const surface=location();
       if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
       const available=[];
-      for(const control of controls){
-        const locator=page.getByRole(control.role,{name:control.name,exact:true});
-        if(await locator.count()===1&&await locator.isVisible())available.push(control.id);
+      for(const [id,control] of Object.entries(controls)){
+        if(!control.surfaces.includes(surface))continue;
+        const locator=control.locator(page);
+        if(await locator.count()===1&&await locator.isVisible())available.push(id);
       }
       if(location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
       return {status:"OK",data:{surface,controls:available}};
-    })
+    }),
+    click:input=>action(input,[],({control})=>control!=="content_search",locator=>locator.click({timeout})),
+    hover:input=>action(input,[],()=>true,locator=>locator.hover({timeout})),
+    wait:input=>action(input,[],()=>true,locator=>locator.waitFor({state:"visible",timeout})),
+    fill:input=>action(input,["text"],({control,text:value})=>controls[control].editable===true&&text(value),
+      (locator,input)=>locator.fill(input.text,{timeout})),
+    search:input=>action(input,["text"],({control,text:value})=>control==="content_search"&&text(value)&&!!value.trim(),
+      async(locator,input)=>{await locator.fill(input.text,{timeout});await locator.press("Enter",{timeout});}),
+    keypress:input=>action(input,["key"],({control,key})=>key==="Escape"||(control==="content_search"&&key==="Enter"),
+      (locator,input)=>locator.press(input.key,{timeout})),
+    scroll:input=>{
+      if(!exact(input,["pixels"])||!Number.isSafeInteger(input.pixels)||input.pixels===0||Math.abs(input.pixels)>2000)
+        return Promise.resolve({status:"INVALID_INPUT"});
+      const {pixels}=input;
+      return run(async()=>{
+        const surface=location();
+        if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
+        await page.mouse.wheel(0,pixels);
+        return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
+      });
+    }
   });
 }
