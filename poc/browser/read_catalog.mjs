@@ -450,6 +450,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateI
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[]}) {
+      const validPrivateIpCidr=value=>{
+        if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
+        return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
+      };
       const path=["query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors"].includes(op?.id)?"/api/queries/_test":op?.id==="auth.status"?"/auth/is_authenticated":
         op?.id==="user.current"?"/auth/getcurrentuser":op?.id==="tenant.rbac.inventory"?"/api/users":["organization.ai_setting.update","system.timezone.update"].includes(op?.id)?"/api/ui-settings":op?.id==="tip.feed.enable"?"/api/tips/enable_feed":op?.id==="license.overview"?"/api/license":op?.id==="tip.feed.status"?"/api/tips/feeds":["asset.tags.read","asset.tags.update"].includes(op?.id)?"/api/assets":op?.id==="ath.run.history"?"/api/watch_status":op?.id==="ath.run.manual"?"/api/alert_watchers/run_playbook":op?.id==="dashboard.counter.render"?"/api/dashboard/chart-data":
         ["watchlist.create","watchlist.rename","watchlist.values.update","watchlist.list","watchlist.detail"].includes(op?.id)?"/api/lookups":["sensor.profile.create","sensor.profile.clone","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.ids.networks.update","sensor.ids.networks.read"].includes(op?.id)?"/api/sifter_policies":["chart.text.create","chart.counter.create"].includes(op?.id)?"/api/custom_objects/chart":op?.id==="candidate.user.preferences"?"/api/user-settings":["dashboard.custom.create","dashboard.custom.detail","dashboard.custom.list","dashboard.custom.list","dashboard.custom.rename","dashboard.custom.move_chart"].includes(op?.id)?"/api/custom_objects/dashboard":
@@ -598,13 +602,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         enrichmentAdd={field:"domains",count:"domain_count",values:[...p.domains]};
       }else if(op.id==="enrichment.private_ip.add"){
         const p=parameters;
-        const validCidr=value=>{
-          if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/.test(value))return false;
-          const octets=value.split("/")[0].split(".");
-          return octets.every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
-        };
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"cidr")||
-           !Array.isArray(p.cidr)||!p.cidr.length||new Set(p.cidr).size!==p.cidr.length||![...p.cidr].every(validCidr))
+           !Array.isArray(p.cidr)||!p.cidr.length||new Set(p.cidr).size!==p.cidr.length||![...p.cidr].every(validPrivateIpCidr))
           return {status:"INVALID_INPUT"};
         enrichmentAdd={field:"cidr",count:"range_count",values:[...p.cidr]};
       }else if(op.id==="system.notification.recipients.update"){
@@ -4418,7 +4417,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           // Own-tenant only. No model-selected tenant, tenant group, wildcard,
           // root scope or user-supplied path. Reject any mixed-scope response.
           const types=["dns_tracking","private_ip_ranges","custom_geo"];
-          if(parameters!==null&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"type")||!types.includes(parameters.type)))return {status:"INVALID_INPUT"};
+          const hasCidr=Object.hasOwn(parameters??{},"cidr");
+          if(parameters!==null&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+             Reflect.ownKeys(parameters).length!==(hasCidr?2:1)||!Object.hasOwn(parameters,"type")||!types.includes(parameters.type)||
+             (hasCidr&&(parameters.type!=="private_ip_ranges"||!validPrivateIpCidr(parameters.cidr)))))return {status:"INVALID_INPUT"};
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const items=[];
@@ -4431,6 +4433,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const rows=r.body?.data;
             if(r.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
             if(rows.length>100)return {status:"LIMIT_EXCEEDED"};
+            if(hasCidr){
+              if(rows.some(row=>row?.cust_id!==tenant||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
+                return {status:"FORBIDDEN"};
+              const ranges=rows.length?rows[0].cidr:[];
+              if(rows.length>1||!Array.isArray(ranges)||new Set(ranges).size!==ranges.length||
+                 ranges.some(value=>typeof value!=="string"))return {status:"UPSTREAM_ERROR"};
+              return {status:"OK",data:{cidr:parameters.cidr,range_saved:ranges.includes(parameters.cidr)}};
+            }
             if(rows.some(row=>!row||typeof row!=="object"||Array.isArray(row)||row.cust_id!==tenant))return {status:"UPSTREAM_ERROR"};
             items.push({type,configuration_rows:rows.length});
           }

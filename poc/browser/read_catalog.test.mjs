@@ -326,7 +326,8 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
   assert.ok(types.map(t=>"/api/enrich/"+t+"?cust_id=tenant-a").includes(url));calls.push(url);
   if(mode==="denied")return response({},403);
   if(mode==="lost")active=false;
-  const row={cust_id:mode==="mixed"?"other":"tenant-a",detail:"discard"};
+  const row={cust_id:mode==="mixed"?"other":"tenant-a",detail:"discard",
+    ...(url.includes("/private_ip_ranges")?{cidr:mode==="duplicate-cidr"?["192.0.2.0/24","192.0.2.0/24"]:["192.0.2.0/24","198.51.100.0/24"]}:{})};
   return response({data:mode==="limit"?Array.from({length:101},()=>row):[row]});
  };
  try{
@@ -339,6 +340,13 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
   calls=[];
   assert.deepEqual(await browserRead({...args,parameters:{type:"custom_geo",cust_id:"other"}}),{status:"INVALID_INPUT"});
   assert.equal(calls.length,0);
+  const check=cidr=>browserRead({...args,parameters:{type:"private_ip_ranges",cidr}});
+  for(const [cidr,range_saved] of [["192.0.2.0/24",true],["203.0.113.0/24",false]]){
+    assert.deepEqual(await check(cidr),{status:"OK",data:{cidr,range_saved}});
+  }
+  assert.deepEqual(await check("192.0.2.0/33"),{status:"INVALID_INPUT"});
+  mode="mixed";assert.deepEqual(await check("192.0.2.0/24"),{status:"FORBIDDEN"});
+  mode="duplicate-cidr";assert.deepEqual(await check("192.0.2.0/24"),{status:"UPSTREAM_ERROR"});
   for(const [m,status] of [["denied","FORBIDDEN"],["mixed","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["lost","AUTH_REQUIRED"]]){
     mode=m;calls=[];assert.deepEqual(await browserRead(args),{status});assert.equal(calls.length,1);
   }

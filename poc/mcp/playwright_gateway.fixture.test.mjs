@@ -114,6 +114,8 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    if(req.url==="/api/sifter_policies/profile-1?cust_id=fixture-tenant"&&hasSession(req))
      return json({data:{id:"profile-1",name:"Fixture sensor",cust_id:"fixture-tenant",type:"",receiver_ids:["receiver-1"],
        dev_conf:JSON.stringify({ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any"},private:"discard"})}});
+   if(req.url==="/api/enrich/private_ip_ranges?cust_id=fixture-tenant"&&hasSession(req))
+     return json({data:[{cust_id:"fixture-tenant",cidr:["198.51.100.0/24"],private:"discard"}]});
    if(req.url==="/api/cases/case-1"&&hasSession(req))
      return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
    if(req.url==="/api/cases/case-1/alerts"&&hasSession(req)){
@@ -204,9 +206,13 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(audit.data.verification.configuration_readback,"NOT_RUN");
    assert.equal(audit.data.verification.notification_delivery,"NOT_RUN");
    assert.deepEqual(audit.data.observations.detection,{status:"ALERT_OBSERVED",window_start:timestamp-1000,window_end:timestamp+1000,timestamp});
-   const sensorAudit=await call("browser_post_install_audit",{inventory:false,sensor_ids:{sensor_id:"sensor-1",profile_id:"profile-1"}});
+   const sensorAudit=await call("browser_post_install_audit",{inventory:false,
+     sensor_ids:{sensor_id:"sensor-1",profile_id:"profile-1"},private_ip:{cidr:"198.51.100.0/24"}});
    assert.deepEqual(sensorAudit.data.observations.sensor_ids,{status:"SAVED_AND_ASSIGNED",sensor_id:"sensor-1",profile_id:"profile-1",
      networks:{home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}},propagation:"NOT_VERIFIED"});
+   assert.deepEqual(sensorAudit.data.observations.private_ip,{status:"RANGE_SAVED",cidr:"198.51.100.0/24",event_effect:"NOT_VERIFIED"});
+   const missingEnrichment=await call("browser_post_install_audit",{inventory:false,private_ip:{cidr:"192.0.2.0/24"}});
+   assert.deepEqual(missingEnrichment.data.observations.private_ip,{status:"RANGE_NOT_SAVED",cidr:"192.0.2.0/24",event_effect:"NOT_VERIFIED"});
    const time={start:timestamp-1000,end:timestamp+1000};
    const evidence={window_start:time.start,window_end:time.end,reported_total:2,match_observed:true,completeness:"unverified"};
    assert.deepEqual(await call("browser_preview_query",{kind:"saved_query",id:"query-1",...time}),
