@@ -27,16 +27,20 @@ export function createSessionArtifacts({origin,verify}){
     total-=entry.data.length;
     entry.data.fill(0);
   }
-  function store(png,surface,masked){
+  function store(png,surface,masked,visibleObject){
     if(closed)return {status:"AUTH_REQUIRED"};
     const size=dimensions(png);
     if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean")return {status:"INVALID_CAPTURE"};
+    const object=visibleObject===undefined?null:visibleObject?.kind==="case"&&typeof visibleObject.id==="string"?
+      {kind:"case",id:visibleObject.id}:visibleObject?.kind==="alert"&&typeof visibleObject.id==="string"&&
+      typeof visibleObject.index==="string"?{kind:"alert",id:visibleObject.id,index:visibleObject.index}:null;
+    if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     if(entries.size===maxItems||total+png.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
     const id=randomUUID(),capturedAt=Date.now();
     const data=Buffer.from(png);
     const metadata=Object.freeze({id,uri:"isoc-artifact://capture/"+id,mime_type:"image/png",...size,bytes:data.length,
       sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString(),
-      expires_at:new Date(capturedAt+artifactTtlMs).toISOString(),scope:Object.freeze({origin,surface}),masked});
+      expires_at:new Date(capturedAt+artifactTtlMs).toISOString(),scope:Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})}),masked});
     const timer=setTimeout(()=>remove(id),artifactTtlMs);
     timer.unref?.();
     entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs});

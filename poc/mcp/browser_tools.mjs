@@ -9,6 +9,7 @@ export const browserTools=Object.freeze([
  ["navigate","Open a reviewed read-only DP surface",model({surface:choice("dashboard","alerts","alert_detail","cases","case_detail","sensors","panoramic","threat_hunting"),
    id:{type:"string",maxLength:128},index:{type:"string",maxLength:133}},["surface"])],
  ["click","Click a reviewed control on the current DP surface",model({control})],
+ ["select","Select the reviewed Analysis or Timeline tab",model({control:choice("analysis","timeline")})],
  ["hover","Hover over a reviewed control",model({control})],
  ["wait","Wait briefly for a reviewed control to become visible",model({control})],
  ["fill","Fill the reviewed Content Search field",model({control:choice("content_search"),text})],

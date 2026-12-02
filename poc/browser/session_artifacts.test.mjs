@@ -12,6 +12,8 @@ test("artifact retrieval preserves PNG bytes and rechecks the current session",a
  const first=make(),other=make();
  try{
    const result=first.store(png,"dashboard",true);
+   const caseArtifact=first.store(png,"case_detail",true,{kind:"case",id:"case-1",private:"discard"});
+   assert.deepEqual(caseArtifact.data.scope,{origin,surface:"case_detail",object:{kind:"case",id:"case-1"}});
    assert.equal(result.status,"OK");
    const {id,scope,width,height,bytes,sha256,masked}=result.data;
    assert.deepEqual({scope,width,height,bytes,sha256,masked},{scope:{origin,surface:"dashboard"},

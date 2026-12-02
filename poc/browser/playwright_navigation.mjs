@@ -45,10 +45,16 @@ function navigationTarget(input){
 
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null}={}){
   let busy=false;
-  function location(){
+  function scope(){
     const url=new URL(page.url());
-    return url.origin===origin?matchBrowserSurface(url.pathname):null;
+    const surface=url.origin===origin?matchBrowserSurface(url.pathname):null;
+    if(!surface)return null;
+    const parts=url.pathname.split("/");
+    if(surface==="case_detail")return {surface,object:{kind:"case",id:parts[3].split("&view=")[0]}};
+    if(surface==="alert_detail")return {surface,object:{kind:"alert",id:parts[4],index:parts[3]}};
+    return {surface};
   }
+  const location=()=>scope()?.surface??null;
   async function run(action){
     if(busy)return {status:"BROWSER_BUSY"};
     busy=true;
@@ -81,7 +87,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"INVALID_INPUT"};
     const control=element?controls[input.control]:null;
     const output=await run(async()=>{
-      const surface=location();
+      const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
       const credentialView=page.locator('iframe, input[type="password"], input[autocomplete="one-time-code"]');
@@ -98,10 +104,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return {status:"CAPTURE_LIMIT"};
       }
       const bytes=locator?await locator.screenshot(options):await page.screenshot(options);
-      if(location()!==surface||await credentialView.count())return {status:"FORBIDDEN"};
-      return {status:"OK",bytes,surface};
+      if(JSON.stringify(scope())!==JSON.stringify(shown)||await credentialView.count())return {status:"FORBIDDEN"};
+      return {status:"OK",bytes,shown};
     });
-    return output.status==="OK"?artifacts.store(output.bytes,output.surface,true):output;
+    return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object):output;
   }
   return Object.freeze({
     capture,
@@ -115,11 +121,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(response?.ok()!==true||location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
         if((surface==="case_detail"||surface==="alert_detail")&&new URL(page.url()).pathname.split("&view=")[0]!==path)
           return {status:"SURFACE_NOT_OBSERVED"};
-        return {status:"OK",data:{surface}};
+        return {status:"OK",data:scope()};
       });
     },
     snapshot:(parameters=null)=>parameters!==null?Promise.resolve({status:"INVALID_INPUT"}):run(async()=>{
-      const surface=location();
+      const shown=scope(),surface=shown?.surface;
       if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
       const available=[];
       for(const [id,control] of Object.entries(controls)){
@@ -127,10 +133,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const locator=control.locator(page);
         if(await locator.count()===1&&await locator.isVisible())available.push(id);
       }
-      if(location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
-      return {status:"OK",data:{surface,controls:available}};
+      if(JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
+      return {status:"OK",data:{...shown,controls:available}};
     }),
     click:input=>action(input,[],({control})=>control!=="content_search",locator=>locator.click({timeout})),
+    select:input=>action(input,[],({control})=>["analysis","timeline"].includes(control),locator=>locator.click({timeout})),
     hover:input=>action(input,[],()=>true,locator=>locator.hover({timeout})),
     wait:input=>action(input,[],()=>true,locator=>locator.waitFor({state:"visible",timeout})),
     fill:input=>action(input,["text"],({control,text:value})=>controls[control].editable===true&&text(value),

@@ -75,6 +75,9 @@ test("browser interaction is limited to reviewed controls, parameters and keys",
  url=origin+"/login";
  assert.deepEqual(await browser.fill({control:"content_search",text:"fixture"}),{status:"SURFACE_NOT_OBSERVED"});
  assert.equal(calls.length,8);
+ url=origin+"/cases/case-detail/case-1";
+ assert.equal((await browser.select({control:"timeline"})).status,"OK");
+ assert.deepEqual(await browser.select({control:"search"}),{status:"INVALID_INPUT"});
 });
 
 test("capture applies fixed masking to reviewed surfaces and stores only after identity recheck",async()=>{
@@ -123,10 +126,23 @@ test("detail navigation validates scoped object identifiers and supports Sensor 
  }},origin,async()=>({authenticated:true}));
  for(const request of [{surface:"case_detail",id:"case-1"},
    {surface:"alert_detail",id:"alert-1",index:"aella-ser-2026.12.02"},{surface:"sensors"}])
-   assert.deepEqual(await browser.navigate(request),{status:"OK",data:{surface:request.surface}});
+   assert.deepEqual(await browser.navigate(request),{status:"OK",data:{surface:request.surface,
+     ...(request.id?{object:{kind:request.surface==="case_detail"?"case":"alert",id:request.id,
+       ...(request.index?{index:request.index}:{})}}:{})}});
  assert.deepEqual(seen,[origin+"/cases/case-detail/case-1",origin+"/alerts/alert/aella-ser-2026.12.02/alert-1",
    origin+"/system/collect/sensors"]);
  for(const invalid of [{surface:"case_detail",id:"../case-2"},{surface:"alert_detail",id:"alert-2",index:"other-index"},
    {surface:"case_detail",id:"case-1",tenant:"foreign"},{surface:"sensors",id:"fake"}])
    assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
+});
+
+test("capture rejects a case switch during the screenshot even on the same surface",async()=>{
+ const origin="https://fixture.invalid";
+ let url=origin+"/cases/case-detail/case-1";
+ const page={url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
+   screenshot:async()=>{url=origin+"/cases/case-detail/case-2";return Buffer.from("fixture");}};
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+   captureAllowed:()=>true,artifacts:{store:()=>assert.fail("changed scope cannot be stored")}
+ });
+ assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
