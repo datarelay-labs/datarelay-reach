@@ -38,6 +38,12 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
    assert.equal(allow(path,"PUT","AI",{}),false,path);
  }
  assert.equal(allow("/api/alert_watchers/run_playbook"),false);
+ assert.equal(allow("/api/queries/query-1"),true);
+ assert.equal(allow("/api/queries/query-1","GET","HUMAN"),false);
+ assert.equal(allow("/api/queries/query-1","PUT","AI",{}),false);
+ assert.equal(allow("/api/queries/query-1?cust_id=foreign"),false);
+ assert.equal(allow("/api/queries/_test"),false);
+ assert.equal(allow("/api/queries/_test","POST","AI",{}),true);
  assert.equal(allow("/api/enrich/vendor-secret"),false);
  assert.equal(allow("/api/unknown","POST","AI",{}),false);
  assert.equal(allow("/api/asset_events","POST","AI",{}),true);

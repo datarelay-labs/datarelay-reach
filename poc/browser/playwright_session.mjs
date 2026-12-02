@@ -129,13 +129,21 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id,...(alert?{alert}:{})});
   }
   let auditing=false;
-  async function searchEvents(input){
-    const result=await guarded.inspectInventoryCandidate("event.search",input);
+  async function readBrowserInventory(operation,input){
+    const result=await guarded.inspectInventoryCandidate(operation,input);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+  }
+  function previewQuery(input){
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==4||
+       !["kind","id","start","end"].every(key=>Object.hasOwn(input,key))||
+       !["saved_query","ath"].includes(input.kind))return {status:"INVALID_INPUT"};
+    const {kind,id,start,end}=input;
+    return readBrowserInventory(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject});
-  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,search_events:searchEvents,post_install_audit:async checks=>{
+  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
+    search_events:input=>readBrowserInventory("event.search",input),preview_query:previewQuery,post_install_audit:async checks=>{
     if(auditing)return {status:"BROWSER_BUSY"};
     auditing=true;
     try{return await inspectPostInstall(guarded,checks);}

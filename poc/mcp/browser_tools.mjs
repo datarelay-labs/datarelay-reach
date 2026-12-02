@@ -29,6 +29,8 @@ const tools=[
    model({start:epochMs,end:epochMs,limit:{type:"integer",minimum:1,maximum:50},
      offset:{type:"integer",minimum:0,maximum:499},min_score:{type:"number",minimum:0,maximum:100}},
      ["start","end","limit","offset"])],
+ ["preview_query","Test a supported saved query in a time window or evaluate an ATH threshold by reading its saved definition and query",
+   model({kind:choice("saved_query","ath"),id:identifier,start:epochMs,end:epochMs})],
  ["preview","Return a separate masked image of the current approved DP viewport for model inspection",model()],
  ["post_install_audit","Collect native post-installation readback and optionally check Syslog, ATH, an Alert window or saved sensor IDS settings",
    model({inventory:{type:"boolean",default:true},syslog:model({source:text,parser:text,event_type:text,start:epochMs,end:epochMs}),

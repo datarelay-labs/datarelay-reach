@@ -10,7 +10,7 @@ import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
 import {createReadMcpServer} from "./native_read_batch.mjs";
 
-test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:60000},async()=>{
+test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:120000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode;
@@ -18,6 +18,11 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
  const timestamp=Date.UTC(2026,11,1);
  const searchWindow={start:timestamp-1000,end:timestamp+1000,offset:0,limit:2,min_score:70};
+ const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
+ const athDefinition={input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},time_range:{range:{}}}},
+   condition:{compare:{"ctx.payload.hits.total.value":{gte:3}}},actions:{configured:{email:{}}}};
  const hasSession=request=>loggedIn&&request.headers.cookie?.includes("fixture_login=synthetic");
  const server=https.createServer({key,cert},(req,res)=>{
    const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
@@ -88,6 +93,21 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
      })().catch(()=>res.destroy());
      return;
    }
+   if(req.url==="/api/queries/query-1"&&hasSession(req))
+     return json({data:{id:"query-1",type:"query",cust_id:"fixture-tenant",org_id:"fixture-org",conditions}});
+   if(req.url==="/api/alert_watchers/ath-1"&&hasSession(req))
+     return json({data:{id:"ath-1",name:"Fixture ATH",cust_id:"fixture-tenant",org_id:"fixture-org",
+       tenants:["fixture-tenant"],tenant_grps:[],conf:JSON.stringify(athDefinition)}});
+   if(req.url==="/api/queries/_test"&&req.method==="POST"&&hasSession(req)){
+     (async()=>{
+       let raw="";
+       for await(const chunk of req)raw+=chunk;
+       assert.deepEqual(JSON.parse(raw),{type:"query",cust_id:"fixture-tenant",data_source:["aella-ser-*"],
+         time_range:{type:"absolute",from:timestamp/1000-1,to:timestamp/1000+1},conditions,limit:1});
+       return json({data:{total:2,results:[{_source:{tenantid:"fixture-tenant",event_type:"fixture-event",timestamp,secrets:"discard"}}]}});
+     })().catch(()=>res.destroy());
+     return;
+   }
    if(req.url==="/system/collect/sensors"&&hasSession(req))return json({},403);
    if(req.url==="/api/devices/sensor-1"&&hasSession(req))
      return json({data:{engid:"sensor-1",cust_id:"fixture-tenant",sifter_policy_id:"profile-1",sifter_policy:"fixture-policy"}});
@@ -109,7 +129,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:45000,
+   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:90000,
      allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail","dashboard_detail"].includes(surface),
      attachHuman:async({page})=>{
        fixturePage=page;
@@ -187,6 +207,13 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    const sensorAudit=await call("browser_post_install_audit",{inventory:false,sensor_ids:{sensor_id:"sensor-1",profile_id:"profile-1"}});
    assert.deepEqual(sensorAudit.data.observations.sensor_ids,{status:"SAVED_AND_ASSIGNED",sensor_id:"sensor-1",profile_id:"profile-1",
      networks:{home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}},propagation:"NOT_VERIFIED"});
+   const time={start:timestamp-1000,end:timestamp+1000};
+   const evidence={window_start:time.start,window_end:time.end,reported_total:2,match_observed:true,completeness:"unverified"};
+   assert.deepEqual(await call("browser_preview_query",{kind:"saved_query",id:"query-1",...time}),
+     {status:"OK",data:{id:"query-1",...evidence}});
+   assert.deepEqual(await call("browser_preview_query",{kind:"ath",id:"ath-1",...time}),
+     {status:"OK",data:{id:"ath-1",...evidence,minimum_hits:3,threshold_met:false}});
+   assert.deepEqual(await call("browser_preview_query",{kind:"ath",id:"ath-1",...time,actions:true}),{status:"INVALID_INPUT"});
    assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
    assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});

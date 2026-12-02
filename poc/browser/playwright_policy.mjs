@@ -13,6 +13,7 @@ const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/ap
 const dashboardResource=/^\/api\/custom_objects\/(?:dashboard|chart)\/[A-Za-z0-9_-]{1,128}$/u;
 const lookupResource=/^\/api\/lookups\/[A-Za-z0-9_-]{1,128}$/u;
 const watcherResource=/^\/api\/alert_watchers\/(?!run_playbook$)[A-Za-z0-9_-]+$/u;
+const savedQueryResource=/^\/api\/queries\/(?!_test$)[A-Za-z0-9_-]{1,128}$/u;
 const readPosts=new Set(["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"]);
 const staticAsset=/^\/(?:[A-Za-z0-9_-]+\.(?:js|css|ico)|assets\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|css|json|svg|png|gif|webp|woff2?|ttf))$/i;
 const caseResource=/^\/api\/cases\/[A-Za-z0-9_-]+(?:\/(?:alerts|details|graph|comments|activity))?$/;
@@ -37,7 +38,8 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
    if(mode==="HUMAN")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null;
    if(mode==="AI")return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
-     watcherResource.test(path)||dashboardResource.test(path)||lookupResource.test(path)||sensorReadResource(url)||staticAsset.test(path);
+     watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
+     lookupResource.test(path)||sensorReadResource(url)||staticAsset.test(path);
    return false;
  }
  if(mode==="HUMAN"){
