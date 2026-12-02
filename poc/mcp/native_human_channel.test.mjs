@@ -29,6 +29,13 @@ test("human frames and input are owner-scoped and the server revokes before hand
    const get=(route,owner)=>fetch(url+"/"+route,{headers:owner?{"x-fixture-owner":owner}:{}});
    const post=(route,owner,body,source=origin)=>fetch(url+"/"+route,{method:"POST",
      headers:{"x-fixture-owner":owner,origin:source,"content-type":"application/json"},body:JSON.stringify(body)});
+   assert.equal((await get("","owner-b")).status,404);
+   const viewer=await get("","owner-a");
+   assert.equal(viewer.status,200);
+   assert.match(viewer.headers.get("content-security-policy"),/frame-ancestors 'none'/);
+   assert.match(await viewer.text(),/Return control/);
+   assert.equal((await get("view.js","owner-b")).status,404);
+   assert.equal((await get("view.js","owner-a")).status,200);
    assert.equal((await get("frame")).status,404);
    assert.equal((await get("frame","owner-b")).status,404);
    const frame=await get("frame","owner-a");

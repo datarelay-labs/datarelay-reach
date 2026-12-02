@@ -1,6 +1,7 @@
 // Same Gateway HTTP surface, independently authenticated by the trusted
 // deployment. Login frames and input are never attached to an MCP binding.
 import express from "express";
+import {loginCss,loginHtml,loginScript} from "./native_login_view.mjs";
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -53,6 +54,15 @@ export function createNativeHumanChannel({origin,authorizeOwner}){
    try{return {value:await pending};}
    finally{if(entry.flight===pending)entry.flight=null;}
  }
+ router.get("/:id/",async(req,res)=>{
+   if(!await admitted(req))return res.sendStatus(404);
+   if(!req.path.endsWith("/"))return res.redirect(308,req.baseUrl+"/"+req.params.id+"/");
+   res.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "+
+     "connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'");
+   return res.type("html").send(loginHtml);
+ });
+ router.get("/:id/view.js",async(req,res)=>await admitted(req)?res.type("js").send(loginScript):res.sendStatus(404));
+ router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
  router.get("/:id/frame",async(req,res)=>{
    const entry=await admitted(req);
    if(!entry)return res.sendStatus(404);
