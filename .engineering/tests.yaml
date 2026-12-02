@@ -139,6 +139,7 @@ scenarios:
     command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs ../cert-verify/graceful_shutdown.test.mjs ../cert-verify/launcher.test.mjs ../cert-verify/service_launcher.test.mjs"
     invariants:
       - "actual SDK process initialization, listTools and callTool"
+      - "scoped artifact_view preserves every byte above the fetch chunk size, artifact_fetch verifies ordered chunks, and invalid offsets return text-only denials"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
       - "fresh child has no prior synthetic identity"
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"

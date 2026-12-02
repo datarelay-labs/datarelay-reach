@@ -193,7 +193,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    // A tail offset is valid and complete; everything else is a text-only refusal.
    const tail=await client.callTool({name:"artifact_fetch",arguments:{id,offset:size-1}});
    assert.equal(JSON.parse(tail.content[1].text).complete,true);
-   for(const args of [{id,offset:size},{id,offset:-1},{id,offset:1.5},{id,offset:"0"},{id,offset:0,extra:1},{offset:0}]){
+   for(const args of [{id,offset:size},{id,offset:-1},{id,offset:1.5},{id,offset:"0"},{id,offset:null},{id,offset:0,extra:1},{offset:0}]){
      const denied=await client.callTool({name:"artifact_fetch",arguments:args});
      assert.equal(denied.isError,true,JSON.stringify(args));
      assert.ok(denied.content.every(item=>item.type==="text"));
@@ -202,6 +202,10 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    const viewWithOffset=await client.callTool({name:"artifact_view",arguments:{id,offset:0}});
    assert.equal(viewWithOffset.isError,true);
    assert.ok(viewWithOffset.content.every(item=>item.type==="text"));
+   const view=await client.callTool({name:"artifact_view",arguments:{id}});
+   assert.equal(view.isError,false);
+   assert.equal(view.content[0].type,"image");
+   assert.equal(createHash("sha256").update(Buffer.from(view.content[0].data,"base64")).digest("hex"),wholeSha);
    const whole=await client.readResource({uri});
    assert.ok(Buffer.from(whole.contents[0].blob,"base64").equals(original));
    auth=false;

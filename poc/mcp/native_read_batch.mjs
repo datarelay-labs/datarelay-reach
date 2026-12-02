@@ -76,7 +76,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const artifactPreviewLimit=3*1024*1024;
  // Original files above this size are delivered in ordered chunks; resources/read stays whole-file.
  const artifactChunkLimit=512*1024;
- async function artifactRead(id,{previewLimit=null,offset=null,whole=false}={}){
+ async function artifactRead(id,{previewLimit=null,offset,whole=false}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    let result;
    try{result=await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
@@ -85,10 +85,10 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||metadata.mime_type!=="image/png"||
         !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return {status:"ARTIFACT_UNAVAILABLE"};
      if(previewLimit!==null&&bytes.length>previewLimit)return {status:"PREVIEW_TOO_LARGE"};
-     if(offset!==null&&(!Number.isSafeInteger(offset)||offset<0||offset>=bytes.length))return {status:"INVALID_OFFSET"};
+     if(offset!==undefined&&(!Number.isSafeInteger(offset)||offset<0||offset>=bytes.length))return {status:"INVALID_OFFSET"};
      const summary={id,bytes:bytes.length};
      for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
-     const partial=!whole&&(offset!==null||bytes.length>artifactChunkLimit);
+     const partial=!whole&&(offset!==undefined||bytes.length>artifactChunkLimit);
      const start=partial?offset??0:0,body=partial?bytes.subarray(start,Math.min(bytes.length,start+artifactChunkLimit)):bytes;
      const next=start+body.length<bytes.length?start+body.length:null;
      return {status:"OK",summary,
@@ -114,7 +114,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      const view=params.name==="artifact_view";
      const keys=args&&Object.getPrototypeOf(args)===Object.prototype?Reflect.ownKeys(args):[];
      const shaped=Object.hasOwn(args,"id")&&(keys.length===1||(!view&&keys.length===2&&Object.hasOwn(args,"offset")));
-     const read=shaped?await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit}:{offset:Object.hasOwn(args,"offset")?args.offset:null}):
+     const read=shaped?await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit,whole:true}:{offset:args.offset}):
        {status:"ARTIFACT_UNAVAILABLE"};
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
