@@ -5744,3 +5744,58 @@ test("native watchlist inventory and detail project counts and enforce scope",as
    else globalThis.location=oldLocation;
  }
 });
+
+test("log filter rename preserves native rules and existing assignments",async()=>{
+ const origin="https://fixture.invalid",target="/api/logfwd_filters/filter-1";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const baseline={_id:"filter-1",name:"Before",cust_id:identity.cust_id,org_id:identity.org_id,
+   content:JSON.stringify({dev_type:"",rules:{srcport:{type:"number",op:"==",value:[5560]}}}),
+   in_use:{connector:["fixture-b","fixture-a"]}};
+ const input={id:baseline._id,expected_name:baseline.name,name:" After "};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,stored,writes;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,target);
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   if(options.method==="GET")return mode==="missing"?response({},404):response({data:stored});
+   assert.equal(options.method,"PUT");
+   writes++;
+   assert.deepEqual(JSON.parse(options.body),{name:"After",cust_id:identity.cust_id,content:baseline.content});
+   if(mode==="denied")return response({},403);
+   if(mode==="native-invalid")return response({},422);
+   stored={...stored,name:"After",in_use:{connector:["fixture-a","fixture-b"]}};
+   if(mode==="changed-rules")stored.content="{}";
+   if(mode==="changed-assignment")stored.in_use={};
+   return response({data:stored});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).renameLogFilter,undefined);
+   assert.throws(()=>operation("log_filter.rename"));
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowLogFilterRename:true}),identity.name);
+   for(const [scenario,status,count] of [["success","OK",1],["unchanged","UNCHANGED",0],["foreign","FORBIDDEN",0],
+     ["stale","CONFLICT",0],["missing","NOT_OBSERVED",0],["denied","FORBIDDEN",1],["native-invalid","INVALID_INPUT",1],
+     ["changed-rules","OUTCOME_UNKNOWN",1],["changed-assignment","OUTCOME_UNKNOWN",1]]){
+     [mode,stored,writes]=[scenario,structuredClone(baseline),0];
+     if(mode==="stale")stored.name="Modified";
+     if(mode==="foreign")stored.cust_id="foreign";
+     const arg=mode==="unchanged"?{...input,name:baseline.name}:input;
+     assert.deepEqual(await proof.renameLogFilterCandidate(arg),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:input.id,name:arg.name.trim()}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   assert.deepEqual(await proof.renameLogFilterCandidate({...input,content:"{}"}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});
