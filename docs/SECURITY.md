@@ -1,5 +1,7 @@
 # Security Contract
 
+D09: authorize team admission separately from product-account authentication without adding a service account system. User-entered DP endpoints are validated and bound in trusted enrollment; enforce destination/egress and DNS-rebinding controls and per-DP TLS. Native role/tenant identity must be verified, never assumed from target input; same-DP and mixed-DP users cannot share credentials, profiles, references, login leases, approvals or artifacts. 30-minute inactivity or earlier native expiry revokes all session access and cleans resources. Limit pending and active resources; no cross-user eviction. SEC-01–10 remain unchanged.
+
 D08 / Owner Revision 12 runtime scope: the same SEC-01–10 apply to the single product-owned Playwright session and Rust/API path. Human login and MFA remain on the trusted user channel; no AI inspection/recording of credential-bearing views. Enforce exclusive human/AI control and server-side revocation before hand-back, independent login and session TTLs, identity/tenant/role binding, native logout and cleanup. Neither Steel nor its temporary PoC gate is a product authentication boundary. No raw CDP or credential/session export. Original artifacts inherit current authorization and expiry; no anonymous access, foreign-session retrieval, or persistent secrets. These are implementation/acceptance requirements, not a claim of current product PASS.
 
 ## 1. 보안 경계

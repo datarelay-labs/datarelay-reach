@@ -1,5 +1,7 @@
 # Linux deployment candidates (personal and central)
 
+D09 first delivery is centrally hosted Linux service, maximum ten concurrent distinct users with isolated same/mixed-DP sessions; personal installation is later. Existing examples and fixed-account owner-secret launcher are historical/test candidates, not the final multi-user deployment path. Implement trusted user-entered validated DP enrollment without a separate service account, approved-team admission, 30-minute idle expiry, bounded resources and measured 10-user sizing before service release. No live configuration change authorized.
+
 Owner Revision 12 selects direct Playwright in both modes, sharing the existing Rust Core and one session manager. Steel Browser/MCP, Playwright MCP and the temporary reference viewer are not deployment dependencies. Existing Electron preparation commands below describe the historical native-runtime candidate; they remain available for regression/transition until the direct Playwright deployment path is implemented and verified. Update packaging, pinned runtime prerequisites, preflight, health and cleanup for that path in the P1 implementation. Do not claim those old commands install the selected product runtime. No separate end-user client or production ingress changes.
 
 Both deployment modes share the existing native runtime and Rust execution
