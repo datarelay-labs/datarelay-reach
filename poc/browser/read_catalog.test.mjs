@@ -5498,3 +5498,58 @@ test("structured event counts use fixed tenant-scoped minute buckets and bounded
    else globalThis.location=oldLocation;
  }
 });
+
+test("case comment edits require the native author and expected text before saving",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1",comments=detail+"/comments";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const base={_id:"comment-1",case_id:"case-1",user:identity.user_id,comment:"Original"};
+ const request={id:"case-1",comment_id:base._id,expected_comment:base.comment,comment:"Corrected"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,stored;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(options.credentials,"same-origin");
+   if(url===detail)return response({data:{_id:request.id,cust_id:mode==="case-moved"&&writes?"other":identity.cust_id}});
+   if(url===comments){
+     assert.equal(options.method,"GET");
+     return response({data:mode==="missing"?[]:mode==="duplicate"?[stored,stored]:[stored]});
+   }
+   assert.equal(url,comments+"/"+base._id);
+   assert.equal(options.method,"PUT");
+   assert.equal(options.redirect,"error");
+   assert.deepEqual(JSON.parse(options.body),{comment:request.comment});
+   writes++;
+   if(mode==="denied")return response({},403);
+   if(mode==="conflict")return response({},409);
+   if(mode!=="bad-readback")stored={...stored,comment:request.comment};
+   return response({data:base._id});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateCaseComment,undefined);
+   assert.throws(()=>operation("case.comment.update"));
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowCaseCommentUpdate:true}),identity.name);
+   for(const [scenario,status,count] of [["success","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+     ["duplicate","CONFLICT",0],["missing","NOT_OBSERVED",0],["other-author","FORBIDDEN",0],["denied","FORBIDDEN",1],
+     ["conflict","CONFLICT",1],["case-moved","OUTCOME_UNKNOWN",1],["bad-readback","OUTCOME_UNKNOWN",1]]){
+     [mode,writes,stored]=[scenario,0,{...base}];
+     if(mode==="other-author")stored.user="other-user";
+     if(mode==="stale")stored.comment="Concurrent edit";
+     const input=mode==="unchanged"?{...request,comment:base.comment}:request;
+     assert.deepEqual(await proof.updateCaseCommentCandidate(input),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:request.id,comment_id:base._id}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   assert.deepEqual(await proof.updateCaseCommentCandidate({...request,comment_id:"another/../comment"}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

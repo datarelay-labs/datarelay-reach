@@ -1068,14 +1068,16 @@ export function bindNativeIdentity(proof,expected){
      typeof result?.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(result.id)&&result.alert_count===input.alerts.length?
         {id:result.id,alert_count:result.alert_count}:null);
  }
- async function createCaseCommentCandidate(parameters){
-   const keys=["id","comment"];
+ function createCaseCommentCandidate(parameters){return writeCaseComment(parameters,false);}
+ function updateCaseCommentCandidate(parameters){return writeCaseComment(parameters,true);}
+ function writeCaseComment(parameters,update){
+   const keys=update?["id","comment_id","expected_comment","comment"]:["id","comment"];
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==keys.length||
       !keys.every(key=>Object.hasOwn(parameters,key)&&typeof parameters[key]==="string"))return {status:"INVALID_INPUT"};
-   const {id,comment}=parameters;
-   return dispatchWrite("createCaseComment",{id,comment},false,result=>
-     result?.id===id&&typeof result.comment_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(result.comment_id)?
-        {id,comment_id:result.comment_id}:null);
+   const {id,comment,comment_id,expected_comment}=parameters;
+   return dispatchWrite(update?"updateCaseComment":"createCaseComment",{...parameters},update&&comment===expected_comment,result=>
+     result?.id===id&&typeof result.comment_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(result.comment_id)&&
+        (!update||result.comment_id===comment_id)?{id,comment_id:result.comment_id}:null);
  }
  async function updateCaseStatusCandidate(parameters){
    const keys=["id","expected_status","expected_resolution","status","resolution"];
@@ -1452,7 +1454,7 @@ export function bindNativeIdentity(proof,expected){
      const result=await proof[method](expected,binding,Object.freeze(parameters));
      if(result?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"OUTCOME_UNKNOWN"};
-     if(["runAthManual","renameCase","updateCaseStatus","createCaseComment","createCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","activateApprovedParser","saveParserDraft","finalizeParserDraft","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
+     if(["runAthManual","renameCase","updateCaseStatus","createCaseComment","updateCaseComment","createCase","updateRecipientTimezone","updateSystemRuleDescription","updateSystemTimezone","updateOrganizationAiSetting","rescheduleReport","enableTipFeed","updateAssetTags","updateLogSourceMetadata","createCounterChart","updateAlertSuppression","assignDetectionProfile","updateSensorLogFilters","updateSensorBuffers","updateSensorNetworkTuning","updateSensorTrafficFilter","updateSensorForwarding","updateSensorLogForwarder","updateReceiverEndpoint","updateConnectorFilters","updateAdInterval","createEmailRecipient","createTrafficGroup","updateTrafficGroup","createTrafficApplication","activateBuiltinParser","activateApprovedParser","saveParserDraft","finalizeParserDraft","createDetectionProfile","renameDetectionProfile","updateDetectionPreference","renameAutoTriage","createClusterHealthRule","createLogFilter","updateSensorIdsNetworks","createReportSchedule","createWatchlist","renameWatchlist","updateWatchlistValues","createReceiver","createLogSource","addLogSourceAddresses","updateLogSourceParser","updateNotificationFlag","updateNotificationRecipients","addPrivateIpRanges","addDnsTrackingDomains","createCustomGeoOverride","updateCustomGeoCoordinates"].includes(method)&&result?.status==="INVALID_INPUT")return {status:"INVALID_INPUT"};
      if(method==="createCase"&&result?.status==="UPSTREAM_ERROR")return {status:"UPSTREAM_ERROR"};
      if(["updateAssetTags","runAthManual"].includes(method)&&result?.status==="PENDING_READBACK"&&result.data?.id===parameters.id)
        return {status:"PENDING_READBACK",data:{id:parameters.id}};
@@ -1499,6 +1501,7 @@ export function bindNativeIdentity(proof,expected){
    ...(typeof proof.createReportSchedule==="function"?{createReportScheduleCandidate}:{}),
    ...(typeof proof.updateCaseStatus==="function"?{updateCaseStatusCandidate}:{}),
    ...(typeof proof.createCaseComment==="function"?{createCaseCommentCandidate}:{}),
+   ...(typeof proof.updateCaseComment==="function"?{updateCaseCommentCandidate}:{}),
    ...(typeof proof.createCase==="function"?{createCaseCandidate}:{}),
    ...(typeof proof.renameCase==="function"?{renameCaseCandidate}:{}),
    ...(typeof proof.updateAdInterval==="function"?{updateAdIntervalCandidate}:{}),
