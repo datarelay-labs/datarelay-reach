@@ -99,6 +99,7 @@ scenarios:
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
       - "pinned Chromium emits changed JPEG frames with viewport metadata and compares one and ten synthetic viewers against PNG polling"
+      - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
     release_gate: false

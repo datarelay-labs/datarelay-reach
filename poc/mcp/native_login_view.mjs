@@ -36,9 +36,8 @@ export const loginCss=`
 body { margin: 0; padding: 1rem; }
 main { max-width: 1280px; margin: auto; }
 #stage { position: relative; }
-#screen { display: block; width: 100%; border: 1px solid; background: #eee; cursor: text; }
+#screen { display: block; width: 100%; background: #eee; cursor: default; box-shadow: 0 0 0 1px #888; }
 #capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
-#stage:focus-within #screen { outline: 3px solid #4386ff; outline-offset: 2px; }
 form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: center; }
 button, input { font: inherit; padding: .45rem .65rem; }
 `;
@@ -51,7 +50,7 @@ const capture = document.getElementById("capture");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
 const submit = document.getElementById("return");
-let stopped = false, returning = false, pumping = false, composing = false, frameUrl, timer, frameRequest;
+let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
   "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"]);
@@ -65,7 +64,6 @@ function notice(title,text) {
 function stop(message) {
   stopped = true;
   queue.length = 0;
-  clearTimeout(timer);
   frameRequest?.abort();
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   screen.removeAttribute("src");
@@ -73,24 +71,71 @@ function stop(message) {
   input.disabled = capture.disabled = submit.disabled = true;
   status.textContent = message;
 }
-async function refresh() {
-  if (stopped) return;
-  try {
-    if (!pumping && !queue.length) {
-      frameRequest = new AbortController();
-      const response = await fetch("frame",{cache:"no-store",signal:frameRequest.signal});
-      if (response.status === 404) { stop(""); return notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); }
-      if (response.ok) {
-        const bytes = await response.blob();
-        if (stopped) return;
-        const next = URL.createObjectURL(bytes);
-        if (frameUrl) URL.revokeObjectURL(frameUrl);
-        frameUrl = next;
-        screen.src = next;
+async function showStream(response) {
+  const reader = response.body.getReader();
+  let chunk = new Uint8Array(0), offset = 0, shownSequence = 0;
+  async function exactBytes(length) {
+    const result = new Uint8Array(length);
+    let written = 0;
+    while (written < length) {
+      if (offset === chunk.length) {
+        const next = await reader.read();
+        if (next.done) throw Error("Stream ended");
+        chunk = next.value;
+        offset = 0;
       }
+      const count = Math.min(length - written, chunk.length - offset);
+      result.set(chunk.subarray(offset,offset + count),written);
+      offset += count;
+      written += count;
     }
-  } catch {}
-  if (!stopped) timer = setTimeout(refresh,500);
+    return result;
+  }
+  try {
+    while (!stopped) {
+      const header = new DataView((await exactBytes(12)).buffer);
+      const length = header.getUint32(0), sequence = header.getUint32(4);
+      if (!length) continue;
+      const width = header.getUint16(8), height = header.getUint16(10);
+      if (length > 4 * 1024 * 1024 || !width || !height || sequence <= shownSequence) throw Error("Malformed frame");
+      const bytes = await exactBytes(length);
+      if (stopped) break;
+      shownSequence = sequence;
+      const next = URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
+      if (geometry && (geometry.width !== width || geometry.height !== height)) geometry = null;
+      frameUrl = next;
+      screen.onload = () => {
+        if (frameUrl === next && !stopped) {
+          geometry = {width,height};
+          if (status.textContent === "Reconnecting to the sign-in screen…") status.textContent = "";
+        }
+      };
+      screen.src = next;
+    }
+  } finally {
+    await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+async function connect() {
+  while (!stopped) {
+    try {
+      frameRequest = new AbortController();
+      const response = await fetch("stream",{cache:"no-store",signal:frameRequest.signal});
+      if (response.status === 404 || response.status === 403) {
+        stop("");
+        notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
+        return;
+      }
+      if (response.ok && response.body) await showStream(response);
+    } catch {}
+    if (!stopped) {
+      geometry = null;
+      status.textContent = "Reconnecting to the sign-in screen…";
+      await pause(350);
+    }
+  }
 }
 // Every click, key and piece of text goes out in the order it happened. Nothing is dropped while a screen
 // refresh or an earlier input is still in flight; consecutive text is sent as one piece.
@@ -134,11 +179,11 @@ function flushCapture() {
 screen.addEventListener("click",event=>{
   capture.focus({preventScroll:true});
   const bounds = screen.getBoundingClientRect();
-  if (!screen.naturalWidth || !screen.naturalHeight) return;
-  const rawX = Math.floor((event.clientX - bounds.left) * screen.naturalWidth / bounds.width);
-  const rawY = Math.floor((event.clientY - bounds.top) * screen.naturalHeight / bounds.height);
-  const x = Math.min(screen.naturalWidth - 1,Math.max(0,rawX));
-  const y = Math.min(screen.naturalHeight - 1,Math.max(0,rawY));
+  if (!geometry || !bounds.width || !bounds.height) return;
+  const rawX = Math.floor((event.clientX - bounds.left) * geometry.width / bounds.width);
+  const rawY = Math.floor((event.clientY - bounds.top) * geometry.height / bounds.height);
+  const x = Math.min(geometry.width - 1,Math.max(0,rawX));
+  const y = Math.min(geometry.height - 1,Math.max(0,rawY));
   enqueue({kind:"click",x,y});
 });
 capture.addEventListener("keydown",event=>{
@@ -185,7 +230,7 @@ submit.addEventListener("click",async()=>{
   }
 });
 window.addEventListener("pagehide",()=>stop(""));
-void refresh();
+void connect();
 `;
 // `continueUrl` (a fixed same-origin path) sends this tab on to finish the OAuth connection after a hand-back.
 // Without it the viewer keeps its original messages.

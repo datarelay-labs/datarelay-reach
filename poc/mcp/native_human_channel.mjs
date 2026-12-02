@@ -5,6 +5,7 @@ import {loginCss,loginHtml,loginScriptFor} from "./native_login_view.mjs";
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const frameLimit=4*1024*1024, inputLimit=32;
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
   "ArrowUp","ArrowDown","Home","End","Space"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -23,16 +24,23 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    next();
  });
  function end(entry){
+   if(entry.closing)return entry.closing;
    entry.enabled=false;
    if(active.get(entry.id)===entry)active.delete(entry.id);
    entry.signal.removeEventListener("abort",entry.cancel);
-   const pending=entry.flight;
-   return pending?pending.then(()=>true,()=>true):Promise.resolve(true);
+   let deadline;
+   const drained=Promise.allSettled([entry.inputTail,entry.stream?.stop()]).then(results=>
+     results.every(result=>result.status==="fulfilled"));
+   entry.closing=Promise.race([drained,new Promise(resolve=>{
+     deadline=setTimeout(()=>resolve(false),5000);
+     deadline.unref?.();
+   })]).finally(()=>clearTimeout(deadline));
+   return entry.closing;
  }
  function attach({page,signal,owner,returnControl}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function")throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,signal,owner,returnControl,enabled:true,flight:null,cancel:null};
+   const id=randomUUID(),entry={id,page,signal,owner,returnControl,enabled:true,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
    signal.addEventListener("abort",entry.cancel,{once:true});
@@ -48,19 +56,68 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      return entry;
    }catch{return null;}
  }
- async function action(entry,operation,{wait=false}={}){
-   if(!entry.enabled)return {busy:true};
-   if(entry.flight){
-     // A screen refresh is routinely in flight. Typing and clicking wait their turn instead of being dropped;
-     // a refresh simply skips. The queue is bounded: the viewer sends one input at a time.
-     if(!wait)return {busy:true};
-     for(let turn=0;entry.flight&&entry.enabled&&turn<8;turn++)await entry.flight.catch(()=>{});
-     if(!entry.enabled||entry.flight)return {busy:true};
+ function queueInput(entry,operation){
+   if(!entry.enabled||entry.pendingInputs>=inputLimit)return null;
+   entry.pendingInputs++;
+   const task=entry.inputTail.then(()=>entry.enabled?operation():undefined);
+   entry.inputTail=task.then(()=>{},()=>{}).finally(()=>{entry.pendingInputs--;});
+   return task;
+ }
+
+ function streamFrames(entry,req,res){
+   let latest,waiting=false,closed=false,sequence=0,cleanup;
+   const stop=()=>{
+     if(cleanup)return cleanup;
+     closed=true;
+     latest=null;
+     clearInterval(heartbeat);
+     res.off("drain",flush);
+     cleanup=started.then(()=>entry.page.screencast.stop()).finally(()=>{
+       if(entry.stream===stream)entry.stream=null;
+     });
+     res.destroy();
+     return cleanup;
+   };
+   const fail=()=>{void stop().catch(()=>{});};
+   async function flush(){
+     if(waiting||closed||!latest||res.writableNeedDrain)return;
+     waiting=true;
+     try{
+       if(await admitted(req)!==entry||closed||res.destroyed)return fail();
+       const {data,width,height}=latest;
+       latest=null;
+       const frame=Buffer.allocUnsafe(12+data.length);
+       frame.writeUInt32BE(data.length,0);
+       frame.writeUInt32BE(data.length?++sequence:sequence,4);
+       frame.writeUInt16BE(width,8);
+       frame.writeUInt16BE(height,10);
+       data.copy(frame,12);
+       res.write(frame);
+     }catch{fail();}
+     finally{
+       waiting=false;
+       if(latest&&!closed&&!res.writableNeedDrain)void flush();
+     }
    }
-   const pending=Promise.resolve().then(()=>entry.enabled?operation():undefined);
-   entry.flight=pending;
-   try{return {value:await pending};}
-   finally{if(entry.flight===pending)entry.flight=null;}
+   const offer=({data,viewportWidth:width,viewportHeight:height})=>{
+     if(closed||!entry.enabled||!Buffer.isBuffer(data)||data.length<2||data.length>frameLimit||
+        data.readUInt16BE()!==0xffd8||![width,height].every(n=>Number.isInteger(n)&&n>0&&n<=65535))return;
+     latest={data,width,height};
+     void flush();
+   };
+   const stream={stop};
+   entry.stream=stream;
+   res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no"});
+   res.flushHeaders();
+   res.on("drain",flush);
+   res.once("close",fail);
+   const heartbeat=setInterval(()=>{
+     if(!latest)latest={data:Buffer.alloc(0),width:0,height:0};
+     void flush();
+   },15000);
+   heartbeat.unref?.();
+   const started=Promise.resolve().then(()=>entry.page.screencast.start({onFrame:offer}));
+   void started.catch(fail);
  }
  router.get("/:id/",async(req,res)=>{
    if(!await admitted(req))return res.sendStatus(404);
@@ -71,16 +128,15 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  });
  router.get("/:id/view.js",async(req,res)=>await admitted(req)?res.type("js").send(loginScript):res.sendStatus(404));
  router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
- router.get("/:id/frame",async(req,res)=>{
+ router.get("/:id/stream",async(req,res)=>{
+   if((req.get("origin")&&req.get("origin")!==origin)||
+      (req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin"))return res.sendStatus(403);
    const entry=await admitted(req);
    if(!entry)return res.sendStatus(404);
-   try{
-     const result=await action(entry,()=>entry.page.screenshot({type:"png",scale:"css",timeout:5000}));
-     if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
-     if(result.busy)return res.sendStatus(409);
-     if(!Buffer.isBuffer(result.value)||result.value.length>4*1024*1024)return res.sendStatus(502);
-     return res.type("image/png").send(result.value);
-   }catch{return res.sendStatus(502);}
+   if(entry.stream)return res.sendStatus(409);
+   if(typeof entry.page.screencast?.start!=="function"||typeof entry.page.screencast?.stop!=="function")
+     return res.sendStatus(502);
+   streamFrames(entry,req,res);
  });
  router.use("/:id",async(req,res,next)=>{
    if(req.method!=="POST")return next();
@@ -105,9 +161,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      invoke=()=>page.mouse.wheel(0,input.pixels);
    if(!invoke)return res.sendStatus(422);
    try{
-     const result=await action(entry,invoke,{wait:true});
+     const task=queueInput(entry,invoke);
+     if(!task)return res.sendStatus(409);
+     await task;
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
-     return res.sendStatus(result.busy?409:204);
+     return res.sendStatus(204);
    }catch{return res.sendStatus(502);}
  });
  router.post("/:id/return",async(_req,res)=>{
@@ -117,8 +175,9 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    // also drains any frame or input started before admission was closed.
    const drained=end(entry);
    try{
-     await drained;
-     return res.sendStatus(await entry.returnControl()===true?204:409);
+     const complete=await drained;
+     const verified=await entry.returnControl();
+     return res.sendStatus(complete&&verified===true?204:409);
    }catch{return res.sendStatus(409);}
  });
  // Parser errors can carry raw login input. Discard error objects entirely.

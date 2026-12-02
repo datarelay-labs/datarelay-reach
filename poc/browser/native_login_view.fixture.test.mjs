@@ -10,21 +10,21 @@ import express from "../mcp/node_modules/express/index.js";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
-const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+const jpeg=Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAGAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDj6KKK7zyz/9k=","base64");
 
 test("real Chromium can type into and hand back from the owner-scoped login viewer",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
- const keys=[],texts=[];
+ const keys=[],texts=[],clicks=[];
  let handbacks=0,browser,channel;
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
    channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:"/authorize?continue=1&returned=1"});
    app.use("/native-login",channel.router);
-   const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,
-     mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},type:async text=>{texts.push(text);}}};
+   const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},
+     mouse:{click:async(x,y)=>{clicks.push([x,y]);},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},type:async text=>{texts.push(text);}}};
    const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;}});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
@@ -42,17 +42,22 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    assert.deepEqual(texts,["synthetic-entry"]);
    assert.equal(await view.locator("#status").innerText(),"");
 
+   const screen=await view.locator("#screen").boundingBox();
+   await view.locator("#screen").click({position:{x:screen.width/2,y:screen.height/2}});
    await view.locator("#capture").focus();
+   assert.equal(await view.locator("#screen").evaluate(element=>getComputedStyle(element).outlineStyle),"none");
+
    await view.keyboard.press("Enter");
    await view.waitForFunction(()=>document.getElementById("status").textContent==="","",{timeout:10000});
    assert.deepEqual(keys,["Enter"]);
+   assert.ok(Math.abs(clicks[0][0]-320)<=2&&Math.abs(clicks[0][1]-240)<=2);
 
    // A verified hand-back sends this same tab on to finish the connection (the Gateway serves that page).
    await Promise.all([view.waitForURL(origin+"/authorize?continue=1&returned=1",{waitUntil:"commit",timeout:10000}),view.getByRole("button",{name:"Return control"}).click()]);
    assert.equal(handbacks,1);
 
    // After hand-back the lease is closed: the same owner can no longer read frames or send input.
-   const after=(await context.request.get(base+"frame",{ignoreHTTPSErrors:true})).status();
+   const after=(await context.request.get(base+"stream",{ignoreHTTPSErrors:true})).status();
    assert.equal(after,404);
  }finally{
    controller.abort();
@@ -69,7 +74,7 @@ async function viewer(options){
  const origin="https://127.0.0.1:"+server.address().port;
  const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:options.continueUrl??null});
  app.use("/native-login",channel.router);
- const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>png,mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
  const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:options.returnControl});
  const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
  const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});

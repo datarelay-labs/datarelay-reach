@@ -2,20 +2,16 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import {createNativeHumanChannel} from "./native_human_channel.mjs";
+const jpeg=Buffer.from([0xff,0xd8,0xff,0xd9]);
 
 test("human frames and input are owner-scoped and the server revokes before hand-back",async()=>{
  const origin="https://fixture.invalid";
  const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
  const controller=new AbortController();
- let handbacks=0,keys=0,startFrame,releaseFrame,block=false;
- const observedFrame=new Promise(resolve=>{startFrame=resolve;});
- const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>{
-   if(block){
-     startFrame();
-     await new Promise(resolve=>{releaseFrame=resolve;});
-   }
-   return Buffer.from("credential-free fixture frame");
- },keyboard:{press:async()=>{keys++;}}};
+ let handbacks=0,keys=0,casts=0,stops=0,sendFrame;
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{
+   start:async({onFrame})=>{casts++;sendFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});sendFrame();},
+   stop:async()=>{stops++;}},keyboard:{press:async()=>{keys++;}}};
  const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{
    handbacks++;
    return true;
@@ -36,26 +32,32 @@ test("human frames and input are owner-scoped and the server revokes before hand
    assert.match(await viewer.text(),/Return control/);
    assert.equal((await get("view.js","owner-b")).status,404);
    assert.equal((await get("view.js","owner-a")).status,200);
-   assert.equal((await get("frame")).status,404);
-   assert.equal((await get("frame","owner-b")).status,404);
-   const frame=await get("frame","owner-a");
+   assert.equal((await get("stream")).status,404);
+   assert.equal((await get("stream","owner-b")).status,404);
+   const foreign=await fetch(url+"/stream",{headers:{"x-fixture-owner":"owner-a",origin:"https://foreign.invalid"}});
+   assert.equal(foreign.status,403);
+   const frame=await get("stream","owner-a");
    assert.equal(frame.status,200);
    assert.equal(frame.headers.get("cache-control"),"no-store");
-   assert.equal(await frame.text(),"credential-free fixture frame");
+   assert.equal(frame.headers.get("content-type"),"application/octet-stream");
+   assert.equal((await get("stream","owner-a")).status,409);
+   const reader=frame.body.getReader();
+   const record=Buffer.from((await reader.read()).value);
+   assert.equal(record.readUInt32BE(0),jpeg.length);
+   assert.equal(record.readUInt32BE(4),1);
+   assert.equal(record.readUInt16BE(8),640);
+   assert.equal(record.readUInt16BE(10),480);
+   assert.deepEqual(record.subarray(12),jpeg);
    assert.equal((await post("input","owner-a",{kind:"key",key:"Control+l"})).status,422);
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"},"https://foreign.invalid")).status,403);
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"})).status,204);
    assert.equal(keys,1);
-   block=true;
-   const pending=get("frame","owner-a");
-   await observedFrame;
-   const returning=post("return","owner-a",{});
-   // A later read may precede the POST's admission, but must not get a frame.
-   assert.ok([404,409].includes((await get("frame","owner-a")).status));
-   assert.equal(handbacks,0);
-   releaseFrame();
-   assert.equal((await returning).status,204);
-   assert.equal((await pending).status,404);
+   assert.equal((await post("return","owner-a",{})).status,204);
+   sendFrame();
+   await assert.rejects(reader.read());
+   assert.equal((await get("stream","owner-a")).status,404);
+   assert.equal(casts,1);
+   assert.equal(stops,1);
    assert.equal(handbacks,1);
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"})).status,404);
    assert.equal((await post("return","owner-a",{})).status,404);
@@ -92,33 +94,42 @@ test("the viewer continues the connection only when the deployment names a fixed
    assert.throws(()=>createNativeHumanChannel({origin,authorizeOwner:async()=>"x",continueUrl:bad}),/continuation/i);
 });
 
-test("typing and clicking wait for a screen refresh in flight instead of being dropped",{timeout:15000},async()=>{
+test("input is ordered independently of the frame producer",{timeout:15000},async()=>{
  const origin="https://fixture.invalid";
  const channel=createNativeHumanChannel({origin,authorizeOwner:async()=>"owner-a"});
  const controller=new AbortController();
- let keys=0,startFrame,releaseFrame;
- const observed=new Promise(resolve=>{startFrame=resolve;});
- const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>{startFrame();await new Promise(resolve=>{releaseFrame=resolve;});return Buffer.from("frame");},keyboard:{press:async()=>{keys++;}}};
+ let releaseCast,releaseKey,keyEntered;
+ const castGate=new Promise(resolve=>{releaseCast=resolve;});
+ const keyGate=new Promise(resolve=>{releaseKey=resolve;});
+ const firstInput=new Promise(resolve=>{keyEntered=resolve;});
+ const actions=[];
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{
+   start:async()=>await castGate,stop:async()=>{}},keyboard:{
+   press:async key=>{actions.push(key);if(key==="Enter"){keyEntered();await keyGate;}}
+ }};
  const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
- const app=express();app.use("/native-login",channel.router);
+ const app=express();
+ app.use("/native-login",channel.router);
  const listener=app.listen(0,"127.0.0.1");
  try{
    await new Promise(resolve=>listener.once("listening",resolve));
    const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/";
-   const frame=fetch(url+"frame");
-   await observed;
-   // A second refresh while one is in flight simply skips.
-   assert.equal((await fetch(url+"frame")).status,409);
-   // The user's keystroke is held, not refused.
-   const input=fetch(url+"input",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({kind:"key",key:"Enter"})});
-   const early=await Promise.race([input.then(()=>"answered"),new Promise(resolve=>setTimeout(()=>resolve("waiting"),150))]);
+   const stream=await fetch(url+"stream");
+   assert.equal(stream.status,200);
+   const send=key=>fetch(url+"input",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({kind:"key",key})});
+   const first=send("Enter");
+   await firstInput;
+   const second=send("Tab");
+   const early=await Promise.race([second.then(()=>"answered"),new Promise(resolve=>setTimeout(()=>resolve("waiting"),100))]);
    assert.equal(early,"waiting");
-   assert.equal(keys,0);
-   releaseFrame();
-   assert.equal((await input).status,204);
-   assert.equal(keys,1);
-   assert.equal((await frame).status,200);
- }finally{controller.abort();await channel.close();listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
+   assert.deepEqual(actions,["Enter"]);
+   releaseKey();
+   assert.equal((await first).status,204);
+   assert.equal((await second).status,204);
+   assert.deepEqual(actions,["Enter","Tab"]);
+   releaseCast();
+   await stream.body.cancel();
+ }finally{releaseKey();releaseCast();controller.abort();await channel.close();listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));}
 });
 
 test("typed text is delivered key by key; only plain text, allowed keys and in-screen clicks are accepted",{timeout:15000},async()=>{
