@@ -10,12 +10,13 @@ import {openNativeRuntime} from "./runtime_service.mjs";
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
   loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,openBinding}){
  const url=new URL(resource);
+ const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
     url.username||url.password||url.search||url.hash||
     ![authorizeOwner,admit,publishLogin,ownerChannelReady].every(value=>typeof value==="function")||
-    ![loginTtlMs,sessionTtlMs].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647)||
+    !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
     (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function")||
-    (idleTtlMs!==undefined&&!(Number.isSafeInteger(idleTtlMs)&&idleTtlMs>0&&idleTtlMs<=2147483647))||
+    (idleTtlMs!==undefined&&!duration(idleTtlMs))||
     (identify!==undefined&&typeof identify!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner});

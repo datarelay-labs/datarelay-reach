@@ -97,7 +97,7 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  return Object.freeze({runtime,shutdown});
 }
 
-export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10*60*1000,sessionTtlMs=30*60*1000,idleTtlMs=30*60*1000,
+export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");

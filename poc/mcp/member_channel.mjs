@@ -23,11 +23,11 @@ export function hashInvitation(invitation){
  return digest(invitation).toString("hex");
 }
 
-export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
+export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
   consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||
-    ![loginTtlMs,sessionTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||
+    ![loginTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>64||
     ![maxConsolesPerMember,maxPendingPerMember,maxFailures].every(value=>Number.isSafeInteger(value)&&value>0&&value<=64)||
     typeof clock!=="function"||!Array.isArray(captureSurfaces)||captureSurfaces.length>16||

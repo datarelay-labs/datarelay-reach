@@ -9,7 +9,7 @@ Scope: replaces the service-side use of the single Owner Secret and fixed DP acc
 | DP address policy (HTTPS, SSRF, metadata/link-local never allowed, operator CIDR/host allowlist, CA-valid pin vs operator pin, real TLS handshake) | `poc/mcp/dp_target.test.mjs` | PASS |
 | Consent nonce bound to member; anonymous consent refused with sign-in guidance; member reaches approve | `browser_consent.test.mjs`, `runtime_service.test.mjs` | PASS |
 | Lease released on abort, refusal, failed launch, binding close and controller close | `playwright_controller.test.mjs` | PASS |
-| 30-minute idle expiry: polling does not extend, tool use does, absolute limit wins | `poc/browser/playwright_session.test.mjs` | PASS |
+| 30-minute idle expiry: status polling, invalid navigation and foreign artifact lookups do not extend it; successful use renews it; earlier configured deadlines still win | `poc/browser/playwright_session.test.mjs` | PASS |
 | Roster admin and service launcher (`--members-file`), no plain invitation stored or logged | `poc/cert-verify/service_launcher.test.mjs` | PASS |
 | Real launcher + Gateway + Chromium, two members, two DPs, own links only, foreign viewer refused, refused hand-back cleaned up, slots reusable, clean SIGTERM | `poc/browser/service_multi_user.fixture.test.mjs` | PASS (synthetic) |
 

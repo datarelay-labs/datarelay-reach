@@ -98,17 +98,21 @@ test("idle expiry: background status polling never extends a session, real tool 
   const polled=fixture({sessionTtlMs:5000,idleTtlMs:150});
   assert.equal(await polled.binding.returnControl(),true);
   const started=Date.now(),cleanup=once(polled.state.notifications,"cleanup");
-  const poll=setInterval(()=>{void polled.binding.proof.status();},30);
+  const poll=setInterval(()=>{
+   void polled.binding.proof.status();
+   void polled.binding.ui.navigate({surface:"unsupported"});
+   void polled.binding.readArtifact("00112233-4455-6677-8899-aabbccddeeff");
+  },30);
   await cleanup;clearInterval(poll);
-  assert.ok(Date.now()-started<450,"polling kept the session alive");
+  assert.ok(Date.now()-started<450,"polling or rejected tool use kept the session alive");
   assert.equal(polled.state.closed,1);
   // 2. real activity inside the idle window keeps it open; silence then closes it
-  const used=fixture({sessionTtlMs:5000,idleTtlMs:150});
+  const used=fixture({sessionTtlMs:null,idleTtlMs:150});
   assert.equal(await used.binding.returnControl(),true);
   const begin=Date.now();
   while(Date.now()-begin<500){
-   const result=await used.binding.proof.inspectSystemCandidate("system.version");
-   assert.notEqual(result.authenticated,false);
+   const result=await used.binding.proof.compareVisibleIdentifier();
+   assert.equal(result.authenticated,true);
    await sleep(60);
   }
   assert.equal(used.state.closed,0);
@@ -118,12 +122,13 @@ test("idle expiry: background status polling never extends a session, real tool 
   const capped=fixture({sessionTtlMs:350,idleTtlMs:300});
   assert.equal(await capped.binding.returnControl(),true);
   const t0=Date.now(),done=once(capped.state.notifications,"cleanup");
-  const busy=setInterval(()=>{void capped.binding.proof.inspectSystemCandidate("system.version").catch(()=>{});},50);
+  const busy=setInterval(()=>{void capped.binding.proof.compareVisibleIdentifier().catch(()=>{});},50);
   await done;clearInterval(busy);
   assert.ok(Date.now()-t0<700,"activity extended past the native expiry");
  }finally{clearTimeout(keepAlive);}
 });
 
 test("idle limit configuration is validated",()=>{
+ assert.throws(()=>fixture({sessionTtlMs:null}),/Invalid trusted Playwright binding/);
  for(const idleTtlMs of [0,-1,1.5,"1",2**31])assert.throws(()=>fixture({idleTtlMs}),/Invalid trusted Playwright binding/);
 });

@@ -19,7 +19,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
      ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed].every(fn=>typeof fn==="function")||
-     !duration(loginTtlMs)||!duration(sessionTtlMs)||(idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
+     !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
+     (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult,absoluteEnd=0;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
@@ -47,14 +48,17 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     timer.unref?.();
   }
   // Inactivity limit (service mode): only real tool use counts. Background proof
-  // polling (`status`) never extends a session, and the session's own absolute
-  // limit (native expiry) always wins.
+  // polling (`status`) never extends a session. Optional absolute limits and
+  // native/OAuth revocation still end the binding.
   function touch(){
     if(idleTtlMs===null||phase!=="AI")return;
     deadline(Math.max(1,Math.min(idleTtlMs,absoluteEnd-Date.now())));
   }
-  const touching=functions=>Object.freeze(Object.fromEntries(Object.entries(functions).map(([name,fn])=>
-    [name,typeof fn==="function"?(...args)=>{touch();return fn(...args);}:fn])));
+  const markActivity=fn=>async(...args)=>{
+    const result=await fn(...args);
+    if(result?.status==="OK"||result?.authenticated===true)touch();
+    return result;
+  };
   function fixedPage(allowed,functions){
     return {
       url:()=>page.url(),
@@ -98,14 +102,14 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }
   const artifacts=createSessionArtifacts({origin,verify:verifyAI});
   const guarded=lifecycle.wrapProof(Object.fromEntries(Object.entries(bound).map(([operation,fn])=>[operation,
-    operation==="status"?verifyAI:async(...args)=>{
-      touch();
+    operation==="status"?verifyAI:markActivity(async(...args)=>{
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:unavailable();
-    }
+    })
   ])));
-  const ui=touching(createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}));
+  const ui=Object.freeze(Object.fromEntries(Object.entries(createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}))
+    .map(([name,fn])=>[name,markActivity(fn)])));
   async function inspectVisibleCase(){
     const before=await ui.snapshot();
     if(before.status!=="OK")return before;
@@ -130,8 +134,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
            !/^[a-f0-9]{64}$/.test(result.binding))return false;
         fingerprint=result.binding;
         phase="AI";
-        absoluteEnd=Date.now()+sessionTtlMs;
-        deadline(idleTtlMs===null?sessionTtlMs:Math.min(idleTtlMs,sessionTtlMs));
+        absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
+        deadline(Math.min(idleTtlMs??Infinity,sessionTtlMs??Infinity));
         return true;
       }catch{return false;}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
@@ -147,7 +151,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:(...args)=>{touch();return artifacts.read(...args);},returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase,inspectPostInstall:()=>inspectPostInstall(guarded),readArtifact:markActivity(artifacts.read),returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});
