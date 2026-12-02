@@ -6,10 +6,15 @@ import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/st
 import {openPrivateHttp} from "./private_http.mjs";
 test("reusable HTTP boundary validates each request and disposes isolated binding",{timeout:15000},async()=>{
  const keys=[randomUUID(),randomUUID(),randomUUID()],active=new Set(keys);
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const id=randomUUID(),uri="isoc-artifact://capture/"+id;
  let creates=0,disposes=0;
  const h=await openPrivateHttp({maxSessions:2,authorize:async token=>active.has(token)?"owner-"+keys.indexOf(token):null,
    createBinding:async owner=>{creates++;return {proof:{status:async()=>({authenticated:owner==="owner-0"}),
-      compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{disposes++;}};}});
+      compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},
+      readArtifact:async requested=>owner==="owner-0"&&requested===id?
+        {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length},bytes:Buffer.from(png)}}:{status:"NOT_OBSERVED"},
+      dispose:async()=>{disposes++;}};}});
  const url=new URL(h.url),clients=[];
  async function connect(key){
    const c=new Client({name:"test",version:"0.0.1"}),t=new StreamableHTTPClientTransport(url,{requestInit:{headers:{Authorization:"Bearer "+key}}});
@@ -27,12 +32,17 @@ test("reusable HTTP boundary validates each request and disposes isolated bindin
    assert.equal(creates,2);
    assert.equal(JSON.parse((await a.c.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,true);
    assert.equal(JSON.parse((await b.c.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,false);
+   assert.deepEqual((await a.c.readResource({uri})).contents,[{uri,mimeType:"image/png",blob:png.toString("base64")}]);
+   await assert.rejects(b.c.readResource({uri}),/Artifact unavailable/);
+   const read={jsonrpc:"2.0",id:2,method:"resources/read",params:{uri}};
+   await request(keys[1],a.t.sessionId,read,404);
    await request(null,a.t.sessionId,list,401);
    await request(keys[1],a.t.sessionId,list,404);
    await request(keys[0],null,init,409);
    await request(keys[2],null,init,429);
    await request(keys[0],a.t.sessionId,{...list,extra:"x".repeat(65536)},413);
    active.delete(keys[0]);await request(keys[0],a.t.sessionId,list,401);
+   await request(keys[0],a.t.sessionId,read,401);
    active.add(keys[0]);
    const ended=a.t.sessionId;await a.t.terminateSession();
    await request(keys[0],ended,list,404);
