@@ -66,6 +66,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateSystemRuleDescriptionCandidate==="function"?{updateSystemRuleDescriptionCandidate:writeGuard(proof.updateSystemRuleDescriptionCandidate)}:{}),
     ...(typeof proof.updateSystemTimezoneCandidate==="function"?{updateSystemTimezoneCandidate:writeGuard(proof.updateSystemTimezoneCandidate)}:{}),
     ...(typeof proof.updateOrganizationAiSettingCandidate==="function"?{updateOrganizationAiSettingCandidate:writeGuard(proof.updateOrganizationAiSettingCandidate)}:{}),
+    ...(typeof proof.changeReportScheduleDayCandidate==="function"?{changeReportScheduleDayCandidate:writeGuard(proof.changeReportScheduleDayCandidate)}:{}),
     ...(typeof proof.rescheduleReportCandidate==="function"?{rescheduleReportCandidate:writeGuard(proof.rescheduleReportCandidate)}:{}),
     ...(typeof proof.updateAssetTagsCandidate==="function"?{updateAssetTagsCandidate:writeGuard(proof.updateAssetTagsCandidate)}:{}),
     ...(typeof proof.updateLogSourceMetadataCandidate==="function"?{updateLogSourceMetadataCandidate:writeGuard(proof.updateLogSourceMetadataCandidate)}:{}),

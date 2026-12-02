@@ -3991,7 +3991,7 @@ test("TIP feed status returns observed ingestion time without exposing feed secr
  }
 });
 
-test("scheduled report time edits preserve native delivery configuration",async()=>{
+test("scheduled report time and day edits preserve native delivery configuration",async()=>{
  const origin="https://fixture.invalid",path="/api/report-configs/report-1";
  const tenant="tenant-a",address="lab@example.invalid";
  const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:tenant,org_id:"org-a"};
@@ -4003,7 +4003,7 @@ test("scheduled report time edits preserve native delivery configuration",async(
  const input={id:report._id,expected_send_time:7.25,send_time:12.5};
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const previousLocation=globalThis.location,previousFetch=globalThis.fetch;
- let mode,puts,stored,loggedIn;
+ let mode,puts,stored,loggedIn,expectedUpdate={send_time:input.send_time},scheduleBaseline=report;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
@@ -4019,8 +4019,8 @@ test("scheduled report time edits preserve native delivery configuration",async(
    }
    assert.equal(options.method,"PUT");
    puts++;
-   const body=JSON.parse(options.body),{_id,org_id,processing_status,modified_by,...configuration}=report;
-   assert.deepEqual(body,{...configuration,send_time:input.send_time,schedule_type:"schedule"});
+   const body=JSON.parse(options.body),{_id,org_id,processing_status,modified_by,...configuration}=scheduleBaseline;
+   assert.deepEqual(body,{...configuration,...expectedUpdate,schedule_type:"schedule"});
    if(mode==="write-denied")return response({},403);
    if(mode==="native-invalid")return response({},422);
    if(mode==="lost")loggedIn=false;
@@ -4061,6 +4061,35 @@ test("scheduled report time edits preserve native delivery configuration",async(
    for(const request of [{...input,send_time:12.1},{...input,schedule_type:"run-now"},{...input,receiver_email:address}])
      assert.deepEqual(await invoke(request),{status:"INVALID_INPUT"});
    assert.equal(puts,0);
+
+   assert.equal(createReadProof(page,origin).changeReportScheduleDay,undefined);
+   assert.throws(()=>operation("report.schedule.change_day"));
+   const changeDay=parameters=>bindNativeIdentity(proof,identity.name).changeReportScheduleDayCandidate(parameters);
+   for(const [frequency,field,oldDay,newDay] of [
+     ["weekly","week_day","Wednesday","Friday"],["monthly","month_day","First Day","Last Day"]
+   ]){
+     const {week_day,...common}=report;
+     scheduleBaseline={...common,report_frequency:frequency,[field]:oldDay};
+     expectedUpdate={[field]:newDay};
+     const request={id:report._id,frequency,expected_day:oldDay,day:newDay};
+     for(const [scenario,status,count] of [["ok","OK",1],["unchanged","UNCHANGED",0],["stale","CONFLICT",0],
+       ["other-frequency","CONFLICT",0],["unapproved","FORBIDDEN",0],["run-now","NOT_OBSERVED",0],
+       ["write-denied","FORBIDDEN",1],["changed-recipient","OUTCOME_UNKNOWN",1],["not-saved","OUTCOME_UNKNOWN",1]]){
+       [mode,puts,loggedIn,stored]=[scenario,0,true,{...scheduleBaseline}];
+       if(mode==="stale")stored[field]=newDay;
+       if(mode==="other-frequency")stored.report_frequency="daily";
+       if(mode==="unapproved")stored.receiver_email="other@example.invalid";
+       if(mode==="run-now")stored.schedule_type="run-now";
+       const arg=mode==="unchanged"?{...request,day:oldDay}:request;
+       assert.deepEqual(await changeDay(arg),["OK","UNCHANGED"].includes(status)?
+         {status,data:{id:request.id,frequency,day:arg.day,delivery:"NOT_VERIFIED"}}:{status},scenario);
+       assert.equal(puts,count,scenario);
+     }
+     puts=0;
+     for(const arg of [{...request,day:"specific calendar day"},{...request,schedule_type:"run-now"},{...request,frequency:"daily"}])
+       assert.deepEqual(await changeDay(arg),{status:"INVALID_INPUT"});
+     assert.equal(puts,0);
+   }
  }finally{
    globalThis.fetch=previousFetch;
    if(previousLocation===undefined)delete globalThis.location;else globalThis.location=previousLocation;
