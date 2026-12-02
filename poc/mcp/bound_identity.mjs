@@ -83,7 +83,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","connector.list","dashboard.custom.detail","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,detailId=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -139,7 +139,7 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.offset)||p.offset<0||p.offset+p.limit>500||
         (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
      search=Object.freeze({start:p.start,end:p.end,limit:p.limit,offset:p.offset,...(Object.hasOwn(p,"min_score")?{min_score:p.min_score}:{})});
-   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","sensor.ids.networks.read"].includes(id)){
+   }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","sensor.ids.networks.read","case.detail"].includes(id)){
      if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
      detailId=parameters.id;
      if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
@@ -154,6 +154,15 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="case.detail"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const row=v?.data;
+       if(v?.status!=="OK"||row?.id!==detailId||typeof row.cust_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
+          !["New","In Progress","Escalated","Resolved","Cancelled"].includes(row.status)||
+          !["Low","Medium","High","Critical"].includes(row.severity)||
+          !Number.isSafeInteger(row.alert_count)||row.alert_count<0)return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,alert_count:row.alert_count}};
+     }
      if(id==="tenant.rbac.inventory"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
        const d=v?.data;

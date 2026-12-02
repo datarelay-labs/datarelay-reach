@@ -34,6 +34,10 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    if(req.url==="/")return res.writeHead(302,{location:"/login"}).end();
    if(req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end(
      '<button onclick="fetch(\'/local/login/callback\',{method:\'POST\'}).then(()=>location.assign(\'/home\'))">Fixture sign in</button>');
+   if(req.url==="/cases/case-detail/case-1"&&hasSession(req))
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture case</main>");
+   if(req.url==="/api/cases/case-1"&&hasSession(req))
+     return json({data:{_id:"case-1",cust_id:"fixture-tenant",status:"New",severity:"Low",size:2,private:"discard"}});
    if(req.url==="/home"&&hasSession(req))
      return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture dashboard</main><button>Search</button>");
    return json({},403);
@@ -67,6 +71,12 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(tokens,1);
    assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
+   assert.deepEqual(await binding.inspectVisibleCase(),{status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_navigate",{surface:"case_detail",id:"case-1"}),
+     {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
+   assert.deepEqual(await binding.inspectVisibleCase(),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
+     status:"New",severity:"Low",alert_count:2}});
+   assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
    const capture=await call("browser_capture",{kind:"element",control:"search"});
    assert.equal(capture.status,"OK");
    const retrieved=(await client.readResource({uri:capture.data.uri})).contents[0];

@@ -94,6 +94,19 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       return (await verifyAI()).authenticated===true?result:unavailable();
     }
   ])));
+  const ui=createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts});
+  async function inspectVisibleCase(){
+    const before=await ui.snapshot();
+    if(before.status!=="OK")return before;
+    const id=before.data.object?.kind==="case"?before.data.object.id:null;
+    if(!id)return {status:"SURFACE_NOT_OBSERVED"};
+    const result=await guarded.inspectInventoryCandidate("case.detail",{id});
+    if(result.status!=="OK")return result;
+    const after=await ui.snapshot();
+    if(after.status!=="OK")return after;
+    if(after.data.object?.kind!=="case"||after.data.object.id!==id)return {status:"SURFACE_NOT_OBSERVED"};
+    return result;
+  }
   function returnControl(){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
@@ -122,8 +135,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui:createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}),
-    readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui,inspectVisibleCase,readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});
