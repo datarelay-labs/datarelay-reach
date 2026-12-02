@@ -101,3 +101,52 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
    assert.deepEqual(actions,[{surface:"cases"},{surface:"https://foreign.invalid"}]);
  }finally{await client.close();await server.close();}
 });
+
+test("artifact_view returns a bounded image for model vision with the same owner and expiry checks as fetch",async()=>{
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const id="12345678-aaaa-bbbb-cccc-123456789000",big="12345678-aaaa-bbbb-cccc-123456789002";
+ const huge=Buffer.alloc(3*1024*1024+1,7);
+ let auth=true,calls=0;
+ const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
+ const audit=[];
+ const {server}=createReadMcpServer(proof,{onAudit:event=>audit.push(event),readArtifact:async requested=>{
+   calls++;
+   if(!auth)return {status:"AUTH_REQUIRED"};
+   if(requested===id)return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length,width:1,height:1,sha256:"a".repeat(64)},bytes:Buffer.from(png)}};
+   if(requested===big)return {status:"OK",data:{metadata:{id:big,mime_type:"image/png",bytes:huge.length,width:3840,height:2160,sha256:"b".repeat(64)},bytes:Buffer.from(huge)}};
+   return {status:"NOT_OBSERVED"};
+ }});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-view-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const names=(await client.listTools()).tools.map(tool=>tool.name);
+   assert.ok(names.includes("artifact_view")&&names.includes("artifact_fetch"));
+   const view=await client.callTool({name:"artifact_view",arguments:{id}});
+   assert.equal(view.isError,false);
+   assert.deepEqual(view.content[0],{type:"image",data:png.toString("base64"),mimeType:"image/png"});
+   assert.deepEqual(JSON.parse(view.content[1].text),{status:"OK",id,bytes:png.length,width:1,height:1,sha256:"a".repeat(64)});
+   // The vision preview never replaces original delivery: fetch still returns the unmodified binary resource.
+   const fetched=await client.callTool({name:"artifact_fetch",arguments:{id}});
+   assert.equal(fetched.content[0].resource.blob,png.toString("base64"));
+   // Oversized originals are not placed in model context; the file remains reachable through fetch.
+   const large=await client.callTool({name:"artifact_view",arguments:{id:big}});
+   assert.equal(large.isError,true);
+   assert.deepEqual(JSON.parse(large.content[0].text),{status:"PREVIEW_TOO_LARGE"});
+   assert.equal((await client.callTool({name:"artifact_fetch",arguments:{id:big}})).isError,false);
+   // Foreign, malformed, extra-argument and unauthenticated requests never return image bytes.
+   for(const args of [{id:"12345678-aaaa-bbbb-cccc-123456789001"},{id:"not-a-uuid"},{id,extra:true},{}]){
+     const denied=await client.callTool({name:"artifact_view",arguments:args});
+     assert.equal(denied.isError,true);
+     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"ARTIFACT_UNAVAILABLE"});
+     assert.ok(denied.content.every(item=>item.type==="text"));
+   }
+   auth=false;
+   const gone=await client.callTool({name:"artifact_view",arguments:{id}});
+   assert.equal(gone.isError,true);
+   assert.ok(gone.content.every(item=>item.type==="text"));
+   const viewAudit=audit.filter(event=>event.tool==="artifact_view");
+   assert.ok(viewAudit.length>=7&&viewAudit.every(event=>typeof event.status==="string"&&!JSON.stringify(event).includes(png.toString("base64"))));
+ }finally{await client.close();await server.close();}
+});

@@ -82,10 +82,19 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    const retrieved=(await client.readResource({uri:capture.data.uri})).contents[0];
    const bytes=Buffer.from(retrieved.blob,"base64");
    assert.equal(createHash("sha256").update(bytes).digest("hex"),capture.data.sha256);
+   // A model can inspect the same capture visually; the image content is the unmodified original (no re-encoding).
+   const viewed=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
+   assert.equal(viewed.isError,false);
+   assert.equal(viewed.content[0].type,"image");
+   assert.equal(viewed.content[0].mimeType,"image/png");
+   assert.equal(createHash("sha256").update(Buffer.from(viewed.content[0].data,"base64")).digest("hex"),capture.data.sha256);
    assert.equal((await call("logout")).status,"OK");
    assert.equal(logouts,1);
    assert.equal(fixturePage.isClosed(),true);
    await assert.rejects(client.readResource({uri:capture.data.uri}),/Artifact unavailable/);
+   const afterLogout=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
+   assert.equal(afterLogout.isError,true);
+   assert.ok(afterLogout.content.every(item=>item.type==="text"));
  }finally{
    await client?.close();
    await serverMcp?.close();

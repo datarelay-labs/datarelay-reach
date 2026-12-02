@@ -118,6 +118,8 @@ The trusted human login and AI execution channel remain separate; use the existi
 
 For captures, create bounded lossless PNG bytes and metadata (opaque artifact ID, dimensions, byte count, SHA-256, capture time, relevant visible object/scope and masking state). Revalidate current owner/connection/DP/tenant authorization and expiry on retrieval. Keep artifacts ephemeral with bounded per-session resources; discard on logout/expiry; no persistent authentication state or public URLs. Compare MCP image content for vision, embedded binary resource or authenticated artifact fetch for original file delivery. Client attachment materialization is separate from MCP protocol support. No user credentials in tool inputs or image capture. Actual artifact insertion with equal hashes in PPTX and DOCX for both clients is the acceptance criterion; avoid manual Base64 transcription and do not label previews as originals.
 
+Model vision: the Gateway also exposes artifact_view, which returns the unmodified original PNG as MCP image content (up to 3 MiB; larger captures return PREVIEW_TOO_LARGE) after the same owner/session/expiry recheck as artifact_fetch. It is an inspection aid only; original file delivery stays on the binary resource and artifact_fetch routes, and actual client rendering remains a U14 acceptance item.
+
 ## 8. 설계 검증
 
 PRODUCT_SPEC FR-01~15 및 SECURITY의 정책은 TEST_PLAN에 연결된다. PoC 성공 후 최소 설계 게이트(목표, 비목표, 공개 계약, 상태/마이그레이션, 보안/운영, 아키텍처 경계, 인수 기준)를 재검토하고 확정되지 않은 항목을 Owner 결정 없이 정식 계약으로 만들지 않는다.

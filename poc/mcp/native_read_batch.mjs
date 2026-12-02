@@ -35,6 +35,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
  if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch an original PNG from this authorized browser session",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
+ if(readArtifact)listed.push({name:"artifact_view",description:"View a bounded original PNG capture from this authorized browser session as an image for visual inspection; use artifact_fetch for the original file",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
  for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
  async function lifecycleCall(name,args){
@@ -70,17 +72,23 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
  const artifactScheme="isoc-artifact://capture/";
- async function artifactResource(id){
-   if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return null;
+ // Vision previews must stay small enough for a model context; the original file is delivered separately.
+ const artifactPreviewLimit=3*1024*1024;
+ async function artifactRead(id,previewLimit=null){
+   if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    let result;
-   try{result=await readArtifact(id);}catch{return null;}
+   try{result=await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
    const {metadata,bytes}=result?.data??{};
    try{
      if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||metadata.mime_type!=="image/png"||
-        !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return null;
-     return {uri:artifactScheme+id,mimeType:"image/png",blob:bytes.toString("base64")};
+        !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return {status:"ARTIFACT_UNAVAILABLE"};
+     if(previewLimit!==null&&bytes.length>previewLimit)return {status:"PREVIEW_TOO_LARGE"};
+     const summary={id,bytes:bytes.length};
+     for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
+     return {status:"OK",summary,resource:{uri:artifactScheme+id,mimeType:"image/png",blob:bytes.toString("base64")}};
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
+ const artifactResource=async id=>{const read=await artifactRead(id);return read.status==="OK"?read.resource:null;};
  if(readArtifact){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
@@ -94,14 +102,16 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  server.setRequestHandler(CallToolRequestSchema,async({params})=>{
    const args=params.arguments??{};
    const started=Date.now();
-   if(readArtifact&&params.name==="artifact_fetch"){
-     const resource=args&&Object.getPrototypeOf(args)===Object.prototype&&Reflect.ownKeys(args).length===1&&
-       Object.hasOwn(args,"id")?await artifactResource(args.id):null;
-     const status=resource?"OK":"ARTIFACT_UNAVAILABLE";
-     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:"artifact_fetch",operation:null,status,
+   if(readArtifact&&(params.name==="artifact_fetch"||params.name==="artifact_view")){
+     const view=params.name==="artifact_view";
+     const read=args&&Object.getPrototypeOf(args)===Object.prototype&&Reflect.ownKeys(args).length===1&&
+       Object.hasOwn(args,"id")?await artifactRead(args.id,view?artifactPreviewLimit:null):{status:"ARTIFACT_UNAVAILABLE"};
+     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-     return resource?{isError:false,content:[{type:"resource",resource}]}:
-       {isError:true,content:[{type:"text",text:JSON.stringify({status})}]};
+     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status})}]};
+     return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:"image/png"},
+       {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
+       {isError:false,content:[{type:"resource",resource:read.resource}]};
    }
    const browserTool=availableBrowserTools.get(params.name);
    if(browserTool){
