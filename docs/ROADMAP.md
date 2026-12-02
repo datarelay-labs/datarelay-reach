@@ -25,8 +25,8 @@ Immediate parallel track with P1-V; P2 original file delivery starts independent
 
 | Work | Deliverable | Exit evidence | State |
 |---|---|---|---|
-| P1-A0 | Baseline and pinned Playwright capability qualification | Actual semantic JSON/ref resolution, latency/bytes/calls, readiness and native PNG comparison | PLANNED |
-| P1-A1 | Semantic snapshot | Bounded visible DOM/ARIA projection, interactive/scoped output, safe non-semantic supplements; secrets excluded | PLANNED |
+| P1-A0 | Baseline and pinned Playwright capability qualification | Actual semantic JSON/ref resolution, latency/bytes/calls, readiness and native PNG comparison | SYNTHETIC_TEST_PASS for pinned ARIA and refs. Readiness and native PNG measurements are tracked separately. |
+| P1-A1 | Semantic snapshot | Bounded visible DOM/ARIA projection, interactive/scoped output, safe non-semantic supplements; secrets excluded | IMPLEMENTED / SYNTHETIC_TEST_PASS for compact and interactive projections. Non-semantic supplements and live coverage remain open. |
 | P1-A2 | Dynamic element reference and precise control | Owner/page/document-bound refs, actionability, stale/foreign/ambiguous denial and current effect checks | PLANNED |
 | P1-A3 | Render readiness and result verification | Relevant UI/data readiness, exact object/filter/scope and verified post-action state; explicit partial/error outcomes | PLANNED |
 | P1-A4 | API/DOM/vision hybrid | Structured searches and same-object navigation; lightweight vision only when needed; no bypass | PLANNED |

@@ -1,3 +1,4 @@
+import {createSemanticObserver} from "./playwright_semantics.mjs";
 // Product routes reviewed against the deployed DP reference. Only fixed same
 // origin addresses are constructed here. The relay separately checks effects.
 const surfaces=Object.freeze({
@@ -62,6 +63,7 @@ function navigationTarget(input){
 
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null}={}){
   let busy=false;
+  const semantics=createSemanticObserver(page);
   function scope(){
     const url=new URL(page.url());
     const surface=url.origin===origin?matchBrowserSurface(url.pathname,url.search):null;
@@ -132,6 +134,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   return Object.freeze({
     capture,
+    observe:input=>{
+      if(!exact(input,["view"])||!["compact","interactive"].includes(input.view))
+        return Promise.resolve({status:"INVALID_INPUT"});
+      return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"});
+    },
+    inspect_ref:input=>{
+      const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
+      if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
+        return Promise.resolve({status:"INVALID_INPUT"});
+      return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"});
+    },
     navigate:parameters=>{
       const path=navigationTarget(parameters);
       if(!path)return Promise.resolve({status:"INVALID_INPUT"});
