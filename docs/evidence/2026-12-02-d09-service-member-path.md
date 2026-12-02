@@ -19,6 +19,8 @@ Scope: replaces the service-side use of the single Owner Secret and fixed DP acc
 
 | Ten concurrent authenticated Chromium/Rust bindings, five members per synthetic DP with separate tenant identities; eleventh refused; logout leaves other nine live and admits the waiting member; same-DP artifact denial and shutdown | `service_multi_user.fixture.test.mjs`, ten simultaneous bindings case | SYNTHETIC_TEST_PASS |
 
+| Pre-sign-in return to the original request after team sign-in and DP selection, with browser binding, expiry and replay denial | `browser_consent.test.mjs`, D09 original PNGs fixture | SYNTHETIC_TEST_PASS |
+
 The ten-binding fixture used Linux, bundled headless Chromium and the debug Rust worker. One idle-browser sample before admission counted 19 processes and 1,886,388 KiB summed RSS in the test process tree. With ten bindings it counted 109 processes and 7,418,592 KiB summed RSS, including the synthetic clients in both samples. Ten tmpfs browser profiles allocated 11,919,360 bytes. Summed RSS counts shared pages in each process and the samples measure idle snapshots. Measure peak CPU, memory and sustained tool traffic with the deployment build on the service host.
 
-Not run: real DP login/MFA/hand-back through the product, real-DP ten-user acceptance and deployment sizing, systemd run, egress-firewall enforcement of the DP policy, production/release approval. Known limits: roster changes need a Gateway restart; a member signs in before connecting (the consent page gives a pointer, not an automatic return).
+Not run: real DP login/MFA/hand-back through the product, real-DP ten-user acceptance and deployment sizing, systemd run, egress-firewall enforcement of the DP policy, production/release approval. Roster changes need a Gateway restart.

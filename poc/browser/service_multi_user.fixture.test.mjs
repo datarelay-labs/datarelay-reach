@@ -172,10 +172,14 @@ async function runService(t,{authenticate=false,saturate=false}={}){
    const state={name,account,label,context,callbackUrl:null};
    context.on("response",response=>{if(response.status()===302&&new URL(response.url()).pathname==="/authorize")state.callbackUrl=response.headers().location??null;});
    state.console=await context.newPage();
-   // Connecting before signing in is refused with guidance, not a consent page.
-   const early=await state.console.goto(origin+"/authorize?"+new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:config.redirects[0],code_challenge:createHash("sha256").update(randomBytes(32)).digest("base64url"),code_challenge_method:"S256",resource:config.resource,scope:"mcp:tools",state:name}));
+   // The anonymous request can return to consent after same-browser member
+   // sign-in and DP selection. It cannot skip either step.
+   const resume=authenticate&&name==="alice";
+   const verifier=randomBytes(32).toString("base64url");
+   const early=await state.console.goto(origin+"/authorize?"+new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:config.redirects[0],code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource:config.resource,scope:"mcp:tools",state:name}));
    assert.equal(early.status(),401);
-   await state.console.goto(origin+"/native-login/member/");
+   if(resume)await state.console.getByRole("link",{name:"the team sign-in page"}).click();
+   else await state.console.goto(origin+"/native-login/member/");
    await state.console.locator("input[name=member]").fill(name);
    await state.console.locator("input[name=code]").fill(invitation);
    await state.console.getByRole("button",{name:"Sign in"}).click();
@@ -183,6 +187,13 @@ async function runService(t,{authenticate=false,saturate=false}={}){
    await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
    await state.console.locator("input[name=account]").fill(account);
    await state.console.getByRole("button",{name:"Save"}).click();
+   if(resume){
+    await state.console.getByRole("heading",{name:"Approve MCP connection"}).waitFor({timeout:15000});
+    assert.doesNotMatch(await state.console.content(),new RegExp(invitation+"|"+account));
+    state.resumed={page:state.console,verifier};
+    state.console=await context.newPage();
+    await state.console.goto(origin+"/native-login/member/");
+   }
    await state.console.getByText(account,{exact:false}).first().waitFor({timeout:15000});
    return state;
   };
@@ -203,6 +214,14 @@ async function runService(t,{authenticate=false,saturate=false}={}){
 
   // Each member approves their own connection at the same time.
   const approve=async state=>{
+   if(state.resumed){
+    const {page,verifier}=state.resumed;
+    state.resumed=null;
+    state.verifier=verifier;
+    state.consent=page;
+    await page.locator("button[value=approve]").click({noWaitAfter:true});
+    return;
+   }
    const page=await state.context.newPage();
    state.verifier=randomBytes(32).toString("base64url");
    state.callbackUrl=null;

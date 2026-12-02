@@ -32,7 +32,7 @@ test("a service controller makes consent member-bound and its approval sees the 
   const reg=await fetch(base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:redirects,token_endpoint_auth_method:"none"})});
   const client=await reg.json();
   const args=new URLSearchParams({client_id:client.client_id,redirect_uri:redirects[0],response_type:"code",code_challenge:"A".repeat(43),code_challenge_method:"S256",resource,state:"s"});
-  const anonymous=await fetch(base+"/authorize?"+args,{redirect:"manual"});assert.equal(anonymous.status,401);assert.match(await anonymous.text(),/href="\/native-login\/member\/"/);
+  const anonymous=await fetch(base+"/authorize?"+args,{redirect:"manual"});assert.equal(anonymous.status,401);assert.match(await anonymous.text(),/href="\/native-login\/member\/\?resume=[A-Za-z0-9_-]{43}"/);
   const page=await fetch(base+"/authorize?"+args,{redirect:"manual",headers:{Cookie:"m=alice"}});assert.equal(page.status,200);
   const nonce=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
   const done=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m=alice","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request:nonce,decision:"approve"})});

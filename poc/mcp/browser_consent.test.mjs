@@ -43,10 +43,11 @@ test("approval requests expire and capacity is bounded",{timeout:10000},async()=
  }finally{consent.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test("member-bound consent: anonymous requests are refused and a nonce belongs to its member",{timeout:10000},async()=>{
+test("member-bound consent: pre-sign-in return is browser-bound and consent belongs to its member",{timeout:10000},async()=>{
  const {createBrowserConsent}=await import("./browser_consent.mjs");const {default:express}=await import("express");
  const identify=req=>{const m=/(?:^|; )member=([a-z]+)/.exec(req.headers.cookie??"");return m?m[1]:null;};
- const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,signInPath:"/native-login/member/"});
+ let now=1;
+ const consent=createBrowserConsent({resource,lookupClient:id=>id==="fixture"?{redirect_uris:[redirect]}:null,callbackAllowed:r=>r===redirect,identify,clock:()=>now,ttlMs:1000,signInPath:"/native-login/member/"});
  const seen=[];const app=express();app.use("/authorize",consent.router);
  app.post("/authorize",(req,res)=>{seen.push({member:consent.member(),approved:consent.approved({client_id:req.body.client_id,redirect_uri:req.body.redirect_uri,resource,scope:"mcp:tools"})});res.status(204).end();});
  const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});const base="http://127.0.0.1:"+server.address().port;
@@ -56,7 +57,25 @@ test("member-bound consent: anonymous requests are refused and a nonce belongs t
  const nonce=async cookie=>(await (await page(cookie)).text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
  try{
   const anonymous=await page();assert.equal(anonymous.status,401);
-  const guide=await anonymous.text();assert.match(guide,/href="\/native-login\/member\/"/);assert.match(anonymous.headers.get("content-type"),/html/);assert.doesNotMatch(guide,/fixture|code_challenge/);
+  const guide=await anonymous.text(),token=guide.match(/href="\/native-login\/member\/\?resume=([A-Za-z0-9_-]{43})"/)[1];
+  assert.match(anonymous.headers.get("content-type"),/html/);
+  assert.doesNotMatch(guide,/fixture|code_challenge/);
+  const cookie=anonymous.headers.get("set-cookie");
+  assert.match(cookie,/^__Host-isoc_oauth_return=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict;/);
+  const resume=(token,cookie,params="")=>fetch(base+"/authorize?resume="+token+params,{headers:{Cookie:cookie}});
+  const clientCookie=cookie.split(";")[0];
+  assert.equal((await resume(token,"member=alice")).status,403);
+  assert.equal((await resume(token,clientCookie)).status,403);
+  assert.equal((await resume(token,clientCookie+"; member=alice","&client_id=other")).status,403);
+  const resumed=await resume(token,clientCookie+"; member=alice");
+  assert.equal(resumed.status,200);
+  const resumedNonce=(await resumed.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
+  assert.equal((await resume(token,clientCookie+"; member=alice")).status,403);
+  assert.equal((await submit(resumedNonce,"member=bob")).status,403);
+  const expires=await page(clientCookie);
+  const late=(await expires.text()).match(/resume=([A-Za-z0-9_-]{43})/)[1];
+  now+=1000;
+  assert.equal((await resume(late,clientCookie+"; member=alice")).status,403);
   const n=await nonce("member=alice");
   const wrong=await submit(n,"member=bob");assert.equal(wrong.status,403);await wrong.body.cancel();assert.equal(seen.length,0);
   const retry=await submit(n,"member=alice");assert.equal(retry.status,403);await retry.body.cancel();

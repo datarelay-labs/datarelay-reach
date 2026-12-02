@@ -12,6 +12,11 @@ import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 const COOKIE="__Host-isoc_member";
 const PREFIX="/native-login/member";
 const ID=/^[A-Za-z0-9._-]{1,64}$/u;
+const validResume=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/u.test(value);
+const returnQuery=resume=>validResume(resume)?"?resume="+resume:"";
+const returnField=resume=>validResume(resume)?'<input type="hidden" name="resume" value="'+resume+'">':"";
+const validBody=(body,fields)=>body&&fields.every(field=>typeof body[field]==="string"&&Object.hasOwn(body,field))&&
+ Object.keys(body).length===(Object.hasOwn(body,"resume")&&validResume(body.resume)?fields.length+1:fields.length);
 const ACCOUNT=/^[^\s/\x00-\x1f\x7f]{1,256}$/u;
 const digest=value=>createHash("sha256").update(value).digest();
 const esc=value=>String(value).replace(/[&<>"']/gu,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -80,10 +85,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  outer.use("/member",router);
  router.get("/",(req,res)=>{
   if(closed)return res.sendStatus(503);
-  const current=session(req);
+  const current=session(req),resume=req.query.resume;
   if(!current){
    return page(res,"<h1>Team sign-in</h1><p>Gateway: <strong>"+esc(origin)+"</strong></p>"+
-    '<form method="post" action="'+PREFIX+'/session"><label>Member <input name="member" autocomplete="username" required></label> '+
+    '<form method="post" action="'+PREFIX+'/session">'+returnField(resume)+'<label>Member <input name="member" autocomplete="username" required></label> '+
     '<label>Invitation code <input name="code" type="password" autocomplete="off" required></label> <button>Sign in</button></form>'+
     "<p>Use your own invitation code here. Never enter your DP password on this page.</p>");
   }
@@ -91,10 +96,11 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const links=[...pending.values()].filter(entry=>entry.member===current.member)
    .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
   const profile=mine.profile;
+  if(profile&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
   const target=profile?"<p>Your DP: <strong>"+esc(profile.address)+"</strong> as <strong>"+esc(profile.account)+"</strong> ("+
    (profile.source==="ca"?"certificate verified":"operator-approved key")+")</p>":"<p>Enter your DP address and your DP account name.</p>";
   return page(res,(links||!profile?"":'<meta http-equiv="refresh" content="3">')+"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
-   '<form method="post" action="'+PREFIX+'/target"><label>DP address <input name="address" required></label> '+
+   '<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+'<label>DP address <input name="address" required></label> '+
    '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
    "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
@@ -105,13 +111,13 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   if(req.get("origin")!==origin)return res.sendStatus(403);
   return next();
  });
- router.post("/session",express.urlencoded({extended:false,limit:"2kb",parameterLimit:2}),(req,res)=>{
+ router.post("/session",express.urlencoded({extended:false,limit:"2kb",parameterLimit:3}),(req,res)=>{
   sweep();
   const body=req.body,known=body&&typeof body.member==="string"&&roster.has(body.member);
   const bucket=known?state.get(body.member):null;
   const now=clock();
   if(now<(bucket?bucket.lockedUntil:unknownLockedUntil))return res.sendStatus(429);
-  if(!body||Object.keys(body).length!==2||typeof body.member!=="string"||typeof body.code!=="string"||body.code.length>256)return res.sendStatus(403);
+  if(!validBody(body,["member","code"])||body.code.length>256)return res.sendStatus(403);
   const match=timingSafeEqual(digest(body.code),known?roster.get(body.member):decoy);
   if(!known||!match){
    if(bucket){if(++bucket.failures>=maxFailures){bucket.failures=0;bucket.lockedUntil=now+lockoutMs;}}
@@ -125,13 +131,13 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   consoles.set(digest(token).toString("hex"),{member:body.member,expires:now+consoleTtlMs});
   headers(res);
   res.append("Set-Cookie",COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.floor(consoleTtlMs/1000));
-  return res.redirect(303,PREFIX+"/");
+  return res.redirect(303,PREFIX+"/"+returnQuery(body.resume));
  });
- router.post("/target",express.urlencoded({extended:false,limit:"2kb",parameterLimit:3}),async(req,res)=>{
+ router.post("/target",express.urlencoded({extended:false,limit:"2kb",parameterLimit:4}),async(req,res)=>{
   const current=session(req);
   if(!current)return res.sendStatus(401);
   const body=req.body,mine=state.get(current.member);
-  if(!body||Object.keys(body).length!==2||typeof body.address!=="string"||typeof body.account!=="string"||
+  if(!validBody(body,["address","account"])||
      body.address.length>300||!ACCOUNT.test(body.account))return page(res,"<h1>DP target not accepted</h1><p>Check the address and account name.</p>",400);
   if(mine.validating)return res.sendStatus(429);
   mine.validating=true;
@@ -142,7 +148,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   }catch{
    return page(res,"<h1>DP target not accepted</h1><p>This DP address cannot be used. Check the address, its HTTPS certificate and your operator's policy.</p>",400);
   }finally{mine.validating=false;}
-  return res.redirect(303,PREFIX+"/");
+  headers(res);
+  return res.redirect(303,validResume(body.resume)?"/authorize"+returnQuery(body.resume):PREFIX+"/");
  });
  router.post("/logout",(req,res)=>{
   const current=session(req);
