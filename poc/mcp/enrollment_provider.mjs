@@ -13,12 +13,12 @@ function resourceUrl(s){
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
-export function createEnrollmentProvider({resource,allowedRedirects,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
+export function createEnrollmentProvider({resource,allowedRedirects=[],approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
  if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
- !Array.isArray(allowedRedirects)||!allowedRedirects.length||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
- const {callbackAllowed,registeredCallbackAllowed}=createRedirectPolicy(allowedRedirects);
+ !Array.isArray(allowedRedirects)||allowedRedirects.length>16)throw Error("Trusted enrollment configuration required");
+ const {callbackAllowed,registeredCallbackAllowed,httpsOrigins}=createRedirectPolicy(allowedRedirects);
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
  let closed=false,pending=0,exchanging=0;
  const pendingControllers=new Map(),pendingClients=new Map(),exchangeFlights=new Map(),refreshFlights=new Map();
@@ -167,7 +167,7 @@ export function createEnrollmentProvider({resource,allowedRedirects,approve,onRe
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
+ return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();for(const c of refreshFlights.values())c.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();

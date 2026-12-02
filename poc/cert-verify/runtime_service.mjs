@@ -12,7 +12,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
     (controller.nativeLoginRouter!==undefined&&typeof controller.nativeLoginRouter!=="function")||
     (controller.consentIdentify!==undefined&&controller.consentIdentify!==null&&typeof controller.consentIdentify!=="function"))throw unavailable("TRUSTED_LOGIN_CONTROLLER_REQUIRED");
  if(!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||!Number.isSafeInteger(port)||port<0||port>65535)throw unavailable("INVALID_RUNTIME_CONFIG");
- const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||!redirects.length||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
+ const u=new URL(resource);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.pathname!=="/mcp"||u.href!==resource||!Array.isArray(redirects)||redirects.length>16)throw unavailable("INVALID_RUNTIME_CONFIG");
  let gateway,closePromise,runtimeStarts=0,state="STARTING",controllerCleanup="NOT_RUN";
  async function closeController(){
    let timer;
