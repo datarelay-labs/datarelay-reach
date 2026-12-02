@@ -5600,3 +5600,63 @@ test("custom dashboard inventory returns tenant-owned references without native 
    else globalThis.location=oldLocation;
  }
 });
+
+test("custom dashboard rename updates the saved title and preserves layout and ACLs",async()=>{
+ const origin="https://fixture.invalid",target="/api/custom_objects/dashboard/dash-1?cust_id=tenant-a";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const input={id:"dash-1",expected_name:"Before",name:" After "};
+ const baseline={id:input.id,name:input.expected_name,object_type:"dashboard",cust_id:"tenant-a",org_id:"org-a",
+   data:{id:input.id,title:input.expected_name,version:"v2",charts:[{id:"chart-1",density_layouts:{}}]},
+   acls:[{subject_type:"user",subject_id:"u1"}],permissions:{update:true}};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let scenario,stored,writes;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:scenario!=="expired"||!writes});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   assert.equal(url,target);
+   if(options.method==="GET")return response({data:stored});
+   assert.equal(options.method,"PUT");
+   assert.equal(options.credentials,"same-origin");
+   assert.equal(options.redirect,"error");
+   const payload=JSON.parse(options.body);
+   assert.deepEqual(payload,{name:"After",data:{...baseline.data,title:"After"}});
+   writes++;
+   if(scenario==="denied")return response({},403);
+   if(scenario==="native-stale")return response({},409);
+   if(scenario==="native-invalid")return response({},422);
+   stored={...stored,...payload};
+   if(scenario==="lost-layout")stored.data.charts=[];
+   if(scenario==="changed-acl")stored.acls=[];
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).renameDashboard,undefined);
+   assert.throws(()=>operation("dashboard.custom.rename"));
+   for(const [mode,status,count] of [["success","OK",1],["unchanged","UNCHANGED",0],["title-mismatch","CONFLICT",0],
+     ["stale","CONFLICT",0],["foreign-org","FORBIDDEN",0],["denied","FORBIDDEN",1],["native-stale","CONFLICT",1],
+     ["native-invalid","INVALID_INPUT",1],["lost-layout","OUTCOME_UNKNOWN",1],["changed-acl","OUTCOME_UNKNOWN",1],
+     ["expired","OUTCOME_UNKNOWN",1]]){
+     [scenario,stored,writes]=[mode,structuredClone(baseline),0];
+     if(mode==="title-mismatch")stored.data.title="Changed title";
+     if(mode==="foreign-org")stored.org_id="org-b";
+     if(mode==="stale")stored.name="Renamed already";
+     const arg=mode==="unchanged"?{...input,name:input.expected_name}:input;
+     const proof=bindNativeIdentity(createReadProof(page,origin,{allowDashboardRename:true}),identity.name);
+     assert.deepEqual(await proof.renameDashboardCandidate(arg),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:input.id,name:arg.name.trim()}}:{status},mode);
+     assert.equal(writes,count,mode);
+   }
+   writes=0;
+   const proof=bindNativeIdentity(createReadProof(page,origin,{allowDashboardRename:true}),identity.name);
+   assert.deepEqual(await proof.renameDashboardCandidate({...input,acls:[]}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

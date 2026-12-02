@@ -30,6 +30,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.updateDhcpLeaseCandidate==="function"?{updateDhcpLeaseCandidate:writeGuard(proof.updateDhcpLeaseCandidate)}:{}),
     ...(typeof proof.renameSavedQueryCandidate==="function"?{renameSavedQueryCandidate:writeGuard(proof.renameSavedQueryCandidate)}:{}),
     ...(typeof proof.createSavedQueryCandidate==="function"?{createSavedQueryCandidate:writeGuard(proof.createSavedQueryCandidate)}:{}),
+    ...(typeof proof.renameDashboardCandidate==="function"?{renameDashboardCandidate:writeGuard(proof.renameDashboardCandidate)}:{}),
     ...(typeof proof.createDashboardCandidate==="function"?{createDashboardCandidate:writeGuard(proof.createDashboardCandidate)}:{}),
     ...(typeof proof.moveDashboardChartCandidate==="function"?{moveDashboardChartCandidate:writeGuard(proof.moveDashboardChartCandidate)}:{}),
     ...(typeof proof.renameViewFilterCandidate==="function"?{renameViewFilterCandidate:writeGuard(proof.renameViewFilterCandidate)}:{}),
