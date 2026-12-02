@@ -87,6 +87,17 @@ test("trusted sign-in readiness checks the approved identity and is invalidated 
  assert.equal(await pending,false);
  assert.equal(await binding.returnControl(),false);
  assert.equal(state.closed,1);
+ assert.equal(state.evaluations.filter(call=>call==="logout").length,1);
+ assert.equal(state.auth,false);
+});
+
+test("cancelling a verified human login never logs out a replacement native account",async()=>{
+ const {binding,state}=fixture();
+ assert.equal(await binding.humanReady(),true);
+ state.identity=false;
+ await binding.cancelHuman();
+ assert.ok(!state.evaluations.includes("logout"));
+ assert.equal(state.closed,1);
 });
 
 test("login and session expiration close the private browser and reject late hand-back",async()=>{

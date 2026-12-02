@@ -41,6 +41,8 @@ SYNTHETIC_TEST_PASS for JPEG callbacks, viewport metadata, changed frames and co
 
 IMPLEMENTED / SYNTHETIC_TEST_PASS. Readiness uses the fixed native identity proof against the approved DP account in HUMAN mode. The viewer gets only a readiness status. Product data requests remain blocked. Hand-back independently verifies readiness, closes human input and streaming, then verifies native identity again before granting AI control. Cancellation and expiry close the isolated browser and discard the pending authorization. The Gateway owns OS signal handling so Playwright leaves browsers open until ordered shutdown runs. The real-launcher fixture proved cancellation denies the OAuth grant, the member can reopen a viewer, and shutdown removes the reopened browser profiles. Real DP login and MFA through this candidate are NOT_RUN.
 
+If the approved account passed native readiness before cancellation or expiry, cleanup rechecks its exact private identity before attempting native logout. The synthetic test verifies one logout for that session and no logout for a replacement identity.
+
 The real Chromium input fixture also checked native hover and cursor shape, Select All, typing, paste, IME and code submission. Chromium can encode a JPEG smaller than the source CSS viewport. The viewer uses the viewport metadata from the stream for input and decodes the next image before replacing the displayed frame. The fixture uses independent source viewport measurements to verify the mapped button location.
 
 The synthetic human context used DPR 2. Before submitting the verification code, the fixture narrowed the viewer viewport from 1280 to 760 CSS pixels and zoomed the page to 125%. The subsequent native click reached the correct verification button.

@@ -22,16 +22,16 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
      !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
-  let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult,absoluteEnd=0;
+  let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
     page.off("close",browserClosed);
     page.off("crash",browserClosed);
-    // A human lease that was never returned is terminated by closing the
-    // private browser. A late acknowledgement cannot publish a proof.
+    // A verified human sign-in can also be logged out when the member
+    // cancels before hand-back. A late proof cannot publish a binding.
     try{
-      if(fingerprint)await logoutOnce();
+      if(fingerprint||humanFingerprint)await logoutOnce();
     }finally{
       await closeBrowser();
     }
@@ -78,7 +78,9 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     if(phase!=="HUMAN")return false;
     try{
       const result=await humanProof.identityBinding(account);
-      return phase==="HUMAN"&&verifiedIdentity(result);
+      if(phase!=="HUMAN"||!verifiedIdentity(result))return false;
+      humanFingerprint=result.binding;
+      return true;
     }catch{return false;}
   }
   const bound=bindNativeIdentity({...raw,identityBinding:async(expected,previous)=>{
@@ -86,13 +88,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     const value=await raw.identityBinding(expected,previous??fingerprint);
     return previous===null&&value.identity_match===true?{...value,binding:fingerprint}:value;
   }},account);
-  const logoutPage=fixedPage(()=>phase==="CLOSED"&&fingerprint!==null,[browserRead,browserLogout]);
+  const logoutPage=fixedPage(()=>phase==="CLOSED"&&(fingerprint!==null||humanFingerprint!==null),[browserRead,browserLogout]);
   const logoutProof=createReadProof(logoutPage,origin);
   const unknown=()=>({native_logout_verified:false,post_logout_read_denied:false});
   function logoutOnce(){
     logoutResult??=(async()=>{
       try{
-        const identity=await logoutProof.identityBinding(account,fingerprint);
+        const identity=await logoutProof.identityBinding(account,fingerprint??humanFingerprint);
         if(identity.identity_match!==true||identity.current_user_read!==true)return unknown();
         beforeLogout();
         await requestCurrentSessionLogout(logoutPage,origin,logoutProof);
@@ -141,6 +143,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
         const result=await raw.identityBinding(account);
         if(phase!=="VERIFYING"||!verifiedIdentity(result))return false;
         fingerprint=result.binding;
+        humanFingerprint=null;
         phase="AI";
         absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
         deadline(Math.min(idleTtlMs??Infinity,sessionTtlMs??Infinity));
