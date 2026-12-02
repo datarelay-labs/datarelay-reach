@@ -20,7 +20,7 @@ const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\
 const timeout=5000;
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 
-export function createBrowserNavigation(page,origin,verify){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null}={}){
   let busy=false;
   function location(){
     const url=new URL(page.url());
@@ -51,7 +51,37 @@ export function createBrowserNavigation(page,origin,verify){
       return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
     });
   }
+  async function capture(input){
+    const element=input?.kind==="element";
+    if(!exact(input,element?["kind","control"]:["kind"])||!["viewport","element"].includes(input.kind)||
+       (element&&(typeof input.control!=="string"||!Object.hasOwn(controls,input.control))))
+      return {status:"INVALID_INPUT"};
+    const control=element?controls[input.control]:null;
+    const output=await run(async()=>{
+      const surface=location();
+      if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
+      if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
+      const credentialView=page.locator('iframe, input[type="password"], input[autocomplete="one-time-code"]');
+      if(await credentialView.count())return {status:"FORBIDDEN"};
+      const viewport=page.viewportSize();
+      if(!viewport||viewport.width>3840||viewport.height>2160)return {status:"CAPTURE_LIMIT"};
+      const mask=page.locator('input, textarea, select, [contenteditable], [data-secret]');
+      const options={type:"png",scale:"css",animations:"disabled",timeout,mask:[mask]};
+      const locator=control?.locator(page);
+      if(locator&&await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
+      if(locator){
+        const bounds=await locator.boundingBox({timeout});
+        if(!bounds||bounds.width<1||bounds.height<1||bounds.width>viewport.width||bounds.height>viewport.height)
+          return {status:"CAPTURE_LIMIT"};
+      }
+      const bytes=locator?await locator.screenshot(options):await page.screenshot(options);
+      if(location()!==surface||await credentialView.count())return {status:"FORBIDDEN"};
+      return {status:"OK",bytes,surface};
+    });
+    return output.status==="OK"?artifacts.store(output.bytes,output.surface,true):output;
+  }
   return Object.freeze({
+    capture,
     navigate:parameters=>{
       if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
          Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"surface")||

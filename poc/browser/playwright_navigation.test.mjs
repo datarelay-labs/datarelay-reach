@@ -76,3 +76,39 @@ test("browser interaction is limited to reviewed controls, parameters and keys",
  assert.deepEqual(await browser.fill({control:"content_search",text:"fixture"}),{status:"SURFACE_NOT_OBSERVED"});
  assert.equal(calls.length,8);
 });
+
+test("capture applies fixed masking to reviewed surfaces and stores only after identity recheck",async()=>{
+ const origin="https://fixture.invalid",calls=[];
+ const png=Buffer.from("fixture PNG");
+ let guarded=true,credential=false,reported=0;
+ const secretControls={count:async()=>Number(credential)},mask={};
+ const locator={count:async()=>1,boundingBox:async()=>({width:30,height:30}),screenshot:async options=>{
+   calls.push(["element",options]);return png;
+ }};
+ const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),
+   getByRole:()=>locator,locator:query=>query.startsWith("iframe")?secretControls:mask,
+   screenshot:async options=>{calls.push(["viewport",options]);return png;}};
+ const artifacts={store:(bytes,surface,masked)=>{
+   reported++;
+   assert.equal(bytes,png);
+   assert.equal(surface,"dashboard");
+   assert.equal(masked,true);
+   return {status:"OK",data:{id:"opaque"}};
+ }};
+ const verify=async()=>({authenticated:guarded});
+ const browser=createBrowserNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
+ assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
+ assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
+ assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
+   ["viewport","png","css",[mask]],["element","png","css",[mask]]
+ ]);
+ assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
+ credential=true;
+ assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+ credential=false;
+ page.screenshot=async()=>{guarded=false;return png;};
+ assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
+ assert.equal(reported,2);
+ const disabled=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+});

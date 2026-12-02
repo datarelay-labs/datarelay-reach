@@ -1,5 +1,6 @@
 // Private composition point for a product-owned Playwright Page. The browser
 // opener owns transport policy and the authenticated human input channel.
+import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
 import {browserLogout,requestCurrentSessionLogout} from "./native_logout.mjs";
@@ -12,11 +13,11 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  onClosed=()=>{}}){
+  captureAllowed=()=>false,onClosed=()=>{}}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-     ![revokeHuman,closeBrowser,onClosed].every(fn=>typeof fn==="function")||
+     ![revokeHuman,closeBrowser,captureAllowed,onClosed].every(fn=>typeof fn==="function")||
      !duration(loginTtlMs)||!duration(sessionTtlMs))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,logoutResult;
@@ -35,6 +36,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }});
   function browserClosed(){
     phase="CLOSED";
+    artifacts.close();
     clearTimeout(timer);
     void lifecycle.nativeClosed().catch(()=>{});
   }
@@ -83,6 +85,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     if(phase==="AI")browserClosed();
     return unavailable();
   }
+  const artifacts=createSessionArtifacts({origin,verify:verifyAI});
   const guarded=lifecycle.wrapProof(Object.fromEntries(Object.entries(bound).map(([operation,fn])=>[operation,
     operation==="status"?verifyAI:async(...args)=>{
       if((await verifyAI()).authenticated!==true)return unavailable();
@@ -111,13 +114,15 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }
   function dispose(){
     phase="CLOSED";
+    artifacts.close();
     clearTimeout(timer);
     return lifecycle.dispose();
   }
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui:createBrowserNavigation(page,origin,verifyAI),returnControl,dispose,logoutCurrent:async()=>{
+  return Object.freeze({proof:guarded,ui:createBrowserNavigation(page,origin,verifyAI,{captureAllowed,artifacts}),
+    readArtifact:artifacts.read,returnControl,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});
