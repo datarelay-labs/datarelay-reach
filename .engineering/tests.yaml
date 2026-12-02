@@ -102,6 +102,7 @@ scenarios:
       - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
       - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and the verification-code submit button using source CSS geometry"
       - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
+      - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
       - "pinned Chromium projects bounded semantic metadata, drops input values and URLs, and refuses stale, foreign and credential-view references"
       - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"

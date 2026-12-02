@@ -42,3 +42,18 @@ SYNTHETIC_TEST_PASS for JPEG callbacks, viewport metadata, changed frames and co
 IMPLEMENTED / SYNTHETIC_TEST_PASS. Readiness uses the fixed native identity proof against the approved DP account in HUMAN mode. The viewer gets only a readiness status. Product data requests remain blocked. Hand-back independently verifies readiness, closes human input and streaming, then verifies native identity again before granting AI control. Cancellation and expiry close the isolated browser and discard the pending authorization. The Gateway owns OS signal handling so Playwright leaves browsers open until ordered shutdown runs. The real-launcher fixture proved cancellation denies the OAuth grant, the member can reopen a viewer, and shutdown removes the reopened browser profiles. Real DP login and MFA through this candidate are NOT_RUN.
 
 The real Chromium input fixture also checked native hover and cursor shape, Select All, typing, paste, IME and code submission. Chromium can encode a JPEG smaller than the source CSS viewport. The viewer uses the viewport metadata from the stream for input and decodes the next image before replacing the displayed frame. The fixture uses independent source viewport measurements to verify the mapped button location.
+
+## Ten simultaneous service viewers
+
+SYNTHETIC_TEST_PASS on the current local service fixture. Ten real Chromium DP profiles held ten separate authenticated HTTPS viewer streams at once. The test clicked the correct account in each synthetic DP, waited for a visible color change in the viewer, verified native identity and handed back all ten sessions. The eleventh request was refused, a later request reused a slot after logout, and shutdown removed the remaining profiles.
+
+| Local service measurement | Result |
+|---|---|
+| Navigation to first displayed frame, p50 / p95 / p99 | 143 / 175 / 175 ms |
+| Automation click start to changed displayed frame, p50 / p95 / p99 | 1,044 / 1,119 / 1,119 ms |
+| Payload from the trusted stream routes, including binary headers | 523,206 bytes |
+| Node fixture and Gateway CPU during the sampled multi-viewer phase | 14,356 ms |
+| Summed process-tree RSS at ten open viewers | 7,756,828 KiB across 99 processes |
+| Open viewer streams after hand-back | 0 |
+
+The loopback case uses one Chromium process for the synthetic human clients and separate DP browser profiles. RSS includes the fixture clients and shared pages. The input measurement includes Playwright actionability and a synthetic DP navigation. The earlier 1/10-context comparison isolates browser delivery and has a different timing boundary. The ten-viewer result establishes concurrency and cleanup in the fixture. Real WAN performance, deployment-host sizing and real DP acceptance remain NOT_RUN.

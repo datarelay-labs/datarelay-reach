@@ -58,6 +58,11 @@ function memorySnapshot(pid){
  return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0)};
 }
 
+function percentiles(samples){
+ const sorted=[...samples].sort((a,b)=>a-b);
+ return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
+}
+
 async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
@@ -68,6 +73,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let child,browser,service,out="",err="";
  const servers=[];
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
+ const viewerStreams=new Set();
+ let viewerBytes=0;
  const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
  const byDp=label=>users.filter(user=>user.label===label);
@@ -97,7 +104,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      logouts.push(name);
      return json({});
     }
-    if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end("<main>Dashboard "+label+"</main><button>Search</button>");
+    if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
+      '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
    }
    if(req.url==="/"||req.url==="/login"){
     const accounts=byDp(label);
@@ -114,8 +122,17 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const frontServer=https.createServer({key:front.key,cert:front.cert},(req,res)=>{
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
-   const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{res.writeHead(answer.statusCode,answer.headers);answer.pipe(res);});
-   upstream.on("error",()=>{res.writeHead(502).end();});
+   const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{
+    res.writeHead(answer.statusCode,answer.headers);
+    if(saturate&&answer.statusCode===200&&/^\/native-login\/[a-f0-9-]+\/stream$/u.test(req.url)){
+     viewerStreams.add(res);
+     res.once("close",()=>viewerStreams.delete(res));
+     answer.on("data",chunk=>{viewerBytes+=chunk.length;});
+    }
+    answer.pipe(res);
+   });
+   res.once("close",()=>upstream.destroy());
+   upstream.on("error",()=>{if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();});
    req.pipe(upstream);
   });
   await listen(frontServer,frontPort);servers.push(frontServer);
@@ -169,6 +186,16 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const member=async({name,invitation,label,account})=>{
    const dpPort=label==="A"?dpPortA:dpPortB;
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+   if(saturate)await context.addInitScript(()=>{
+    if(!/^\/native-login\/[a-f0-9-]+\/$/u.test(location.pathname))return;
+    const observer=new MutationObserver(()=>{
+     if(document.getElementById("screen")?.naturalWidth>0){
+      performance.mark("fixture-first-viewer-frame");
+      observer.disconnect();
+     }
+    });
+    observer.observe(document,{subtree:true,childList:true});
+   });
    const state={name,account,label,context,callbackUrl:null};
    context.on("response",response=>{if(response.status()===302&&new URL(response.url()).pathname==="/authorize"){const target=response.headers().location??"";if(target&&!target.startsWith(origin))state.callbackUrl=target;}});
    state.console=await context.newPage();
@@ -258,6 +285,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const view=async state=>{
    await state.consent.waitForURL(/\/native-login\/[0-9a-f-]{36}\/$/,{timeout:60000});
    await state.consent.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:30000});
+   if(saturate)state.firstFrameMs=await state.consent.evaluate(()=>performance.getEntriesByName("fixture-first-viewer-frame")[0]?.startTime);
    state.listing=state.console;state.console=state.consent;
   };
   await Promise.all([view(a),view(b)]);
@@ -269,8 +297,19 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     const index=accounts.findIndex(user=>user.account===state.account);
     const screen=state.console.locator("#screen");
     const box=await screen.boundingBox();
+    const inputStarted=performance.now();
     await screen.click({position:{x:Math.floor(box.width/2),y:Math.floor(box.height*(index+0.5)/accounts.length)}});
-    await state.console.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
+    if(saturate){
+     await state.console.waitForFunction(()=>{
+      const image=document.getElementById("screen");
+      if(!image?.naturalWidth)return false;
+      const canvas=new OffscreenCanvas(1,1),context=canvas.getContext("2d");
+      context.drawImage(image,image.naturalWidth-2,image.naturalHeight-2,1,1,0,0,1,1);
+      const [red,green,blue]=context.getImageData(0,0,1,1).data;
+      return red>45&&red<85&&green>75&&green<115&&blue>140&&blue<180;
+     },null,{timeout:30000});
+     state.inputToChangeMs=performance.now()-inputStarted;
+    }else await state.console.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
     for(let attempt=0;attempt<100&&!loggedIn.has(state.account);attempt++)await pause(50);
     assert.ok(loggedIn.has(state.account),"the fixture DP received the viewer click");
     await state.console.getByRole("button",{name:"Return control"}).click();
@@ -305,15 +344,24 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.ok(body.result,JSON.stringify(body));
     return body.result;
    };
-   await Promise.all([activate(a),activate(b)]);
+   if(!saturate)await Promise.all([activate(a),activate(b)]);
    if(saturate){
-    const connect=async state=>{
+    const openViewer=async state=>{
      await approve(state);
      await linkOf(state);await view(state);
-     await activate(state);
     };
-    for(const state of members.slice(2,10))await connect(state);
     const active=members.slice(0,10);
+    const cpu=process.cpuUsage();
+    for(const state of active.slice(2))await openViewer(state);
+    assert.equal(viewerStreams.size,10,"all trusted streams are open at once");
+    const viewing=memorySnapshot(pid);
+    await Promise.all(active.map(activate));
+    const viewerCpu=process.cpuUsage(cpu);
+    assert.equal(viewerStreams.size,0,"hand-back closes all ten streams");
+    assert.ok(active.every(state=>Number.isFinite(state.firstFrameMs)&&Number.isFinite(state.inputToChangeMs)));
+    t.diagnostic(JSON.stringify({trusted_viewers:10,first_frame_ms:percentiles(active.map(state=>state.firstFrameMs)),
+      input_to_changed_frame_ms:percentiles(active.map(state=>state.inputToChangeMs)),viewer_bytes:viewerBytes,
+      node_fixture_and_gateway_cpu_ms:Math.round((viewerCpu.user+viewerCpu.system)/1000),viewing,streams_after_hand_back:viewerStreams.size}));
     assert.equal((await owned(pid)).length,10);
     assert.deepEqual([...loggedIn].sort(),active.map(state=>state.account).sort());
     for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
@@ -339,7 +387,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.equal((await owned(pid)).length,9);
     assert.deepEqual(logouts,[a.account]);
     assert.equal((await rpc(a,"tools/list",{})).status(),401);
-    await connect(extra);
+    await openViewer(extra);
+    await activate(extra);
     assert.equal((await call(extra,"browser_snapshot",{})).isError,false);
     for(const state of active.slice(1))assert.equal((await call(state,"browser_snapshot",{})).isError,false);
     assert.equal((await owned(pid)).length,10);
