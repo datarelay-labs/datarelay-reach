@@ -14,6 +14,8 @@ Browser First, API Optimized. Older numbered phases remain acceptance obligation
 
 P0 first validates a supported Steel human-control path, actual DP normal login and authenticated UI read/capture. The owner-selected final architecture is a single ISOC gateway with direct Playwright; neither Steel nor Playwright MCP is a required production service. Reference external viewer path mismatch must be resolved without weakening session/authorization checks; no unauthenticated public viewer/CDP. Only then transfer proven patterns into the existing code through Claude/Codex. P0 requires the smallest missing normal login and artifact transport slice, not whole-product development. If a particular live step is blocked, independently executable fixture/transport work may proceed; do not mark the live gate PASS. After P0, expand in P1–P5 order while retaining existing security rules from first action. Scope is Stellar Cyber only; future reusable adapter seam, no other products, no report generation or extra LLM.
 
+P0 status 2026-12-02: real DP login by the user, same-session AI read of Alert/Case, original-PNG capture and byte-identical PPTX/DOCX embedding PASSED; Steel lease hand-back on a real login, search/filter, Panoramic/Analysis, rendered document check and native binary delivery to the client are still open. See `docs/evidence/2026-12-02-steel-real-dp-poc.md`.
+
 
 Phase 0 완료: 2026-11-30 Owner가 D01 Public 유지로 개정했다. Phase 1~4는 독립 구현 트랙으로 관리하며, Phase 5는 통합 인수 게이트다. 구현 상태와 실제 인수 상태를 분리한다. 수치 진행률을 임의 산정하지 않는다. Phase 완료는 아래 게이트의 객관적 증거로 판단한다.
 
