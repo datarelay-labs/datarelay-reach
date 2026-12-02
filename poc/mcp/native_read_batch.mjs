@@ -1,5 +1,5 @@
 // Private in-process SDK feasibility probe. No listener or session export.
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
@@ -33,8 +33,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const listed=lifecycle?[...tools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
- if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch an original PNG from this authorized browser session",
-   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
+ if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch the original PNG bytes from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
  if(readArtifact)listed.push({name:"artifact_view",description:"View a bounded original PNG capture from this authorized browser session as an image for visual inspection; use artifact_fetch for the original file",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
  for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
@@ -74,7 +74,9 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const artifactScheme="isoc-artifact://capture/";
  // Vision previews must stay small enough for a model context; the original file is delivered separately.
  const artifactPreviewLimit=3*1024*1024;
- async function artifactRead(id,previewLimit=null){
+ // Original files above this size are delivered in ordered chunks; resources/read stays whole-file.
+ const artifactChunkLimit=512*1024;
+ async function artifactRead(id,{previewLimit=null,offset=null,whole=false}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    let result;
    try{result=await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
@@ -83,12 +85,18 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||metadata.mime_type!=="image/png"||
         !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return {status:"ARTIFACT_UNAVAILABLE"};
      if(previewLimit!==null&&bytes.length>previewLimit)return {status:"PREVIEW_TOO_LARGE"};
+     if(offset!==null&&(!Number.isSafeInteger(offset)||offset<0||offset>=bytes.length))return {status:"INVALID_OFFSET"};
      const summary={id,bytes:bytes.length};
      for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
-     return {status:"OK",summary,resource:{uri:artifactScheme+id,mimeType:"image/png",blob:bytes.toString("base64")}};
+     const partial=!whole&&(offset!==null||bytes.length>artifactChunkLimit);
+     const start=partial?offset??0:0,body=partial?bytes.subarray(start,Math.min(bytes.length,start+artifactChunkLimit)):bytes;
+     const next=start+body.length<bytes.length?start+body.length:null;
+     return {status:"OK",summary,
+       resource:{uri:artifactScheme+id+(partial?"?offset="+start:""),mimeType:"image/png",blob:body.toString("base64")},
+       chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
- const artifactResource=async id=>{const read=await artifactRead(id);return read.status==="OK"?read.resource:null;};
+ const artifactResource=async id=>{const read=await artifactRead(id,{whole:true});return read.status==="OK"?read.resource:null;};
  if(readArtifact){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
@@ -104,14 +112,17 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    const started=Date.now();
    if(readArtifact&&(params.name==="artifact_fetch"||params.name==="artifact_view")){
      const view=params.name==="artifact_view";
-     const read=args&&Object.getPrototypeOf(args)===Object.prototype&&Reflect.ownKeys(args).length===1&&
-       Object.hasOwn(args,"id")?await artifactRead(args.id,view?artifactPreviewLimit:null):{status:"ARTIFACT_UNAVAILABLE"};
+     const keys=args&&Object.getPrototypeOf(args)===Object.prototype?Reflect.ownKeys(args):[];
+     const shaped=Object.hasOwn(args,"id")&&(keys.length===1||(!view&&keys.length===2&&Object.hasOwn(args,"offset")));
+     const read=shaped?await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit}:{offset:Object.hasOwn(args,"offset")?args.offset:null}):
+       {status:"ARTIFACT_UNAVAILABLE"};
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status})}]};
      return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:"image/png"},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
-       {isError:false,content:[{type:"resource",resource:read.resource}]};
+       {isError:false,content:[{type:"resource",resource:read.resource},
+         ...(read.chunk?[{type:"text",text:JSON.stringify({status:"OK",...read.summary,...read.chunk})}]:[])]};
    }
    const browserTool=availableBrowserTools.get(params.name);
    if(browserTool){

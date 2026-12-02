@@ -1,5 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {runNativeReadBatch,createReadMcpServer} from "./native_read_batch.mjs";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
@@ -148,5 +149,64 @@ test("artifact_view returns a bounded image for model vision with the same owner
    assert.ok(gone.content.every(item=>item.type==="text"));
    const viewAudit=audit.filter(event=>event.tool==="artifact_view");
    assert.ok(viewAudit.length>=7&&viewAudit.every(event=>typeof event.status==="string"&&!JSON.stringify(event).includes(png.toString("base64"))));
+ }finally{await client.close();await server.close();}
+});
+
+test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chunks while resources/read stays whole",async()=>{
+ const id="12345678-aaaa-bbbb-cccc-1234567890aa",uri="isoc-artifact://capture/"+id;
+ const size=1300*1024+17,original=Buffer.alloc(size);
+ for(let index=0;index<size;index++)original[index]=(index*31+7)&255;
+ const wholeSha=createHash("sha256").update(original).digest("hex");
+ let auth=true;
+ const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
+ const {server}=createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
+   {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:size,sha256:wholeSha},bytes:Buffer.from(original)}}:{status:"NOT_OBSERVED"}});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-chunk-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const schema=(await client.listTools()).tools.find(tool=>tool.name==="artifact_fetch").inputSchema;
+   assert.deepEqual(Object.keys(schema.properties),["id","offset"]);
+   const parts=[];
+   let offset=undefined,guard=0;
+   for(;;){
+     const result=await client.callTool({name:"artifact_fetch",arguments:offset===undefined?{id}:{id,offset}});
+     assert.equal(result.isError,false);
+     const bytes=Buffer.from(result.content[0].resource.blob,"base64"),info=JSON.parse(result.content[1].text);
+     assert.equal(result.content[0].resource.mimeType,"image/png");
+     assert.equal(info.status,"OK");
+     assert.equal(info.bytes,size);
+     assert.equal(info.sha256,wholeSha);
+     assert.equal(info.offset,offset??0);
+     assert.equal(info.length,bytes.length);
+     assert.ok(bytes.length<=512*1024);
+     assert.equal(info.chunk_sha256,createHash("sha256").update(bytes).digest("hex"));
+     parts.push(bytes);
+     if(info.complete){assert.equal(info.next_offset,null);break;}
+     assert.equal(info.next_offset,info.offset+info.length);
+     offset=info.next_offset;
+     assert.ok(++guard<10);
+   }
+   assert.equal(parts.length,3);
+   assert.ok(Buffer.concat(parts).equals(original));
+   // A tail offset is valid and complete; everything else is a text-only refusal.
+   const tail=await client.callTool({name:"artifact_fetch",arguments:{id,offset:size-1}});
+   assert.equal(JSON.parse(tail.content[1].text).complete,true);
+   for(const args of [{id,offset:size},{id,offset:-1},{id,offset:1.5},{id,offset:"0"},{id,offset:0,extra:1},{offset:0}]){
+     const denied=await client.callTool({name:"artifact_fetch",arguments:args});
+     assert.equal(denied.isError,true,JSON.stringify(args));
+     assert.ok(denied.content.every(item=>item.type==="text"));
+   }
+   assert.deepEqual(JSON.parse((await client.callTool({name:"artifact_fetch",arguments:{id,offset:size}})).content[0].text),{status:"INVALID_OFFSET"});
+   const viewWithOffset=await client.callTool({name:"artifact_view",arguments:{id,offset:0}});
+   assert.equal(viewWithOffset.isError,true);
+   assert.ok(viewWithOffset.content.every(item=>item.type==="text"));
+   const whole=await client.readResource({uri});
+   assert.ok(Buffer.from(whole.contents[0].blob,"base64").equals(original));
+   auth=false;
+   const gone=await client.callTool({name:"artifact_fetch",arguments:{id,offset:0}});
+   assert.equal(gone.isError,true);
+   assert.ok(gone.content.every(item=>item.type==="text"));
  }finally{await client.close();await server.close();}
 });
