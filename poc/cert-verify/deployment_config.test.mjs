@@ -47,7 +47,9 @@ test("development ingress candidate matches the dedicated runtime port and resou
  assert.equal(config.rustProfile,"release");
  assert.equal(config.resource,"https://dp.isoc.ooo/mcp");
  const ports=[...ingress.matchAll(/127[.]0[.]0[.]1:([0-9]+)/g)].map(m=>Number(m[1]));
- assert.deepEqual(ports,[config.port,config.port]);
+ // MCP/OAuth routes and the trusted native-login subtree: proxy_pass and Host each.
+ assert.deepEqual(ports,[config.port,config.port,config.port,config.port]);
+ assert.match(ingress,/location \^~ \/native-login\/ \{/);
  for(const name of ["personal.example.json","central.example.json"]){
   const other=validateDeploymentConfig(JSON.parse(await readFile(new URL(name,root),"utf8")));
   assert.notEqual(config.port,other.port);

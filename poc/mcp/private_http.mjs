@@ -50,9 +50,10 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      if(closing||!bound||req.headers.host!==bound.host||
        (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403,"host_or_origin");
      if(req.url!=="/mcp"){
-       // The same private listener may mount only the trusted OAuth router.
+       // The same private listener may mount only the trusted OAuth router and the
+       // trusted native-login subtree (its own routes authenticate the owner).
        const path=req.url?.split("?")[0];
-       if(authRouter&&["/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-authorization-server","/authorize","/register","/token","/revoke"].includes(path)){
+       if(authRouter&&(["/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-authorization-server","/authorize","/register","/token","/revoke"].includes(path)||path.startsWith("/native-login/"))){
          authRouter(req,res);return;
        }
        return reject(res,404);

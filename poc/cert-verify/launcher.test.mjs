@@ -1,0 +1,122 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
+import {execFile} from "node:child_process";
+import {mkdtemp,writeFile,symlink,chmod,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {startLauncher,readTarget,readOwnerSecret,diagnosticLogger} from "./launcher.mjs";
+
+const secret="launcher-owner-secret-0123456789-abcdef";
+const pin="sha256//"+Buffer.alloc(32,9).toString("base64");
+const config={version:1,mode:"personal",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18546,maxSessions:1};
+const target={version:1,origin:"https://dp.example.invalid",pin,account:"acct-1",captureSurfaces:["dashboard"]};
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+async function workspace(){
+ const dir=await mkdtemp(join(tmpdir(),"isoc-launcher-"));
+ const paths={dir,configPath:join(dir,"deployment.json"),targetPath:join(dir,"target.json"),ownerSecretPath:join(dir,"owner.secret")};
+ await writeFile(paths.configPath,JSON.stringify(config));
+ await writeFile(paths.targetPath,JSON.stringify(target));
+ await writeFile(paths.ownerSecretPath,secret+"\n",{mode:0o600});
+ return paths;
+}
+function fakes(){
+ const lines=[],proc=new EventEmitter(),exits=[];
+ proc.exit=code=>{exits.push(code);};
+ const state={opened:0,closed:0};
+ return {lines,proc,exits,state,log:line=>lines.push(line),
+   preflight:async()=>({prerequisites_ready:true}),
+   openRuntime:async(raw,{ownerChannel,onDiagnostic})=>{
+     state.opened++;state.raw=raw;state.ownerChannel=ownerChannel;state.onDiagnostic=onDiagnostic;
+     return {url:"https://gateway.example.invalid/mcp",close:async()=>{state.closed++;}};
+   }};
+}
+
+test("launcher wires config, owner channel, runtime and graceful shutdown without logging the secret",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+   const started=await startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+   assert.equal(f.state.opened,1);
+   assert.equal(f.state.raw.resource,config.resource);
+   const channel=f.state.ownerChannel;
+   assert.equal(channel.loginTtlMs,600000);
+   assert.equal(channel.sessionTtlMs,1800000);
+   assert.equal(await channel.ownerChannelReady(),true);
+   assert.equal(typeof channel.router,"function");
+   f.state.onDiagnostic({path:"/authorize",method:"GET",status:200,secret:"leak",code:"X"});
+   f.proc.emit("SIGTERM");
+   await settle();
+   assert.equal(f.state.closed,1);
+   assert.deepEqual(f.exits,[0]);
+   const output=f.lines.join("\n");
+   assert.ok(!output.includes(secret)&&!output.includes("leak"));
+   assert.deepEqual(JSON.parse(f.lines[1]),{event:"gateway",path:"/authorize",method:"GET",status:200,code:"X"});
+   assert.deepEqual(JSON.parse(f.lines[0]),{event:"started",mode:"personal",port:18546,max_sessions:1});
+   assert.deepEqual(JSON.parse(f.lines[2]),{event:"shutdown",signal:"SIGTERM",exit_code:0});
+   started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("startup is refused for unready prerequisites, bad inputs and a non-private or weak owner secret",async()=>{
+ const paths=await workspace();
+ try{
+   const run=(patch={},extra={})=>{const f=fakes();return startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime,...patch,...extra}).then(()=>f,error=>Object.assign(error,{fakes:f}));};
+   const unready=await run({preflight:async()=>({prerequisites_ready:false})});
+   assert.equal(unready.code,"PREREQUISITES_NOT_READY");
+   assert.equal(unready.fakes.state.opened,0);
+
+   await chmod(paths.ownerSecretPath,0o644);
+   assert.equal((await run()).code,"OWNER_SECRET_FILE_NOT_PRIVATE");
+   await chmod(paths.ownerSecretPath,0o600);
+   await writeFile(paths.ownerSecretPath,"short\n",{mode:0o600});
+   assert.equal((await run()).code,"OWNER_SECRET_INVALID");
+   await writeFile(paths.ownerSecretPath,secret,{mode:0o600});
+
+   const link=join(paths.dir,"link.secret");
+   await symlink(paths.ownerSecretPath,link);
+   assert.equal((await run({ownerSecretPath:link})).code,"INVALID_LAUNCHER_INPUT");
+   assert.equal((await run({targetPath:join(paths.dir,"missing.json")})).code,"INVALID_LAUNCHER_INPUT");
+   await writeFile(paths.targetPath,JSON.stringify({...target,extra:true}));
+   assert.equal((await run()).code,"INVALID_LAUNCHER_INPUT");
+   await writeFile(paths.targetPath,JSON.stringify({...target,pin:"sha256//bad"}));
+   assert.equal((await run()).code,"INVALID_LAUNCHER_INPUT");
+   await writeFile(paths.targetPath,JSON.stringify({...target,version:2}));
+   assert.equal((await run()).code,"INVALID_LAUNCHER_INPUT");
+   await writeFile(paths.configPath,JSON.stringify({...config,port:80}));
+   await writeFile(paths.targetPath,JSON.stringify(target));
+   assert.equal((await run()).code,"INVALID_DEPLOYMENT_CONFIG");
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("a runtime start failure closes the owner channel and reports only a code",async()=>{
+ const paths=await workspace(),f=fakes();
+ let channel;
+ try{
+   await assert.rejects(startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,
+     openRuntime:async(_raw,{ownerChannel})=>{channel=ownerChannel;throw Object.assign(Error("token-abc"),{code:"TRUSTED_LOGIN_CONTROLLER_NOT_READY"});}}),
+     error=>error.code==="TRUSTED_LOGIN_CONTROLLER_NOT_READY"&&!error.message.includes("token-abc"));
+   assert.equal(await channel.ownerChannelReady(),false);
+   assert.equal(f.proc.listenerCount("SIGTERM"),0);
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("readers enforce size, file type and diagnostics drop unknown fields; the CLI fails closed",async()=>{
+ const paths=await workspace();
+ try{
+   await writeFile(paths.targetPath,"x".repeat(5000));
+   await assert.rejects(readTarget(paths.targetPath),{code:"INVALID_LAUNCHER_INPUT"});
+   await assert.rejects(readOwnerSecret(paths.dir),{code:"INVALID_LAUNCHER_INPUT"});
+   const lines=[];
+   diagnosticLogger(line=>lines.push(line))({path:"p".repeat(200),status:1.5,cookie:"c"});
+   assert.deepEqual(JSON.parse(lines[0]),{event:"gateway",path:"p".repeat(64)});
+   const script=fileURLToPath(new URL("./launcher.mjs",import.meta.url));
+   for(const args of [[],["--config",paths.configPath],["--config",paths.configPath,"--config",paths.configPath,"--target",paths.targetPath]]){
+     const result=await new Promise(resolve=>execFile(process.execPath,[script,...args],{timeout:10000},(error,stdout,stderr)=>resolve({code:error?.code,stdout,stderr})));
+     assert.equal(result.code,1);
+     assert.equal(result.stdout,"");
+     assert.deepEqual(JSON.parse(result.stderr),{event:"startup_failed",code:"INVALID_LAUNCHER_INPUT"});
+   }
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});

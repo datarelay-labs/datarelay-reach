@@ -1,0 +1,97 @@
+// Process entrypoint for the direct-Playwright Gateway. It joins the existing
+// reviewed pieces and adds no new trust: operator configuration, an operator
+// owner secret (0600 file, never a command-line argument or log field), the
+// owner channel, the configured runtime, and graceful shutdown. A failed
+// prerequisite, config or secret is a hard startup failure with a code only.
+//
+//   node poc/cert-verify/launcher.mjs --config deployment.json --target target.json --owner-secret-file /path/secret
+import {open,constants} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
+import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
+import {createOwnerChannel} from "../mcp/owner_channel.mjs";
+import {installGracefulShutdown} from "./graceful_shutdown.mjs";
+
+const MAX_TARGET_BYTES=4096,MAX_SECRET_BYTES=257;
+const targetKeys=["version","origin","pin","account","captureSurfaces"];
+function fail(code){const error=Error(code);error.code=code;return error;}
+
+async function readBounded(path,maxBytes,{privateFile=false,uid=process.getuid?.()}={}){
+ if(typeof path!=="string"||!path||path.includes("\0"))throw fail("INVALID_LAUNCHER_INPUT");
+ let file;
+ try{
+   file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   const stat=await file.stat();
+   if(!stat.isFile()||stat.size>maxBytes)throw fail("INVALID_LAUNCHER_INPUT");
+   if(privateFile&&((stat.mode&0o077)!==0||(uid!==undefined&&stat.uid!==uid)))throw fail("OWNER_SECRET_FILE_NOT_PRIVATE");
+   const buffer=Buffer.alloc(maxBytes+1);
+   let size=0;
+   while(size<buffer.length){const {bytesRead}=await file.read(buffer,size,buffer.length-size,null);if(!bytesRead)break;size+=bytesRead;}
+   if(size>maxBytes)throw fail("INVALID_LAUNCHER_INPUT");
+   return new TextDecoder("utf-8",{fatal:true}).decode(buffer.subarray(0,size));
+ }catch(error){
+   throw error?.code==="OWNER_SECRET_FILE_NOT_PRIVATE"?error:fail("INVALID_LAUNCHER_INPUT");
+ }finally{await file?.close();}
+}
+
+export async function readTarget(path){
+ let raw;
+ try{raw=JSON.parse(await readBounded(path,MAX_TARGET_BYTES));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||raw.version!==1||
+    Object.keys(raw).some(key=>!targetKeys.includes(key))||!["origin","pin","account"].every(key=>typeof raw[key]==="string"))
+   throw fail("INVALID_LAUNCHER_INPUT");
+ const {version:_version,...target}=raw;
+ return Object.freeze(target);
+}
+
+export async function readOwnerSecret(path,options){
+ const text=(await readBounded(path,MAX_SECRET_BYTES,{privateFile:true,uid:options?.uid})).replace(/\r?\n$/u,"");
+ if(text.length<32||text.length>256||/[\x00-\x1f\x7f]/u.test(text))throw fail("OWNER_SECRET_INVALID");
+ return text;
+}
+
+const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
+export function diagnosticLogger(write){
+ return event=>{
+   const record={event:"gateway",path:typeof event?.path==="string"?event.path.slice(0,64):undefined,
+     method:typeof event?.method==="string"?event.method.slice(0,8):undefined,status:safeNumber(event?.status),
+     code:typeof event?.code==="string"?event.code.slice(0,64):undefined};
+   write(JSON.stringify(record));
+ };
+}
+
+export async function startLauncher({configPath,targetPath,ownerSecretPath,loginTtlMs=10*60*1000,sessionTtlMs=30*60*1000,
+  log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
+ const config=await readDeploymentConfig(configPath);
+ const [target,secret]=await Promise.all([readTarget(targetPath),readOwnerSecret(ownerSecretPath,{uid})]);
+ const ready=await preflight(config);
+ if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");
+ let ownerChannel;
+ try{ownerChannel=createOwnerChannel({origin:new URL(config.resource).origin,secret,target,loginTtlMs,sessionTtlMs});}
+ catch{throw fail("INVALID_LAUNCHER_INPUT");}
+ let runtime;
+ try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
+ catch(error){ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
+ const shutdown=installGracefulShutdown(runtime,{process:processHandle,
+   onResult:result=>log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code}))});
+ log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions}));
+ return Object.freeze({runtime,shutdown});
+}
+
+function parseArguments(argv){
+ const names={"--config":"configPath","--target":"targetPath","--owner-secret-file":"ownerSecretPath"},values={};
+ for(let index=0;index<argv.length;index+=2){
+   const key=names[argv[index]];
+   if(!key||Object.hasOwn(values,key)||typeof argv[index+1]!=="string"||!argv[index+1])throw fail("INVALID_LAUNCHER_INPUT");
+   values[key]=argv[index+1];
+ }
+ if(Object.keys(values).length!==3)throw fail("INVALID_LAUNCHER_INPUT");
+ return values;
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{await startLauncher(parseArguments(process.argv.slice(2)));}
+ catch(error){
+   process.stderr.write(JSON.stringify({event:"startup_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"STARTUP_FAILED"})+"\n");
+   process.exit(1);
+ }
+}

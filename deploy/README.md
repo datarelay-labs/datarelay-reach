@@ -46,6 +46,20 @@ node poc/cert-verify/deployment_preflight.mjs --playwright deploy/central.exampl
 
 The Playwright preflight also checks the pinned library and browser executable, Linux tmpfs, and OpenSSL. Start the existing Gateway with `openConfiguredPlaywrightRuntime(config, {ownerChannel})`. Pass the returned runtime to `installGracefulShutdown(runtime)` from `poc/cert-verify/graceful_shutdown.mjs` so SIGTERM/SIGINT closes every binding (native logout, profile removal) once within a deadline and exits non-zero if cleanup fails or times out. The deployment supplies the independently authenticated owner-channel readiness check, enrollment admission, owner lookup, and login-link delivery. Configure login and session TTLs separately. Each admitted browser profile and its artifacts are removed when the session closes. A passing preflight establishes local prerequisites. Real DP login and client delivery require their own acceptance evidence.
 
+## Run the Gateway (launcher)
+
+`poc/cert-verify/launcher.mjs` is the process entrypoint: it reads the deployment config, a fixed target file, and an owner secret file, requires the Playwright preflight to pass, opens the configured runtime with the owner channel, and installs graceful shutdown (SIGTERM/SIGINT run native logout and profile cleanup; non-zero exit if cleanup fails).
+
+```sh
+install -m 600 /dev/null /etc/isoc-mcp/owner.secret   # then write >= 32 random characters
+node poc/cert-verify/launcher.mjs --config deploy/personal.example.json \
+  --target /etc/isoc-mcp/target.json --owner-secret-file /etc/isoc-mcp/owner.secret
+```
+
+`target.json` is secret-free: `{"version":1,"origin":"https://<dp>","pin":"sha256//<base64 SPKI>","account":"<label>","captureSurfaces":["dashboard"]}`. The owner secret file must be a regular, non-symlink file owned by the service user with no group/other access. Clients never choose the target.
+
+Owner flow: open `https://<gateway>/native-login/owner/`, sign in once with the owner secret (HttpOnly session, lockout after repeated failures), then approve the connection in the assistant. The console lists the one-time trusted login link for that request; the owner completes the product login/MFA in the fixed viewer and returns control. Connections are admitted only while the owner console session is active. The ingress must forward `/native-login/` (see `deploy/dev/dp.isoc.ooo.conf`).
+
 ## Dedicated development ingress candidate
 
 The repository's deploy/dev/dp.isoc.ooo.conf and deploy/dev/dp.example.json

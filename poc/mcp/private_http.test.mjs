@@ -205,3 +205,18 @@ test("revocation during post-factory and SDK initialization reauthorization cann
   finally{release?.();await h.close();}
  }
 });
+
+test("the trusted router receives only OAuth paths and the native-login subtree",async()=>{
+ const seen=[];
+ const h=await openPrivateHttp({authorize:async()=>null,createBinding:async()=>({dispose:async()=>{}}),
+   authRouter:(req,res)=>{seen.push(req.url.split("?")[0]);res.statusCode=200;res.end("trusted");}});
+ try{
+   const base=new URL(h.url).origin;
+   const status=async path=>{const r=await fetch(base+path);await r.body.cancel();return r.status;};
+   assert.equal(await status("/native-login/owner/"),200);
+   assert.equal(await status("/native-login/11111111-2222-3333-4444-555555555555/frame"),200);
+   assert.equal(await status("/authorize"),200);
+   for(const path of ["/native-login","/native-login-evil/x","/other","/native-login%2f../x"])assert.equal(await status(path),404,path);
+   assert.deepEqual(seen,["/native-login/owner/","/native-login/11111111-2222-3333-4444-555555555555/frame","/authorize"]);
+ }finally{await h.close();}
+});
