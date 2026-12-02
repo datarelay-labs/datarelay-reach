@@ -5091,3 +5091,77 @@ test("pre-DPI filter edits preserve the scoped native profile and verify saved e
    else globalThis.location=oldLocation;
  }
 });
+
+test("packet forwarding uses the native VXLAN fields and a fixed approved receiver destination",async()=>{
+ const origin="https://fixture.invalid",detail="/api/sifter_policies/forwarding-profile";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const approval={id:"packet-1",ip:"192.0.2.10",port:4789,engine_id:"sensor-1",vxlan1_id:7};
+ const request={id:"forwarding-profile",expected:{enabled:false,ingress_bytes:2048,egress_bytes:512},
+   settings:{enabled:true,ingress_bytes:4096,egress_bytes:1024}};
+ const initial={enabled_modules:{module_list:["network traffic"]},vxlan:{vxlan_enabled:0,other:7},
+   nic:{max_rx_pktlen:2048,max_tx_pktlen:512},sensor:{log_forwarder:{raw_log_capture:1}}};
+ const row={id:request.id,cust_id:"tenant-a",org_id:"org-a",name:"Lab",type:"modular_sensor",
+   receiver_ids:[approval.id],dev_conf:JSON.stringify(initial)};
+ const receiver={...approval,cust_id:"tenant-a",org_id:"org-a",type:"packet",
+   receiver_conf:JSON.stringify({transport:"vxlan",engine_id:approval.engine_id,vxlan1_id:approval.vxlan1_id})};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
+ let mode,writes,reads,stored;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return response({data:identity});
+   if(url==="/api/receivers/"+approval.id){
+     assert.equal(options.method,"GET");
+     if(mode==="foreign")return response({data:{...receiver,cust_id:"tenant-b"}});
+     if(mode==="changed-target")return response({data:{...receiver,ip:"192.0.2.11"}});
+     if(mode==="json")return response({data:{...receiver,type:"json"}});
+     return response({data:receiver});
+   }
+   if(options.method==="GET"){
+     assert.equal(url,detail+"?cust_id=tenant-a");
+     reads++;
+     return response({data:mode==="profile-changed"&&reads===2?{...stored,modified_at:99}:stored});
+   }
+   assert.equal(options.method,"PUT");
+   assert.equal(url,detail);
+   writes++;
+   const body=JSON.parse(options.body),config=JSON.parse(body.dev_conf);
+   assert.deepEqual(body.receiver_ids,[approval.id]);
+   assert.deepEqual(config,{...initial,vxlan:{vxlan_enabled:1,other:7},nic:{max_rx_pktlen:4096,max_tx_pktlen:1024}});
+   if(mode==="denied")return response({},403);
+   if(mode==="mismatch")config.vxlan.vxlan_enabled=0;
+   stored={...stored,dev_conf:JSON.stringify(config)};
+   return response({});
+ };
+ try{
+   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   assert.equal(createReadProof(page,origin).updateSensorForwarding,undefined);
+   assert.throws(()=>operation("sensor.profile.forwarding.update"));
+   const invoke=(input,approved=approval)=>bindNativeIdentity(
+     createReadProof(page,origin,{approvedPacketReceivers:[approved]}),identity.name).updateSensorForwardingCandidate(input);
+   for(const [scenario,status,count] of [["save","OK",1],["foreign","FORBIDDEN",0],["changed-target","FORBIDDEN",0],
+     ["unapproved","FORBIDDEN",0],["json","NOT_OBSERVED",0],["profile-changed","CONFLICT",0],
+     ["denied","FORBIDDEN",1],["mismatch","OUTCOME_UNKNOWN",1],["unchanged","UNCHANGED",0]]){
+     mode=scenario;
+     reads=writes=0;
+     stored={...row};
+     const input=mode==="unchanged"?{...request,settings:request.expected}:request;
+     const approved=mode==="unapproved"?{...approval,id:"packet-2"}:approval;
+     assert.deepEqual(await invoke(input,approved),["OK","UNCHANGED"].includes(status)?
+       {status,data:{id:row.id,settings:input.settings,propagation:"NOT_VERIFIED"}}:{status},scenario);
+     assert.equal(writes,count,scenario);
+   }
+   writes=0;
+   for(const invalid of [{...request,receiver_ids:["packet-2"]},
+     {...request,settings:{...request.settings,ingress_bytes:4097}},
+     {...request,settings:{...request.settings,egress_bytes:63}}])
+     assert.deepEqual(await invoke(invalid),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
+ }finally{
+   globalThis.fetch=oldFetch;
+   if(oldLocation===undefined)delete globalThis.location;
+   else globalThis.location=oldLocation;
+ }
+});

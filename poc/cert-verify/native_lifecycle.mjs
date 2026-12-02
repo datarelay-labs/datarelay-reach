@@ -69,6 +69,7 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
     ...(typeof proof.cloneSensorProfileCandidate==="function"?{cloneSensorProfileCandidate:writeGuard(proof.cloneSensorProfileCandidate)}:{}),
     ...(typeof proof.updateSensorLogFiltersCandidate==="function"?{updateSensorLogFiltersCandidate:writeGuard(proof.updateSensorLogFiltersCandidate)}:{}),
     ...(typeof proof.updateSensorBuffersCandidate==="function"?{updateSensorBuffersCandidate:writeGuard(proof.updateSensorBuffersCandidate)}:{}),
+    ...(typeof proof.updateSensorForwardingCandidate==="function"?{updateSensorForwardingCandidate:writeGuard(proof.updateSensorForwardingCandidate)}:{}),
     ...(typeof proof.updateSensorTrafficFilterCandidate==="function"?{updateSensorTrafficFilterCandidate:writeGuard(proof.updateSensorTrafficFilterCandidate)}:{}),
     ...(typeof proof.updateSensorNetworkTuningCandidate==="function"?{updateSensorNetworkTuningCandidate:writeGuard(proof.updateSensorNetworkTuningCandidate)}:{}),
     ...(typeof proof.updateSensorLogForwarderCandidate==="function"?{updateSensorLogForwarderCandidate:writeGuard(proof.updateSensorLogForwarderCandidate)}:{}),
