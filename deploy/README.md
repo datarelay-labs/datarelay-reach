@@ -78,6 +78,8 @@ node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json l
 node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
 ```
 
+Roster reload (SIGHUP) takes effect for new sign-ins and new connections at once and drops a removed or re-keyed member's open consoles and pending login links. A browser session that member already has running is not force-closed; it ends on the 30-minute inactivity limit or the native session limit. To cut one off sooner, restart the service. A bad roster file is rejected and the current roster stays in force.
+
 The example central unit is `deploy/isoc-mcp-playwright.service.example`. Install the pinned Playwright Chromium at the service-readable path in `PLAYWRIGHT_BROWSERS_PATH`, outside the home directories protected by the unit. The unit uses `KillMode=mixed` so the Gateway can complete native logout and remove profiles before systemd stops the child processes. Verify the hardened unit and host-level egress on the deployment host.
 
 `members.json` also holds the operator's DP destination policy: `dp.allowCidrs` (private ranges members may reach; metadata, link-local, unspecified and multicast are never allowed), `dp.allowHosts` (optional exact or `*.suffix` names), and `dp.approvedPins` (`"host:port": "sha256//<SPKI>"` for DPs with a self-signed or private-CA certificate; a CA-valid certificate is pinned automatically at entry time). The Gateway revalidates the destination at admission and the Playwright relay dials that exact numeric address, preserving the original HTTPS origin for SNI, Host and pin verification. Enforce the operator's destination policy independently in the Gateway host egress firewall and verify it on the deployment host.
