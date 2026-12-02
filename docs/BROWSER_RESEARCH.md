@@ -34,3 +34,16 @@ IMPLEMENTED / SYNTHETIC_TEST_PASS. A compact observation requested with its imme
 ## Typed batch result
 
 IMPLEMENTED / SYNTHETIC_TEST_PASS. A batch validates all steps up front, takes one exclusive browser reservation and checks the current native identity and optional exact object precondition at every step. It caps the sequence at four steps and checks a shared deadline before dispatch. A failure stops the batch and preserves the preceding verified results unless authorization is lost. The navigation, readiness and observation fixture used one browser call instead of three. Local execution was 190 ms batched and 179 ms sequential in one sample, with the same six identity checks. Real client round-trip latency remains NOT_RUN.
+
+## Same workflow with one and ten active AI clients
+
+SYNTHETIC_TEST_PASS with ten resident service bindings across two synthetic DPs. Each workflow navigated to the native dashboard, verified the exact visible Search control, observed semantics, captured FHD pixels and fetched the original PNG. Each retrieved byte count and SHA-256 matched capture metadata. Every client completed the expected workflow. With batching, navigation through capture used one call, followed by one original-file fetch.
+
+| Active clients | Mode | Workflow p50 / p95 / p99 (ms) | Total MCP calls including original fetch | Original PNG bytes | Node fixture and Gateway CPU (ms) | Summed post-round process-tree RSS (KiB) |
+|---|---|---|---|---|---|---|
+| 1 | Separate | 2,057 / 2,057 / 2,057 | 5 | 11,497 | 858 | 7,357,872 |
+| 1 | Batch | 2,056 / 2,056 / 2,056 | 2 | 11,497 | 886 | 7,384,660 |
+| 10 | Separate | 7,402 / 7,474 / 7,474 | 50 | 114,890 | 7,694 | 7,497,344 |
+| 10 | Batch | 6,814 / 6,878 / 6,878 | 20 | 114,890 | 6,849 | 7,567,332 |
+
+Each row is one local round. Observation payloads totaled 254 bytes for one client and 2,540 bytes for ten in either mode. The one-client rounds kept the other nine bindings resident. Summed RSS includes shared pages and the fixture browser. Sampled process swap was zero. Active native profiles used 12,099,584 bytes in tmpfs and the fixture verified all profiles were removed. These samples use synthetic DP pages and HTTP round trips on loopback. Real DP query/render latency, production sizing and client-native file materialization remain NOT_RUN.

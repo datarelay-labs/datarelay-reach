@@ -14,6 +14,7 @@ import http from "node:http";
 import {createServer} from "node:net";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdtemp,writeFile,readFile,rm,readdir} from "node:fs/promises";
+import {readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -55,7 +56,11 @@ function memorySnapshot(pid){
   previous=tree.size;
   for(const [processId,parent] of rows)if(tree.has(parent))tree.add(processId);
  }while(tree.size!==previous);
- return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0)};
+ const swapKiB=[...tree].reduce((total,id)=>{
+  try{return total+Number(/^VmSwap:\s+(\d+)/mu.exec(readFileSync("/proc/"+id+"/status","utf8"))?.[1]??0);}
+  catch{return total;}
+ },0);
+ return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0),swapKiB};
 }
 
 function percentiles(samples){
@@ -352,6 +357,54 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.ok(body.result,JSON.stringify(body));
     return body.result;
    };
+   const measureAi=async(group,batched)=>{
+    const target={surface:"dashboard"};
+    const steps=[
+     {op:"navigate",args:target},
+     {op:"ready",args:{target,witnesses:[{role:"button",name:"Search"}],wait_ms:1500},expect:target},
+     {op:"observe",args:{view:"compact"},expect:target},
+     {op:"capture",args:{kind:"viewport",resolution:"fhd"},expect:target}
+    ];
+    const cpu=process.cpuUsage(),roundStarted=performance.now();
+    const elapsed=[],sizes={png_bytes:0,observation_bytes:0};
+    let calls=0;
+    await Promise.all(group.map(async state=>{
+     const started=performance.now();
+     const invoke=async(name,args)=>{
+      calls++;
+      const result=await call(state,name,args);
+      assert.equal(result.isError,false,result.content[0]?.text);
+      return result;
+     };
+     const read=result=>JSON.parse(result.content[0].text);
+     let results;
+     if(batched){
+      const batch=read(await invoke("browser_batch",{steps}));
+      assert.equal(batch.data.complete,true,JSON.stringify(batch));
+      results=batch.data.results;
+     }else{
+      results=[];
+      for(const step of steps)results.push(read(await invoke("browser_"+step.op,step.args)));
+     }
+     assert.ok(results.every(step=>step.status==="OK"));
+     assert.equal(results[1].data.state,"READY");
+     assert.ok(results[2].data.items.some(item=>item.name==="Search"));
+     const png=results[3].data;
+     assert.deepEqual([png.width,png.height,png.mime_type],[1920,1080,"image/png"]);
+     const fetched=await invoke("artifact_fetch",{id:png.id});
+     const bytes=Buffer.from(fetched.content[0].resource.blob,"base64");
+     assert.equal(createHash("sha256").update(bytes).digest("hex"),png.sha256);
+     assert.equal(bytes.length,png.bytes);
+     elapsed.push(performance.now()-started);
+     sizes.png_bytes+=bytes.length;
+     sizes.observation_bytes+=Buffer.byteLength(JSON.stringify(results[2].data));
+    }));
+    assert.equal(calls,group.length*(batched?2:5));
+    const cpuDelta=process.cpuUsage(cpu);
+    t.diagnostic(JSON.stringify({ai_active_clients:group.length,mode:batched?"batch":"separate",
+      resident_bindings:10,workflow_ms:percentiles(elapsed),round_ms:Math.round(performance.now()-roundStarted),calls,...sizes,
+      node_fixture_and_gateway_cpu_ms:Math.round((cpuDelta.user+cpuDelta.system)/1000),process_snapshot:memorySnapshot(pid)}));
+   };
    if(!saturate)await Promise.all([activate(a),activate(b)]);
    if(saturate){
     const openViewer=async state=>{
@@ -373,6 +426,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.equal((await owned(pid)).length,10);
     assert.deepEqual([...loggedIn].sort(),active.map(state=>state.account).sort());
     for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
+    for(const group of [[a],active]){
+     await measureAi(group,false);
+     await measureAi(group,true);
+    }
     const loaded=memorySnapshot(pid);
     const profiles=await owned(pid);
     const profileBytes=execFileSync("du",["-s","-B1",...profiles.map(profile=>join("/dev/shm",profile))],{encoding:"utf8"})

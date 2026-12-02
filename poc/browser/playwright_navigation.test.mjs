@@ -146,3 +146,29 @@ test("capture rejects a case switch during the screenshot even on the same surfa
  });
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
+
+test("a typed browser batch stops dispatching steps after its shared deadline",async t=>{
+ const origin="https://fixture.invalid";
+ let elapsed=0,url=origin+"/home";
+ t.mock.method(performance,"now",()=>elapsed);
+ const destinations=[];
+ const page={url:()=>url,goto:async(destination,options)=>{
+   destinations.push(destination);
+   assert.equal(options.timeout,15000);
+   url=destination;
+   elapsed=31000;
+   return {ok:()=>true,status:()=>200};
+ }};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const result=await ui.batch({steps:[
+   {op:"navigate",args:{surface:"cases"}},
+   {op:"navigate",args:{surface:"alerts"},expect:{surface:"cases"}}
+ ]});
+ assert.deepEqual(result,{status:"OK",data:{complete:false,stopped_at:1,stop_reason:"DEADLINE_REACHED",results:[
+   {op:"navigate",status:"OK",data:{surface:"cases"}},
+   {op:"navigate",status:"DEADLINE_REACHED"}
+ ]}});
+ assert.deepEqual(destinations,[origin+"/cases"]);
+ assert.equal((await ui.navigate({surface:"dashboard"})).status,"OK");
+ assert.deepEqual(destinations,[origin+"/cases",origin+"/home"]);
+});
