@@ -4,7 +4,7 @@ import {inspectPostInstall} from "./post_install_audit.mjs";
 import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBuiltinParserPermit} from "./builtin_parser_permit.mjs";
-import {createDashboardPermit} from "./dashboard_create_permit.mjs";
+import {createDashboardPermit,createTextChartPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
 import {caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,logFilterRenameBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
@@ -194,6 +194,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowCaseCreate:true,authorizeCaseCreate:caseCreatePermit,
     allowSavedQueryCreate:true,authorizeSavedQueryCreate:savedQueryCreatePermit,
     allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
+    allowTextChartCreate:true,authorizeTextChartCreate:createTextChartPermit(effectGate,generation),
     allowDashboardCreate:true,authorizeDashboardCreate:createDashboardPermit(effectGate,()=>phase==="AI"?clientEpoch:null)
   }:{});
   const humanProof=createReadProof(fixedPage(()=>phase==="HUMAN",[browserRead]),origin);
@@ -245,7 +246,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","updateDhcpLeaseCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","updateDhcpLeaseCandidate","createTextChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

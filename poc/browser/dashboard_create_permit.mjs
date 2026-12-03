@@ -35,3 +35,21 @@ export function createDashboardPermit(gate,generation){
   finally{revoke();}
  };
 }
+
+export function createTextChartPermit(gate,generation){
+ return async({title,text},run)=>{
+  const epoch=generation();
+  if(epoch===null)return {status:"AUTH_REQUIRED"};
+  const plan=await run(null,null,true);
+  if(plan?.status!=="NATIVE_PLAN")return plan;
+  if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
+  const tenant=plan.data?.tenant;
+  if(typeof tenant!=="string"||!identifier.test(tenant))return {status:"UPSTREAM_ERROR"};
+  const id=randomUUID().replaceAll("-","");
+  const body={id,name:"Text Chart",object_type:"chart",cust_id:tenant,data:{chart_type:"text",config:{title,text}}};
+  const nativeEffect=randomUUID();
+  const revoke=gate.grant({method:"POST",path:"/api/custom_objects/chart",body:JSON.stringify(body),nativeEffect});
+  try{return await run(nativeEffect,id);}
+  finally{revoke();}
+ };
+}

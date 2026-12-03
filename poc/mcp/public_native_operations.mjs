@@ -133,6 +133,9 @@ export const publicNativeOperations=freeze([
  spec("detection.preference.update","Change one new-detection preference on an unassigned Detection Profile","detection",
   object({id:identifier,preference:detectionPreference,expected:detectionMode,mode:detectionMode}),
   object({id:identifier,preference:detectionPreference,mode:detectionMode,tenant_count:{const:0}}),"write"),
+ spec("chart.text.create","Create a plain-text chart for a dashboard in the active tenant","dashboard",
+  object({title:{type:"string",minLength:1,maxLength:256},text:{type:"string",minLength:1,maxLength:262144}}),
+  object({id:identifier,title:string}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -207,6 +210,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "detection.preference.update":{
     const result=await proof.updateDetectionPreferenceCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "chart.text.create":{
+    const result=await proof.createTextChartCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{
