@@ -16,12 +16,13 @@ test("real Chromium can type into and hand back from the owner-scoped login view
  const {key,cert,pin}=await createRelayCertificate();
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
- const keys=[],texts=[],clicks=[];
+ const keys=[],texts=[],clicks=[],diagnostics=[];
  let handbacks=0,browser,channel;
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:"/authorize?continue=1&returned=1"});
+   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],
+     continueUrl:"/authorize?continue=1&returned=1",onDiagnostic:event=>diagnostics.push(event)});
    app.use("/native-login",channel.router);
    const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},
      mouse:{click:async(x,y)=>{clicks.push([x,y]);},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},type:async text=>{texts.push(text);}}};
@@ -31,8 +32,12 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
    const view=await context.newPage();
    const base=origin+"/native-login/"+lease.id+"/";
+   const painted=view.waitForResponse(response=>response.url()===base+"painted");
    await view.goto(base);
    await view.waitForFunction(()=>{const image=document.getElementById("screen");return image?.naturalWidth>0;},null,{timeout:10000});
+   assert.equal((await painted).status(),204);
+   assert.deepEqual(diagnostics.filter(event=>["first_frame","first_painted"].includes(event.reason)).map(event=>event.reason),
+     ["first_frame","first_painted"]);
    assert.equal(await view.locator("#text").getAttribute("type"),"password");
 
    await view.locator("#text").fill("synthetic-entry");
@@ -59,6 +64,9 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    // After hand-back the lease is closed: the same owner can no longer read frames or send input.
    const after=(await context.request.get(base+"stream",{ignoreHTTPSErrors:true})).status();
    assert.equal(after,404);
+   const late=await context.request.post(base+"painted",{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     data:{stream:"00000000-0000-0000-0000-000000000000",sequence:1}});
+   assert.equal(late.status(),404);
  }finally{
    controller.abort();
    await channel?.close();

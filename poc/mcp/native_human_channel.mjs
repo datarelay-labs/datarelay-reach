@@ -91,6 +91,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  }
 
  function streamFrames(entry,req,res){
+   const streamId=randomUUID();
    let latest,waiting=false,closed=false,sequence=0,cleanup,bytes=0,offered=0,drains=0;
    const began=Date.now();
    note("stream_started");
@@ -137,9 +138,14 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      offered++;
      void flush();
    };
-   const stream={stop};
+   let painted=false;
+   const stream={stop,paint:(id,frame)=>{
+     if(closed||id!==streamId||frame>sequence)return false;
+     if(!painted){painted=true;note("first_painted",{ms:Date.now()-began,frames:frame});}
+     return true;
+   }};
    entry.stream=stream;
-   res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no"});
+   res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no","X-ISOC-Viewer-Stream":streamId});
    res.flushHeaders();
    res.on("drain",()=>{drains++;void flush();});
    res.once("close",fail);
@@ -187,6 +193,13 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    res.locals.human=entry;
    next();
  },express.json({limit:"12kb",strict:true}));
+ router.post("/:id/painted",(req,res)=>{
+   const entry=res.locals.human,input=req.body;
+   if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
+   if(!exact(input,["stream","sequence"])||typeof input.stream!=="string"||!idPattern.test(input.stream)||
+      !Number.isInteger(input.sequence)||input.sequence<1||input.sequence>0xffffffff)return res.sendStatus(422);
+   return res.sendStatus(entry.stream?.paint(input.stream,input.sequence)?204:409);
+ });
  router.post("/:id/input",async(req,res)=>{
    const entry=res.locals.human,input=req.body;
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);

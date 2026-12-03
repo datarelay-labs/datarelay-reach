@@ -91,7 +91,7 @@ async function paintFrames() {
   rendering = true;
   try {
     while (nextFrame && !stopped) {
-      const {bytes,width,height,request} = nextFrame;
+      const {bytes,width,height,sequence,stream,request} = nextFrame;
       nextFrame = null;
       const url = URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
       const image = new Image();
@@ -110,12 +110,21 @@ async function paintFrames() {
       geometry = {width,height};
       if (frameUrl) URL.revokeObjectURL(frameUrl);
       frameUrl = url;
+      if (stream && !request.paintReported) {
+        request.paintReported = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (stopped || request !== frameRequest || request.signal.aborted) return;
+          void fetch("painted",{method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({stream,sequence}),signal:request.signal}).catch(()=>{});
+        }));
+      }
       if (status.textContent === "Reconnecting to the sign-in screen…") status.textContent = "";
     }
   } finally { rendering = false; }
 }
 async function showStream(response,request) {
   const reader = response.body.getReader();
+  const stream = response.headers.get("x-isoc-viewer-stream");
   let chunk = new Uint8Array(0), offset = 0, shownSequence = 0;
   async function exactBytes(length) {
     const result = new Uint8Array(length);
@@ -144,7 +153,7 @@ async function showStream(response,request) {
       const bytes = await exactBytes(length);
       if (stopped) break;
       shownSequence = sequence;
-      nextFrame = {bytes,width,height,request};
+      nextFrame = {bytes,width,height,sequence,stream,request};
       void paintFrames();
     }
   } finally {
