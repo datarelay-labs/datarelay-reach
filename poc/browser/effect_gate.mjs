@@ -3,7 +3,7 @@
 // declare additional reviewed requests; this module never contains product routes.
 import {createHash,randomUUID} from "node:crypto";
 
-// Browser-native rendering resources. `Sec-Fetch-*` is set by Chromium and cannot be written by page script.
+// Browser-native rendering resources. Fetch metadata describes the request, not its server-side effect.
 const renderDestinations=new Set(["script","style","font","image","audio","video","track","manifest"]);
 const navigationDestinations=new Set(["document","iframe","frame"]);
 const safeMethods=new Set(["GET","HEAD"]);
@@ -28,12 +28,10 @@ export function describeRequest({url,method,contentType,body,fetchDest},armed){
 
 const bodyHash=body=>createHash("sha256").update(body??Buffer.alloc(0)).digest("hex");
 
-// readTrust "declared": only adapter-declared reads and granted effects pass (default; no protocol assumption).
-// readTrust "protocol": safe-method reads/navigations pass outside an armed AI action lease, because the owner
-// accepts HTTP safe-method semantics for this destination. Unsafe methods and armed-lease requests still need a grant.
-export function createEffectGate({adapter=null,readTrust="declared",graceMs=1500,maxBlocked=32,now=()=>Date.now()}={}){
+// A request needs the same evidence during background rendering and during an action lease.
+export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()=>Date.now()}={}){
  if(adapter!==null&&typeof adapter!=="function")throw Error("Invalid product adapter");
- if(!["declared","protocol"].includes(readTrust)||!Number.isSafeInteger(graceMs)||graceMs<0||graceMs>10000)throw Error("Invalid effect gate");
+ if(!Number.isSafeInteger(graceMs)||graceMs<0||graceMs>10000)throw Error("Invalid effect gate");
  let leases=0,graceUntil=0;
  const blocked=[],grants=new Map(),readScopes=new Set(),audit={allowed_effects:0,blocked:0};
  const inScope=pathname=>{for(const scope of readScopes)if(pathname===scope||pathname.startsWith(scope+"/"))return true;return false;};
@@ -46,15 +44,13 @@ export function createEffectGate({adapter=null,readTrust="declared",graceMs=1500
  function allow(request){
    const cls=classifyRequest({method:request.method,fetchDest:request.fetchDest,fetchSite:request.fetchSite??"same-origin"});
    if(adapter&&adapter(request)===true)return true;
-   if(cls==="render")return true;
    const grant=grants.get(keyOf(request));
    if(grant&&grant.expires>now()){
      if(--grant.uses<=0)grants.delete(keyOf(request));
      audit.allowed_effects++;
      return true;
    }
-   if((cls==="read"||cls==="navigation")&&!(request.body?.length>0)&&inScope(request.url.pathname))return true;
-   if(readTrust==="protocol"&&(cls==="read"||cls==="navigation")&&!armed()&&!(request.body?.length>0))return true;
+   if(cls!=="effect"&&!(request.body?.length>0)&&inScope(request.url.pathname))return true;
    record(describeRequest(request,armed()));
    return false;
  }
@@ -70,7 +66,7 @@ export function createEffectGate({adapter=null,readTrust="declared",graceMs=1500
      const key=method+" "+path+search+" "+bodyHash(body===null?null:Buffer.from(body));
      grants.set(key,{uses,expires:now()+ttlMs});
    },
-   // Owner-approved read scope: safe-method reads and navigations below this path prefix (runtime, bounded).
+   // Trusted read declaration for endpoints whose server-side effects have been checked.
    permitReads(prefixes){
      if(!Array.isArray(prefixes)||prefixes.length>32||!prefixes.every(prefix=>typeof prefix==="string"&&/^\/[A-Za-z0-9/_.-]{0,128}$/u.test(prefix)&&!prefix.includes("..")))
        throw Error("Invalid read scope");

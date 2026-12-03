@@ -1,7 +1,6 @@
 // Browser-side and API effects use the same reviewed path registry. This
 // policy runs in the private HTTPS relay, including for redirected requests.
 import {matchBrowserSurface} from "./playwright_navigation.mjs";
-import {classifyRequest} from "./effect_gate.mjs";
 const loginPages=new Set(["/","/login","/local/login","/checkAuthentication","/landing","/mfaverify","/mfasetup"]);
 const identity=new Set(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"]);
 const loginReads=new Set(["/auth/is_authenticated_first_vector","/auth/is_sso_user","/auth/is_global_sso"]);
@@ -37,11 +36,9 @@ function json(body,contentType){
 // the application boots normally (any method) and the DP server enforces authentication. The destination, TLS,
 // redirect, size, upgrade and download limits stay in the relay. Once native identity is verified the phase is
 // HUMAN_VERIFIED, which keeps the former narrow policy until hand-back (no data surface before the AI phase).
-// AI additionally allows browser-native rendering resources (script, style, font, image, media) by fetch metadata.
-export function allowPlaywrightRequest({url,method,mode,contentType,body,fetchDest,fetchSite}){
+export function allowPlaywrightRequest({url,method,mode,contentType,body}){
  const path=url.pathname;
  if(mode==="HUMAN")return true;
- if(mode==="AI"&&classifyRequest({method,fetchDest,fetchSite:fetchSite??"same-origin"})==="render")return true;
  if(method==="GET"||method==="HEAD"){
    if(identity.has(path))return !url.search;
    if(mode==="HUMAN_VERIFIED")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||

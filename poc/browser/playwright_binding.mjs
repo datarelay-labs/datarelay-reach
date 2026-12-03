@@ -27,8 +27,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    throw error;
  }
  let proxy,context,binding,human,closeResult,mode="HUMAN";
- // AI-phase request boundary: the product adapter policy stays authoritative; the gate adds native rendering resources,
- // exact confirmed effects and the per-action report of what the boundary refused.
+ // The native adapter supplies reviewed AI request contracts. The gate also records what it refused during an action.
  const gate=createEffectGate({adapter:request=>allowRequest({...request,mode:"AI"})===true});
  const lifecycle=new AbortController();
  function requireActive(){

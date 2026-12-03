@@ -20,29 +20,30 @@ test("descriptors never carry query values, bodies or identifiers", () => {
  assert.ok(!JSON.stringify(item).includes("secret")&&!JSON.stringify(item).includes("password"));
 });
 
-test("declared trust: render passes, everything else is refused and recorded until granted or scoped", () => {
+test("declared trust: renders, reads and effects require a declaration or grant", () => {
  const gate=createEffectGate();
- assert.equal(gate.allow(req("GET","/a.js",{fetchDest:"script"})),true);
+ assert.equal(gate.allow(req("GET","/a.js",{fetchDest:"script"})),false);
  assert.equal(gate.allow(req("GET","/data")),false);
  assert.equal(gate.allow(req("POST","/data",{body:Buffer.from("{}")})),false);
- assert.equal(gate.drainBlocked().length,2);
+ assert.equal(gate.drainBlocked().length,3);
  gate.permitReads(["/data"]);
  assert.equal(gate.allow(req("GET","/data/list")),true);
+ assert.equal(gate.allow(req("GET","/data/logo",{fetchDest:"image"})),true);
  assert.equal(gate.allow(req("GET","/database")),false,"scope matches path segments, not string prefixes");
  assert.equal(gate.allow(req("GET","/data/list",{body:Buffer.from("x")})),false);
 });
 
-test("protocol trust: reads pass outside an action lease and are refused inside it", () => {
+test("unknown GET and resource requests stay denied before, during and after an action", () => {
  let now=1000;
- const gate=createEffectGate({readTrust:"protocol",graceMs:500,now:()=>now});
- assert.equal(gate.allow(req("GET","/anything")),true);
+ const gate=createEffectGate({graceMs:500,now:()=>now});
+ assert.equal(gate.allow(req("GET","/anything")),false);
  const release=gate.arm();
  assert.equal(gate.allow(req("GET","/anything")),false);
  release();
  assert.equal(gate.allow(req("GET","/anything")),false,"grace window after the lease");
  now+=501;
- assert.equal(gate.allow(req("GET","/anything")),true);
- assert.equal(gate.allow(req("POST","/anything",{body:Buffer.from("{}")})),false,"unsafe methods never ride on protocol trust");
+ assert.equal(gate.allow(req("GET","/anything")),false);
+ assert.equal(gate.allow(req("GET","/anything",{fetchDest:"image"})),false);
 });
 
 test("exact grants bind method, path, query and body, and are single use and bounded", () => {

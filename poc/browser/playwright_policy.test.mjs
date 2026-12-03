@@ -72,9 +72,11 @@ test("sign-in phase boots the application like an ordinary browser, then narrows
  assert.equal(allowPlaywrightRequest({url:url("/auth/getcurrentuser"),method:"GET",mode:"HUMAN_VERIFIED"}),true);
 });
 
-test("AI mode adds native rendering resources by fetch metadata and nothing that can act",()=>{
+test("AI mode requires a reviewed contract for resources and unknown navigation",()=>{
  const ai=(path,method,fetchDest)=>allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode:"AI",fetchDest,fetchSite:"same-origin",body:Buffer.alloc(0)});
- for(const dest of ["font","image","script","style","audio"])assert.equal(ai("/media/any.bin","GET",dest),true,dest);
+ for(const dest of ["font","image","script","style","audio"])assert.equal(ai("/media/any.bin","GET",dest),false,dest);
+ assert.equal(ai("/assets/fixture.png","GET","image"),true);
+ assert.equal(ai("/api/unknown","GET","image"),false);
  assert.equal(ai("/api/unknown","GET","empty"),false);
  assert.equal(ai("/api/unknown","GET","document"),false);
  assert.equal(ai("/media/any.bin","POST","image"),false);

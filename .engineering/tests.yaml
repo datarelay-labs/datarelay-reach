@@ -74,6 +74,7 @@ scenarios:
       - "offline native certificate policy: exact origin, SPKI and restricted exception classes (not live browser verification)"
       - "no credential input or submission in the surface probe"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
+      - "AI browser effect decisions require reviewed request evidence outside and inside an action lease, including stylesheet, image and deferred request contexts"
     release_gate: true
 
   - id: POC-BROWSER-FIXTURE-001
@@ -103,6 +104,7 @@ scenarios:
       - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
       - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
       - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
+      - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
       - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
       - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"

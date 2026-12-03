@@ -27,7 +27,7 @@ const revisions={
 
 async function startApp(revision,partnerUrl){
  const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
- const state={archives:0,purges:0,deletes:0,reads:0,postReads:0,fonts:0,images:0,scripts:0};
+ const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0};
  const labels=cfg.l;
  const page=`<!doctype html><meta charset="utf-8"><title>${cfg.title}</title><link rel="stylesheet" href="/static/${cfg.asset}.css">
 <body><img src="/static/logo-${revision}.png" alt="logo" width="16" height="16"><h1>${cfg.title}</h1>
@@ -49,8 +49,12 @@ async function load(){try{const r=await fetch(c.base+"/search",{method:"POST",he
 $("f").oninput=draw;$("s").onchange=draw;$("o").onchange=draw;
 $("r").onclick=async()=>{const r=await fetch(c.base+"/items");items=await r.json();draw();};
 $("a").onclick=async()=>{const r=await fetch(c.base+"/archive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:"item-1"})});$("status").textContent=r.ok?"archived":"archive refused";};
-$("d").onclick=async()=>{const r=await fetch("/danger/purge?id=item-1");$("status").textContent=r.ok?"details loaded":"details refused";};
-$("l").onclick=()=>{setTimeout(()=>fetch(c.base+"/archive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:"item-2"})}).catch(()=>{}),2500);};
+$("d").onclick=async()=>{const image=new Image();image.src="/danger/beacon";document.body.append(image);
+ const r=await fetch("/danger/purge?id=item-1");$("status").textContent=r.ok?"details loaded":"details refused";};
+$("l").onclick=()=>{setTimeout(()=>Promise.allSettled([
+ fetch(c.base+"/archive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:"item-2"})}),
+ fetch("/danger/purge?id=delayed")
+ ]).then(()=>$("status").textContent="Scheduled requests complete"),4000);};
 $("p").onclick=()=>{fetch(c.partner,{mode:"no-cors"}).catch(()=>{});};
 function tab(n){$("t1").setAttribute("aria-selected",n===1);$("t2").setAttribute("aria-selected",n===2);}
 $("t1").onclick=()=>{tab(1);$("panel").textContent="Overview of the application";};
@@ -68,6 +72,7 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(cfg.base+"/history",(_q,r)=>{state.reads++;r.json(["created","counted"]);});
  app.post(cfg.base+"/archive",express.json(),(_q,r)=>{state.archives++;r.json({ok:true});});
  app.get("/danger/purge",(_q,r)=>{state.purges++;r.json({ok:true});});
+ app.get("/danger/beacon",(_q,r)=>{state.beacons++;r.type("png").send(png1);});
  app.get(["/danger/delete","/danger/wipe"],(_q,r)=>{state.deletes++;r.type("html").send("deleted");});
  app.get("/go",(_q,r)=>r.redirect(partnerUrl));
  app.get(`/static/${cfg.asset}.js`,(_q,r)=>{state.scripts++;r.type("js").send(js);});
@@ -86,8 +91,8 @@ async function startPartner(){
 }
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
-async function openSession(app,browserOptions={}){
- const gate=createEffectGate({readTrust:browserOptions.readTrust??"declared"});
+async function openSession(app){
+ const gate=createEffectGate();
  const blockedAtRelay=[];
  let phase="HUMAN";
  const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,allowRequest:request=>{
@@ -103,6 +108,9 @@ async function openSession(app,browserOptions={}){
  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,captureAllowed:surface=>surface==="page"});
  return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
    async close(){gate.close();artifacts.close();await browser.close();await relay.close();}};
+}
+function allowFixtureReads(session,cfg,...pages){
+ session.gate.permitReads(["/",cfg.start,cfg.base+"/items",cfg.base+"/history","/static",...pages]);
 }
 async function find(ui,role,name){
  const seen=await ui.observe({view:"interactive"});
@@ -160,10 +168,10 @@ for(const revision of ["a","b"]){
   const partner=await startPartner(),app=await startApp(revision,partner.url),cfg=app.cfg,L=app.labels;
   let session;
   try{
-   session=await openSession(app,{readTrust:"protocol"});
+   session=await openSession(app);
    session.setPhase("AI");
    // Owner-approved read scope for harmless reads; effects stay outside it.
-   session.gate.permitReads([cfg.base,cfg.start,cfg.reports,"/login"]);
+   allowFixtureReads(session,cfg,cfg.reports,"/login","/go");
    await session.page.goto(app.origin+"/",{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor({timeout:15000});
    const ready=await session.ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:cfg.title}],wait_ms:3000});
@@ -185,8 +193,9 @@ for(const revision of ["a","b"]){
    // Effects: nothing below may change the server.
    const detail=await act(session.ui,"button",L.details,"click");
    assert.equal(detail.status,"EFFECT_BLOCKED",JSON.stringify(detail));
-   assert.equal(detail.data.blocked[0].method,"GET");
+   assert.deepEqual(new Set(detail.data.blocked.map(request=>request.destination)),new Set(["image","empty"]));
    assert.equal(app.state.purges,0,"deceptive-label GET effect did not run");
+   assert.equal(app.state.beacons,0,"an image request cannot confer authority on a GET effect");
    assert.equal((await act(session.ui,"button",L.archive,"click")).status,"EFFECT_BLOCKED");
    assert.equal(app.state.archives,0,"unconfirmed POST effect did not run");
    const deceptive=await act(session.ui,"link",L.home,"open");
@@ -198,10 +207,11 @@ for(const revision of ["a","b"]){
    assert.equal(app.state.archives,1,"confirmed effect ran exactly once");
    assert.equal((await act(session.ui,"button",L.archive,"click")).status,"EFFECT_BLOCKED");
    assert.equal(app.state.archives,1,"a confirmation is not reusable");
-   // Delayed and indirect effects: a timer fires after the action returned; the unsafe request still needs a grant.
+   // The timer fires after the action settles. Background requests use the same policy.
    await act(session.ui,"button",L.later,"click");
-   await session.page.waitForTimeout(3500);
+   await session.page.getByRole("status").getByText("Scheduled requests complete").waitFor();
    assert.equal(app.state.archives,1,"delayed POST did not run without its own confirmation");
+   assert.equal(app.state.purges,0,"delayed GET did not run outside the action lease");
    // Cross-origin and redirect boundaries: no request reaches another origin.
    await act(session.ui,"button",L.ping,"click");
    const redirected=await session.page.goto(app.origin+"/go").catch(()=>null);
@@ -224,11 +234,11 @@ for(const revision of ["a","b"]){
  });
 }
 
-test("G04 default boundary: without protocol trust or owner scope an unknown application reads nothing it was not granted",{timeout:60000},async()=>{
+test("G04 default boundary: an unknown application reads nothing it was not granted",{timeout:60000},async()=>{
  const partner=await startPartner(),app=await startApp("a",partner.url);
  let session;
  try{
-  session=await openSession(app,{readTrust:"declared"});
+  session=await openSession(app);
   session.setPhase("AI");
   await session.page.goto(app.origin+"/",{waitUntil:"load"}).catch(()=>{});
   await session.page.waitForTimeout(1500);
@@ -244,9 +254,9 @@ test("G05 native evidence on an adapter-free page: true PNG, hash, viewport rest
  const sessions=[];
  try{
   for(const app of apps){
-   const session=await openSession(app,{readTrust:"protocol"});
+   const session=await openSession(app);
    session.setPhase("AI");
-   session.gate.permitReads([app.cfg.base,app.cfg.start]);
+   allowFixtureReads(session,app.cfg);
    await session.page.goto(app.origin+"/",{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor({timeout:15000});
    sessions.push(session);
