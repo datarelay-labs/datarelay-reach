@@ -262,7 +262,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
                   return {status:response===null?"OK":"OUTCOME_UNVERIFIED"};
                 }catch{return {status:"OUTCOME_UNVERIFIED"};}
-              },{surface:data.surface},reservation,true);
+              // Same-document anchors can run hashchange handlers. An effect
+              // blocked by that interaction must still fail the action.
+              },{surface:data.surface},reservation);
               if(result.status!=="OK")return result;
               const shown=scope();
               return shown&&!await protectedView()&&page.url()===destination.href?
