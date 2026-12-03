@@ -79,8 +79,21 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
        mode="AI";
        return true;
      },closeBrowser});
-   await page.goto(target.origin+"/",{waitUntil:"domcontentloaded",timeout:15000});
+   const loginStarted=performance.now();
+   const note=reason=>{
+     try{onDiagnostic?.({kind:"login_render",reason,ms:Math.round(performance.now()-loginStarted)});}catch{}
+   };
+   const contentLoaded=()=>{
+     if(new URL(page.url()).origin!==target.origin)return;
+     page.off("domcontentloaded",contentLoaded);
+     note("dom_content_loaded");
+   };
+   page.on("domcontentloaded",contentLoaded);
+   // The trusted viewer can show progress as soon as the login document commits.
+   // A slow DP script should not prevent the viewer from attaching.
+   await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
    requireActive();
+   note("document_committed");
    const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,
      ready:binding.humanReady,cancelSignIn:binding.cancelHuman,returnControl:async()=>{
      await attached;

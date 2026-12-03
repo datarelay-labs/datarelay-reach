@@ -91,6 +91,12 @@ export function diagnosticLogger(write){
    write(JSON.stringify(record));
    return;
   }
+  if(event?.kind==="login_render"){
+   if(["document_committed","dom_content_loaded"].includes(event.reason)&&
+      Number.isSafeInteger(event.ms)&&event.ms>=0)
+    write(JSON.stringify({event:"login_render",reason:event.reason,ms:event.ms}));
+   return;
+  }
   if(event?.kind==="browser_relay"){
    if(["request","upstream","response"].includes(event.phase)&&
       ["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed"].includes(event.reason))

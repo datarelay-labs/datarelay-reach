@@ -137,6 +137,16 @@ test("MCP boundary rejections log the status and a fixed reason name",()=>{
  assert.equal(JSON.parse(lines[1]).reason,"x".repeat(64));
 });
 
+test("login renderer diagnostics log only the fixed milestones and elapsed time",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"login_render",reason:"document_committed",ms:150,url:"https://fixture.invalid/login?secret=fixture"});
+ log({kind:"login_render",reason:"dom_content_loaded",ms:440,cookie:"fixture"});
+ log({kind:"login_render",reason:"unreviewed",ms:42});
+ log({kind:"login_render",reason:"document_committed",ms:-1});
+ assert.deepEqual(lines,[{event:"login_render",reason:"document_committed",ms:150},
+   {event:"login_render",reason:"dom_content_loaded",ms:440}]);
+});
+
 test("browser policy denials log mode and a short path only",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(line));
  log({kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices",url:"https://dp.invalid/api/devices?token=x",cookie:"c"});
