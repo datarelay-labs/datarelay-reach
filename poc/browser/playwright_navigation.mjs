@@ -141,7 +141,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const role=data.role,kind=input.kind;
     const applicable=["hover","scroll"].includes(kind)||(
       kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
-      kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem"].includes(role):false);
+      kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
     if(!applicable)return {status:"EFFECT_NOT_REVIEWED"};
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
     if(!await stillCurrent())return {status:"STALE_REFERENCE"};
@@ -154,7 +154,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const result=await leased(async()=>{
         try{
           const tab=kind==="select"&&role==="tab";
-          if(tab&&await element.getAttribute("aria-selected")==="true")
+          const selection=kind==="select"&&role!=="menuitem";
+          const readSelection=()=>element.evaluate((node,controlRole)=>node instanceof HTMLOptionElement?node.selected:
+            node.getAttribute(controlRole==="menuitemradio"||controlRole==="menuitemcheckbox"?"aria-checked":"aria-selected")==="true",role);
+          if(selection&&await readSelection())
             return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED"}}:{status:"STALE_REFERENCE"};
           if(kind==="click"||kind==="select")await element.click({timeout:actionTimeout()});
           else if(kind==="hover")await element.hover({timeout:actionTimeout()});
@@ -175,15 +178,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
             if(chosen.length!==1)return {status:"OUTCOME_UNVERIFIED"};
           }else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
-          if(kind==="select"){
-            if(navigated||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
-            const selected=await page.waitForFunction(node=>node.isConnected&&node.getAttribute("aria-selected")==="true",
-              element,{timeout:actionTimeout()});
-            await selected.dispose();
-            if(!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
+          if(selection){
+            const until=performance.now()+actionTimeout();
+            for(;;){
+              if(navigated||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
+              if(await readSelection())break;
+              if(performance.now()>=until)return {status:"OUTCOME_UNVERIFIED"};
+              await new Promise(resolve=>setTimeout(resolve,50));
+            }
           }
           if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
-          return {status:"OK",data:{...shown,outcome:["click","press","hover"].includes(kind)?"DISPATCHED":kind==="scroll"?"IN_VIEW":kind==="fill"?"VALUE_CONFIRMED":
+          return {status:"OK",data:{...shown,outcome:(["click","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":kind==="scroll"?"IN_VIEW":kind==="fill"?"VALUE_CONFIRMED":
             kind==="check"?"STATE_CONFIRMED":kind==="choose"?"OPTION_CONFIRMED":tab?"TAB_SELECTED":"SELECTED",
             ...(navigated?{document_changed:true}:{})}};
         }catch{return {status:"OUTCOME_UNVERIFIED"};}

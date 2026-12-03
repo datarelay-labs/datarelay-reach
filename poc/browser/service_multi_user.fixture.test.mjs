@@ -728,6 +728,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
+      '<div role="menu" aria-label="Inventory display"><button role="menuitem" onclick="document.getElementById(\'density\').hidden=false">Display density</button></div>'+
+      '<div role="menu" id="density" hidden><button role="menuitemradio" aria-checked="false" '+
+      'onclick="this.setAttribute(\'aria-checked\',\'true\')">Compact rows</button></div>'+
       '<a href="/fixture-history">Open inventory history</a><a href="/fixture-unlisted">Open unlisted page</a>'+
       '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button>'+
       '<button onclick="fetch(\'/api/cases/case-1\',{method:\'PUT\',headers:{\'Content-Type\':\'application/json\'},'+
@@ -1101,8 +1104,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     await review.getByRole("heading",{name:"Read contract approved"}).waitFor();
     assert.equal(parse(await call(a,"browser_navigate",page)).status,"OK");
     const view=parse(await call(a,"browser_observe",{view:"interactive"})).data;
-    const open=name=>call(a,"browser_act_ref",{kind:"open",revision:view.revision,
-     ref:view.items.find(item=>item.name===name).ref}).then(parse);
+    const act=(kind,snapshot,name)=>call(a,"browser_act_ref",{kind,revision:snapshot.revision,
+     ref:snapshot.items.find(item=>item.name===name).ref}).then(parse);
+    assert.equal((await act("select",view,"Display density")).data.outcome,"DISPATCHED");
+    const density=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    assert.equal((await act("select",density,"Compact rows")).data.outcome,"SELECTED");
+    const updated=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    assert.equal(updated.items.find(item=>item.name==="Compact rows").checked,true);
+    assert.equal((await act("click",updated,"Refresh inventory")).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    const open=name=>act("open",updated,name);
     assert.equal((await open("Open unlisted page")).status,"EFFECT_NOT_REVIEWED");
     assert.equal(unlistedHits,0);
     assert.equal((await open("Open inventory history")).status,"OK");
