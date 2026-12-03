@@ -137,7 +137,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
     return blocked.length?{status:"EFFECT_BLOCKED",data:{...describe,blocked}}:outcome;
   }
-  async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation){
+  async function genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation){
     const role=data.role,kind=input.kind;
     const applicable=["hover","scroll"].includes(kind)||(
       kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
@@ -148,7 +148,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
     let navigated=false;
-    const onNavigate=frame=>{if(frame===page.mainFrame())navigated=true;};
+    const onNavigate=changed=>{if(changed===frame||changed===page.mainFrame())navigated=true;};
     page.on?.("framenavigated",onNavigate);
     try{
       const result=await leased(async()=>{
@@ -199,13 +199,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function actRef(input,reservation=null){
     if(!validAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
-    return run(()=>location()?semantics.resolve(input,scope,async({data,element,stillCurrent,matchesLink})=>{
+    return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
       }
+      if(["click","fill","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
+        node.matches('input[type="file"], a[download], area[download]')))
+        return {status:"FILE_TRANSFER_UNAVAILABLE"};
       if(input.kind==="open"){
-        if(data.role!=="link")return {status:"EFFECT_NOT_REVIEWED"};
+        if(data.role!=="link"||frame!==page.mainFrame())return {status:"EFFECT_NOT_REVIEWED"};
         if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
         const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")?
           {href:node.getAttribute("href"),resolved:node.href}:null);
@@ -235,7 +238,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return recoverNavigation(()=>followTarget(target,path,reservation,true),reservation);
       }
       if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
-      return genericAct(input,data,element,stillCurrent,actionTimeout,reservation);
+      return genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation);
     }):{status:"SURFACE_NOT_OBSERVED"},reservation);
   }
   function ready(input,reservation=null){
@@ -291,7 +294,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const generation=clientGeneration;
     const output=await captureSurface(control,reservation,options=>{
       if(!Object.hasOwn(input,"ref"))return renderOriginalPng(page,input,options);
-      return semantics.resolve(input,scope,async({element,stillCurrent})=>{
+      return semantics.resolve(input,scope,async({element,frame,stillCurrent})=>{
+        if(frame!==page.mainFrame())return {status:"FORBIDDEN"};
         const sameTarget=async()=>await options.stillCurrent()&&await stillCurrent();
         const captured=await renderOriginalPng(page,input,{...options,element,stillCurrent:sameTarget});
         return await sameTarget()?captured:{status:"STALE_REFERENCE"};

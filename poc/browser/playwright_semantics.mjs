@@ -2,7 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, form values,
-// URLs, raw markup, or frames. A pinned same-document ref is private.
+// URLs, raw markup, or frame identifiers. A pinned document ref is private.
 const roles=new Set(["heading","main","navigation","region","status","alert","group","list","listitem",
  "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell",
  "button","link","tab","tablist","tabpanel","menu","menubar","menuitem","menuitemcheckbox","menuitemradio",
@@ -35,9 +35,13 @@ export function createSemanticObserver(page,approvedFrame=null){
  function invalidate(){epoch++;active=null;}
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
- page.on?.("framenavigated",frame=>{if(frame===page.mainFrame?.())invalidate();});
+ page.on?.("framenavigated",invalidate);
+ page.on?.("frameattached",invalidate);
+ page.on?.("framedetached",invalidate);
  const protectedView=()=>protectedBrowserView(page,{approvedFrame,semantic:true});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
+ const refKey=(ref,frameRef)=>frameRef?frameRef+"/"+ref:ref;
+ const refLocator=(ref,frameRef)=>(frameRef?page.locator("aria-ref="+frameRef).contentFrame():page).locator("aria-ref="+ref);
 
  async function snapshot({view,since},scope){
    const previous=active;
@@ -46,20 +50,31 @@ export function createSemanticObserver(page,approvedFrame=null){
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
    const comparable=previous?.revision===since&&previous?.view===view&&previous.documentEpoch===documentEpoch&&
      Date.now()<previous.expires&&sameScope(previous.observed,observed);
-   const priorRefs=new Map(comparable?[...previous.refs].map(([ref,value])=>[value.ref,{...value,opaque:ref}]):[]);
+   const priorRefs=new Map(comparable?[...previous.refs].map(([ref,value])=>[refKey(value.ref,value.frameRef),{...value,opaque:ref}]):[]);
    const tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:caps.depth,timeout:caps.timeout});
    if(!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
      return {status:"SURFACE_NOT_OBSERVED"};
    const items=[],refs=new Map(),seen=new Set(),fieldLabels=[];
    let visited=0,total=0,truncated=false;
-   function project(nodes,depth=0){
+   function project(nodes,depth=0,frameRef=null){
      if(!Array.isArray(nodes))return;
      for(const node of nodes){
        if(!plain(node))continue;
        if(++visited>caps.visited||items.length>=caps.nodes){truncated=true;return;}
        const {role,ref}=node;
-       if(role==="iframe"||role==="document"||(typeof ref==="string"&&!internalRef.test(ref)))continue;
+       if(typeof ref==="string"&&!internalRef.test(ref))continue;
+       if(role==="iframe"){
+         if(approvedFrame&&!frameRef&&typeof ref==="string")project(node.children,depth+1,ref);
+         if(truncated)return;
+         continue;
+       }
+       if(role==="document"){
+         if(frameRef)project(node.children,depth,frameRef);
+         if(truncated)return;
+         continue;
+       }
+       const key=refKey(ref,frameRef);
        const actionable=interactive.has(role),rawName=typeof node.name==="string"?node.name:"";
        const form=formFields.has(role);
        const fieldName=clean(node.name);
@@ -68,30 +83,30 @@ export function createSemanticObserver(page,approvedFrame=null){
          const item={role,depth,...(fieldName?{name:fieldName}:{}),...(text?{text}:{})};
          for(const key of flags)if(typeof node[key]==="boolean"||(["checked","pressed"].includes(key)&&node[key]==="mixed"))item[key]=node[key];
          const box=node.box;
-       if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(ref)&&plain(box)&&
+       if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(key)&&plain(box)&&
             ["x","y","width","height"].every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0){
-           const prior=priorRefs.get(ref);
+           const prior=priorRefs.get(key);
            const link=role==="link"?linkDigest(node.url):null;
            const opaque=prior?.role===role&&prior.name===rawName&&prior.link===link?prior.opaque:randomUUID();
            item.ref=opaque;
-           refs.set(opaque,{ref,role,name:rawName,link});
-           seen.add(ref);
+           refs.set(opaque,{ref,frameRef,role,name:rawName,link});
+           seen.add(key);
          }
          total+=bytes(item)+1;
          if(total>caps.bytes){if(item.ref)refs.delete(item.ref);truncated=true;return;}
          items.push(item);
-         if(form&&fieldName&&item.ref)fieldLabels.push({item,ref,candidate:rawName});
+         if(form&&fieldName&&item.ref)fieldLabels.push({item,ref,frameRef,candidate:rawName});
          else if(form)delete item.name;
        }
-       if(!form)project(node.children,depth+1);
+       if(!form)project(node.children,depth+1,frameRef);
        if(truncated)return;
      }
    }
    project(tree);
    // Independently confirm names on form controls. The accessibility tree can derive a name from another field.
    // Inspect explicit labels in the browser and return a boolean so a field value never crosses the boundary.
-   await Promise.all(fieldLabels.map(async({item,ref,candidate})=>{
-     const matches=await page.locator("aria-ref="+ref).evaluate((element,name)=>{
+   await Promise.all(fieldLabels.map(async({item,ref,frameRef,candidate})=>{
+     const matches=await refLocator(ref,frameRef).evaluate((element,name)=>{
        const normalize=text=>text?.replace(/\s+/gu," ").trim()??"";
        const expected=normalize(name);
        const value=normalize(typeof element.value==="string"?element.value:
@@ -133,36 +148,45 @@ export function createSemanticObserver(page,approvedFrame=null){
    const current=active,before=scope();
    const valid=()=>active===current&&current?.revision===revision&&Date.now()<current.expires&&
      epoch===current.documentEpoch&&sameScope(scope(),current.observed)&&sameScope(before,current.observed);
+   if(await protectedView())return {status:"FORBIDDEN"};
    if(!valid())return {status:"STALE_REFERENCE"};
    const selected=current.refs.get(ref);
    if(!selected)return {status:"STALE_REFERENCE"};
-   if(await protectedView())return {status:"FORBIDDEN"};
    // A locator-level AI snapshot replaces Playwright's current reference
    // map with just that subtree. Refresh the same page tree so resolving one
    // reference does not invalidate its siblings.
    const tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:caps.depth,timeout:caps.timeout});
    let visited=0;
-   function find(nodes){
+   function find(nodes,frameRef=null){
      if(!Array.isArray(nodes))return null;
      for(const node of nodes){
        if(++visited>caps.visited)return null;
-       if(!plain(node)||["iframe","document"].includes(node.role)||
-          (typeof node.ref==="string"&&!internalRef.test(node.ref)))continue;
-       if(node.ref===selected.ref)return node;
-       const child=formFields.has(node.role)?null:find(node.children);
+       if(!plain(node)||(typeof node.ref==="string"&&!internalRef.test(node.ref)))continue;
+       if(node.role==="iframe"){
+         if(!frameRef&&selected.frameRef&&node.ref===selected.frameRef){
+           const child=find(node.children,node.ref);
+           if(child)return child;
+         }
+         continue;
+       }
+       if(node.role!=="document"&&node.ref===selected.ref&&frameRef===selected.frameRef)return node;
+       const child=formFields.has(node.role)?null:find(node.children,frameRef);
        if(child)return child;
      }
      return null;
    }
    const node=find(tree);
-   const locator=page.locator("aria-ref="+selected.ref);
+   if(!node||!valid()||await protectedView())return {status:"STALE_REFERENCE"};
+   const locator=refLocator(selected.ref,selected.frameRef);
    if(await locator.count()!==1||!await locator.isVisible())return {status:"STALE_REFERENCE"};
    const element=await locator.elementHandle({timeout:caps.timeout});
    try{
      const stillCurrent=async()=>valid()&&!await protectedView()&&
        (await element.evaluate(node=>node.isConnected))===true&&valid();
-     if(await element?.ownerFrame()!==page.mainFrame()||node?.ref!==selected.ref||
-        node.role!==selected.role||(node.name??"")!==selected.name||
+     const frame=await element?.ownerFrame();
+     const expectedFrame=selected.frameRef?frame?.parentFrame()===page.mainFrame()&&approvedFrame?.(frame.url()):
+       frame===page.mainFrame();
+     if(!expectedFrame||node.role!==selected.role||(node.name??"")!==selected.name||
         (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return {status:"STALE_REFERENCE"};
      const box=node.box;
      if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0)
@@ -170,7 +194,7 @@ export function createSemanticObserver(page,approvedFrame=null){
      const data={...before,ref,role:node.role,...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
-     return useElement?await useElement({data,element,stillCurrent,matchesLink}):{status:"OK",data};
+     return useElement?await useElement({data,element,frame,stillCurrent,matchesLink}):{status:"OK",data};
    }catch(error){
      if(!valid())return {status:"STALE_REFERENCE"};
      throw error;

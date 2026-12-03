@@ -745,7 +745,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url==="/fixture-pane"&&hasSession){
      embeddedHits++;
-     return res.writeHead(200,{"content-type":"text/html"}).end('<body style="background:#00ff00"><h2>Embedded fixture private text</h2></body>');
+     return res.writeHead(200,{"content-type":"text/html"}).end(`<body style="background:#00ff00">
+       <h2>Embedded inventory</h2><label>Pane filter <input></label>
+       <button onclick="document.querySelector('h2').textContent='Pane refreshed'">Refresh pane</button>
+       <button onclick="fetch('/fixture-mutation',{method:'POST'})">Save pane</button>
+       <form enctype="multipart/form-data" method="POST" action="/fixture-mutation"
+       onsubmit="event.preventDefault();fetch(this.action,{method:this.method,body:new FormData(this)})">
+       <input aria-label="Choose file" type="file">
+       <button>Send file</button></form>
+       <a href="/fixture-attachment" download>Download pane file</a></body>`);
     }
     if(req.url==="/fixture-protected-pane"&&hasSession){
      return res.writeHead(200,{"content-type":"text/html"}).end('<input type="password" aria-label="Fixture credential">');
@@ -1121,7 +1129,22 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.ok(observed.data.items.some(item=>item.role==="heading"&&item.name==="Inventory history"));
     assert.equal(historyHits,1);
     assert.equal(embeddedHits,1);
-    assert.doesNotMatch(JSON.stringify(observed),/Embedded fixture private text/);
+    assert.ok(observed.data.items.some(item=>item.name==="Embedded inventory"));
+    const field=observed.data.items.find(item=>item.name==="Pane filter");
+    const fill={kind:"fill",revision:observed.data.revision,ref:field.ref,text:"fixture-private-value"};
+    assert.equal(parse(await call(a,"browser_act_ref",fill)).data.outcome,"VALUE_CONFIRMED");
+    assert.equal((await act("click",observed.data,"Refresh pane")).status,"OK");
+    assert.equal((await act("click",observed.data,"Save pane")).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    assert.equal((await act("click",observed.data,"Download pane file")).status,"FILE_TRANSFER_UNAVAILABLE");
+    assert.equal((await act("click",observed.data,"Send file")).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    const currentPane=parse(await call(a,"browser_observe",{view:"compact"}));
+    assert.ok(currentPane.data.items.some(item=>item.name==="Pane refreshed"));
+    assert.doesNotMatch(JSON.stringify(currentPane),/fixture-private-value|fixture-pane/);
+    const frameButton=currentPane.data.items.find(item=>item.name==="Refresh pane");
+    const captureFrame={kind:"element",revision:currentPane.data.revision,ref:frameButton.ref};
+    assert.equal(parse(await call(a,"browser_capture",captureFrame)).status,"FORBIDDEN");
     const frameNavigation={surface:"page",path:"/fixture-pane"};
     assert.equal(parse(await call(a,"browser_navigate",frameNavigation)).status,"INVALID_INPUT");
     assert.equal(embeddedHits,1);
@@ -1151,11 +1174,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const batchCapture=parse(batch).data.results[0].data;
     assert.equal(batch.content[1].uri,batchCapture.uri);
     assert.equal(batch.content[1].type,"resource_link");
-    const protectedButton=observed.data.items.find(item=>item.name==="Open protected preview");
-    const action={kind:"click",revision:observed.data.revision,ref:protectedButton.ref};
+    const protectedButton=currentPane.data.items.find(item=>item.name==="Open protected preview");
+    const action={kind:"click",revision:currentPane.data.revision,ref:protectedButton.ref};
     assert.equal(parse(await call(a,"browser_act_ref",action)).status,"OK");
     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"FORBIDDEN");
     assert.equal(parse(await call(a,"browser_capture",{kind:"viewport"})).status,"FORBIDDEN");
+    assert.equal(parse(await call(a,"browser_act_ref",fill)).status,"FORBIDDEN");
     await review.goto(reviewUrl);
     await review.getByRole("button",{name:"Revoke browser read approval"}).click();
     await review.getByRole("heading",{name:"Read approval revoked"}).waitFor();
