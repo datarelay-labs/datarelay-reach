@@ -2,6 +2,19 @@
 
 **Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. P1 prioritizes product-grade human login and AI browser control and P3/P5 require 10-user isolation and capacity evidence. P6 (later): personal Linux installation using the same core; not a first-release gate. Do not change existing functional or security requirements.
 
+## Priority reset (2026-12-03, owner directive): Generic Browser first
+
+The Generic Browser is the product's default execution path: the AI signs in through the normal DP account and explores and controls Stellar Cyber pages like an ordinary user. Native API operations are an optimization for speed and accuracy and never replace it. Do not invert this relationship.
+
+Immediate order, using the existing Work Packet (ACTIVE Issue #2) and no new roadmap:
+
+1. **R01 and R02:** real-DP generic observation and control that does not depend on per-page registration, fixed controls or per-page read contracts, and does not need repeated user approval for verified ordinary reads and in-scope changes. Native RBAC, authentication, session isolation, destination limits and effect verification stay in force; unverified high-risk effects stay refused.
+2. **R07:** normal login rendering, input, hand-back and reconnect. The loader failure stays unconfirmed until a cause is shown.
+3. **R05 and R06:** original high-resolution capture and delivery to the actual client, frames and file boundaries.
+4. Verification on the real DP with ChatGPT and Claude. Synthetic web apps alone do not complete any item above.
+
+Paused: promotion of further private API candidates (P4) until the browser items have real-DP evidence. Promoted operations at `55de06d` stay as they are; no existing API behavior is removed. R08 instrumentation, R09 and R10 continue only where they do not slow the browser work.
+
 ## P1-G — Generic Browser Core correction (2026-12-03, immediate blocking finding)
 
 The audit remediation extends the central DP composition with operator-reviewed and member-approved browser read contracts. Generic control and reference capture through that path have synthetic service evidence. Actual DP operation, loader diagnosis and product qualification remain open. Public Native releases follow individual contract promotion and central fixture verification. See [Audit Remediation](AUDIT_REMEDIATION.md) and [Native Operations](NATIVE_OPERATIONS.md).
@@ -61,7 +74,7 @@ Browser First, API Optimized. Technical PoC P01–P10 remain acceptance obligati
 | P1 | Central native login, P1-V and P1-A | Trusted per-user DP binding, responsive viewer, semantic control and evidence, verified hand-back, native RBAC and 30-minute inactivity | Viewer and bounded browser control have synthetic evidence. The historical ChatGPT pre-login failed. A credential-free real DP probe reached actionable fields and G01 remains PARTIAL. Current authenticated client acceptance is NOT_RUN. |
 | P2 | Original artifact delivery (independent of P1 implementation) | Actual ChatGPT + Claude, each PPTX + DOCX using user template, rendered pages and matching embedded PNG bytes; authorization, TTL/cleanup | Chunked original delivery and isolated Office rendering smoke are SYNTHETIC_TEST_PASS. Actual ChatGPT and Claude template delivery, matching embedded bytes and rendered visibility remain NOT_RUN. |
 | P3 | Hybrid API/UI and 10-user isolation | Same-user API/browser; same-DP and mixed-DP concurrent users; capacity saturation/recovery and native role/tenant/TLS/effect tests | SYNTHETIC_TEST_PASS for member isolation, ten-binding saturation and recovery, crossed artifact denial, and concurrent AI workflows with exact FHD retrieval. Real-DP ten-user acceptance and service-host sizing remain NOT_RUN. |
-| P4 | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92 exposes selected system, sensor, receiver, log source and parser, connector, case, enrichment, detection, ATH and dashboard operations. The Native matrix records each supported candidate and fixture result. Actual DP authorization, effects and live readback remain NOT_RUN. |
+| P4 (PAUSED behind P1-G, 2026-12-03) | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92 exposes selected system, sensor, receiver, log source and parser, connector, case, enrichment, detection, ATH and dashboard operations. The Native matrix records each supported candidate and fixture result. Actual DP authorization, effects and live readback remain NOT_RUN. |
 | P5 | Central service delivery and final qualification | 10 concurrent users, actual two-client/DP acceptance, measured resource sizing, exact candidate CI, independent security audit and separate release approval | Central development service running; full deployment-host qualification, final independent audit and release approval remain open |
 | P6 | Personal Linux installation (later milestone) | Single-user installation, actual client connection, lifecycle and cleanup using the same core | DEFERRED; not a first-service gate |
 

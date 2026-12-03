@@ -2,6 +2,8 @@
 
 This tracker links the active findings to implemented behavior and the evidence still required. [Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2) and [Draft PR #92](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/pull/92) track the workstream.
 
+**Priority (2026-12-03 owner directive):** browser findings R01, R02, R05, R06 and R07 come first and are verified on the real DP and both clients. Further API candidate promotion (R03/R04) is paused until then. R08 to R11 continue where they do not delay the browser work.
+
 | Finding | Current evidence | Open |
 |---|---|---|
 | R01 Generic DP browser operation | IMPLEMENTED / SYNTHETIC_TEST_PASS. The central composition uses generic observation and actions on a member-approved, independently reviewed page. | Authenticated real DP workflow with an additional reviewed page and new controls. |
