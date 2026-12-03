@@ -49,6 +49,13 @@ export function sensorProfileBody(body,parameters){
  return true;
 }
 
+// Log Filter rename keeps the stored rule content and only changes the name.
+export function logFilterRenameBody(body,parameters){
+ if(Object.keys(body).length!==3||!["cust_id","name","content"].every(key=>Object.hasOwn(body,key)))return false;
+ return identifier.test(body.cust_id)&&typeof parameters.name==="string"&&body.name===parameters.name.trim()&&
+  typeof body.content==="string"&&Buffer.byteLength(body.content)<=200000;
+}
+
 // Sensor Profile assignment to one sensor.
 export function sensorAssignmentBody(body,parameters){
  if(Object.keys(body).length!==2||!Object.hasOwn(body,"policy_grp")||!Array.isArray(body.entities)||body.entities.length!==1)

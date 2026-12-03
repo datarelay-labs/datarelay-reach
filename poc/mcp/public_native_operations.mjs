@@ -21,6 +21,7 @@ const watchlistType={enum:["number","string","ip","date"]};
 const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"number"}]};
 const watchlistSummary={id:identifier,name:string,type:watchlistType,value_count:{type:"integer",minimum:0,maximum:2000}};
 const profileName={type:"string",pattern:"^[A-Za-z0-9 _.():&-]+$",minLength:1,maxLength:256};
+const logFilterName={type:"string",minLength:1,maxLength:50};
 const policyGroup={type:"string",minLength:1,maxLength:256};
 const profileRef=object({profile_id:identifier,policy_group:policyGroup});
 const validProfileName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.():&-]+$/u.test(value)&&Buffer.byteLength(value)<=256;
@@ -84,6 +85,8 @@ export const publicNativeOperations=freeze([
   object({id:identifier,name:string})),
  spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
   object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write"),
+ spec("log_filter.rename","Rename a Log Filter using its current name, keeping its rules",
+  "data",object({id:identifier,expected_name:logFilterName,name:logFilterName}),object({id:identifier,name:logFilterName}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -108,6 +111,10 @@ export function createPublicNativeDispatcher(proof){
     return proof.inspectInventoryCandidate(id,parameters);
    case "query.saved.rename":{
     const result=await proof.renameSavedQueryCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "log_filter.rename":{
+    const result=await proof.renameLogFilterCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

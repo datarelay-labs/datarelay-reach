@@ -12,6 +12,7 @@ const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/ap
  "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/watch_status","/api/alert_watchers","/api/custom_objects/dashboard","/api/lookups","/api/user_apps","/api/traffic_filter_tags"]);
 const dashboardResource=/^\/api\/custom_objects\/(?:dashboard|chart)\/[A-Za-z0-9_-]{1,128}$/u;
 const lookupResource=/^\/api\/lookups\/[A-Za-z0-9_-]{1,128}$/u;
+const logFilterResource=/^\/api\/logfwd_filters\/[A-Za-z0-9_-]{1,128}$/u;
 const watcherResource=/^\/api\/alert_watchers\/(?!run_playbook$)[A-Za-z0-9_-]+$/u;
 const savedQueryResource=/^\/api\/queries\/(?!_test$)[A-Za-z0-9_-]{1,128}$/u;
 const receiverResource=/^\/api\/receivers\/[A-Za-z0-9_-]{1,128}$/u;
@@ -47,7 +48,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null;
    if(mode==="AI")return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
-     lookupResource.test(path)||(receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
+     lookupResource.test(path)||(!url.search&&logFilterResource.test(path))||(receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
      sensorReadResource(url)||staticAsset.test(path);
    return false;
  }

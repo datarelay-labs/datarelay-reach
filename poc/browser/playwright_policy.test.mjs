@@ -38,13 +38,16 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/api/custom_objects/dashboard/dash-1?cust_id=fixture"),true);
  assert.equal(allow("/api/custom_objects/chart/chart-1?cust_id=fixture"),true);
  assert.equal(allow("/api/custom_objects/dashboard/dash-1","PUT","AI",{}),false);
- for(const path of ["/api/cust_log/parsers","/api/user_apps?cust_id=fixture","/api/traffic_filter_tags","/api/lookups?cust_id=fixture","/api/lookups/fixture-id","/api/queries","/api/view_configs","/api/enrich/private_ip_ranges",
+ for(const path of ["/api/cust_log/parsers","/api/user_apps?cust_id=fixture","/api/traffic_filter_tags","/api/lookups?cust_id=fixture","/api/lookups/fixture-id","/api/logfwd_filters/fixture-id","/api/queries","/api/view_configs","/api/enrich/private_ip_ranges",
    "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/custom_objects/dashboard?cust_id=fixture","/api/watch_status?cust_id=fixture","/api/alert_watchers/fixture-id"]){
    assert.equal(allow(path),true,path);
    assert.equal(allow(path,"POST","AI",{}),false,path);
    assert.equal(allow(path,"PUT","AI",{}),false,path);
  }
  assert.equal(allow("/api/alert_watchers/run_playbook"),false);
+ assert.equal(allow("/api/logfwd_filters"),false);
+ assert.equal(allow("/api/logfwd_filters/fixture-id?cust_id=fixture"),false);
+ assert.equal(allow("/api/logfwd_filters/fixture-id","GET","HUMAN_VERIFIED"),false);
  assert.equal(allow("/api/queries/query-1"),true);
  assert.equal(allow("/api/queries/query-1","GET","HUMAN_VERIFIED"),false);
  assert.equal(allow("/api/queries/query-1","PUT","AI",{}),false);

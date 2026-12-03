@@ -93,6 +93,8 @@ const profileBodies=[],assignBodies=[],device={sifter_policy_id:"profile-1",sift
   profiles=new Map([["profile-1",{name:"Base profile",type:"",receiver_ids:["test-receiver"]}]]);
 const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"string",values:["a","b"]}]]);
 const commentRows=[],commentBodies=[];
+const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",content:"rule-content"}]]);
+let logFilterWrites=0;
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
@@ -238,6 +240,22 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(lookupId==="foreign-watch")return json({data:{_id:lookupId,cust_id:"foreign",org_id:"org-"+label,name:"Foreign list",type:"string",values:["x"]}});
      if(lookupId)return lookups.has(lookupId)?json({data:row(lookupId)}):res.writeHead(404).end("{}");
      return json({data:[...lookups.keys()].map(row)});
+    }
+    const filterUrl=new URL(req.url,"http://fixture"),filterId=/^\/api\/logfwd_filters\/([A-Za-z0-9_-]+)$/u.exec(filterUrl.pathname)?.[1];
+    if(hasSession&&filterId){
+     const tenant="tenant-"+name;
+     if(filterId==="foreign-filter")return json({data:{_id:filterId,cust_id:"foreign",org_id:"org-"+label,name:"Foreign filter",content:"x"}});
+     if(!logFilters.has(filterId))return res.writeHead(404).end("{}");
+     if(req.method==="PUT"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(JSON.stringify(Object.keys(body))!==JSON.stringify(["cust_id","name","content"])||body.cust_id!==tenant)return res.writeHead(422).end("{}");
+      logFilterWrites++;logFilterBodies.push(raw);
+      logFilters.set(filterId,{name:body.name,content:body.content});
+      return res.writeHead(200,{"Content-Type":"application/json"}).end("{}");
+     }
+     return json({data:{_id:filterId,cust_id:tenant,org_id:"org-"+label,...logFilters.get(filterId)}});
     }
     if(req.url==="/api/cases/case-1/comments"&&hasSession){
      if(req.method==="POST"){
@@ -813,6 +831,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{engid:"sensor-1",profile_id:"profile-2",policy_group:"Default group",propagation:"NOT_VERIFIED"}});
     assert.match(assignBodies[0],/^\{"policy_grp":"Default group","entities":\[\{"engid":"sensor-1","name":"sensor-host","data":\{"cust_id":"tenant-[A-Za-z0-9_-]+","sifter_policy_id":"profile-2","sifter_policy":"Default group"\}\}\]\}$/u);
     assert.equal(profileWrites,3);
+    const rf=(parameters)=>wl("log_filter.rename",parameters);
+    assert.equal((await rf({id:"foreign-filter",expected_name:"Foreign filter",name:"Renamed filter"})).status,"FORBIDDEN");
+    assert.equal((await rf({id:"missing-filter",expected_name:"Fixture filter",name:"Renamed filter"})).status,"NOT_OBSERVED");
+    assert.equal((await rf({id:"filter-1",expected_name:"Stale filter",name:"Renamed filter"})).status,"CONFLICT");
+    assert.equal((await rf({id:"filter-1",expected_name:"Fixture filter",name:".bad"})).status,"INVALID_INPUT");
+    assert.equal(logFilterWrites,0);
+    assert.deepEqual(await rf({id:"filter-1",expected_name:"Fixture filter",name:"Renamed filter"}),
+      {status:"OK",data:{id:"filter-1",name:"Renamed filter"}});
+    assert.match(logFilterBodies[0],/^\{"cust_id":"tenant-[A-Za-z0-9_-]+","name":"Renamed filter","content":"rule-content"\}$/u);
+    assert.equal(logFilterWrites,1);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
