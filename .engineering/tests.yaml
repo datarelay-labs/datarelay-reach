@@ -245,6 +245,7 @@ scenarios:
       npm run test:fixture:policy'
     invariants:
       - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
+      - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
       - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
       - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and is masked in the original FHD PNG; a credential frame denies observation and capture"
       - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"

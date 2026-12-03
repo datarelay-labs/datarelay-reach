@@ -87,6 +87,9 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
+ let ordinaryDocs=0,ordinaryAssets=0,ordinaryData=0,unverifiedGets=0;
+ const equipmentIds=["17ddc8ab-1cbc-4383-aa1b-a76673a16a01","17ddc8ab-1cbc-4383-aa1b-a76673a16a02"];
+ const foreignEquipment="17ddc8ab-1cbc-4383-aa1b-a76673a16a03";
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0,lookupWrites=0;
 let profileWrites=0;
@@ -725,6 +728,27 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return json({data:{_id:caseId,cust_id:caseId==="foreign-case"?"foreign":"tenant-"+name,
       org_id:"org-"+label,name:caseNames.get(caseId),status:caseStates.get(caseId)?.status??"New",resolution:caseStates.get(caseId)?.resolution??"",severity:"Low"}});
     }
+    if(req.url==="/fixture-equipment/"+foreignEquipment+"/overview"&&hasSession)
+     return res.writeHead(403,{"content-type":"text/html"}).end("<h1>Fixture native tenant denied</h1>");
+    const equipment=equipmentIds.find(id=>req.url==="/fixture-equipment/"+id+"/overview");
+    if(equipment&&hasSession){
+     ordinaryDocs++;
+     return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Equipment overview</h1>
+       <h2 id="equipment-summary">Loading</h2>
+       <script defer src="/fixture-equipment/render" data-summary="/fixture-equipment/${equipment}/summary"></script>
+       <a href="/fixture-equipment/${equipmentIds[1]}/overview">Next equipment</a>
+       <button onclick="fetch('/fixture-preferences')">Show preferences</button>
+       <button onclick="fetch('/fixture-mutation',{method:'POST'})">Save equipment</button>
+     </main>`);
+    }
+    if(req.url==="/fixture-equipment/render"&&hasSession){
+     ordinaryAssets++;
+     return res.writeHead(200,{"content-type":"application/javascript"}).end(
+      "fetch(document.currentScript.dataset.summary).then(r=>r.json()).then(({text})=>document.querySelector('#equipment-summary').textContent=text)");
+    }
+    const summary=equipmentIds.indexOf(equipmentIds.find(id=>req.url==="/fixture-equipment/"+id+"/summary"));
+    if(summary>=0&&hasSession){ordinaryData++;return json({text:"Equipment detail "+(summary+1)});}
+    if(req.url==="/fixture-preferences"&&hasSession){unverifiedGets++;return json({});}
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
@@ -831,6 +855,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const history=reviewed("fixture-history","/fixture-history");
     history.reads.push(...["/fixture-pane","/fixture-protected-pane"].map(path=>({method:"GET",path,destination:"iframe"})));
     roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
+    const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
+    ordinary.reads.push(
+     {method:"GET",path:"/fixture-equipment/{uuid}/summary",destination:"empty"},
+     {method:"GET",path:"/fixture-equipment/render",destination:"script"});
+    roster.reviewedBrowserReads.push(ordinary,
+     {...reviewed("ordinary-wrong-build","/fixture-unlisted","a".repeat(64)),activation:"ordinary"});
    }
   }
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
@@ -1102,6 +1132,32 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const parse=result=>JSON.parse(result.content[0].text);
     const page={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",page)).status,"INVALID_INPUT");
+    const ordinary={surface:"page",path:"/fixture-equipment/"+equipmentIds[0]+"/overview"};
+    assert.equal(parse(await call(b,"browser_navigate",ordinary)).status,"INVALID_INPUT");
+    for(const path of ["/fixture-equipment/show/overview","/fixture-unlisted","/login","/api/users",
+      ordinary.path+"?mode=change",ordinary.path.replace(equipmentIds[0],"{uuid}")]){
+     assert.equal(parse(await call(a,"browser_navigate",{surface:"page",path})).status,"INVALID_INPUT",path);
+    }
+    assert.equal(parse(await call(a,"browser_navigate",ordinary)).status,"OK");
+    const observeEquipment=async(name)=>{
+     const ready={target:{surface:"page"},wait_ms:2000,witnesses:[{role:"heading",name}]};
+     assert.equal(parse(await call(a,"browser_ready",ready)).data.state,"READY");
+     const observed=parse(await call(a,"browser_observe",{view:"compact"})).data;
+     assert.ok(observed.items.some(item=>item.role==="heading"&&item.name===name),name);
+     return observed;
+    };
+    const initial=await observeEquipment("Equipment detail 1");
+    const equipmentAction=(kind,name)=>call(a,"browser_act_ref",{kind,revision:initial.revision,
+     ref:initial.items.find(item=>item.name===name).ref}).then(parse);
+    assert.equal((await equipmentAction("click","Show preferences")).status,"EFFECT_BLOCKED");
+    assert.equal((await equipmentAction("click","Save equipment")).status,"EFFECT_BLOCKED");
+    assert.deepEqual([unverifiedGets,unreviewedEffectHits],[0,0]);
+    assert.equal((await equipmentAction("open","Next equipment")).status,"OK");
+    await observeEquipment("Equipment detail 2");
+    assert.deepEqual([ordinaryDocs,ordinaryAssets,ordinaryData],[2,2,2]);
+    const foreignObject={...ordinary,path:ordinary.path.replace(equipmentIds[0],foreignEquipment)};
+    assert.equal(parse(await call(a,"browser_navigate",foreignObject)).status,"FORBIDDEN");
+    await observeEquipment("Equipment detail 2");
     const reviewUrl=origin+"/native-login/browser-review/";
     const review=await a.context.newPage(),foreign=await b.context.newPage();
     await review.goto(reviewUrl);
@@ -1109,6 +1165,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const label="Approve all listed reads";
     assert.equal(await foreign.getByRole("button",{name:label}).count(),0);
     assert.equal(await review.getByRole("button",{name:"Approve wrong-build"}).count(),0);
+    assert.equal(await review.getByRole("button",{name:"Approve ordinary-equipment"}).count(),0);
     const form=review.getByRole("button",{name:label});
     const saved=await form.evaluate(button=>Object.fromEntries(new FormData(button.form,button)));
     const rejected=await b.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},form:saved});

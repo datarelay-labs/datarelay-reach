@@ -1,5 +1,5 @@
-// Private operator-reviewed contracts. The service owner may activate an exact
-// contract on a live binding. Neither MCP nor page content can declare one.
+// Private operator-reviewed contracts. Ordinary contracts take effect after
+// native hand-back. Other contracts require the trusted member's approval.
 import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 
@@ -10,11 +10,31 @@ const id=value=>typeof value==="string"&&/^[a-z][a-z0-9_-]{0,63}$/u.test(value);
 const pathname=value=>typeof value==="string"&&/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/u.test(value)&&
  !value.split("/").some(segment=>segment==="."||segment==="..");
 
+// A typed segment can represent reviewed object reads without admitting a
+// prefix, an arbitrary regular expression, or route names in place of IDs.
+const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const matchesPath=(candidate,pattern)=>{
+ if(!pattern.includes("/{uuid}"))return candidate===pattern;
+ const actual=candidate.split("/"),expected=pattern.split("/");
+ return actual.length===expected.length&&expected.every((segment,index)=>
+  segment==="{uuid}"?uuid.test(actual[index]):segment===actual[index]);
+};
+const loginPaths=new Set(["/login","/checkauthentication","/landing","/mfaverify","/mfasetup","/totp","/backupcode","/logout"]);
+const ordinaryRead=({path,destination})=>{
+ const lower=path.toLowerCase();
+ return !loginPaths.has(lower)&&!/^\/(?:auth|local|api\/auth)(?:\/|$)/u.test(lower)&&destination!=="iframe"&&
+  (destination!=="document"||!/^\/api(?:\/|$)/u.test(lower));
+};
+const contractPath=(path,ordinary)=>pathname(path)||(ordinary&&typeof path==="string"&&path.includes("/{uuid}")&&
+ pathname(path.replaceAll("/{uuid}","/validated-id"))&&path.split("/").every(segment=>
+  !segment.includes("{")&&!segment.includes("}")||segment==="{uuid}"));
+
 export function reviewedBrowserReads(entries=[]){
  if(!Array.isArray(entries)||entries.length>32)throw Error("Invalid reviewed browser reads");
  const ids=new Set();
  return Object.freeze(entries.map(entry=>{
-  if(!exact(entry,["id","origin","pin","build_sha256","reads"])||!id(entry.id)||ids.has(entry.id)||
+  const ordinary=entry?.activation==="ordinary";
+  if(!exact(entry,["id","origin","pin","build_sha256","reads",...(ordinary?["activation"]:[])])||!id(entry.id)||ids.has(entry.id)||
      !/^[a-f0-9]{64}$/u.test(entry.build_sha256)||!Array.isArray(entry.reads)||
      entry.reads.length<1||entry.reads.length>128)throw Error("Invalid reviewed browser read contract");
   const target=settings(entry.origin,entry.pin);
@@ -22,7 +42,7 @@ export function reviewedBrowserReads(entries=[]){
   ids.add(entry.id);
   const reads=entry.reads.map(read=>{
    if(!exact(read,["method","path","destination"])||!["GET","HEAD"].includes(read.method)||
-      !pathname(read.path)||!destinations.has(read.destination))
+      !contractPath(read.path,ordinary)||!destinations.has(read.destination)||ordinary&&!ordinaryRead(read))
     throw Error("Invalid reviewed browser request");
    return Object.freeze({...read});
   });
@@ -32,11 +52,16 @@ export function reviewedBrowserReads(entries=[]){
 }
 
 export function createReviewedBrowserScope(contracts,origin,pin){
- const eligible=contracts.filter(contract=>contract.origin===origin&&contract.pin===pin&&contract.build_sha256===buildDigest);
+ const matching=contracts.filter(contract=>contract.origin===origin&&contract.pin===pin&&contract.build_sha256===buildDigest);
+ const eligible=matching.filter(contract=>contract.activation!=="ordinary");
+ const ordinary=matching.filter(contract=>contract.activation==="ordinary").flatMap(contract=>contract.reads);
  const reads=eligible.flatMap(contract=>contract.reads);
- let activeId=null,activeReads=[];
- const document=path=>activeReads.some(read=>read.destination==="document"&&read.method==="GET"&&read.path===path);
+ let activeId=null,activeReads=[],ordinaryEnabled=false;
+ const allowed=(method,path,destination)=>activeReads.some(read=>read.method===method&&read.destination===destination&&read.path===path)||
+  ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path));
+ const document=path=>typeof path==="string"&&allowed("GET",path,"document");
  return Object.freeze({
+  enableOrdinary:()=>{ordinaryEnabled=true;},
   choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
   activate:id=>{
    if(id==="*"&&eligible.length>1){
@@ -56,10 +81,9 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    let url;
    try{url=new URL(value);}catch{return false;}
    return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
-    activeReads.some(read=>read.destination==="iframe"&&read.method==="GET"&&read.path===url.pathname);
+    allowed("GET",url.pathname,"iframe");
   },
-  allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.search&&
-   ["GET","HEAD"].includes(method)&&!(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&
-   activeReads.some(read=>read.method===method&&read.path===url.pathname&&read.destination===fetchDest)
+  allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
+   !(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&allowed(method,url.pathname,fetchDest)
  });
 }
