@@ -205,10 +205,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.
     reviewedBrowserReads:async()=>reviewedScope&&(await verifyAI()).authenticated===true?
-      {generation:reviewGeneration,choices:reviewedScope.choices()}:null,
+      {generation:reviewGeneration,choices:reviewedScope.choices(),active:reviewedScope.activeId()}:null,
     approveBrowserReads:async(id,generation,stillCurrent)=>{
       if(!reviewedScope||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
-         !await stillCurrent()||phase!=="AI"||generation!==reviewGeneration||!reviewedScope.activate(id))return false;
+         !await stillCurrent()||phase!=="AI"||generation!==reviewGeneration)return false;
+      if(id===null)reviewedScope.clear();
+      else if(!reviewedScope.activate(id))return false;
       reviewGeneration=randomUUID();
       clearBrowserOutput();
       artifacts.clear();

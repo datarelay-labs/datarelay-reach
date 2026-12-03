@@ -11,6 +11,7 @@ The [candidate inventory](NATIVE_CANDIDATE_INVENTORY.md) records guarded mutatio
 | Ordinary Case handling | `case.rename` | Reviewed build, native PUT by exact Case ID and name, tenant and expected-name preflight, native RBAC and saved-state comparison | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for denial, stale baseline and saved name; real authorized change and cleanup NOT_RUN |
 | System notification baseline | `system.notification.settings` | Read four native trigger flags and the recipient toggle. Recipient details are excluded. | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for saved metadata; delivery NOT_RUN |
 | Saved query maintenance | `query.saved.detail`, `query.saved.rename` | Read by exact ID. Rename validates the current name, sends only the new name, checks native authorization, and verifies conditions and scope are preserved. | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for native dispatch and readback; real DP NOT_RUN |
+| Ingestion and parser check | `ingestion.syslog.verify` | Native read-only query with fixed Syslog index, exact tenant/source/parser/event type, and bounded time window | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for a normalized sample and empty result; live ingestion NOT_RUN |
 
 Results retain native denial and errors. The public dispatcher rejects caller-supplied tenant scope and unknown operations, preserves the authenticated binding, and invalidates a hung operation on timeout.
 

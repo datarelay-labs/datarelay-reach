@@ -18,13 +18,16 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
   if(!entry||!entry.live())return res.sendStatus(404);
   const review=await entry.binding.reviewedBrowserReads();
   if(!review||!entry.live()||await authorizeOwner(req)!==entry.owner)return res.sendStatus(404);
-  const options=review.choices.map(({id,pages})=>'<li><form method="post" action="'+browserReviewPath+'">'+
+  const form='<form method="post" action="'+browserReviewPath+'">'+
    '<input type="hidden" name="binding" value="'+entry.id+'"><input type="hidden" name="generation" value="'+
-   esc(review.generation)+'"><button name="contract" value="'+esc(id)+'">Approve '+esc(id)+
+   esc(review.generation)+'">';
+  const options=review.choices.map(({id,pages})=>"<li>"+form+'<button name="contract" value="'+esc(id)+'">Approve '+esc(id)+
    "</button> "+pages.map(esc).join(", ")+"</form></li>").join("");
   return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
    "<h1>DP browser reads</h1><p>"+esc(entry.target)+"</p>"+
-   (options?"<p>Review and approve a read contract for this connection.</p><ul>"+options+"</ul>":"<p>No reviewed reads are available.</p>"));
+   (options?"<p>Review and approve a read contract for this connection.</p><ul>"+options+"</ul>":"<p>No reviewed reads are available.</p>")+
+   (review.active?"<p>Active contract "+esc(review.active)+".</p>"+form+
+    '<button name="contract" value="">Revoke browser read approval</button></form>':""));
  });
  router.post("/browser-review/",(req,res,next)=>req.get("origin")===origin?next():res.sendStatus(403),
   express.urlencoded({extended:false,limit:"1kb",parameterLimit:3}),async(req,res)=>{
@@ -32,10 +35,11 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
    const {binding,contract,generation}=req.body??{};
    if(!entry||binding!==entry.id||!entry.live())return res.sendStatus(404);
    if(typeof contract!=="string"||typeof generation!=="string"||
-      !await entry.binding.approveBrowserReads(contract,generation,async()=>await authorizeOwner(req)===entry.owner&&entry.live()))
+      !await entry.binding.approveBrowserReads(contract||null,generation,async()=>await authorizeOwner(req)===entry.owner&&entry.live()))
     return res.sendStatus(403);
    return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
-    "<h1>Read contract approved</h1><p>Return to your assistant to use the approved pages.</p>");
+    (contract?"<h1>Read contract approved</h1><p>Return to your assistant to use the approved pages.</p>":
+     "<h1>Read approval revoked</h1>"));
   });
  return Object.freeze({
   router,

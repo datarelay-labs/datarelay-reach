@@ -142,6 +142,18 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      }
      return json({data:{id:"test-query",cust_id:"tenant-"+name,org_id:"org-"+label,type:"query",name:queryName,conditions:queryConditions}});
     }
+    if(req.url==="/api/queries/_test"&&req.method==="POST"&&hasSession){
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.equal(body.cust_id,"tenant-"+name);
+     assert.deepEqual(body.data_source,["aella-syslog-*"]);
+     if(body.conditions.conditions[0].conditions[0].value[0]!=="fixture-source")return json({data:{total:0,results:[]}});
+     return json({data:{total:1,results:[{_source:{
+      tenantid:"tenant-"+name,timestamp:body.time_range.from*1000,event_type:"fixture-event",
+      msg_origin:{source:"fixture-source",processor:{name:"fixture-parser",type:"log_forwarder"}},raw_message:"private-fixture"
+     }}]}});
+    }
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
     const caseId=/^\/api\/cases\/(case-1|read-only-case|foreign-case)$/u.exec(req.url)?.[1];
@@ -216,7 +228,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
   roster.captureSurfaces=reuse?["dashboard","page"]:["dashboard"];
   if(reuse)roster.reviewedBrowserReads=[{id:"fixture-inventory",origin:"https://127.0.0.1:"+dpPortA,
-   pin:"sha256//"+dpA.pin,build_sha256:buildDigest,reads:[{path:"/fixture-inventory",destination:"document"}]}];
+   pin:"sha256//"+dpA.pin,build_sha256:buildDigest,reads:[{method:"GET",path:"/fixture-inventory",destination:"document"}]}];
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
@@ -577,6 +589,14 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.deepEqual(parse(await call(a,"execute_operation",savedQuery)),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
     assert.equal(queryUpdates,1);
     assert.equal(leakedEffectHeaders,0);
+    const start=Date.now()-2000,end=start+1000;
+    const syslog={operation_id:"ingestion.syslog.verify",parameters:{
+     source:"fixture-source",parser:"fixture-parser",event_type:"fixture-event",start,end
+    }};
+    assert.deepEqual(parse(await call(a,"execute_operation",syslog)),{status:"OK",data:{
+     window_start:start,window_end:end,reported_total:1,completeness:"unverified",sample:"normalized_match"
+    }});
+    assert.equal(parse(await call(a,"execute_operation",{...syslog,parameters:{...syslog.parameters,source:"absent"}})).data.sample,"not_observed");
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
@@ -619,6 +639,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
     assert.equal(parse(await call(b,"browser_navigate",target)).status,"INVALID_INPUT");
+    await ownerReview.goto(reviewUrl);
+    await ownerReview.getByRole("button",{name:"Revoke browser read approval"}).click();
+    await ownerReview.getByRole("heading",{name:"Read approval revoked"}).waitFor();
+    assert.equal(parse(await call(a,"browser_observe",{view:"interactive"})).status,"SURFACE_NOT_OBSERVED");
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
     const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
      form:{client_id:clientId,token:a.refreshToken}});

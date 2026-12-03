@@ -7,6 +7,8 @@ const string={type:"string"};
 const caseName={type:"string",minLength:1,maxLength:200};
 const queryName={type:"string",pattern:"^[A-Za-z0-9_. -]+$",minLength:1,maxLength:256};
 const notificationFlags=["use_recipient","license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
+const timestamp={type:"integer",minimum:0};
+const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
   for(const child of Object.values(value))freeze(child);
@@ -29,6 +31,10 @@ export const publicNativeOperations=freeze([
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
  spec("system.notification.settings","Read saved system notification flags","system",object({}),
   object(Object.fromEntries(notificationFlags.map(flag=>[flag,{type:"boolean"}])))),
+ spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
+  object({source:syslogValue,parser:syslogValue,event_type:syslogValue,start:timestamp,end:timestamp}),
+  object({window_start:timestamp,window_end:timestamp,reported_total:timestamp,completeness:{const:"unverified"},
+   sample:{enum:["not_observed","parser_error","normalized_match"]}})),
  spec("query.saved.detail","Read a saved query's ID and name","detection",object({id:identifier}),
   object({id:identifier,name:string})),
  spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
@@ -50,6 +56,8 @@ export function createPublicNativeDispatcher(proof){
    case "system.notification.settings":
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id);
+   case "ingestion.syslog.verify":
+    return proof.inspectInventoryCandidate(id,parameters);
    case "query.saved.rename":{
     const result=await proof.renameSavedQueryCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;

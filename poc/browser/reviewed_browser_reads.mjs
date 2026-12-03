@@ -21,11 +21,12 @@ export function reviewedBrowserReads(entries=[]){
   if(target.origin!==entry.origin||!target.pin)throw Error("Invalid reviewed browser target");
   ids.add(entry.id);
   const reads=entry.reads.map(read=>{
-   if(!exact(read,["path","destination"])||!pathname(read.path)||!destinations.has(read.destination))
+   if(!exact(read,["method","path","destination"])||!["GET","HEAD"].includes(read.method)||
+      !pathname(read.path)||!destinations.has(read.destination))
     throw Error("Invalid reviewed browser request");
    return Object.freeze({...read});
   });
-  if(!reads.some(read=>read.destination==="document"))throw Error("Reviewed browser document required");
+  if(!reads.some(read=>read.destination==="document"&&read.method==="GET"))throw Error("Reviewed browser document required");
   return Object.freeze({...entry,reads:Object.freeze(reads)});
  }));
 }
@@ -33,7 +34,7 @@ export function reviewedBrowserReads(entries=[]){
 export function createReviewedBrowserScope(contracts,origin,pin){
  const eligible=contracts.filter(contract=>contract.origin===origin&&contract.pin===pin&&contract.build_sha256===buildDigest);
  let active=null;
- const document=path=>active?.reads.some(read=>read.destination==="document"&&read.path===path)===true;
+ const document=path=>active?.reads.some(read=>read.destination==="document"&&read.method==="GET"&&read.path===path)===true;
  return Object.freeze({
   choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
   activate:id=>{
@@ -42,10 +43,11 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    active=contract;
    return true;
   },
+  activeId:()=>active?.id??null,
   clear:()=>{active=null;},
   document,
   allow:({url,method,fetchDest,fetchSite,body})=>active!==null&&url.origin===origin&&!url.search&&
    ["GET","HEAD"].includes(method)&&!(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&
-   active.reads.some(read=>read.path===url.pathname&&read.destination===fetchDest)
+   active.reads.some(read=>read.method===method&&read.path===url.pathname&&read.destination===fetchDest)
  });
 }
