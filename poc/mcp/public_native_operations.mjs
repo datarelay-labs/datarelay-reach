@@ -130,6 +130,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,...logSourceRouting,address_count:{type:"integer",minimum:1}}),"write"),
  spec("enrichment.private_ip.contains","Check if an exact IPv4 CIDR is saved in tenant Private IP Enrichment","data",
   object({cidr:ipv4Cidr}),object({cidr:ipv4Cidr,range_saved:{type:"boolean"}})),
+ spec("enrichment.dns_tracking.add","Add domains to tenant DNS Tracking while keeping stored domains","data",
+  object({domains:{type:"array",minItems:1,uniqueItems:true,items:{type:"string",minLength:1,maxLength:253}}}),
+  object({domain_count:timestamp,added_count:timestamp}),"write"),
  spec("enrichment.private_ip.add","Add IPv4 CIDRs to tenant Private IP Enrichment while keeping stored ranges","data",
   object({cidr:{type:"array",minItems:1,uniqueItems:true,items:ipv4Cidr}}),
   object({range_count:timestamp,added_count:timestamp}),"write"),
@@ -243,6 +246,10 @@ export function createPublicNativeDispatcher(proof){
    case "enrichment.custom_geo.coordinates.update":{
     const result=id==="enrichment.custom_geo.create"?await proof.createCustomGeoOverrideCandidate(parameters):
      await proof.updateCustomGeoCoordinatesCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "enrichment.dns_tracking.add":{
+    const result=await proof.addDnsTrackingDomainsCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "enrichment.private_ip.add":{

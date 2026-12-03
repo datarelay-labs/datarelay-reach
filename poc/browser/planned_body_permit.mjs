@@ -249,3 +249,13 @@ export function customGeoUpdateBody(body,parameters,{before}){
  expected.cust_id=entry.cust_id;
  return isDeepStrictEqual(entry,expected);
 }
+
+export function dnsTrackingBody(body,{domains},{before}){
+ if(!Array.isArray(before)||before.some(value=>typeof value!=="string")||new Set(before).size!==before.length||
+    Object.keys(body).length!==1||!Array.isArray(body.upsert)||body.upsert.length!==1)return false;
+ const [entry]=body.upsert;
+ if(!plain(entry)||Object.keys(entry).length!==2||typeof entry.cust_id!=="string"||!identifier.test(entry.cust_id)||
+    !Array.isArray(entry.domains))return false;
+ const merged=[...new Set([...before,...domains])];
+ return merged.length>before.length&&isDeepStrictEqual(entry.domains,merged);
+}

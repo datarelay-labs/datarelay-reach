@@ -124,6 +124,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  let privateIpRanges=["198.51.100.0/24"],privateIpEdits=0;
   let customGeoRows=[{ip:"192.0.2.5",latitude:1.5,longitude:-2.5,countryName:"Fixture land",city:"Fixture city",internal:"omit"}];
   let customGeoEntries=[];
+  let dnsTrackingDomains=["known.example"],dnsTrackingEdits=0;
  let athWatcher=null,athWrites=0,athActive=false;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
@@ -242,6 +243,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      assert.deepEqual(body,{upsert:[{cust_id:tenant,cidr:["198.51.100.0/24","192.0.2.0/24"]}]});
      privateIpRanges=body.upsert[0].cidr;
      privateIpEdits++;
+     return json({});
+    }
+    if(req.url==="/api/enrich/dns_tracking"+query&&req.method==="GET"&&hasSession)
+     return json({data:[{cust_id:tenant,org_id:"org-"+label,domains:dnsTrackingDomains}]});
+    if(req.url==="/api/enrich/dns_tracking"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.deepEqual(body,{upsert:[{cust_id:tenant,domains:["known.example","tracked.example"]}]});
+     dnsTrackingDomains=body.upsert[0].domains;
+     dnsTrackingEdits++;
      return json({});
     }
     if(req.url==="/api/enrich/custom_geo"+query&&req.method==="GET"&&hasSession)
@@ -1024,6 +1037,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      {status:"OK",data:{ip:"192.0.2.6",override:null}});
     assert.equal(privateIpEdits,1);
     assert.equal(leakedEffectHeaders,0);
+    const dns={operation_id:"enrichment.dns_tracking.add",parameters:{domains:["tracked.example"]}};
+    assert.deepEqual(parse(await call(b,"execute_operation",dns)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...dns,parameters:{domains:["bad_domain!"]}})),{status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",dns)),{status:"OK",data:{domain_count:2,added_count:1}});
+    assert.deepEqual(parse(await call(a,"execute_operation",dns)),{status:"UNCHANGED",data:{domain_count:2,added_count:0}});
+    assert.equal(dnsTrackingEdits,1);
     const geoCreate={operation_id:"enrichment.custom_geo.create",
      parameters:{ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Fixture town"}};
     assert.deepEqual(parse(await call(b,"execute_operation",geoCreate)),{status:"FORBIDDEN"});

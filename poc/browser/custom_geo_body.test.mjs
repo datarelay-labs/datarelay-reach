@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {customGeoCreateBody,customGeoUpdateBody} from "./planned_body_permit.mjs";
+import {customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody} from "./planned_body_permit.mjs";
 
 const create={ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Town"};
 const entry={ip:"192.0.2.9",latitude:"35.5",longitude:"139.5",countryName:"Japan",countryCode:"JP",city:"Town",region:"",cust_id:"tenant-a"};
@@ -29,4 +29,16 @@ test("custom geo update preserves the stored row and changes only the requested 
  const {labels,expected_labels,...coordinatesOnly}=update;
  const {countryName,countryCode,...rest}=updated;
  assert.equal(customGeoUpdateBody({upsert:[{...rest,countryName:"Japan",countryCode:"JP"}]},coordinatesOnly,{before}),true);
+});
+
+test("dns tracking add keeps stored domains and adds only the requested new ones", () => {
+ const before=["known.example"],entry={cust_id:"tenant-a",domains:["known.example","tracked.example"]};
+ const input={domains:["tracked.example","known.example"]};
+ assert.equal(dnsTrackingBody({upsert:[entry]},input,{before}),true);
+ for(const changed of [{...entry,domains:["tracked.example"]},{...entry,domains:["tracked.example","known.example"]},
+  {...entry,domains:[...entry.domains,"extra.example"]},{...entry,cust_id:"a/b"},{...entry,extra:1}])
+  assert.equal(dnsTrackingBody({upsert:[changed]},input,{before}),false);
+ assert.equal(dnsTrackingBody({upsert:[entry,entry]},input,{before}),false);
+ assert.equal(dnsTrackingBody({upsert:[{cust_id:"tenant-a",domains:["known.example"]}]},{domains:["known.example"]},{before}),false);
+ assert.equal(dnsTrackingBody({upsert:[entry]},input,{before:null}),false);
 });

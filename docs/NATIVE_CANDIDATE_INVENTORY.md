@@ -69,7 +69,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowNotificationFlagUpdate` | `updateNotificationFlag` | Private candidate |
 | `allowNotificationRecipientsUpdate` | `updateNotificationRecipients` | Private candidate |
 | `allowPrivateIpAdd` | `addPrivateIpRanges` | `enrichment.private_ip.add` |
-| `allowDnsTrackingAdd` | `addDnsTrackingDomains` | Private candidate |
+| `allowDnsTrackingAdd` | `addDnsTrackingDomains` | `enrichment.dns_tracking.add` |
 | `allowCustomGeoCreate` | `createCustomGeoOverride` | `enrichment.custom_geo.create` |
 | `allowCustomGeoUpdate` | `updateCustomGeoCoordinates` | `enrichment.custom_geo.coordinates.update` |
 | `reportDestinations.length` | `changeReportScheduleDay` | Private candidate |
