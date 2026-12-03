@@ -41,4 +41,6 @@ On the exact candidate, the real user must complete one coherent trusted login j
 
 P1-A supplements U02/U14/U15: actual clients discover semantic controls and execute an authorized DP workflow using API search, exact-object navigation, dynamic references, readiness, filter/readback and graph/vision as needed. Verify accurate targets, stale/foreign rejection, partial/error handling and original device-pixel PNG evidence (FHD/QHD/4K as qualified); render user-template PPTX and DOCX and compare embedded bytes. Record tool calls, latency distributions and resource measurements in 1/10-user workload. No synthetic fixture or reference-tool result substitutes for actual client/DP acceptance.
 
+For each U14 output, run `python3 tools/verify_client_png.py --document <client-output.docx-or-pptx> --original <materialized-original.png> --sha256 <native-capture-sha256>`. It compares capture metadata with the materialized original and verifies that a document image relationship references matching embedded bytes. Record rendered visibility separately for the same file.
+
 G06 adds independent generic-core compatibility evidence to the existing real-client DP missions. Adapter-free fixtures do not replace real product effects, native identity, actual client files or the exact-candidate gates. A failed initial login is a mandatory finding, not NOT_RUN or PASS.
