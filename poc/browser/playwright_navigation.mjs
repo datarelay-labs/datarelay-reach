@@ -210,21 +210,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-          const origin_url=page.url();
-          const opened=await leased(async()=>{
-            try{
-              const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
-              if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
-              if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
-              return scope()?{status:"OK",data:{...scope(),outcome:"OPENED"}}:{status:"SURFACE_NOT_OBSERVED"};
-            }catch{return {status:"UPSTREAM_ERROR"};}
-          },{surface:data.surface});
-          // A refused or failed navigation must not strand the assistant on an empty error document: return to the
-          // page it was working on (the history entry is the one the lease started from).
-          if(opened.status!=="OK"&&page.url()!==origin_url){
-            try{await page.goBack({waitUntil:"domcontentloaded",timeout:budget(8000,reservation)});}catch{}
-          }
-          return opened;
+          const path=destination.pathname+destination.search;
+          return recoverNavigation(()=>leased(async()=>{
+            const result=await followTarget({surface:"page",path},path,reservation,true);
+            return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
+          },{surface:data.surface}),reservation);
         }
         if(!target)return {status:"EFFECT_NOT_REVIEWED"};
         if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
@@ -232,14 +222,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
         // Navigate the reviewed GET target directly. A page's click handler
         // may run unrelated effects even when the href is otherwise allowed.
-        try{
-          const path=navigationTarget(target);
-          const outcome=await followTarget(target,path,reservation);
-          if(outcome.status!=="OK")return outcome;
-          const current=new URL(page.url());
-          return current.pathname+current.search===path&&!current.hash?outcome:{status:"SURFACE_NOT_OBSERVED"};
-        }
-        catch{return {status:"UPSTREAM_ERROR"};}
+        const path=navigationTarget(target);
+        return recoverNavigation(()=>followTarget(target,path,reservation,true),reservation);
       }
       if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
       return genericAct(input,data,element,stillCurrent,actionTimeout,reservation);
@@ -348,14 +332,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);
     if(!path)return invalid();
-    return run(()=>followTarget(parameters,path,reservation),reservation);
+    return run(()=>recoverNavigation(()=>followTarget(parameters,path,reservation),reservation),reservation);
   }
-  async function followTarget(parameters,path,reservation){
-    const response=await page.goto(origin+path,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
-    if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
-    if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
-    if(response?.ok()!==true||!targetIsCurrent(parameters))return {status:"SURFACE_NOT_OBSERVED"};
-    return {status:"OK",data:scope()};
+  async function recoverNavigation(perform,reservation){
+    const previous=scope()?new URL(page.url()):null,generation=clientGeneration;
+    let success=false;
+    try{
+      const result=await perform();
+      success=result.status==="OK";
+      return result;
+    }finally{
+      // The page can insert its own history entries. Only revisit the exact previously authorized URL.
+      if(!success&&previous&&!previous.username&&!previous.password&&!previous.hash&&page.url()!==previous.href&&
+         (!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
+        try{
+          if((await verify()).authenticated===true&&generation===clientGeneration&&
+             (!reservation||performance.now()<reservation.expires))
+            await page.goto(previous.href,{waitUntil:"domcontentloaded",timeout:budget(8000,reservation)});
+        }catch{}
+      }
+    }
+  }
+  async function followTarget(parameters,path,reservation,exactAddress=false){
+    try{
+      const destination=new URL(path,origin);
+      const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
+      if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
+      if(response?.ok()!==true||!targetIsCurrent(parameters)||(exactAddress&&page.url()!==destination.href))
+        return {status:"SURFACE_NOT_OBSERVED"};
+      return {status:"OK",data:scope()};
+    }catch{return {status:"UPSTREAM_ERROR"};}
   }
   const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
   const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture,...objectTool});

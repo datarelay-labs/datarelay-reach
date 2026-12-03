@@ -314,9 +314,14 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    await page.goto(origin+"/home");
    observed=(await ui.observe({view:"interactive"})).data;
    assert.deepEqual(await open("Redirected Case"),{status:"SURFACE_NOT_OBSERVED"});
-   await page.goto(origin+"/home");
+   assert.equal(page.url(),origin+"/home");
    observed=(await ui.observe({view:"interactive"})).data;
    assert.deepEqual(await open("Redirected Filter"),{status:"SURFACE_NOT_OBSERVED"});
+   assert.equal(page.url(),origin+"/home");
+   assert.deepEqual(requests.slice(-6),[
+    ["GET","/cases/case-detail/redirected"],["GET","/cases/case-detail/different"],["GET","/home"],
+    ["GET","/cases/case-detail/case-filter"],["GET","/cases/case-detail/case-filter?unreviewed=value"],["GET","/home"]
+   ]);
  }finally{
    await browser.close();
    await new Promise(resolve=>server.close(resolve));
