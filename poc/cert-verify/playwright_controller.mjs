@@ -3,6 +3,7 @@
 // delivery channel. No client can select a DP, account, pin, or effect policy.
 import {isIP} from "node:net";
 import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
+import {classifyRequest} from "../browser/effect_gate.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createBrowserReviewChannel} from "../mcp/browser_review_channel.mjs";
@@ -24,17 +25,19 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,continueUrl:typeof loginLink==="function"?"/authorize?continue=1&returned=1":null});
  const review=createBrowserReviewChannel({origin:url.origin,authorizeOwner});
  const approved=new WeakMap(),outstanding=new Set();
- // What the browser policy refuses is reported once per mode and short path: no query, identifier or body.
+ // A native path may itself carry member data or a temporary login identifier.
  const refused=new Set();
  const guardedAllow=request=>{
    const allowed=allowPlaywrightRequest(request);
    if(allowed===true||typeof onDiagnostic!=="function")return allowed;
    try{
-     const mode=typeof request?.mode==="string"?request.mode.replace(/[^A-Za-z_]/gu,"").slice(0,16):"";
-     const parts=String(request?.url?.pathname??"").split("/").filter(Boolean).map(part=>/^[A-Za-z0-9_.-]{1,32}$/u.test(part)?part:"?");
-     const path="/"+parts.slice(0,["api","auth"].includes(parts[0])?2:1).join("/");
-     const key=mode+" "+path;
-     if(!refused.has(key)&&refused.size<64){refused.add(key);onDiagnostic({kind:"native_policy",reason:"denied",mode,path});}
+     const mode=["HUMAN","HUMAN_VERIFIED","AI","CLEANUP","CLOSED"].includes(request.mode)?request.mode:"UNKNOWN";
+     const category=classifyRequest(request);
+     const key=mode+" "+category;
+     if(!refused.has(key)){
+       refused.add(key);
+       onDiagnostic({kind:"native_policy",reason:"denied",mode,category});
+     }
    }catch{}
    return allowed;
  };

@@ -159,10 +159,10 @@ test("transport diagnostics retain only fixed phase, failure category and durati
    {event:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30}]);
 });
 
-test("browser policy denials log mode and a short path only",()=>{
- const lines=[];const log=diagnosticLogger(line=>lines.push(line));
- log({kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices",url:"https://dp.invalid/api/devices?token=x",cookie:"c"});
- log({kind:"native_policy",reason:"denied",mode:"m".repeat(100),path:"p".repeat(200)});
- assert.deepEqual(JSON.parse(lines[0]),{event:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices"});
- assert.equal(JSON.parse(lines[1]).mode.length,16);assert.equal(JSON.parse(lines[1]).path.length,64);
+test("browser policy denials log only the fixed mode and request category",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"native_policy",reason:"denied",mode:"HUMAN",category:"render",path:"/fixture-secret",cookie:"c"});
+ log({kind:"native_policy",reason:"denied",mode:"fixture-secret",category:"render"});
+ log({kind:"native_policy",reason:"denied",mode:"HUMAN",category:"fixture-secret"});
+ assert.deepEqual(lines,[{event:"native_policy",reason:"denied",mode:"HUMAN",category:"render"}]);
 });

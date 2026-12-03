@@ -114,8 +114,9 @@ export function diagnosticLogger(write){
    return;
   }
   if(event?.kind==="native_policy"){
-   // A refused browser request: mode and a short path, never a query, identifier or body.
-   write(JSON.stringify({event:"native_policy",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,mode:typeof event.mode==="string"?event.mode.slice(0,16):undefined,path:typeof event.path==="string"?event.path.slice(0,64):undefined}));
+   if(event.reason==="denied"&&["HUMAN","HUMAN_VERIFIED","AI","CLEANUP","CLOSED","UNKNOWN"].includes(event.mode)&&
+      ["navigation","render","read","effect"].includes(event.category))
+    write(JSON.stringify({event:"native_policy",reason:event.reason,mode:event.mode,category:event.category}));
    return;
   }
   if(event?.kind==="client_metadata"){

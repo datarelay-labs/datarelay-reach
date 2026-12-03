@@ -82,7 +82,7 @@ test("a service lease is released exactly when its request can no longer become 
  assert.equal(controller.consentIdentify(),"alice");assert.equal(controller.consentSignInPath,null);
 });
 
-test("requests the browser policy refuses are reported by mode and two path segments only, once each",async()=>{
+test("requests the browser policy refuses are reported by mode and fixed request category, once each",async()=>{
  const resource="https://fixture.invalid/mcp";
  const pin="sha256//"+Buffer.alloc(32).toString("base64");
  const events=[],opened=[];
@@ -95,11 +95,14 @@ test("requests the browser policy refuses are reported by mode and two path segm
  assert.equal(await controller.approve(request,{member:"alice"}),true);
  await controller.prepareNativeBinding(request,()=>{});
  const allow=opened[0].allowRequest;
- const ask=(mode,path,search="")=>allow({url:new URL("https://dp-fixture.invalid"+path+search),method:"GET",mode,contentType:undefined,body:Buffer.alloc(0)});
+ const ask=(mode,path,search="",fetchDest="empty")=>allow({url:new URL("https://dp-fixture.invalid"+path+search),
+  method:"GET",mode,fetchDest,contentType:undefined,body:Buffer.alloc(0)});
  assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
  assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
  assert.equal(ask("HUMAN_VERIFIED","/api/cases/9f8e7d6c5b4a3210","?token=secret"),false);
+ assert.equal(ask("HUMAN_VERIFIED","/sso/callback-fixture-secret","","document"),false);
  assert.equal(ask("HUMAN_VERIFIED","/login"),true);
- assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",path:"/api/devices"},{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",path:"/api/cases"}]);
- assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor/);
+ assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",category:"read"},
+  {kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",category:"navigation"}]);
+ assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor|devices|sso/);
 });
