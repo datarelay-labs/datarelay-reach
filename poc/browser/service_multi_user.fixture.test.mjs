@@ -73,7 +73,11 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
  const config={version:1,mode:"central",resource:origin+"/mcp",redirects:["https://client.example.invalid/callback"],port:gatewayPort,maxSessions:10,rustProfile:"debug"};
- if(!(await playwrightDeploymentPreflight(config)).prerequisites_ready)return t.skip("native runtime prerequisites are not installed here");
+ const readiness=await playwrightDeploymentPreflight(config);
+ if(!readiness.prerequisites_ready){
+  assert.notEqual(process.env.ISOC_POLICY_FIXTURE_REQUIRED,"1",JSON.stringify(readiness));
+  return t.skip("native runtime prerequisites are not installed here");
+ }
  const dir=await mkdtemp(join(tmpdir(),"isoc-service-"));
  let child,browser,service,out="",err="";
  const servers=[];

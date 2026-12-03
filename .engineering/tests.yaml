@@ -78,6 +78,26 @@ scenarios:
       - "human login admits dynamic resource reads but refuses unreviewed submissions before and after native account proof"
     release_gate: true
 
+  - id: POC-BROWSER-POLICY-PR-001
+    cost: medium
+    estimated_seconds: 100
+    timeout_seconds: 420
+    agent_default: false
+    scope: integration
+    name: Central browser authorization and Native dispatch
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && cargo build --locked --manifest-path ../rust-core/Cargo.toml --bin native_execution && npm run test:fixture:policy"
+    invariants:
+      - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
+      - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
+    release_gate: false
+
   - id: POC-BROWSER-FIXTURE-001
     cost: medium
     estimated_seconds: 60

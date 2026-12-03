@@ -11,3 +11,9 @@ The central DP binding uses the version-specific Native proof and the public reg
 Results retain native denial and errors. The public dispatcher rejects caller-supplied tenant scope and unknown operations, preserves the authenticated binding, and invalidates a hung operation on timeout.
 
 The Case rename handler grants a single exact request in the private relay. It binds the normalized bytes to a short-lived marker that the relay strips before forwarding to the DP. An ordinary page request with identical bytes cannot use that permit. The handler rereads the Case and compares the saved name and preserved fields. Transport failure after a possible write returns `OUTCOME_UNKNOWN`.
+
+## PR verification
+
+The affected PR integration scenario exercises the authenticated member console, exact Case write and denial, and original PNG paths in Chromium and the central Gateway. The scenario requires the pinned browser and Rust binary so missing prerequisites fail the check.
+
+GitHub started blocking `pull_request_target` by default for public repositories on December 2, 2026. This repository is public, its Actions policies API listed zero configured policies, and its governance workflow started failing before job creation while ordinary PR checks continued running. The pinned Engineering System requires the base-owned trigger. The local governance checker passed, and the separate GitHub gate remains unresolved. [GitHub's enforcement notice](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/).
