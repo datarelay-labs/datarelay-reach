@@ -1,11 +1,14 @@
 // Private operator-reviewed contracts. Ordinary contracts take effect after
 // native hand-back. Other contracts require the trusted member's approval.
+import {createHash} from "node:crypto";
 import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 
 const destinations=new Set(["document","iframe","empty","script","style","font","image","audio","video","track","manifest"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
  Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const digest=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
+const tenantSearch=/^\?cust_id=(?!all-tenants$)([A-Za-z0-9_-]{1,128})$/u;
 const id=value=>typeof value==="string"&&/^[a-z][a-z0-9_-]{0,63}$/u.test(value);
 const pathname=value=>typeof value==="string"&&/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/u.test(value)&&
  !value.split("/").some(segment=>segment==="."||segment==="..");
@@ -35,13 +38,14 @@ export function reviewedBrowserReads(entries=[]){
  return Object.freeze(entries.map(entry=>{
   const ordinary=entry?.activation==="ordinary";
   if(!exact(entry,["id","origin","pin","build_sha256","reads",...(ordinary?["activation"]:[])])||!id(entry.id)||ids.has(entry.id)||
-     !/^[a-f0-9]{64}$/u.test(entry.build_sha256)||!Array.isArray(entry.reads)||
+     !digest(entry.build_sha256)||!Array.isArray(entry.reads)||
      entry.reads.length<1||entry.reads.length>128)throw Error("Invalid reviewed browser read contract");
   const target=settings(entry.origin,entry.pin);
   if(target.origin!==entry.origin||!target.pin)throw Error("Invalid reviewed browser target");
   ids.add(entry.id);
   const reads=entry.reads.map(read=>{
-   if(!exact(read,["method","path","destination"])||!["GET","HEAD"].includes(read.method)||
+   const scopedQuery=ordinary&&read?.query==="native_cust_id"&&read.method==="GET"&&read.destination==="empty";
+   if(!exact(read,["method","path","destination",...(scopedQuery?["query"]:[])])||!["GET","HEAD"].includes(read.method)||
       !contractPath(read.path,ordinary)||!destinations.has(read.destination)||ordinary&&!ordinaryRead(read))
     throw Error("Invalid reviewed browser request");
    return Object.freeze({...read});
@@ -56,14 +60,26 @@ export function createReviewedBrowserScope(contracts,origin,pin){
  const eligible=matching.filter(contract=>contract.activation!=="ordinary");
  const ordinary=matching.filter(contract=>contract.activation==="ordinary").flatMap(contract=>contract.reads);
  const reads=eligible.flatMap(contract=>contract.reads);
- let activeId=null,activeReads=[],ordinaryEnabled=false,closed=false;
- const allowed=(method,path,destination)=>activeReads.some(read=>read.method===method&&read.destination===destination&&read.path===path)||
-  ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path));
+ let activeId=null,activeReads=[],ordinaryEnabled=false,closed=false,tenantDigest=null;
+ function queryMatches(rule,search){
+  if(rule===undefined)return search==="";
+  if(!tenantDigest)return false;
+  const value=tenantSearch.exec(search)?.[1];
+  return !!value&&createHash("sha256").update(value).digest("hex")===tenantDigest;
+ }
+ const allowed=(method,path,destination,search="")=>
+  search===""&&activeReads.some(read=>read.method===method&&read.destination===destination&&read.path===path)||
+  ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path)&&
+   queryMatches(read.query,search));
  const document=path=>typeof path==="string"&&allowed("GET",path,"document");
  const clear=()=>{activeId=null;activeReads=[];};
  return Object.freeze({
-  enableOrdinary:()=>{if(!closed)ordinaryEnabled=true;},
-  close:()=>{closed=true;ordinaryEnabled=false;clear();},
+  enableOrdinary:nativeTenantDigest=>{
+   if(closed||ordinaryEnabled)return;
+   ordinaryEnabled=true;
+   tenantDigest=digest(nativeTenantDigest)?nativeTenantDigest:null;
+  },
+  close:()=>{closed=true;ordinaryEnabled=false;tenantDigest=null;clear();},
   choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
   activate:id=>{
    if(closed)return false;
@@ -86,7 +102,7 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
     allowed("GET",url.pathname,"iframe");
   },
-  allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
-   !(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&allowed(method,url.pathname,fetchDest)
+  allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.username&&!url.password&&!url.hash&&
+   !(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&allowed(method,url.pathname,fetchDest,url.search)
  });
 }

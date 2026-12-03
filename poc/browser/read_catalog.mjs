@@ -5043,8 +5043,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
           new TextEncoder().encode(JSON.stringify([data.user_id,data.name,data.user_role,...optionalScope.map(v=>v??null)])))))
           .map(x=>x.toString(16).padStart(2,"0")).join("");
+        // Trusted startup proof only. The browser relay receives no raw tenant value.
+        const tenant=binding===null&&data.user_role==="tenant"&&typeof data.cust_id==="string"&&
+          /^(?!all-tenants$)[A-Za-z0-9_-]{1,128}$/.test(data.cust_id)?data.cust_id:null;
+        const tenantDigest=tenant===null?null:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+          new TextEncoder().encode(tenant)))).map(x=>x.toString(16).padStart(2,"0")).join("");
         return {authenticated:true,current_user_read:true,identity_match:binding===null||binding===fingerprint,
-          ...(binding===null?{binding:fingerprint}:{})};
+          ...(binding===null?{binding:fingerprint,...(tenantDigest?{tenant_digest:tenantDigest}:{})}:{})};
       }
       const identity_match=recognized&&typeof expected==="string"&&expected.length>0&&expected.length<=256&&
         (field==="name_or_email"?(data.name===expected||data.email===expected):

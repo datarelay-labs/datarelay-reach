@@ -1,4 +1,5 @@
 import {test} from "node:test";
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {reviewedBrowserReads,createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 import {buildDigest} from "./read_catalog.mjs";
@@ -56,4 +57,30 @@ test("ordinary read rules reject wildcard syntax, credentials routes, iframe and
   get("/equipment/help","iframe"),{method:"POST",path:"/equipment/ui-preferences",destination:"empty"}]){
   assert.throws(()=>reviewedBrowserReads([{...ordinary,reads:[...ordinary.reads,read]}]),/Invalid reviewed browser request/);
  }
+});
+
+
+test("a reviewed ordinary GET query requires exactly the verified tenant and no other input",()=>{
+ const rule={...get("/equipment/{uuid}/summary","empty"),query:"native_cust_id"};
+ const contracts=reviewedBrowserReads([{...ordinary,reads:[ordinary.reads[0],rule]},manual]);
+ const request=(scope,search)=>scope.allow({url:new URL(data+search,origin),method:"GET",fetchSite:"same-origin",fetchDest:"empty"});
+ const tenant="tenant-fixture";
+ const tenantDigest=createHash("sha256").update(tenant).digest("hex");
+ const scope=createReviewedBrowserScope(contracts,origin,pin);
+ assert.equal(request(scope,"?cust_id="+tenant),false);
+ scope.enableOrdinary(tenantDigest);
+ assert.equal(request(scope,"?cust_id="+tenant),true);
+ for(const search of ["","?cust_id=foreign","?cust_id=all-tenants","?cust_id="+tenant+"&cust_id=foreign",
+  "?cust_id="+tenant+"&other=x","?cust_id=tenant%2Dfixture","?cust_id="+tenant+"&","?%63ust_id="+tenant])
+  assert.equal(request(scope,search),false,search);
+ scope.close();
+ assert.equal(request(scope,"?cust_id="+tenant),false);
+ const unscoped=createReviewedBrowserScope(contracts,origin,pin);
+ unscoped.enableOrdinary();
+ assert.equal(unscoped.document(document),true);
+ assert.equal(request(unscoped,"?cust_id="+tenant),false);
+ for(const invalid of [{...manual,reads:[...manual.reads,rule]},
+  {...ordinary,reads:[ordinary.reads[0],{...rule,destination:"script"}]},
+  {...ordinary,reads:[ordinary.reads[0],{...rule,method:"HEAD"}]}])
+  assert.throws(()=>reviewedBrowserReads([invalid]),/Invalid reviewed browser request/);
 });

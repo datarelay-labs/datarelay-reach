@@ -87,7 +87,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
- let ordinaryDocs=0,ordinaryAssets=0,ordinaryData=0,unverifiedGets=0;
+ let ordinaryDocs=0,ordinaryAssets=0,ordinaryData=0,unverifiedGets=0,foreignOrdinaryQueries=0;
  const equipmentIds=["17ddc8ab-1cbc-4383-aa1b-a76673a16a01","17ddc8ab-1cbc-4383-aa1b-a76673a16a02"];
  const foreignEquipment="17ddc8ab-1cbc-4383-aa1b-a76673a16a03";
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
@@ -735,9 +735,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      ordinaryDocs++;
      return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Equipment overview</h1>
        <h2 id="equipment-summary">Loading</h2>
-       <script defer src="/fixture-equipment/render" data-summary="/fixture-equipment/${equipment}/summary"></script>
+       <script defer src="/fixture-equipment/render" data-summary="/fixture-equipment/${equipment}/summary?cust_id=tenant-${name}"></script>
        <a href="/fixture-equipment/${equipmentIds[1]}/overview">Next equipment</a>
        <button onclick="fetch('/fixture-preferences')">Show preferences</button>
+       <button onclick="fetch('/fixture-equipment/${equipment}/summary?cust_id=foreign')">Show another tenant</button>
+       <button onclick="fetch('/fixture-equipment/${equipment}/summary?cust_id=tenant-${name}&amp;cust_id=foreign')">Show mixed tenants</button>
        <button onclick="fetch('/fixture-mutation',{method:'POST'})">Save equipment</button>
      </main>`);
     }
@@ -746,8 +748,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return res.writeHead(200,{"content-type":"application/javascript"}).end(
       "fetch(document.currentScript.dataset.summary).then(r=>r.json()).then(({text})=>document.querySelector('#equipment-summary').textContent=text)");
     }
-    const summary=equipmentIds.indexOf(equipmentIds.find(id=>req.url==="/fixture-equipment/"+id+"/summary"));
+    const summary=equipmentIds.findIndex(id=>req.url==="/fixture-equipment/"+id+"/summary?cust_id=tenant-"+name);
     if(summary>=0&&hasSession){ordinaryData++;return json({text:"Equipment detail "+(summary+1)});}
+    if(equipmentIds.some(id=>req.url?.startsWith("/fixture-equipment/"+id+"/summary"))&&hasSession){
+     foreignOrdinaryQueries++;
+     return res.writeHead(403).end();
+    }
     if(req.url==="/fixture-preferences"&&hasSession){unverifiedGets++;return json({});}
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
@@ -857,7 +863,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
     const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
     ordinary.reads.push(
-     {method:"GET",path:"/fixture-equipment/{uuid}/summary",destination:"empty"},
+     {method:"GET",path:"/fixture-equipment/{uuid}/summary",destination:"empty",query:"native_cust_id"},
      {method:"GET",path:"/fixture-equipment/render",destination:"script"});
     roster.reviewedBrowserReads.push(ordinary,
      {...reviewed("ordinary-wrong-build","/fixture-unlisted","a".repeat(64)),activation:"ordinary"});
@@ -1150,8 +1156,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const equipmentAction=(kind,name)=>call(a,"browser_act_ref",{kind,revision:initial.revision,
      ref:initial.items.find(item=>item.name===name).ref}).then(parse);
     assert.equal((await equipmentAction("click","Show preferences")).status,"EFFECT_BLOCKED");
+    const otherTenant=await equipmentAction("click","Show another tenant");
+    assert.equal(otherTenant.status,"EFFECT_BLOCKED");
+    assert.deepEqual(otherTenant.data.blocked.map(({method,path,class:kind,destination})=>[method,path,kind,destination]),
+     [["GET","/fixture-equipment/?/summary","read","empty"]]);
+    assert.equal((await equipmentAction("click","Show mixed tenants")).status,"EFFECT_BLOCKED");
     assert.equal((await equipmentAction("click","Save equipment")).status,"EFFECT_BLOCKED");
-    assert.deepEqual([unverifiedGets,unreviewedEffectHits],[0,0]);
+    assert.deepEqual([unverifiedGets,foreignOrdinaryQueries,unreviewedEffectHits],[0,0,0]);
     assert.equal((await equipmentAction("open","Next equipment")).status,"OK");
     await observeEquipment("Equipment detail 2");
     assert.deepEqual([ordinaryDocs,ordinaryAssets,ordinaryData],[2,2,2]);

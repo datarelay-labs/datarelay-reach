@@ -359,7 +359,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
         if(phase!=="VERIFYING"||!verifiedIdentity(result))return false;
         fingerprint=result.binding;
         humanFingerprint=null;
-        reviewedScope?.enableOrdinary();
+        reviewedScope?.enableOrdinary(result.tenant_digest);
         phase="AI";
         absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
         deadline(Math.min(idleTtlMs??Infinity,sessionTtlMs??Infinity));
