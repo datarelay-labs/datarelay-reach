@@ -170,7 +170,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           }else if(kind==="fill"){
             if(!await element.isEditable())return {status:"CONTROL_NOT_READY"};
             await element.fill(input.text,{timeout:actionTimeout()});
-            if(await element.inputValue({timeout:actionTimeout()})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
+            const confirmed=await element.evaluate((node,expected)=>{
+              if(node.isContentEditable)return node.textContent===expected;
+              return (node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement)&&node.value===expected;
+            },input.text);
+            if(!confirmed||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
           }else if(kind==="check"){
             await element.setChecked(input.checked,{timeout:actionTimeout()});
             if(await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};

@@ -98,6 +98,7 @@ test("reference actions use the exact observed element and verify a native UI ou
        <button role="tab" aria-selected="false">Timeline</button>
        <button role="tab" aria-selected="false">Unknown</button>
      </div><input placeholder="Filter cases" type="search">
+     <div role="textbox" contenteditable aria-label="Case note"></div>
      <button onclick="fetch('/fixture-effect',{method:'POST'})">Update cases</button>
      <button onclick="fetch('/fixture-effect',{method:'POST'})">Search</button>
      <button onmouseenter="document.getElementById('local-tools').hidden=false">Case tools</button>
@@ -154,6 +155,12 @@ test("reference actions use the exact observed element and verify a native UI ou
    const field=observed.data.items.find(item=>item.role==="searchbox");
    assert.equal((await ui.act_ref({revision:observed.data.revision,ref:field.ref,kind:"fill",text:"example query"})).data.outcome,"VALUE_CONFIRMED");
    assert.equal(await page.getByPlaceholder("Filter cases").inputValue(),"example query");
+   const note=get("Case note","fill");
+   const edited=await ui.act_ref({...note,text:"fixture note value"});
+   assert.equal(edited.data.outcome,"VALUE_CONFIRMED");
+   assert.equal(await page.getByRole("textbox",{name:"Case note"}).textContent(),"fixture note value");
+   assert.doesNotMatch(JSON.stringify(await ui.observe({view:"compact"})),/fixture note value/);
+   observed=await ui.observe({view:"interactive"});
    assert.equal((await ui.act_ref(get("Case tools","hover"))).data.outcome,"DISPATCHED");
    assert.equal(await page.getByRole("menuitem",{name:"Open filters"}).isVisible(),true);
    observed=await ui.observe({view:"interactive"});
