@@ -17,14 +17,16 @@ test("real Chromium can type into and hand back from the owner-scoped login view
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
  const keys=[],texts=[],clicks=[],diagnostics=[];
- let handbacks=0,browser,channel;
+ let handbacks=0,browser,channel,produceFrame;
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
    channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],
      continueUrl:"/authorize?continue=1&returned=1",onDiagnostic:event=>diagnostics.push(event)});
    app.use("/native-login",channel.router);
-   const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},
+   const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>{
+     produceFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});
+   },stop:async()=>{}},
      mouse:{click:async(x,y)=>{clicks.push([x,y]);},wheel:async()=>{}},keyboard:{press:async key=>{keys.push(key);},type:async text=>{texts.push(text);}}};
    const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;}});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
@@ -34,7 +36,11 @@ test("real Chromium can type into and hand back from the owner-scoped login view
    const base=origin+"/native-login/"+lease.id+"/";
    const painted=view.waitForResponse(response=>response.url()===base+"painted");
    await view.goto(base);
+   await view.getByText("Viewer connected. Waiting for the first sign-in image…",{exact:true}).waitFor();
+   assert.equal(await view.locator("#screen").evaluate(image=>image.naturalWidth),0);
+   produceFrame();
    await view.waitForFunction(()=>{const image=document.getElementById("screen");return image?.naturalWidth>0;},null,{timeout:10000});
+   assert.equal(await view.locator("#status").innerText(),"");
    assert.equal((await painted).status(),204);
    assert.deepEqual(diagnostics.filter(event=>["first_frame","first_painted"].includes(event.reason)).map(event=>event.reason),
      ["first_frame","first_painted"]);

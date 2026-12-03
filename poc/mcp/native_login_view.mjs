@@ -28,7 +28,7 @@ export const loginHtml=`<!doctype html>
     <h2 id="notice-title"></h2>
     <p id="notice-text"></p>
   </section>
-  <p id="status" role="status"></p>
+  <p id="status" role="status">Connecting to the sign-in viewer…</p>
 </main>
 <script src="view.js"></script>
 </html>`;
@@ -58,6 +58,8 @@ let screen = document.getElementById("screen");
 const capture = document.getElementById("capture");
 const input = document.getElementById("text");
 const status = document.getElementById("status");
+const waitingForImage = "Viewer connected. Waiting for the first sign-in image…";
+const reconnecting = "Reconnecting to the sign-in screen…";
 const submit = document.getElementById("return");
 const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
@@ -118,7 +120,7 @@ async function paintFrames() {
             body:JSON.stringify({stream,sequence}),signal:request.signal}).catch(()=>{});
         }));
       }
-      if (status.textContent === "Reconnecting to the sign-in screen…") status.textContent = "";
+      if (status.textContent === waitingForImage || status.textContent === reconnecting) status.textContent = "";
     }
   } finally { rendering = false; }
 }
@@ -171,12 +173,15 @@ async function connect() {
         notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
-      if (response.ok && response.body) await showStream(response,frameRequest);
+      if (response.ok && response.body) {
+        if (!geometry && !returning) status.textContent = waitingForImage;
+        await showStream(response,frameRequest);
+      }
     } catch {}
     frameRequest?.abort();
     if (!stopped && !returning) {
       geometry = null;
-      status.textContent = "Reconnecting to the sign-in screen…";
+      status.textContent = reconnecting;
       await pause(350);
     } else if (!stopped) await pause(350);
   }
