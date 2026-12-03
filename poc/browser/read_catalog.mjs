@@ -21,7 +21,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,allowAthSchedule=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,authorizeAthCreate=null,allowAthSchedule=false,authorizeAthSchedule=null,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
   const origin=settings(target).origin;
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   const receiverBindings=["id","ip","port","engine_id","vxlan1_id"];
@@ -152,7 +152,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     }}:{}),
     ...(allowAthCreate===true?{createAthDefinition:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
+        {origin,op:{id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"},
+         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      return authorizeAthCreate?authorizeAthCreate(parameters,run):run();
     }}:{}),
     ...(allowAthManualRun===true?{runAthManual:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
@@ -161,7 +164,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     }}:{}),
     ...(allowAthSchedule===true?{updateAthSchedule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
+        {origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
+         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      return authorizeAthSchedule?authorizeAthSchedule(parameters,run):run();
     }}:{}),
     ...(allowSensorAssignment===true?{assignSensorProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -1420,6 +1426,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             (sensorProfileCreate!==null&&path==="/api/sifter_policies")||
             (op.id==="detection.profile.create"&&path==="/api/dms/profile")||parserBulk||
             (logSource!==null&&path==="/api/logfwd_ingestion_ports")||
+            (op.id==="ath.definition.create"&&path==="/api/alert_watchers")||
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
@@ -3875,7 +3882,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const definition=minutes=>athDefinition(name,queryId,minutes,hits);
           const matches=(saved,id,conf)=>{
             if(saved?.id!==id||saved.name!==name||saved.cust_id!==tenant||saved.active!==false||
-               (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string")return false;
+               (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string"||
+               !Array.isArray(saved.tenants)||saved.tenants.length!==1||saved.tenants[0]!==tenant||
+               !Array.isArray(saved.tenant_grps)||saved.tenant_grps.length!==0||saved.per_tenant!==false)return false;
             try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
             catch{return false;}
           };
@@ -3895,17 +3904,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           const conf=definition(minutes);
           const body={name,conf:JSON.stringify(conf),cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,active:false};
+          const writeBody=targetId?body:{...body,created_user:expected};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody}};
           try{
             let response,id;
             if(targetId){
               const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
               try{
                 const r=await fetch(path+"/"+encodeURIComponent(targetId),{method:"PUT",credentials:"same-origin",
-                  redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify(body)});
+                  redirect:"error",cache:"no-store",
+                  headers:{"Content-Type":"application/json",...(nativeEffect?{"X-ISOC-Native-Effect":nativeEffect}:{})},
+                  signal:controller.signal,body:JSON.stringify(writeBody)});
                 await r.body?.cancel();response={status:r.status};id=targetId;
               }finally{clearTimeout(timer);}
             }else{
-              response=await read(path,262144,{...body,created_user:expected});
+              response=await read(path,262144,writeBody);
               id=response.body?.data?.id;
             }
             if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};

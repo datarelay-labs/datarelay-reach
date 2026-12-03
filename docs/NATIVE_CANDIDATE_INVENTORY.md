@@ -16,9 +16,9 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowTextChartCreate` | `createTextChart` | `chart.text.create` |
 | `allowViewFilterClone` | `cloneViewFilter` | `alert.view_filter.clone` |
 | `allowViewFilterRename` | `renameViewFilter` | `alert.view_filter.rename` |
-| `allowAthCreate` | `createAthDefinition` | Private candidate |
+| `allowAthCreate` | `createAthDefinition` | `ath.definition.create` |
 | `allowAthManualRun` | `runAthManual` | Private candidate |
-| `allowAthSchedule` | `updateAthSchedule` | Private candidate |
+| `allowAthSchedule` | `updateAthSchedule` | `ath.definition.schedule` |
 | `allowSensorAssignment` | `assignSensorProfile` | `sensor.profile.assign` |
 | `allowSensorProfileCreate` | `createSensorProfile` | `sensor.profile.create` |
 | `allowSensorProfileClone` | `cloneSensorProfile` | `sensor.profile.clone` |

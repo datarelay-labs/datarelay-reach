@@ -141,3 +141,20 @@ export function logSourceCreateBody(body,parameters){
   fields.every(key=>body[key]===parameters[key])&&Array.isArray(body.addresses)&&
   body.addresses.length===parameters.addresses.length&&body.addresses.every((item,index)=>item===parameters.addresses[index]);
 }
+
+// Rebuild the inactive watcher definition. Arbitrary queries, actions and tenant fan-out have no permit.
+export function inactiveAthBody(body,parameters,owner){
+ const {name,query_id,interval_minutes,minimum_hits}=parameters;
+ const {cust_id}=body;
+ if(typeof cust_id!=="string"||!identifier.test(cust_id))return false;
+ const interval=interval_minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+ const conf={
+  input:{search:{indices:["aella-ser-*"],reference:query_id,aggs:{},
+   time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+  trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:minimum_hits}}},
+  actions:{},metadata:{name,query_id,interval:{type:"m",value:interval_minutes},actions:{}}
+ };
+ const expected={name,conf:JSON.stringify(conf),cust_id,tenants:[cust_id],tenant_grps:[],per_tenant:false,active:false,
+  ...(owner===undefined?{}:{created_user:owner})};
+ return JSON.stringify(body)===JSON.stringify(expected);
+}

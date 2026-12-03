@@ -6,7 +6,7 @@ import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBuiltinParserPermit} from "./builtin_parser_permit.mjs";
 import {createDashboardPermit,createTextChartPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
-import {caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,logFilterRenameBody,logSourceCreateBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
+import {caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logSourceCreateBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -134,6 +134,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   };
   const watchlistPermits=effectGate?createWatchlistPermits(effectGate,()=>phase==="AI"?clientEpoch:null):null;
   const generation=()=>phase==="AI"?clientEpoch:null;
+  const athSchedulePermit=(parameters,run)=>{
+    const {id}=parameters;
+    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id))return {status:"INVALID_INPUT"};
+    return createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/alert_watchers/"+id,accept:inactiveAthBody})(parameters,run);
+  };
   const sensorProfilePermit=effectGate?createPlannedBodyPermit(effectGate,generation,
     {method:"POST",path:"/api/sifter_policies",accept:sensorProfileBody}):null;
   const sensorAssignPermit=effectGate?createPlannedBodyPermit(effectGate,generation,
@@ -188,6 +194,9 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowDhcpUpdate:true,authorizeDhcpUpdate:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/system-config/dhcp_lease_period",accept:dhcpLeaseBody}),
     allowBuiltinParserActivate:true,authorizeBuiltinParserActivate:createBuiltinParserPermit(effectGate,generation),
+    allowAthCreate:true,authorizeAthCreate:createPlannedBodyPermit(effectGate,generation,
+      {method:"POST",path:"/api/alert_watchers",accept:(body,parameters)=>inactiveAthBody(body,parameters,account)}),
+    allowAthSchedule:true,authorizeAthSchedule:athSchedulePermit,
     allowDetectionProfileCreate:true,authorizeDetectionProfileCreate,
     allowDetectionPreferenceUpdate:true,authorizeDetectionPreferenceUpdate:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/dms/profile_settings",accept:detectionPreferenceBody}),
@@ -251,7 +260,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","updateDhcpLeaseCandidate","createLogSourceCandidate","createTextChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","createLogSourceCandidate","createTextChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

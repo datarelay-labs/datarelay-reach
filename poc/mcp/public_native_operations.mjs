@@ -34,6 +34,11 @@ const logSourceRouting={ingestion_port:{enum:[443,514,6514]},parser_port:{type:"
  parser_port_name:{type:"string",minLength:1},tls:{type:"boolean"},udp:{type:"boolean"}};
 const detectionMode={enum:["on","silent","off"]};
 const detectionPreference={enum:["ml","3rd party","tier1","tier2","experimental"]};
+const positiveInteger={type:"integer",minimum:1};
+const athDefinition={name:viewName,query_id:identifier,interval_minutes:positiveInteger,minimum_hits:positiveInteger};
+const queryWindow={id:identifier,start:timestamp,end:timestamp};
+const queryTestResult={id:identifier,window_start:timestamp,window_end:timestamp,reported_total:timestamp,
+ match_observed:{type:"boolean"},completeness:{const:"unverified"}};
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
   for(const child of Object.values(value))freeze(child);
@@ -114,6 +119,15 @@ export const publicNativeOperations=freeze([
   object({id:identifier,cust_id:identifier,expected:{enum:["inactive","active"]}}),
   object({id:identifier,cust_id:identifier,mode:{enum:["legacy","modular"]},status:{const:"active"},
    propagation:{const:"NOT_VERIFIED"}}),"write"),
+ spec("ath.definition.create","Create an inactive ATH definition using a saved tenant query and no actions","detection",
+  object(athDefinition),object({id:identifier,name:viewName,active:{const:false}}),"write"),
+ spec("ath.definition.schedule","Change the interval on an inactive, action-free ATH definition","detection",
+  object({...athDefinition,id:identifier,expected_minutes:positiveInteger}),
+  object({id:identifier,name:viewName,active:{const:false},interval_minutes:positiveInteger}),"write"),
+ spec("ath.query.preview","Test a supported ATH query against tenant events and report the threshold result","detection",
+  object(queryWindow),object({...queryTestResult,minimum_hits:positiveInteger,threshold_met:{type:"boolean"}})),
+ spec("query.saved.test","Test a supported saved query against tenant events","detection",
+  object(queryWindow),object(queryTestResult)),
  spec("query.saved.detail","Read a saved query's ID and name","detection",object({id:identifier}),
   object({id:identifier,name:string})),
  spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
@@ -180,10 +194,17 @@ export function createPublicNativeDispatcher(proof){
     const result=await proof.createLogSourceCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
+   case "query.saved.test":
+   case "ath.query.preview":
    case "ingestion.syslog.verify":
     return proof.inspectInventoryCandidate(id,parameters);
    case "parser.builtin.activate":{
     const result=await proof.activateBuiltinParserCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "ath.definition.create":
+   case "ath.definition.schedule":{
+    const result=await(id==="ath.definition.create"?proof.createAthDefinitionCandidate(parameters):proof.updateAthScheduleCandidate(parameters));
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "query.saved.rename":{

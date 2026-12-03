@@ -115,6 +115,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  let parserWrites=0,parserStatus="inactive";
  let leaseValue=73,leaseWrites=0;
  const createdLogSources=[];
+ let athWatcher=null,athWrites=0,athActive=false;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
  let dashboardChartDrift=false,dashboardChartReads=0;
@@ -215,6 +216,32 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return json({});
     }
     const tenant="tenant-"+name,query="?cust_id="+tenant;
+    if(req.url==="/api/alert_watchers"+query&&req.method==="GET"&&hasSession){
+     return json({data:athWatcher?.cust_id===tenant?[athWatcher]:[]});
+    }
+    if(req.url==="/api/alert_watchers/ath-fixture"&&req.method==="GET"&&hasSession){
+     if(athWatcher?.cust_id!==tenant)return res.writeHead(404).end("{}");
+     return json({data:{...athWatcher,active:athActive}});
+    }
+    const newAth=req.url==="/api/alert_watchers"&&req.method==="POST";
+    const updateAth=req.url==="/api/alert_watchers/ath-fixture"&&req.method==="PUT";
+    if((newAth||updateAth)&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const item=JSON.parse(raw),{conf,...fields}=item;
+     assert.deepEqual(fields,{name:"Fixture hunt",cust_id:tenant,tenants:[tenant],tenant_grps:[],
+      per_tenant:false,active:false,...(newAth?{created_user:name}:{})});
+     const definition=JSON.parse(conf),minutes=newAth?5:9;
+     assert.deepEqual(definition.actions,{});
+     assert.deepEqual(definition.metadata,{name:"Fixture hunt",query_id:"query-new",interval:{type:"m",value:minutes},actions:{}});
+     assert.deepEqual(definition.trigger,{schedule:{interval:minutes+"m"}});
+     assert.deepEqual(definition.condition,{compare:{"ctx.payload.hits.total.value":{gte:2}}});
+     assert.equal(definition.input.search.reference,"query-new");
+     athWatcher={...athWatcher,...item,id:"ath-fixture",org_id:"org-"+label};
+     athWrites++;
+     return json(newAth?{data:{id:athWatcher.id}}:{});
+    }
     if(req.url==="/api/logfwd_ingestion_ports"+query&&req.method==="GET"&&hasSession){
      return json({data:[{_id:"log-port-1",cust_id:tenant,org_id:"org-"+label,ingestion_port:6514,
       parser_port:6801,tls:true,udp:false,addresses:["unprojected fixture address"]},
@@ -330,6 +357,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      for await(const chunk of req)raw+=chunk;
      const body=JSON.parse(raw);
      assert.equal(body.cust_id,"tenant-"+name);
+     if(JSON.stringify(body.data_source)==='["aella-ser-*"]'){
+      assert.deepEqual(body.conditions,{modifier:"or",conditions:[{modifier:"and",conditions:[
+       {field:"event_type",type:"string",op:"==",value:["dns"]}
+      ]}]});
+      return json({data:{total:2,results:[{_source:{tenantid:"tenant-"+name,
+       timestamp:Math.round(body.time_range.from*1000),event_type:"dns",private:"omit"}}]}});
+     }
      assert.deepEqual(body.data_source,["aella-syslog-*"]);
      if(body.conditions.conditions[0].conditions[0].value[0]!=="fixture-source")return json({data:{total:0,results:[]}});
      return json({data:{total:1,results:[{_source:{
@@ -1192,6 +1226,27 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(queryCreateBodies[0],JSON.stringify({name:"New query",cust_id:triageTenant,
       conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}));
     assert.equal(queryCreates,1);
+    const schedule={name:"Fixture hunt",query_id:"query-new",interval_minutes:5,minimum_hits:2};
+    const createAth={operation_id:"ath.definition.create",parameters:schedule};
+    assert.equal(parse(await call(b,"execute_operation",createAth)).status,"FORBIDDEN");
+    assert.equal((await wl("ath.definition.create",{...schedule,actions:{}})).status,"INVALID_INPUT");
+    assert.deepEqual(await wl("ath.definition.create",schedule),{status:"OK",data:{id:"ath-fixture",name:schedule.name,active:false}});
+    assert.equal((await wl("ath.definition.create",schedule)).status,"CONFLICT");
+    const editAth=expected_minutes=>wl("ath.definition.schedule",{...schedule,id:"ath-fixture",expected_minutes,interval_minutes:9});
+    athActive=true;
+    assert.equal((await editAth(5)).status,"CONFLICT");
+    athActive=false;
+    assert.equal((await editAth(6)).status,"CONFLICT");
+    assert.equal(athWrites,1);
+    assert.deepEqual(await editAth(5),{status:"OK",data:{id:"ath-fixture",name:schedule.name,active:false,interval_minutes:9}});
+    assert.equal(athWrites,2);
+    const queryTest=(operation_id,id)=>wl(operation_id,{id,start,end});
+    const testResult={window_start:start,window_end:end,reported_total:2,match_observed:true,completeness:"unverified"};
+    assert.deepEqual(await queryTest("query.saved.test","query-new"),{status:"OK",data:{id:"query-new",...testResult}});
+    assert.deepEqual(await queryTest("ath.query.preview","ath-fixture"),
+     {status:"OK",data:{id:"ath-fixture",...testResult,minimum_hits:2,threshold_met:true}});
+    assert.equal(athWrites,2);
+    assert.equal(leakedEffectHeaders,0);
     const cc=alerts=>wl("case.create",{alerts}),ref=id=>({_index:"aella-ser-fixture",_id:id});
     assert.equal((await cc([])).status,"INVALID_INPUT");
     assert.equal((await cc([ref("alert-1"),ref("alert-1")])).status,"INVALID_INPUT");
