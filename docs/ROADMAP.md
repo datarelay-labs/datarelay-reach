@@ -8,10 +8,10 @@
 
 | Work | Deliverable | Exit evidence | State |
 |---|---|---|---|
-| P1-G0 | Reproduce actual pre-login failure and inspect renderer/stream separately | G01 baseline, redacted request dependency trace, actual root cause; no credentials | OPEN / E2E FAIL |
-| P1-G1 | Separate generic renderer and optional product adapter | Normal approved-site boot, dynamic resources, reusable mechanics; no per-page route registration prerequisite; G01/G02 | OPEN |
-| P1-G2 | Generic safe discovery and actions | Dynamic references, native interactions/readiness, no fixed-control prerequisite; trustworthy effects/confirmation at execution, G03/G04 | OPEN |
-| P1-G3 | Compatibility and security regression | G01–G05, existing V/A and API regressions, 1/10 users, exact candidate CI, no authorization regression; investigate reported ECONNRESET | OPEN |
+| P1-G0 | Reproduce actual pre-login failure and inspect renderer/stream separately | G01 baseline, redacted request dependency trace, actual root cause; no credentials | PARTIAL. Both policies rendered the real DP login in the credential-free harness. The reported actual-client loader failure remains open. |
+| P1-G1 | Separate generic renderer and optional product adapter | Normal approved-site boot, dynamic resources, reusable mechanics; no per-page route registration prerequisite; G01/G02 | IMPLEMENTED / SYNTHETIC_TEST_PASS for generic login rendering across two adapter-free app revisions. |
+| P1-G2 | Generic safe discovery and actions | Dynamic references, native interactions/readiness, no fixed-control prerequisite; trustworthy effects/confirmation at execution, G03/G04 | IMPLEMENTED / SYNTHETIC_TEST_PASS for generic references and native actions on the fixture. DP effect proof remains required. |
+| P1-G3 | Compatibility and security regression | G01–G05, existing V/A and API regressions, 1/10 users, exact candidate CI, no authorization regression; investigate reported ECONNRESET | PARTIAL. Adapter-free regression and the ten-binding service fixture passed locally at `85ffbca`. G01 and the intermittent reset investigation remain open. |
 | P1-G4 | Real client requalification | G06 plus V06/A07/P2 and existing user gates; actual DP and both clients | NOT_RUN |
 
 Execution: resolve G0–G3 before requesting another human login; run independent P2/P3/P4 work where unaffected. Keep the existing verified authorization/effect enforcement until equivalent protection is proven, and do not widen permissions without separate approval. DESIGN's Generic Browser Core section and SECURITY are normative; G01–G06 in TEST_PLAN are mandatory. Scope remains Stellar Cyber release; adapter-free non-DP fixtures prove reuse, not a new supported service. Do not declare P1-V/P1-A complete on synthetic evidence or by patching individual missing routes.

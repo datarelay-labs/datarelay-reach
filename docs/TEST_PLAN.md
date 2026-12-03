@@ -170,4 +170,13 @@ Use measured baseline/candidate comparisons and record exact host/build/workload
 | G05 | Native browser evidence and isolation | Adapter-free generic observation, readiness, viewport/region capture, true PNG and hash, layout restoration; 1/10 user regression with slow stream and cleanup, secret exclusion, no wrong-session input or artifact. Retain old API and fixed helper compatibility |
 | G06 | Actual DP and clients | After G01–G05 pass, actual ChatGPT and Claude normal login/MFA, hand-back, UI/API workflow and reconnect; discover additional safe controls without source edits; actual original PNG delivery and all existing gates. Record legitimate unavailable effects rather than bypassing policy |
 
+Evidence recorded for `85ffbca`:
+
+- **G01 PARTIAL.** The credential-free comparison on the approved real DP rendered and accepted input with both policies. The launcher viewer displayed the transition from loading to sign-in. The earlier actual-client loader failure did not reproduce and its cause remains open. See [Viewer Research](VIEWER_RESEARCH.md).
+- **G02 SYNTHETIC_TEST_PASS.** The pinned relay and viewer rendered two adapter-free application revisions and accepted synthetic input.
+- **G03 SYNTHETIC_TEST_PASS.** The two revisions exercised dynamic action references, visible fixture results, and stale and foreign reference denial.
+- **G04 PARTIAL.** Fixture server state confirmed denial of deceptive GET navigation and fetch, unconfirmed and delayed POST, and cross-origin requests. The confirmed POST ran once. Broader indirect resource coverage and exact production authorization remain open.
+- **G05 SYNTHETIC_TEST_PASS for covered scenarios.** The adapter-free fixture verified a native-resolution PNG, region capture, SHA-256, viewport restoration and cross-session artifact denial. The service fixture passed ten-binding capacity and cleanup in the local integration run. The earlier intermittent ECONNRESET remains under investigation.
+- **G06 NOT_RUN.** Actual authentication and client qualification are still pending.
+
 G01–G05 are prerequisites for requesting another human login. G02–G05 fixtures prove architecture and safety behavior only, not all real product effects. A real DP failure is FAIL even when fixtures pass. Register affected fixtures in CI and record exact candidate, baseline and evidence. Do not treat a route allowlist patch or additional fixed selectors as closure of this finding.

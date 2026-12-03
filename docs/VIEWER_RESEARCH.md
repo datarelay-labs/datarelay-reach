@@ -63,3 +63,15 @@ SYNTHETIC_TEST_PASS on the current local service fixture. Ten real Chromium DP p
 | Open viewer streams after hand-back | 0 |
 
 The loopback case uses one Chromium process for the synthetic human clients and separate DP browser profiles. RSS includes the fixture clients and shared pages. The input measurement includes Playwright actionability and a synthetic DP navigation. The earlier 1/10-context comparison isolates browser delivery and has a different timing boundary. The ten-viewer result establishes concurrency and cleanup in the fixture. Real WAN performance, deployment-host sizing and real DP acceptance remain NOT_RUN.
+
+## G01 credential-free real DP comparison
+
+On December 3 the development host ran ordinary Chromium and isolated Chromium against the approved DP. Both showed the sign-in page. The pinned renderer harness at the `85ffbca` change compared the prior path policy with the human sign-in policy. In both variants the login fields accepted harmless test input and the renderer continued emitting frames after boot. No credentials were entered or submitted.
+
+| Check | Prior login policy | Candidate human login policy |
+|---|---:|---:|
+| Pinned renderer, time to visible sign-in field | 12,850 ms | 12,607 ms |
+| Real launcher and viewer, first visible frame | 9,412 ms | 9,435 ms |
+| Redacted relay denials | Fonts under `/media`, `GET /api/system_info`, `GET /api/ui-settings-default` | None observed |
+
+The launcher viewer progressed from initial loading to sign-in with Return disabled while native readiness was pending. These runs distinguish successful renderer progress from successful frame delivery in the harness. They did not reproduce the user's perpetual loader. The earlier ChatGPT failure remains open. The candidate adds viewer lifecycle diagnostics for a later reproduction. Actual login, MFA and client acceptance remain NOT_RUN.
