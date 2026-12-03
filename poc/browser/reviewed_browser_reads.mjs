@@ -33,21 +33,27 @@ export function reviewedBrowserReads(entries=[]){
 
 export function createReviewedBrowserScope(contracts,origin,pin){
  const eligible=contracts.filter(contract=>contract.origin===origin&&contract.pin===pin&&contract.build_sha256===buildDigest);
- let active=null;
- const document=path=>active?.reads.some(read=>read.destination==="document"&&read.method==="GET"&&read.path===path)===true;
+ const reads=eligible.flatMap(contract=>contract.reads);
+ let activeId=null,activeReads=[];
+ const document=path=>activeReads.some(read=>read.destination==="document"&&read.method==="GET"&&read.path===path);
  return Object.freeze({
   choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
   activate:id=>{
-   const contract=eligible.find(candidate=>candidate.id===id);
-   if(!contract)return false;
-   active=contract;
+   if(id==="*"&&eligible.length>1){
+    activeReads=reads;
+   }else{
+    const contract=eligible.find(candidate=>candidate.id===id);
+    if(!contract)return false;
+    activeReads=contract.reads;
+   }
+   activeId=id;
    return true;
   },
-  activeId:()=>active?.id??null,
-  clear:()=>{active=null;},
+  activeId:()=>activeId,
+  clear:()=>{activeId=null;activeReads=[];},
   document,
-  allow:({url,method,fetchDest,fetchSite,body})=>active!==null&&url.origin===origin&&!url.search&&
+  allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.search&&
    ["GET","HEAD"].includes(method)&&!(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&
-   active.reads.some(read=>read.method===method&&read.path===url.pathname&&read.destination===fetchDest)
+   activeReads.some(read=>read.method===method&&read.path===url.pathname&&read.destination===fetchDest)
  });
 }

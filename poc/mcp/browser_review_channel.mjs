@@ -23,11 +23,14 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
    esc(review.generation)+'">';
   const options=review.choices.map(({id,pages})=>"<li>"+form+'<button name="contract" value="'+esc(id)+'">Approve '+esc(id)+
    "</button> "+pages.map(esc).join(", ")+"</form></li>").join("");
+  const approveGroup=review.choices.length>1?form+
+   '<button name="contract" value="*">Approve all listed reads</button></form>':"";
+  const active=review.active==="*"?"All listed reads are approved.":review.active?"Active contract "+esc(review.active)+".":"";
   return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
    "<h1>DP browser reads</h1><p>"+esc(entry.target)+"</p>"+
-   (options?"<p>Review and approve a read contract for this connection.</p><ul>"+options+"</ul>":"<p>No reviewed reads are available.</p>")+
-   (review.active?"<p>Active contract "+esc(review.active)+".</p>"+form+
-    '<button name="contract" value="">Revoke browser read approval</button></form>':""));
+   (options?"<p>Choose the reviewed reads to allow for this connection.</p><ul>"+options+"</ul>"+approveGroup:
+    "<p>No reviewed reads are available.</p>")+
+   (active?"<p>"+active+"</p>"+form+'<button name="contract" value="">Revoke browser read approval</button></form>':""));
  });
  router.post("/browser-review/",(req,res,next)=>req.get("origin")===origin?next():res.sendStatus(403),
   express.urlencoded({extended:false,limit:"1kb",parameterLimit:3}),async(req,res)=>{

@@ -68,7 +68,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -86,7 +86,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const upstreamFailures=new Map();
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
- let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
+ let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0,lookupWrites=0;
 let profileWrites=0;
@@ -728,9 +728,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
+      '<a href="/fixture-history">Open inventory history</a><a href="/fixture-unlisted">Open unlisted page</a>'+
       '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button>'+
       '<button onclick="fetch(\'/api/cases/case-1\',{method:\'PUT\',headers:{\'Content-Type\':\'application/json\'},'+
       'body:JSON.stringify({name:\'Renamed\'})})">Unsafe clone</button></main>');
+    }
+    if(req.url==="/fixture-history"&&hasSession){
+     historyHits++;
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main><h1>Inventory history</h1></main>");
+    }
+    if(req.url==="/fixture-unlisted"&&hasSession){
+     unlistedHits++;
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Unlisted fixture page</main>");
     }
     if(req.url==="/fixture-mutation"&&hasSession){unreviewedEffectHits++;return json({});}
    }
@@ -788,8 +797,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
   roster.captureSurfaces=reuse?["dashboard","page"]:["dashboard"];
-  if(reuse)roster.reviewedBrowserReads=[{id:"fixture-inventory",origin:"https://127.0.0.1:"+dpPortA,
-   pin:"sha256//"+dpA.pin,build_sha256:buildDigest,reads:[{method:"GET",path:"/fixture-inventory",destination:"document"}]}];
+  if(reuse||readBundle){
+   const reviewed=(id,path,build=buildDigest)=>({id,origin:"https://127.0.0.1:"+dpPortA,
+    pin:"sha256//"+dpA.pin,build_sha256:build,reads:[{method:"GET",path,destination:"document"}]});
+   roster.reviewedBrowserReads=[reviewed("fixture-inventory","/fixture-inventory")];
+   if(readBundle)roster.reviewedBrowserReads.push(reviewed("fixture-history","/fixture-history"),
+    reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
+  }
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
@@ -1055,6 +1069,44 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       node_fixture_and_gateway_cpu_ms:Math.round((cpuDelta.user+cpuDelta.system)/1000),process_snapshot:memorySnapshot(pid)}));
    };
    if(!saturate)await Promise.all([activate(a),activate(b)]);
+   if(readBundle){
+    const parse=result=>JSON.parse(result.content[0].text);
+    const page={surface:"page",path:"/fixture-inventory"};
+    assert.equal(parse(await call(a,"browser_navigate",page)).status,"INVALID_INPUT");
+    const reviewUrl=origin+"/native-login/browser-review/";
+    const review=await a.context.newPage(),foreign=await b.context.newPage();
+    await review.goto(reviewUrl);
+    await foreign.goto(reviewUrl);
+    const label="Approve all listed reads";
+    assert.equal(await foreign.getByRole("button",{name:label}).count(),0);
+    assert.equal(await review.getByRole("button",{name:"Approve wrong-build"}).count(),0);
+    const form=review.getByRole("button",{name:label});
+    const saved=await form.evaluate(button=>Object.fromEntries(new FormData(button.form,button)));
+    const rejected=await b.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},form:saved});
+    assert.equal(rejected.status(),404);
+    await form.click();
+    await review.getByRole("heading",{name:"Read contract approved"}).waitFor();
+    assert.equal(parse(await call(a,"browser_navigate",page)).status,"OK");
+    const view=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    const open=name=>call(a,"browser_act_ref",{kind:"open",revision:view.revision,
+     ref:view.items.find(item=>item.name===name).ref}).then(parse);
+    assert.equal((await open("Open unlisted page")).status,"EFFECT_NOT_REVIEWED");
+    assert.equal(unlistedHits,0);
+    assert.equal((await open("Open inventory history")).status,"OK");
+    const observed=parse(await call(a,"browser_observe",{view:"compact"}));
+    assert.ok(observed.data.items.some(item=>item.role==="heading"&&item.name==="Inventory history"));
+    assert.equal(historyHits,1);
+    await review.goto(reviewUrl);
+    await review.getByRole("button",{name:"Revoke browser read approval"}).click();
+    await review.getByRole("heading",{name:"Read approval revoked"}).waitFor();
+    assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"SURFACE_NOT_OBSERVED");
+    const replay=await a.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},form:saved});
+    assert.equal(replay.status(),403);
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
+    assert.deepEqual(await owned(pid),[]);
+    return;
+   }
    if(postInstall){
     const parse=result=>JSON.parse(result.content[0].text);
     const baselineNetworks={home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}};
@@ -1778,6 +1830,8 @@ test("two members connect at once to different DPs, stay isolated, and each refu
  {timeout:180000},t=>runService(t));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
+test("D09 reviewed read bundle authorizes dynamic navigation once per member connection",
+ {timeout:180000},t=>runService(t,{authenticate:true,readBundle:true}));
 test("D09 post-install Native configuration preserves state and tenant boundaries",
  {timeout:180000},t=>runService(t,{authenticate:true,postInstall:true}));
 test("D09 ten simultaneous bindings across two DPs refuse an eleventh and recover one slot",
