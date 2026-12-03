@@ -13,6 +13,7 @@ const layoutEntry={oneOf:[
  object({id:identifier,col_start:coordinate,col_end:coordinate,row_start:coordinate,row_end:coordinate}),
  object({id:identifier,density_layouts:object({"12":grid,"16":grid,"24":grid})})
 ]};
+const caseComment={type:"string",minLength:1,maxLength:4000};
 const caseStatus={enum:["Escalated","New","In Progress","Resolved","Cancelled"]};
 const caseResolution={enum:["","False Positive","Benign","True Positive"]};
 const timestamp={type:"integer",minimum:0};
@@ -37,6 +38,8 @@ export const publicNativeOperations=freeze([
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
+ spec("case.comment.create","Add a comment to a Case as the signed-in user","case",
+  object({id:identifier,comment:caseComment}),object({id:identifier,comment_id:identifier}),"write"),
  spec("case.status.update","Change a Case status using its current status and resolution","case",
   object({id:identifier,expected_status:caseStatus,expected_resolution:caseResolution,status:caseStatus,resolution:caseResolution}),
   object({id:identifier,status:caseStatus,resolution:caseResolution,alert_update_requested:{const:false}}),"write"),
@@ -78,6 +81,14 @@ export function createPublicNativeDispatcher(proof){
    }
    case "dashboard.custom.create":{
     const result=await proof.createDashboardCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "case.comment.create":{
+    const {comment}=parameters;
+    if(Reflect.ownKeys(parameters).length!==2||!Object.hasOwn(parameters,"id")||!Object.hasOwn(parameters,"comment")||
+       typeof parameters.id!=="string"||!validIdentifier.test(parameters.id)||typeof comment!=="string"||!comment.trim()||
+       comment.length>caseComment.maxLength||/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(comment))return {status:"INVALID_INPUT"};
+    const result=await proof.createCaseCommentCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "case.status.update":{

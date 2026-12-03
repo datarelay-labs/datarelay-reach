@@ -104,9 +104,20 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
+  const authorizeCaseCommentCreate=async(parameters,run)=>{
+    if(phase!=="AI")return {status:"AUTH_REQUIRED"};
+    const {id,comment}=parameters;
+    if(!/^[A-Za-z0-9_-]{1,128}$/u.test(id)||typeof comment!=="string"||!comment.trim()||comment.length>4000||
+       /[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(comment))return {status:"INVALID_INPUT"};
+    const nativeEffect=randomUUID();
+    const revoke=effectGate.grant({method:"POST",path:"/api/cases/"+id+"/comments",body:JSON.stringify({comment}),nativeEffect});
+    try{return await run(nativeEffect);}
+    finally{revoke();}
+  };
   const raw=createReadProof(nativePage,origin,effectGate?{
     allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
     allowCaseStatusUpdate:true,authorizeCaseStatus,
+    allowCaseCommentCreate:true,authorizeCaseCommentCreate,
     allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
     allowDashboardCreate:true,authorizeDashboardCreate:createDashboardPermit(effectGate,()=>phase==="AI"?clientEpoch:null)
   }:{});
@@ -159,7 +170,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

@@ -87,7 +87,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
- let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0;
+ let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0;
+const commentRows=[],commentBodies=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
@@ -184,6 +185,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
+    if(req.url==="/api/cases/case-1/comments"&&hasSession){
+     if(req.method==="POST"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(Object.keys(body).length!==1||typeof body.comment!=="string")return res.writeHead(422).end("{}");
+      const item={_id:"comment-"+(commentRows.length+1),case_id:"case-1",user:"user-"+name,comment:body.comment};
+      commentRows.push(item);commentPosts++;commentBodies.push(raw);
+      return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:item}));
+     }
+     return json({data:commentRows});
+    }
     const caseId=/^\/api\/cases\/(case-1|read-only-case|foreign-case)$/u.exec(req.url)?.[1];
     if(caseId&&hasSession){
      if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
@@ -648,7 +661,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(dashboards.size,1,"a changed body must not reach the native create handler");
     assert.equal(leakedEffectHeaders,0);
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
-    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.equal(reviewedPageHits,0);
@@ -702,6 +715,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{id:"case-1",status:"Resolved",resolution:"Benign",alert_update_requested:false}});
     assert.equal(statusBodies[1],'{"status":"Resolved","resolution":"Benign","update_alerts":false}');
     assert.equal(statusUpdates,2);
+    const addComment=(id,comment)=>call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{id,comment}}).then(parse);
+    assert.equal((await addComment("foreign-case","Escalating")).status,"FORBIDDEN");
+    assert.equal((await addComment("case-1","  ")).status,"INVALID_INPUT");
+    assert.equal(commentPosts,0);
+    assert.deepEqual(await addComment("case-1","Triage note"),{status:"OK",data:{id:"case-1",comment_id:"comment-1"}});
+    assert.equal(commentPosts,1);
+    assert.deepEqual(commentBodies,['{"comment":"Triage note"}']);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
