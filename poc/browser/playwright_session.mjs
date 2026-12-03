@@ -21,7 +21,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
@@ -48,6 +48,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   function endBrowserScope(){
     phase="CLOSED";
     reviewedScope?.close();
+    downloads?.close();
     artifacts.close();
     clearTimeout(timer);
   }
@@ -336,9 +337,31 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     const {kind,id,start,end}=input;
     return readBrowserInventory(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
   }
+  async function downloadBrowserLink(url,frame,stillCurrent,shown,timeout){
+    if(!downloads||!await stillCurrent()||(await verifyAI()).authenticated!==true)return {status:"FILE_TRANSFER_UNAVAILABLE"};
+    const epoch=clientEpoch,permit=downloads.begin(url);
+    if(!permit)return {status:"FILE_TRANSFER_UNAVAILABLE"};
+    try{
+      if(!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
+      // The request uses the live native browser context. Only the private
+      // relay sees the file bytes; page code receives a status with no body.
+      const status=await frame.evaluate(async({url,marker,timeout})=>{
+        const response=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",
+          headers:{"x-isoc-native-effect":marker},signal:AbortSignal.timeout(timeout)});
+        return response.status;
+      },{url,marker:permit.marker,timeout});
+      if(status!==204)return {status:"DOWNLOAD_FAILED"};
+      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"AUTH_REQUIRED"};
+      const result=permit.take();
+      if(!result)return {status:"DOWNLOAD_FAILED"};
+      try{return artifacts.storeDownload(result.bytes,result.contract,shown.surface);}
+      finally{result.bytes.fill(0);}
+    }catch{return {status:"DOWNLOAD_FAILED"};}
+    finally{permit.close();}
+  }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,
-     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null});
+     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
@@ -389,6 +412,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       else if(!reviewedScope.activate(id))return false;
       reviewGeneration=randomUUID();
       clearBrowserOutput();
+      downloads?.clear();
       artifacts.clear();
       return true;
     },
@@ -399,6 +423,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       reviewedScope?.clear();
       effectGate?.clearGrants();
       clearBrowserOutput();
+      downloads?.clear();
       artifacts.clear();
       return true;
     },

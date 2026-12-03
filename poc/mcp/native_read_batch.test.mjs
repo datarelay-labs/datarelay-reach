@@ -243,3 +243,30 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    assert.ok(gone.content.every(item=>item.type==="text"));
  }finally{await client.close();await server.close();}
 });
+
+test("approved download artifacts keep original text bytes and reject wrong scope or digest",async()=>{
+ const id="12345678-aaaa-bbbb-cccc-1234567890ad",uri="isoc-artifact://download/"+id;
+ const original=Buffer.from("severity,count\nHigh,2\n");
+ const metadata={id,uri,name:"report.csv",mime_type:"text/csv",bytes:original.length,
+   sha256:createHash("sha256").update(original).digest("hex")};
+ let auth=true,corrupt=false;
+ const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
+ const {server}=createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
+   {status:"OK",data:{metadata,bytes:corrupt?Buffer.alloc(original.length,65):Buffer.from(original)}}:{status:"NOT_OBSERVED"}});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"download-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);await client.connect(ct);
+   const fetched=await client.callTool({name:"artifact_fetch",arguments:{id}});
+   assert.equal(fetched.isError,false);
+   assert.deepEqual(fetched.content[0].resource,{uri,mimeType:"text/csv",blob:original.toString("base64")});
+   assert.equal(JSON.parse(fetched.content[1].text).sha256,metadata.sha256);
+   assert.deepEqual((await client.readResource({uri})).contents,[fetched.content[0].resource]);
+   await assert.rejects(client.readResource({uri:"isoc-artifact://capture/"+id}),/Artifact unavailable/);
+   assert.equal((await client.callTool({name:"artifact_view",arguments:{id}})).isError,true);
+   corrupt=true;
+   assert.equal((await client.callTool({name:"artifact_fetch",arguments:{id}})).isError,true);
+   corrupt=false;auth=false;
+   await assert.rejects(client.readResource({uri}),/Artifact unavailable/);
+ }finally{await client.close();await server.close();}
+});

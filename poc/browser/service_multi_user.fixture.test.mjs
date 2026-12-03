@@ -789,7 +789,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
        onsubmit="event.preventDefault();fetch(this.action,{method:this.method,body:new FormData(this)})">
        <input aria-label="Choose file" type="file">
        <button>Send file</button></form>
-       <a href="/fixture-attachment" download>Download pane file</a></body>`);
+       <a href="/fixture-attachment" download>Download pane file</a>
+       <a href="/fixture-reviewed-report" download>Download reviewed report</a></body>`);
+    }
+    if(req.url==="/fixture-reviewed-report"&&hasSession){
+     return res.writeHead(200,{"content-type":"text/csv","content-disposition":'attachment; filename="report.csv"'}).end("severity,count\nHigh,2\n");
     }
     if(req.url==="/fixture-protected-pane"&&hasSession){
      return res.writeHead(200,{"content-type":"text/html"}).end('<input type="password" aria-label="Fixture credential">');
@@ -861,7 +865,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    if(readBundle){
     const history=reviewed("fixture-history","/fixture-history");
     history.reads.push({method:"GET",path:"/fixture-pane",destination:"iframe",capture:true},
-      {method:"GET",path:"/fixture-protected-pane",destination:"iframe"});
+      {method:"GET",path:"/fixture-protected-pane",destination:"iframe"},
+      {method:"GET",path:"/fixture-reviewed-report",destination:"empty",download:{name:"report.csv",mime_type:"text/csv",max_bytes:1024}});
     roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
     const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
     ordinary.reads.push(
@@ -1230,6 +1235,20 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal((await act("click",observed.data,"Save pane")).status,"EFFECT_BLOCKED");
     assert.equal(unreviewedEffectHits,0);
     assert.equal((await act("click",observed.data,"Download pane file")).status,"FILE_TRANSFER_UNAVAILABLE");
+    assert.equal((await act("download",observed.data,"Download pane file")).status,"FILE_TRANSFER_UNAVAILABLE");
+    const reportLink=observed.data.items.find(item=>item.name==="Download reviewed report");
+    const reportTool=await call(a,"browser_act_ref",{kind:"download",revision:observed.data.revision,ref:reportLink.ref});
+    const report=parse(reportTool);
+    assert.equal(report.status,"OK",JSON.stringify(report));
+    assert.equal(report.data.name,"report.csv");
+    const reportBytes=Buffer.from("severity,count\nHigh,2\n");
+    assert.equal(report.data.sha256,createHash("sha256").update(reportBytes).digest("hex"));
+    assert.equal(reportTool.content[1].mimeType,"text/csv");
+    const reportResource=await rpc(a,"resources/read",{uri:report.data.uri});
+    assert.equal((await reportResource.json()).result.contents[0].blob,reportBytes.toString("base64"));
+    const otherReport=await rpc(b,"resources/read",{uri:report.data.uri});
+    assert.equal((await otherReport.json()).error.code,-32602);
+
     assert.equal((await act("click",observed.data,"Send file")).status,"EFFECT_BLOCKED");
     assert.equal(unreviewedEffectHits,0);
     const currentPane=parse(await call(a,"browser_observe",{view:"compact"}));

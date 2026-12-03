@@ -2,6 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {reviewedBrowserReads,createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
+import {createReviewedDownload,validDownloadBytes} from "./reviewed_download.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 
 const origin="https://fixture.invalid",pin="sha256//"+Buffer.alloc(32).toString("base64");
@@ -103,4 +104,45 @@ test("frame pixel capture requires a separate exact reviewed opt-in and current 
  for(const read of [{...frame,capture:false},{...frame,capture:true,method:"HEAD"},
   {...frame,capture:true,path:"/auth/login"},{...frame,capture:true,path:"/api/users"},{...frame,capture:true,destination:"document"}])
    assert.throws(()=>reviewedBrowserReads([{...manual,reads:[...manual.reads,read]}]),/Invalid reviewed browser request/);
+});
+
+test("reviewed download contracts require active exact one-use browser permits and verify original content",()=>{
+ const path="/api/fixture-export",spec={name:"report.csv",mime_type:"text/csv",max_bytes:1024};
+ const rule={method:"GET",path,destination:"empty",download:spec};
+ const scope=createReviewedBrowserScope(reviewedBrowserReads([{...manual,reads:[...manual.reads,rule]}]),origin,pin);
+ const url=origin+path,downloads=createReviewedDownload({contractFor:scope.downloadContract});
+ assert.equal(downloads.begin(url),null);
+ assert.equal(scope.activate("manual"),true);
+ assert.deepEqual(scope.choices()[0].downloads,[{path,...spec}]);
+ assert.equal(scope.allow({url:new URL(url),method:"GET",fetchSite:"same-origin",fetchDest:"empty"}),false);
+ for(const wrong of [url+"?id=foreign",url+"#fragment","https://other.invalid"+path])
+   assert.equal(downloads.begin(wrong),null);
+ const permit=downloads.begin(url);
+ const request={url:new URL(url),method:"GET",fetchSite:"same-origin",fetchDest:"empty",nativeEffect:permit.marker};
+ assert.equal(downloads.allow({...request,method:"POST"}),false);
+ assert.equal(downloads.allow({...request,nativeEffect:"download-other"}),false);
+ assert.equal(downloads.allow(request),true);
+ assert.equal(downloads.allow(request),false);
+ const body=Buffer.from("severity,count\nHigh,2\n");
+ const response={status:200,headers:{"content-disposition":'attachment; filename="report.csv"',"content-type":"text/csv; charset=utf-8"},body};
+ for(const bad of [{...response,status:302},{...response,headers:{...response.headers,"content-type":"text/html"}},
+  {...response,headers:{...response.headers,"content-disposition":'attachment; filename="other.csv"'}},
+  {...response,body:Buffer.alloc(1025,65)},{...response,body:Buffer.from([255,254])}]){
+   assert.equal(downloads.accept(request,bad),false);
+ }
+ assert.equal(downloads.accept(request,response),true);
+ assert.deepEqual(permit.take().bytes,body);
+ assert.equal(permit.take(),null);
+ assert.equal(downloads.accept(request,response),false);
+ permit.close();
+ const next=downloads.begin(url);
+ assert.equal(downloads.allow({...request,nativeEffect:next.marker}),true);
+ scope.clear();
+ assert.equal(downloads.accept({...request,nativeEffect:next.marker},response),false);
+ assert.equal(next.take(),null);
+ downloads.close();
+ assert.equal(validDownloadBytes(Buffer.from("not-json"),{name:"a.json",mime_type:"application/json",max_bytes:10}),false);
+ for(const bad of [{...rule,method:"POST"},{...rule,download:{...spec,name:"../report.csv"}},
+  {...rule,download:{...spec,mime_type:"application/octet-stream"}},{...rule,download:{...spec,max_bytes:99999999}}])
+   assert.throws(()=>reviewedBrowserReads([{...manual,reads:[...manual.reads,bad]}]),/Invalid reviewed browser request/);
 });

@@ -4,6 +4,7 @@ import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
+import {validDownloadSpec,validDownloadBytes} from "../browser/reviewed_download.mjs";
 import {browserTools} from "./browser_tools.mjs";
 import {createReadGateway} from "./read_gateway.mjs";
 
@@ -76,7 +77,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const listed=lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
- if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch the original PNG bytes from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
+ if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch original PNG evidence or an explicitly reviewed downloaded file from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
  if(readArtifact)listed.push({name:"artifact_view",description:"Inspect a saved original report capture from this session. Use artifact_fetch to retrieve the original file or browser_preview to inspect the live viewport.",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
@@ -114,7 +115,17 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    (executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
  const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
- const artifactScheme="isoc-artifact://capture/";
+ const artifactScheme="isoc-artifact://capture/",downloadScheme="isoc-artifact://download/";
+ function artifactDescriptor(item){
+   if(typeof item?.id!=="string"||!artifactId.test(item.id)||!Number.isSafeInteger(item.bytes)||item.bytes<1)return null;
+   if(item.mime_type==="image/png"&&item.bytes<=8*1024*1024&&
+      (item.uri===undefined||item.uri===artifactScheme+item.id))
+     return {uri:artifactScheme+item.id,name:item.id+".png",mimeType:"image/png"};
+   const spec={name:item.name,mime_type:item.mime_type,max_bytes:item.bytes};
+   if(item.uri===downloadScheme+item.id&&validDownloadSpec(spec)&&typeof item.sha256==="string"&&/^[a-f0-9]{64}$/u.test(item.sha256))
+     return {uri:item.uri,name:item.name,mimeType:item.mime_type,spec};
+   return null;
+ }
  // Vision previews must stay small enough for a model context; the original file is delivered separately.
  const artifactPreviewLimit=3*1024*1024;
  // Original files above this size are delivered in ordered chunks; resources/read stays whole-file.
@@ -125,25 +136,31 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    try{result=await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
    const {metadata,bytes}=result?.data??{};
    try{
-     if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||metadata.mime_type!=="image/png"||
-        !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes||bytes.length>8*1024*1024)return {status:"ARTIFACT_UNAVAILABLE"};
+     const descriptor=artifactDescriptor(metadata);
+     if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||!descriptor||
+        !Buffer.isBuffer(bytes)||bytes.length!==metadata.bytes)return {status:"ARTIFACT_UNAVAILABLE"};
+     if(descriptor.spec&&(!validDownloadBytes(bytes,descriptor.spec)||createHash("sha256").update(bytes).digest("hex")!==metadata.sha256))
+       return {status:"ARTIFACT_UNAVAILABLE"};
+     if(previewLimit!==null&&descriptor.mimeType!=="image/png")return {status:"ARTIFACT_UNAVAILABLE"};
      if(previewLimit!==null&&bytes.length>previewLimit)return {status:"PREVIEW_TOO_LARGE"};
      if(offset!==undefined&&(!Number.isSafeInteger(offset)||offset<0||offset>=bytes.length))return {status:"INVALID_OFFSET"};
      const summary={id,bytes:bytes.length};
      for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
+     if(descriptor.spec)Object.assign(summary,{name:descriptor.name,mime_type:descriptor.mimeType,uri:descriptor.uri});
      const partial=!whole&&(offset!==undefined||bytes.length>artifactChunkLimit);
      const start=partial?offset??0:0,body=partial?bytes.subarray(start,Math.min(bytes.length,start+artifactChunkLimit)):bytes;
      const next=start+body.length<bytes.length?start+body.length:null;
      return {status:"OK",summary,
-       resource:{uri:artifactScheme+id+(partial?"?offset="+start:""),mimeType:"image/png",blob:body.toString("base64")},
+       resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:descriptor.mimeType,blob:body.toString("base64")},
        chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
- const artifactResource=async id=>{const read=await artifactRead(id,{whole:true});return read.status==="OK"?read.resource:null;};
+ const artifactResource=async(uri,id)=>{const read=await artifactRead(id,{whole:true});return read.status==="OK"&&read.resource.uri===uri?read.resource:null;};
  if(readArtifact){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
-     const resource=params.uri.startsWith(artifactScheme)?await artifactResource(params.uri.slice(artifactScheme.length)):null;
+     const scheme=[artifactScheme,downloadScheme].find(s=>params.uri.startsWith(s));
+     const resource=scheme?await artifactResource(params.uri,params.uri.slice(scheme.length)):null;
      if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      return {contents:[resource]};
    });
@@ -165,7 +182,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:"image/png"},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
        {isError:false,content:[{type:"resource",resource:read.resource},
-         ...(read.chunk?[{type:"text",text:JSON.stringify({status:"OK",...read.summary,...read.chunk})}]:[])]};
+         ...(read.chunk||read.summary.name?[{type:"text",text:JSON.stringify({status:"OK",...read.summary,...read.chunk})}]:[])]};
    }
    const browserTool=availableBrowserTools.get(params.name);
    if(browserTool){
@@ -196,12 +213,12 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      const content=[{type:"text",text:JSON.stringify(result)}];
      const version=context.requestInfo?.headers["mcp-protocol-version"];
      if(result.status==="OK"&&canReadArtifact()&&typeof version==="string"&&/^\d{4}-\d{2}-\d{2}$/u.test(version)&&version>="2025-06-18"){
-       const captures=browserTool.operation==="capture"?[result.data]:
-         browserTool.operation==="batch"?result.data?.results?.filter(step=>step.op==="capture"&&step.status==="OK").map(step=>step.data)??[]:[];
+       const captures=["capture","act_ref"].includes(browserTool.operation)?[result.data]:
+         browserTool.operation==="batch"?result.data?.results?.filter(step=>["capture","act_ref"].includes(step.op)&&step.status==="OK").map(step=>step.data)??[]:[];
        for(const item of captures){
-         if(typeof item?.id!=="string"||!artifactId.test(item.id)||item.uri!==artifactScheme+item.id||
-            item.mime_type!=="image/png"||!Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>8*1024*1024)continue;
-         content.push({type:"resource_link",uri:item.uri,name:item.id+".png",mimeType:"image/png",size:item.bytes});
+         const descriptor=artifactDescriptor(item);
+         if(!descriptor||item.uri!==descriptor.uri)continue;
+         content.push({type:"resource_link",uri:descriptor.uri,name:descriptor.name,mimeType:descriptor.mimeType,size:item.bytes});
        }
      }
      return {isError:result.status!=="OK",content};

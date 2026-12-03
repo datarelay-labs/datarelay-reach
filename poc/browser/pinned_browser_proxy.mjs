@@ -9,6 +9,7 @@ import {join} from "node:path";
 import {promisify} from "node:util";
 import {createHash,randomBytes,timingSafeEqual,X509Certificate} from "node:crypto";
 import {settings} from "./target_settings.mjs";
+import {isDownloadMarker} from "./reviewed_download.mjs";
 import {createPinnedTransport} from "./pinned_transport.mjs";
 
 const exec=promisify(execFile);
@@ -45,7 +46,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,onDiagnostic=null}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,onDiagnostic=null}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -104,6 +105,14 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        phase="upstream";
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
        phase="response";
+       // A reviewed explicit download is captured in the private binding.
+       // Never forward attachment bytes or their filenames to page scripts.
+       if(isDownloadMarker(nativeEffect)){
+         let accepted=false;
+         try{accepted=!closed&&!abort.signal.aborted&&acceptDownload?.({url,nativeEffect},response)===true;}
+         finally{response.body.fill(0);}
+         return res.writeHead(accepted?204:403,{"Cache-Control":"no-store"}).end();
+       }
        if(/\battachment\b/i.test(response.headers["content-disposition"]??""))return res.writeHead(403).end();
        const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([key])=>!hop.has(key)));
        // The proxy receives every redirect hop, including ones that bypass

@@ -1,6 +1,7 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
 import {createHash,randomUUID} from "node:crypto";
+import {validDownloadBytes} from "./reviewed_download.mjs";
 
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
 const maxDimension=3840,maxPixels=3840*2160;
@@ -38,12 +39,21 @@ export function createSessionArtifacts({origin,verify}){
       visibleObject?.kind==="alert"&&typeof visibleObject.id==="string"&&
       typeof visibleObject.index==="string"?{kind:"alert",id:visibleObject.id,index:visibleObject.index}:null;
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
-    if(entries.size===maxItems||total+png.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
+    return save(png,"capture",{mime_type:"image/png",...size,
+      scope:Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})}),masked});
+  }
+  function storeDownload(bytes,contract,surface){
+    if(closed)return {status:"AUTH_REQUIRED"};
+    if(typeof surface!=="string"||!surface||!validDownloadBytes(bytes,contract))return {status:"INVALID_DOWNLOAD"};
+    return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
+  }
+  function save(bytes,kind,fields){
+    if(entries.size>=maxItems||total+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
     const id=randomUUID(),capturedAt=Date.now();
-    const data=Buffer.from(png);
-    const metadata=Object.freeze({id,uri:"isoc-artifact://capture/"+id,mime_type:"image/png",...size,bytes:data.length,
+    const data=Buffer.from(bytes);
+    const metadata=Object.freeze({id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
       sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString(),
-      expires_at:new Date(capturedAt+artifactTtlMs).toISOString(),scope:Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})}),masked});
+      expires_at:new Date(capturedAt+artifactTtlMs).toISOString()});
     const timer=setTimeout(()=>remove(id),artifactTtlMs);
     timer.unref?.();
     entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs});
@@ -77,5 +87,5 @@ export function createSessionArtifacts({origin,verify}){
     closed=true;
     clear();
   }
-  return Object.freeze({store,read,clear,close});
+  return Object.freeze({store,storeDownload,read,clear,close});
 }

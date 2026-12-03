@@ -3,6 +3,7 @@
 import {createHash} from "node:crypto";
 import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
+import {validDownloadSpec} from "./reviewed_download.mjs";
 
 const destinations=new Set(["document","iframe","empty","script","style","font","image","audio","video","track","manifest"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -48,10 +49,12 @@ export function reviewedBrowserReads(entries=[]){
    // Pixel delivery is distinct from permission to observe frame semantics.
    const frameCapture=!ordinary&&read?.capture===true&&read.method==="GET"&&read.destination==="iframe"&&
      typeof read.path==="string"&&ordinaryRead({path:read.path,destination:"document"});
-   if(!exact(read,["method","path","destination",...(scopedQuery?["query"]:[]),...(frameCapture?["capture"]:[])])||!["GET","HEAD"].includes(read.method)||
+   const download=!ordinary&&read?.method==="GET"&&read.destination==="empty"&&
+     typeof read.path==="string"&&ordinaryRead(read)&&validDownloadSpec(read.download);
+   if(!exact(read,["method","path","destination",...(scopedQuery?["query"]:[]),...(frameCapture?["capture"]:[]),...(download?["download"]:[])])||!["GET","HEAD"].includes(read.method)||
       !contractPath(read.path,ordinary)||!destinations.has(read.destination)||ordinary&&!ordinaryRead(read))
     throw Error("Invalid reviewed browser request");
-   return Object.freeze({...read});
+   return Object.freeze({...read,...(download?{download:Object.freeze({...read.download})}:{})});
   });
   if(!reads.some(read=>read.destination==="document"&&read.method==="GET"))throw Error("Reviewed browser document required");
   return Object.freeze({...entry,reads:Object.freeze(reads)});
@@ -71,7 +74,7 @@ export function createReviewedBrowserScope(contracts,origin,pin){
   return !!value&&createHash("sha256").update(value).digest("hex")===tenantDigest;
  }
  const allowed=(method,path,destination,search="")=>
-  search===""&&activeReads.some(read=>read.method===method&&read.destination===destination&&read.path===path)||
+  search===""&&activeReads.some(read=>!read.download&&read.method===method&&read.destination===destination&&read.path===path)||
   ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path)&&
    queryMatches(read.query,search));
  const document=path=>typeof path==="string"&&allowed("GET",path,"document");
@@ -90,8 +93,9 @@ export function createReviewedBrowserScope(contracts,origin,pin){
   close:()=>{closed=true;ordinaryEnabled=false;tenantDigest=null;clear();},
   choices:()=>eligible.map(({id,reads})=>{
    const frames=reads.filter(read=>read.capture===true).map(read=>read.path);
+   const downloads=reads.filter(read=>read.download).map(read=>({path:read.path,...read.download}));
    return {id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path),
-     ...(frames.length?{capture_frames:frames}:{})};
+     ...(frames.length?{capture_frames:frames}:{}),...(downloads.length?{downloads}:{})};
   }),
   activate:id=>{
    if(closed)return false;
@@ -113,6 +117,12 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    const path=framePath(value);
    return !closed&&path!==null&&activeReads.some(read=>read.method==="GET"&&read.destination==="iframe"&&
      read.path===path&&read.capture===true);
+  },
+  downloadContract:value=>{
+   const path=framePath(value);
+   if(closed||path===null)return null;
+   const matches=activeReads.filter(read=>read.method==="GET"&&read.destination==="empty"&&read.path===path&&read.download);
+   return matches.length===1?matches[0].download:null;
   },
   allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.username&&!url.password&&!url.hash&&
    !(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&allowed(method,url.pathname,fetchDest,url.search)
