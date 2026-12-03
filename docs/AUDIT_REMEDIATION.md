@@ -6,7 +6,7 @@ This tracker links the active findings to implemented behavior and the evidence 
 
 | Finding | Current evidence | Open |
 |---|---|---|
-| R01 Generic DP browser operation | IMPLEMENTED / SYNTHETIC_TEST_PASS. The central composition uses generic observation and actions on a member-approved, independently reviewed page. | Authenticated real DP workflow with an additional reviewed page and new controls. |
+| R01 Generic DP browser operation | IMPLEMENTED / SYNTHETIC_TEST_PASS. The central composition uses document-bound references and generic actions on authorized surfaces. Observed controls require no separate registration. Explicit form labels are verified in the browser, and values remain private. | Authenticated real DP workflow through an additional page. Network and document scope remain subject to native effect evidence. |
 | R02 Trusted effect review | IMPLEMENTED / SYNTHETIC_TEST_PASS for member approval of read contracts and exact ordinary write enforcement. Foreign and previous-grant approvals deny. | Verified high-risk confirmation and execution through the trusted channel, using an independently reviewed effect contract. |
 | R03 Native MCP dispatch | IMPLEMENTED / SYNTHETIC_TEST_PASS for the promoted operations in [Native Operations](NATIVE_OPERATIONS.md). | Native build, permission, readback and effect evidence for remaining candidates and live verification of promoted operations. |
 | R04 Post-install configuration | PARTIAL. Public saved-state operations and the focused audit supply initial inventory and selected updates. | Complete representative apply, readback, propagation, ingestion, detection, notification and cleanup across supported functions. |

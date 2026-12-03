@@ -17,7 +17,6 @@ const controls=Object.freeze({
 });
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
-const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[],open:[]});
 const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
 function validObject(input){
   if(exact(input,["kind"]))return ["case","alert","dashboard"].includes(input.kind);
@@ -96,7 +95,7 @@ function reviewedLink(href,resolved,base,origin){
 }
 
 export const dpBrowserSurfaces=Object.freeze({
- controls,reviewedRefActions,navigationTarget,describeSurface,reviewedLink,validObject,
+ controls,navigationTarget,describeSurface,reviewedLink,validObject,
  matchesTarget:(shown,target)=>["id","index","view"].every(key=>shown.object?.[key]===target[key]),
  matchesReadback:(object,row)=>row?.id===object.id&&(object.kind!=="alert"||row.index===object.index)
 });

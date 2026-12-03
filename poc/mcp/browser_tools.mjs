@@ -18,7 +18,7 @@ const tools=[
    revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36}})],
  ["act_ref","Act on an observed reference when allowed by the browser policy. Discovering a control does not authorize its effects. Blocked requests are reported as EFFECT_BLOCKED.",
    model({revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36},
-     kind:choice("wait","open","select","fill","click","check","choose","press"),text,key:pressKey,checked:{type:"boolean"}},["revision","ref","kind"])],
+     kind:choice("wait","open","select","fill","click","check","choose","press","hover","scroll"),text,key:pressKey,checked:{type:"boolean"}},["revision","ref","kind"])],
  ["navigate","Open a reviewed DP surface. Generic same-origin destinations require an explicit browser policy.",target],
  ["ready","Check that exact visible UI evidence confirms readiness of the requested surface, object or page",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({

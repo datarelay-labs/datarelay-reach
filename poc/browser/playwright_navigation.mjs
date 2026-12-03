@@ -7,7 +7,7 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open"]);
+const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","option","alert","navigation","main","table"]);
 const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
@@ -134,10 +134,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation){
     const role=data.role,kind=input.kind;
-    const applicable=kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
-      kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem"].includes(role):false;
+    const applicable=["hover","scroll"].includes(kind)||(
+      kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
+      kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem"].includes(role):false);
     if(!applicable)return {status:"EFFECT_NOT_REVIEWED"};
-    if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
+    if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
     if(!await stillCurrent())return {status:"STALE_REFERENCE"};
     if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
@@ -147,8 +148,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const result=await leased(async()=>{
         try{
+          const tab=kind==="select"&&role==="tab";
+          if(tab&&await element.getAttribute("aria-selected")==="true")
+            return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED"}}:{status:"STALE_REFERENCE"};
           if(kind==="click"||kind==="select")await element.click({timeout:actionTimeout()});
-          else if(kind==="fill"){
+          else if(kind==="hover")await element.hover({timeout:actionTimeout()});
+          else if(kind==="scroll"){
+            await element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
+            if(!await stillCurrent()||!await element.evaluate(node=>{
+              const box=node.getBoundingClientRect();
+              return box.width>0&&box.height>0&&box.left<innerWidth&&box.right>0&&box.top<innerHeight&&box.bottom>0;
+            }))return {status:"OUTCOME_UNVERIFIED"};
+          }else if(kind==="fill"){
             if(!await element.isEditable())return {status:"CONTROL_NOT_READY"};
             await element.fill(input.text,{timeout:actionTimeout()});
             if(await element.inputValue({timeout:actionTimeout()})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
@@ -159,20 +170,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
             if(chosen.length!==1)return {status:"OUTCOME_UNVERIFIED"};
           }else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
-          if(kind==="select"&&!navigated&&await element.getAttribute("aria-selected")!=="true")return {status:"OUTCOME_UNVERIFIED"};
-          return {status:"OK",data:{...shown,outcome:kind==="click"||kind==="press"?"DISPATCHED":kind==="fill"?"VALUE_CONFIRMED":
-            kind==="check"?"STATE_CONFIRMED":kind==="choose"?"OPTION_CONFIRMED":"SELECTED",
+          if(kind==="select"){
+            if(navigated||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
+            const selected=await page.waitForFunction(node=>node.isConnected&&node.getAttribute("aria-selected")==="true",
+              element,{timeout:actionTimeout()});
+            await selected.dispose();
+            if(!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
+          }
+          if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
+          return {status:"OK",data:{...shown,outcome:["click","press","hover"].includes(kind)?"DISPATCHED":kind==="scroll"?"IN_VIEW":kind==="fill"?"VALUE_CONFIRMED":
+            kind==="check"?"STATE_CONFIRMED":kind==="choose"?"OPTION_CONFIRMED":tab?"TAB_SELECTED":"SELECTED",
             ...(navigated?{document_changed:true}:{})}};
         }catch{return {status:"OUTCOME_UNVERIFIED"};}
       },shown);
       return result;
     }finally{page.off?.("framenavigated",onNavigate);}
-  }
-  async function matchesReviewed(element,reviewed,actionTimeout){
-    if(await reviewed.count()!==1)return false;
-    const candidate=await reviewed.elementHandle({timeout:actionTimeout});
-    try{return await element.evaluate((node,other)=>node===other&&node.isConnected,candidate)&&await reviewed.count()===1;}
-    finally{await candidate?.dispose();}
   }
   async function actRef(input,reservation=null){
     if(!validAction(input))return invalid();
@@ -228,43 +240,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }
         catch{return {status:"UPSTREAM_ERROR"};}
       }
-      let matched;
-      for(const id of product?.reviewedRefActions[input.kind]??[]){
-        const control=controls[id];
-        if(!control.surfaces.includes(data.surface))continue;
-        const reviewed=control.locator(page);
-        if(await matchesReviewed(element,reviewed,actionTimeout())){matched=reviewed;break;}
-      }
-      // Reviewed product surfaces keep their reviewed-control rule; only a generic page may use generic interaction.
-      if(!matched){
-        const current=new URL(page.url());
-        return !product||approvedPage(current.pathname+current.search)?
-          genericAct(input,data,element,stillCurrent,actionTimeout,reservation):{status:"EFFECT_NOT_REVIEWED"};
-      }
-      if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
-      try{
-        if(input.kind==="select")await element.click({trial:true,timeout:actionTimeout()});
-        else if(!await element.isEditable())return {status:"CONTROL_NOT_READY"};
-      }catch{return {status:"CONTROL_NOT_READY"};}
-      if(!await stillCurrent())return {status:"STALE_REFERENCE"};
-      if(!await matchesReviewed(element,matched,actionTimeout()))return {status:"EFFECT_NOT_REVIEWED"};
-      if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-      const result=outcome=>({status:"OK",data:{surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref,outcome}});
-      try{
-        if(input.kind==="select"){
-          if(await element.getAttribute("aria-selected")==="true")
-            return await stillCurrent()?result("ALREADY_SELECTED"):{status:"STALE_REFERENCE"};
-          await element.click({timeout:actionTimeout()});
-          const verified=await page.waitForFunction(node=>node.isConnected&&node.getAttribute("aria-selected")==="true",
-            element,{timeout:actionTimeout()});
-          await verified.dispose();
-        }else{
-          await element.fill(input.text,{timeout:actionTimeout()});
-          if(await element.inputValue({timeout:actionTimeout()})!==input.text)return {status:"OUTCOME_UNVERIFIED"};
-        }
-        if(!await stillCurrent())return {status:"OUTCOME_UNVERIFIED"};
-        return result(input.kind==="select"?"TAB_SELECTED":"VALUE_CONFIRMED");
-      }catch{return {status:"OUTCOME_UNVERIFIED"};}
+      if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
+      return genericAct(input,data,element,stillCurrent,actionTimeout,reservation);
     }):{status:"SURFACE_NOT_OBSERVED"},reservation);
   }
   function ready(input,reservation=null){

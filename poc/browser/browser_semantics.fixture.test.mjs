@@ -4,6 +4,7 @@ import {createServer} from "node:http";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const origin="https://fixture.invalid";
@@ -11,6 +12,9 @@ const document=`<main><h1>Event overview</h1>
 <table><thead><tr><th>Severity</th></tr></thead><tbody><tr><td>Info</td></tr></tbody></table>
 <button>Duplicate</button><button>Duplicate</button><button hidden>Invisible marker</button>
 <input aria-label="Search" value="synthetic-form-secret">
+<label>Alert source <input value="fixture-source-secret"></label>
+<span id="filter-label">Score range</span><input aria-labelledby="filter-label" value="fixture-range-secret">
+<input aria-label="Current fixture-derived-secret" value="fixture-derived-secret">
 <a href="https://elsewhere.invalid/?token=fixture">Related details</a></main>`;
 
 const createDpNavigation=(page,origin,verify,options)=>
@@ -36,8 +40,12 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    const {revision,items}=view.data;
    assert.ok(items.some(node=>node.role==="heading"&&node.name==="Event overview"));
    assert.ok(items.some(node=>node.role==="columnheader"&&node.name==="Severity"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Search"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Alert source"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Score range"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name===undefined&&node.ref));
    const json=JSON.stringify(view);
-   assert.doesNotMatch(json,/synthetic-form-secret|Invisible marker|elsewhere\.invalid|aria-ref|e[0-9]+":/u);
+   assert.doesNotMatch(json,/synthetic-form-secret|fixture-(?:source|range|derived)-secret|Invisible marker|elsewhere\.invalid|aria-ref|e[0-9]+":/u);
    assert.ok(Buffer.byteLength(json)<16384);
    const buttons=items.filter(node=>node.role==="button"&&node.name==="Duplicate");
    assert.equal(buttons.length,2);
@@ -78,53 +86,74 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
  }finally{await browser.close();}
 });
 
-test("reference actions use the exact reviewed element and verify a native UI outcome",{timeout:30000},async()=>{
+test("reference actions use the exact observed element and verify a native UI outcome",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
+   const gate=createEffectGate();
+   let effects=0;
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
      <main><div role="tablist">
        <button role="tab" aria-selected="true">Analysis</button>
        <button role="tab" aria-selected="false">Timeline</button>
        <button role="tab" aria-selected="false">Unknown</button>
-     </div><input placeholder="Content Search" type="search"></main>
+     </div><input placeholder="Filter cases" type="search">
+     <button onclick="fetch('/fixture-effect',{method:'POST'})">Update cases</button>
+     <button onmouseenter="document.getElementById('local-tools').hidden=false">Case tools</button>
+     <nav id="local-tools" hidden><button>Open filters</button></nav>
+     <button style="display:block;margin-top:1800px">Far action</button></main>
      <script>document.querySelectorAll("[role=tab]").forEach(tab=>tab.addEventListener("click",()=>{
        window.clicked=tab.textContent;
-       if (tab.textContent === "Timeline") {
+       if (tab.textContent !== "Analysis") {
          document.querySelector("[aria-selected=true]").setAttribute("aria-selected","false");
          tab.setAttribute("aria-selected","true");
        }
      }))</script>`}));
+   await page.route(origin+"/fixture-effect",route=>{
+     const request=route.request();
+     const allowed=gate.allow({url:new URL(request.url()),method:request.method()});
+     if(!allowed)return route.abort("blockedbyclient");
+     effects++;
+     return route.fulfill({status:204});
+   });
    await page.goto(origin+"/cases");
    const verify=async()=>({authenticated:true});
-   const ui=createDpNavigation(page,origin,verify);
+   const ui=createDpNavigation(page,origin,verify,{effectGate:gate});
    let observed=await ui.observe({view:"interactive"});
    const get=(name,kind="select")=>({kind,revision:observed.data.revision,
      ref:observed.data.items.find(item=>item.name===name)?.ref});
    const timeline=get("Timeline");
    const unknown=get("Unknown");
    assert.equal((await ui.act_ref({...unknown,kind:"wait"})).data.outcome,"VISIBLE_STABLE");
-   assert.deepEqual(await ui.act_ref(unknown),{status:"EFFECT_NOT_REVIEWED"});
-   assert.equal(await page.evaluate(()=>window.clicked),undefined);
+   assert.equal((await ui.act_ref(unknown)).data.outcome,"TAB_SELECTED");
+   assert.equal(await page.getByRole("tab",{name:"Unknown"}).getAttribute("aria-selected"),"true");
+   const blocked=await ui.act_ref(get("Update cases","click"));
+   assert.equal(blocked.status,"EFFECT_BLOCKED");
+   assert.deepEqual(blocked.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:"/fixture-effect"}]);
+   assert.equal(effects,0);
    const button=page.getByRole("tab",{name:"Timeline",exact:true});
    await button.evaluate(element=>{element.disabled=true;});
    assert.deepEqual(await ui.act_ref(timeline),{status:"CONTROL_NOT_READY"});
    await button.evaluate(element=>{element.disabled=false;element.after(element.cloneNode(true));});
-   assert.deepEqual(await ui.act_ref(timeline),{status:"EFFECT_NOT_REVIEWED"});
-   assert.equal(await page.evaluate(()=>window.clicked),undefined);
-   await page.getByRole("tab",{name:"Timeline",exact:true}).last().evaluate(element=>element.remove());
    assert.equal((await ui.act_ref(timeline)).data.outcome,"TAB_SELECTED");
+   assert.equal(await page.getByRole("tab",{name:"Timeline",exact:true}).last().getAttribute("aria-selected"),"false");
+   await page.getByRole("tab",{name:"Timeline",exact:true}).last().evaluate(element=>element.remove());
    assert.equal(await button.getAttribute("aria-selected"),"true");
    assert.equal((await ui.act_ref(timeline)).data.outcome,"ALREADY_SELECTED");
    assert.deepEqual(await ui.act_ref(get("Analysis")),{status:"OUTCOME_UNVERIFIED"});
    await button.evaluate(element=>element.replaceWith(element.cloneNode(true)));
    assert.deepEqual(await ui.act_ref(timeline),{status:"STALE_REFERENCE"});
 
-   await page.goto(origin+"/home");
+   await page.goto(origin+"/cases");
    observed=await ui.observe({view:"interactive"});
    const field=observed.data.items.find(item=>item.role==="searchbox");
    assert.equal((await ui.act_ref({revision:observed.data.revision,ref:field.ref,kind:"fill",text:"example query"})).data.outcome,"VALUE_CONFIRMED");
-   assert.equal(await page.getByPlaceholder("Content Search").inputValue(),"example query");
+   assert.equal(await page.getByPlaceholder("Filter cases").inputValue(),"example query");
+   assert.equal((await ui.act_ref(get("Case tools","hover"))).data.outcome,"DISPATCHED");
+   assert.equal(await page.getByRole("button",{name:"Open filters"}).isVisible(),true);
+   assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y>720);
+   assert.equal((await ui.act_ref(get("Far action","scroll"))).data.outcome,"IN_VIEW");
+   assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y<720);
  }finally{await browser.close();}
 });
 

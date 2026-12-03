@@ -165,7 +165,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return json({});
     }
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
-      '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
+      '<body style="background:#4260a0"><main>Dashboard '+label+'<h2 id="details" hidden>General overview expanded</h2></main><button>Search</button>'+
+      '<button onclick="document.getElementById(\'details\').hidden=false">Show overview</button>'+
+      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh overview</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
     if(req.url==="/api/system-config/dhcp_lease_period?cust_id=tenant-alice-dp"&&req.method==="GET"&&name==="alice-dp"&&hasSession)
      return json({data:{key:"dhcp_lease_period",cust_id:"tenant-alice-dp",org_id:"org-A",val_num:leaseValue}});
@@ -1272,6 +1274,14 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const observation=data(await call(a,"browser_observe",{view:"interactive"}));
     const reference={revision:observation.revision,ref:observation.items.find(item=>item.name==="Search").ref};
     const parse=result=>JSON.parse(result.content[0].text);
+    const observedAction=(name)=>({
+     kind:"click",revision:observation.revision,ref:observation.items.find(item=>item.name===name).ref
+    });
+    assert.equal(parse(await call(a,"browser_act_ref",observedAction("Show overview"))).data.outcome,"DISPATCHED");
+    assert.equal(parse(await call(a,"browser_act_ref",observedAction("Refresh overview"))).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    const expanded=data(await call(a,"browser_observe",{view:"compact"}));
+    assert.ok(expanded.items.some(item=>item.role==="heading"&&item.name==="General overview expanded"));
     const renameDetection=(member,expected)=>call(member,"execute_operation",{operation_id:"detection.profile.rename",
      parameters:{id:"detection-1",expected,name:"Renamed detection"}}).then(parse);
     assert.equal((await renameDetection(a,"Fixture detection")).status,"FORBIDDEN");

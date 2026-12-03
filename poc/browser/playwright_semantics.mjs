@@ -50,7 +50,7 @@ export function createSemanticObserver(page){
    if(!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
      return {status:"SURFACE_NOT_OBSERVED"};
-   const items=[],refs=new Map(),seen=new Set();
+   const items=[],refs=new Map(),seen=new Set(),fieldLabels=[];
    let visited=0,total=0,truncated=false;
    function project(nodes,depth=0){
      if(!Array.isArray(nodes))return;
@@ -61,8 +61,7 @@ export function createSemanticObserver(page){
        if(role==="iframe"||role==="document"||(typeof ref==="string"&&!internalRef.test(ref)))continue;
        const actionable=interactive.has(role),rawName=typeof node.name==="string"?node.name:"";
        const form=formFields.has(role);
-       // Field labels are structure; values never leave the page. Reviewed product surfaces keep the narrow rule.
-       const fieldName=form&&!(observed?.surface==="dashboard"&&rawName==="Content Search")&&observed?.surface!=="page"?"":clean(node.name);
+       const fieldName=clean(node.name);
        const text=form?"":clean(node.text);
        if(roles.has(role)&&(view!=="interactive"||actionable)){
          const item={role,depth,...(fieldName?{name:fieldName}:{}),...(text?{text}:{})};
@@ -80,12 +79,46 @@ export function createSemanticObserver(page){
          total+=bytes(item)+1;
          if(total>caps.bytes){if(item.ref)refs.delete(item.ref);truncated=true;return;}
          items.push(item);
+         if(form&&fieldName&&item.ref)fieldLabels.push({item,ref,candidate:rawName});
+         else if(form)delete item.name;
        }
        if(!form)project(node.children,depth+1);
        if(truncated)return;
      }
    }
    project(tree);
+   // Independently confirm names on form controls. The accessibility tree can derive a name from another field.
+   // Inspect explicit labels in the browser and return a boolean so a field value never crosses the boundary.
+   await Promise.all(fieldLabels.map(async({item,ref,candidate})=>{
+     const matches=await page.locator("aria-ref="+ref).evaluate((element,name)=>{
+       const normalize=text=>text?.replace(/\s+/gu," ").trim()??"";
+       const expected=normalize(name);
+       const value=normalize(typeof element.value==="string"?element.value:
+         element.isContentEditable?element.innerText:null);
+       if(!expected||value&&expected.includes(value))return false;
+       const excluded='input, textarea, select, [contenteditable], [role="textbox"], [data-secret], [hidden], [aria-hidden="true"]';
+       const plainLabel=label=>{
+         if(!label||label.closest(excluded))return "";
+         const walker=document.createTreeWalker(label,NodeFilter.SHOW_TEXT);
+         let text="",node;
+         while((node=walker.nextNode())&&text.length<=512){
+           if(!node.parentElement?.closest(excluded))text+=" "+node.nodeValue;
+         }
+         return normalize(text);
+       };
+       const labels=[element.getAttribute("aria-label"),element.getAttribute("placeholder"),
+         ...Array.from(element.labels??[],plainLabel)];
+       const labelledBy=element.getAttribute("aria-labelledby")?.trim().split(/\s+/u)??[];
+       if(labelledBy.length){
+         const external=labelledBy.map(id=>plainLabel(element.getRootNode().getElementById?.(id)));
+         if(external.every(Boolean))labels.push(external.join(" "));
+       }
+       return labels.some(label=>normalize(label)===expected);
+     },candidate,{timeout:caps.timeout}).catch(()=>false);
+     if(!matches)delete item.name;
+   }));
+   if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
+     return {status:"SURFACE_NOT_OBSERVED"};
    active={revision,observed,documentEpoch,refs,view,items,expires:Date.now()+caps.ttlMs};
    const data={...observed,revision,view,items,truncated};
    if(comparable){
