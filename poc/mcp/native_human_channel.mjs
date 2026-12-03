@@ -1,7 +1,7 @@
 // Same Gateway HTTP surface, independently authenticated by the trusted
 // deployment. Login frames and input are never attached to an MCP binding.
 import express from "express";
-import {loginCss,loginHtml,loginScriptFor} from "./native_login_view.mjs";
+import {loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} from "./native_login_view.mjs";
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -152,7 +152,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const heartbeat=setInterval(()=>{
      if(!latest)latest={data:Buffer.alloc(0),width:0,height:0};
      void flush();
-   },15000);
+   },viewerHeartbeatMs);
    heartbeat.unref?.();
    const started=Promise.resolve().then(()=>entry.page.screencast.start({onFrame:offer}));
    void started.catch(fail);

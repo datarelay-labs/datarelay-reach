@@ -1,5 +1,7 @@
 // Fixed viewer assets. The authenticated human sees the native sign-in page.
 // The script retains no frame, login input, or credential history.
+export const viewerHeartbeatMs=15000;
+
 export const loginHtml=`<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -53,6 +55,7 @@ button, input { font: inherit; padding: .45rem .65rem; }
 const loginScriptSource=`
 "use strict";
 const CONTINUE = __CONTINUE__;
+const streamSilenceMs = __VIEWER_HEARTBEAT__ * 3;
 const stage = document.getElementById("stage");
 let screen = document.getElementById("screen");
 const capture = document.getElementById("capture");
@@ -124,7 +127,7 @@ async function paintFrames() {
     }
   } finally { rendering = false; }
 }
-async function showStream(response,request) {
+async function showStream(response,request,receiving) {
   const reader = response.body.getReader();
   const stream = response.headers.get("x-isoc-viewer-stream");
   let chunk = new Uint8Array(0), offset = 0, shownSequence = 0;
@@ -135,6 +138,7 @@ async function showStream(response,request) {
       if (offset === chunk.length) {
         const next = await reader.read();
         if (next.done) throw Error("Stream ended");
+        receiving();
         chunk = next.value;
         offset = 0;
       }
@@ -165,20 +169,31 @@ async function showStream(response,request) {
 }
 async function connect() {
   while (!stopped) {
+    const request = new AbortController();
+    frameRequest = request;
+    let silenceTimer;
+    const receiving = () => {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => request.abort(),streamSilenceMs);
+    };
     try {
-      frameRequest = new AbortController();
-      const response = await fetch("stream",{cache:"no-store",signal:frameRequest.signal});
+      receiving();
+      const response = await fetch("stream",{cache:"no-store",signal:request.signal});
       if ((response.status === 404 || response.status === 403) && !returning) {
         stop("");
         notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
       if (response.ok && response.body) {
+        receiving();
         if (!geometry && !returning) status.textContent = waitingForImage;
-        await showStream(response,frameRequest);
+        await showStream(response,request,receiving);
       }
     } catch {}
-    frameRequest?.abort();
+    finally {
+      clearTimeout(silenceTimer);
+      request.abort();
+    }
     if (!stopped && !returning) {
       geometry = null;
       status.textContent = reconnecting;
@@ -352,6 +367,7 @@ void checkReadiness();
 // Without it the viewer keeps its original messages.
 export const loginScriptFor=(continueUrl=null)=>{
   if(continueUrl!==null&&!/^\/(?!\/)[A-Za-z0-9\/?=&._-]{1,64}$/u.test(continueUrl))throw Error("Invalid continuation path");
-  return loginScriptSource.replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl));
+  return loginScriptSource.replace("__VIEWER_HEARTBEAT__",String(viewerHeartbeatMs))
+    .replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl));
 };
 export const loginScript=loginScriptFor(null);

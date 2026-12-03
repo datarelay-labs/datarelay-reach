@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import https from "node:https";
 import {chromium} from "playwright";
 import express from "../mcp/node_modules/express/index.js";
+import {viewerHeartbeatMs} from "../mcp/native_login_view.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
@@ -87,6 +88,11 @@ async function viewer(options){
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
  const origin="https://127.0.0.1:"+server.address().port;
  const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1],continueUrl:options.continueUrl??null});
+ let streamRequests=0;
+ if(options.stalledStream)app.use((req,res,next)=>{
+  if(!req.path.endsWith("/stream")||++streamRequests!==1)return next();
+  res.status(200).type("application/octet-stream").flushHeaders();
+ });
  app.use("/native-login",channel.router);
  const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
  const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:options.returnControl});
@@ -94,10 +100,26 @@ async function viewer(options){
  const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
  await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
  const view=await context.newPage();
+ if(options.stalledStream)await view.clock.install();
  await view.goto(origin+"/native-login/"+lease.id+"/");
+ if(options.stalledStream){
+  await view.getByText("Viewer connected. Waiting for the first sign-in image…",{exact:true}).waitFor();
+  await view.clock.fastForward(viewerHeartbeatMs*3+1);
+  await view.clock.runFor(400);
+ }
  await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:10000});
- return {view,controller,close:async()=>{controller.abort();await channel.close();await browser.close();await new Promise(resolve=>server.close(resolve));}};
+ return {view,controller,streamRequests,close:async()=>{controller.abort();await channel.close();await browser.close();await new Promise(resolve=>server.close(resolve));}};
 }
+
+test("a silent viewer stream reconnects to the same sign-in lease",{timeout:30000},async()=>{
+ const v=await viewer({returnControl:async()=>true,stalledStream:true});
+ try{
+  assert.equal(v.streamRequests,2);
+  assert.equal(await v.view.locator("#status").innerText(),"");
+  await v.view.getByRole("button",{name:"Return control"}).click();
+  await v.view.getByRole("heading",{name:"Sign-in complete"}).waitFor();
+ }finally{await v.close();}
+});
 
 test("after Return control the viewer shows a clear completion state instead of a blank screen",{timeout:30000},async()=>{
  const v=await viewer({returnControl:async()=>true});
