@@ -36,8 +36,8 @@ export function createDashboardPermit(gate,generation){
  };
 }
 
-export function createTextChartPermit(gate,generation){
- return async({title,text},run)=>{
+export function createChartPermit(gate,generation,{counter=false}={}){
+ return async({title,text,filter_by_event_status},run)=>{
   const epoch=generation();
   if(epoch===null)return {status:"AUTH_REQUIRED"};
   const plan=await run(null,null,true);
@@ -45,8 +45,12 @@ export function createTextChartPermit(gate,generation){
   if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
   const tenant=plan.data?.tenant;
   if(typeof tenant!=="string"||!identifier.test(tenant))return {status:"UPSTREAM_ERROR"};
-  const id=randomUUID().replaceAll("-","");
-  const body={id,name:"Text Chart",object_type:"chart",cust_id:tenant,data:{chart_type:"text",config:{title,text}}};
+  const id=(counter?"counter_":"")+randomUUID().replaceAll("-","");
+  const data=counter?{chart_type:"counter",config:{
+   index:"aella-ser-*",title,isSplit:false,isInline:false,value_field:"doc_count",
+   ...(filter_by_event_status?{}:{disableFilters:["event_status"]})
+  },aggs:[]}:{chart_type:"text",config:{title,text}};
+  const body={id,name:counter?title:"Text Chart",object_type:"chart",cust_id:tenant,data};
   const nativeEffect=randomUUID();
   const revoke=gate.grant({method:"POST",path:"/api/custom_objects/chart",body:JSON.stringify(body),nativeEffect});
   try{return await run(nativeEffect,id);}

@@ -12,7 +12,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowDashboardCreate` | `createDashboard` | `dashboard.custom.create` |
 | `allowDashboardRename` | `renameDashboard` | `dashboard.custom.rename` |
 | `allowDashboardMove` | `moveDashboardChart` | Private candidate |
-| `allowCounterChartCreate` | `createCounterChart` | Private candidate |
+| `allowCounterChartCreate` | `createCounterChart` | `chart.counter.create` |
 | `allowTextChartCreate` | `createTextChart` | `chart.text.create` |
 | `allowViewFilterClone` | `cloneViewFilter` | `alert.view_filter.clone` |
 | `allowViewFilterRename` | `renameViewFilter` | `alert.view_filter.rename` |

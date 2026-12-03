@@ -161,6 +161,13 @@ export const publicNativeOperations=freeze([
  spec("chart.text.create","Create a plain-text chart for a dashboard in the active tenant","dashboard",
   object({title:{type:"string",minLength:1,maxLength:256},text:{type:"string",minLength:1,maxLength:262144}}),
   object({id:identifier,title:string}),"write"),
+ spec("chart.counter.create","Create a tenant dashboard counter for events","dashboard",
+  object({title:viewName,filter_by_event_status:{type:"boolean"}}),
+  object({id:identifier,title:viewName,chart_type:{const:"counter"}}),"write"),
+ spec("dashboard.counter.render","Read the rendered value of a saved counter on a tenant dashboard","dashboard",
+  object({dashboard_id:identifier,chart_id:identifier,start:timestamp,end:timestamp,density:{enum:[12,16,24]}},
+   ["dashboard_id","chart_id","start","end"]),
+  object({dashboard_id:identifier,chart_id:identifier,value:timestamp,window_start:timestamp,window_end:timestamp})),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -253,6 +260,12 @@ export function createPublicNativeDispatcher(proof){
     const result=await proof.createTextChartCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
+   case "chart.counter.create":{
+    const result=await proof.createCounterChartCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "dashboard.counter.render":
+    return proof.inspectInventoryCandidate(id,parameters);
    case "dashboard.custom.create":{
     const result=await proof.createDashboardCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;

@@ -107,7 +107,8 @@ let viewWrites=0;
 const caseCreateBodies=[];let caseCreates=0,createdCaseAlerts=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
- const dashboards=new Map(),textCharts=new Map();
+ const dashboards=new Map(),storedCharts=new Map();
+ let counterRenders=0;
  const detectionProfile={_id:"detection-1",org_id:"org-B",name:"Fixture detection",
   tenants:["fixture-tenant"],settings:{new_detection_preference:{ml:"on","3rd party":"silent",
    rule:{tier1:"on",tier2:"silent",experimental:"off"}}}};
@@ -263,20 +264,42 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      let raw="";
      for await(const chunk of req)raw+=chunk;
      const data=JSON.parse(raw);
+     if(data.data?.chart_type==="counter"){
+      assert.match(data.id,/^counter_[a-f0-9]{32}$/u);
+      assert.deepEqual(data,{id:data.id,name:"Fixture event count",object_type:"chart",cust_id:tenant,data:{
+       chart_type:"counter",config:{index:"aella-ser-*",title:"Fixture event count",isSplit:false,isInline:false,
+        value_field:"doc_count",disableFilters:["event_status"]},aggs:[]
+      }});
+      storedCharts.set(data.id,data);
+      return json({data:{id:data.id}});
+     }
      assert.match(data.id,/^[a-f0-9]{32}$/u);
      assert.deepEqual(data,{id:data.id,name:"Text Chart",object_type:"chart",cust_id:tenant,
       data:{chart_type:"text",config:{title:data.data.config.title,text:"Fixture chart body"}}});
      if(data.data.config.title==="Denied chart")return res.writeHead(403).end("{}");
      assert.equal(data.data.config.title,"Created fixture chart");
-     textCharts.set(data.id,data);
+     storedCharts.set(data.id,data);
      return json({data:{id:data.id}});
     }
-    const chartDetail=req.url.match(/^\/api\/custom_objects\/chart\/([a-f0-9]{32})\?/u);
+    const chartDetail=req.url.match(/^\/api\/custom_objects\/chart\/((?:counter_)?[a-f0-9]{32})\?/u);
     if(chartDetail&&req.method==="GET"&&hasSession){
-     const chart=textCharts.get(chartDetail[1]);
+     const chart=storedCharts.get(chartDetail[1]);
      if(!chart||chart.cust_id!==tenant||req.url!=="/api/custom_objects/chart/"+chart.id+query)
       return res.writeHead(404).end("{}");
      return json({data:chart});
+    }
+    if(req.url==="/api/dashboard/chart-data"&&req.method==="POST"&&hasSession){
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw),dashboard=dashboards.get(body.dashboard_id),chart=storedCharts.get(body.chart_id);
+     assert.equal(dashboard?.cust_id,tenant);
+     assert.equal(chart?.cust_id,tenant);
+     assert.equal(chart.data.chart_type,"counter");
+     assert.deepEqual(body,{chart_id:chart.id,dashboard_id:dashboard.id,cust_id:tenant,chart_dashboard_type:"custom",
+      dimensions:{x:4,y:0,w:3,h:2},filters:{timeObj:{type:"absolute",from:body.filters.timeObj.from,to:body.filters.timeObj.to}},
+      output_params:{data:true}});
+     counterRenders++;
+     return json({tracking:{chart_id:chart.id,dashboard_id:dashboard.id},data:{value:12,private:"omit"}});
     }
     if(req.url==="/api/custom_objects/chart/fixture-chart"+query&&hasSession){
      dashboardChartReads++;
@@ -312,9 +335,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const dashboardPage=/^\/dashboards\/visualize\/([a-f0-9]{32})$/u.exec(req.url)?.[1];
     if(dashboardPage&&hasSession&&dashboards.get(dashboardPage)?.cust_id===tenant){
      const saved=dashboards.get(dashboardPage).data;
-     const chart=textCharts.get(saved.charts[0].id);
-     const detail=chart?"<p>"+chart.data.config.text+"</p>":"";
-     return res.writeHead(200,{"content-type":"text/html"}).end("<main><h1>"+saved.title+"</h1><h2>"+saved.charts[0].chart_title+"</h2>"+detail+"</main>");
+     const widgets=saved.charts.map(({id,chart_title})=>{
+      const chart=storedCharts.get(id);
+      const detail=chart?.data.chart_type==="text"?"<p>"+chart.data.config.text+"</p>":"";
+      return "<h2>"+chart_title+"</h2>"+detail;
+     });
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main><h1>"+saved.title+"</h1>"+widgets.join("")+"</main>");
     }
     if(req.url==="/api/system-config/system_notification?cust_id=tenant-"+name&&hasSession)
      return json({data:{cust_id:"tenant-"+name,key:"system_notification",val_str:JSON.stringify({
@@ -1070,15 +1096,30 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal((await textChart(a,"Denied chart")).status,"FORBIDDEN");
     const savedChart=await textChart(a,"Created fixture chart");
     assert.equal(savedChart.status,"OK",JSON.stringify(savedChart));
-    assert.equal(textCharts.size,1);
+    assert.equal(storedCharts.size,1);
+    const counter={operation_id:"chart.counter.create",parameters:{title:"Fixture event count",filter_by_event_status:false}};
+    assert.deepEqual(parse(await call(b,"execute_operation",counter)),{status:"FORBIDDEN"});
+    const savedCounter=parse(await call(a,"execute_operation",counter));
+    assert.equal(savedCounter.status,"OK",JSON.stringify(savedCounter));
+    assert.equal(savedCounter.data.chart_type,"counter");
     const chart={id:savedChart.data.id,density_layouts:Object.fromEntries([12,16,24].map(width=>[width,{x:0,y:0,w:3,h:2}]))};
-    const createDashboard={operation_id:"dashboard.custom.create",parameters:{name:"Audit fixture",layout:"v2",charts:[chart]}};
+    const counterChart={id:savedCounter.data.id,
+     density_layouts:Object.fromEntries([12,16,24].map(width=>[width,{x:4,y:0,w:3,h:2}]))};
+    const createDashboard={operation_id:"dashboard.custom.create",parameters:{name:"Audit fixture",layout:"v2",charts:[chart,counterChart]}};
     const created=parse(await call(a,"execute_operation",createDashboard));
     assert.equal(created.status,"OK",JSON.stringify(created));
     const dashboardTarget={surface:"dashboard_detail",id:created.data.id,view:"hub"};
     assert.equal(parse(await call(a,"browser_navigate",dashboardTarget)).status,"OK");
     assert.equal(parse(await call(a,"browser_ready",{target:dashboardTarget,wait_ms:1000,
-     witnesses:[{role:"heading",name:"Audit fixture"},{role:"heading",name:"Created fixture chart"}]})).data?.state,"READY");
+     witnesses:[{role:"heading",name:"Audit fixture"},{role:"heading",name:"Created fixture chart"},
+      {role:"heading",name:"Fixture event count"}]})).data?.state,"READY");
+    const render={operation_id:"dashboard.counter.render",parameters:{dashboard_id:created.data.id,chart_id:savedCounter.data.id,start,end,density:12}};
+    assert.deepEqual(parse(await call(b,"execute_operation",render)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...render,parameters:{...render.parameters,chart_id:savedChart.data.id}})),
+     {status:"NOT_OBSERVED"});
+    assert.deepEqual(parse(await call(a,"execute_operation",render)),{status:"OK",data:{dashboard_id:created.data.id,
+     chart_id:savedCounter.data.id,value:12,window_start:start,window_end:end}});
+    assert.equal(counterRenders,1);
     assert.equal(parse(await call(a,"execute_operation",createDashboard)).status,"CONFLICT");
     assert.equal(dashboards.size,1);
     dashboardChartDrift=true;
