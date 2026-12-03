@@ -1,6 +1,7 @@
 // Private composition point for a product-owned Playwright Page. The browser
 // opener owns transport policy and the authenticated human input channel.
 import {inspectPostInstall} from "./post_install_audit.mjs";
+import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
@@ -15,7 +16,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
@@ -24,6 +25,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
+  let reviewGeneration=randomUUID();
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
@@ -144,7 +146,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return readBrowserInventory(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces});
+    {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,approvedPage:path=>reviewedScope?.document(path)===true});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
@@ -187,9 +189,20 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.
-    effects:effectGate,
+    reviewedBrowserReads:async()=>reviewedScope&&(await verifyAI()).authenticated===true?
+      {generation:reviewGeneration,choices:reviewedScope.choices()}:null,
+    approveBrowserReads:async(id,generation,stillCurrent)=>{
+      if(!reviewedScope||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
+         !await stillCurrent()||phase!=="AI"||generation!==reviewGeneration||!reviewedScope.activate(id))return false;
+      reviewGeneration=randomUUID();
+      clearBrowserOutput();
+      artifacts.clear();
+      return true;
+    },
     clearClientState:()=>{
       if(phase!=="AI")return false;
+      reviewGeneration=randomUUID();
+      reviewedScope?.clear();
       clearBrowserOutput();
       artifacts.clear();
       return true;

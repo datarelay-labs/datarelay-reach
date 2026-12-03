@@ -9,6 +9,7 @@ import {open,constants} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
+import {reviewedBrowserReads} from "../browser/reviewed_browser_reads.mjs";
 import {createMemberChannel} from "../mcp/member_channel.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 import {installGracefulShutdown} from "./graceful_shutdown.mjs";
@@ -61,12 +62,13 @@ export async function readRoster(path,options){
  try{raw=JSON.parse(await readBounded(path,MAX_ROSTER_BYTES,{privateFile:true,uid:options?.uid,privateCode:"ROSTER_FILE_NOT_PRIVATE"}));}
  catch(error){throw error?.code==="ROSTER_FILE_NOT_PRIVATE"?error:fail("INVALID_LAUNCHER_INPUT");}
  const dpKeys=["allowCidrs","allowHosts","approvedPins"];
- if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces"].includes(key))||
+ if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces","reviewedBrowserReads"].includes(key))||
     !Array.isArray(raw.members)||!plain(raw.dp)||Object.keys(raw.dp).some(key=>!dpKeys.includes(key))||
     !Array.isArray(raw.captureSurfaces)||
     !raw.members.every(member=>plain(member)&&Object.keys(member).length===2&&typeof member.id==="string"&&typeof member.codeHash==="string"))
    throw fail("INVALID_LAUNCHER_INPUT");
- return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces}));
+ try{return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
+  reviewedBrowserReads:reviewedBrowserReads(raw.reviewedBrowserReads)}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
@@ -140,7 +142,7 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
    maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
- try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
+ try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.

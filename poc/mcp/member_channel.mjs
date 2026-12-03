@@ -8,6 +8,7 @@
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
+import {browserReviewPath} from "./browser_review_channel.mjs";
 
 const COOKIE="__Host-isoc_member";
 const PREFIX="/native-login/member";
@@ -108,6 +109,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   return page(res,(links||!profile?"":'<meta http-equiv="refresh" content="3">')+"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
    '<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+'<label>DP address <input name="address" required></label> '+
    '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
+   '<p><a href="'+browserReviewPath+'">Review browser reads</a></p>'+
    "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
  });

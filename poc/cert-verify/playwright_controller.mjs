@@ -5,10 +5,11 @@ import {isIP} from "node:net";
 import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
+import {createBrowserReviewChannel} from "../mcp/browser_review_channel.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
 
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding,reviewedReads=[]}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -21,6 +22,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
    throw Error("Trusted Playwright controller configuration required");
  // Member mode: after a hand-back this same tab returns to the Gateway to finish the OAuth connection.
  const human=createNativeHumanChannel({origin:url.origin,authorizeOwner,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,continueUrl:typeof loginLink==="function"?"/authorize?continue=1&returned=1":null});
+ const review=createBrowserReviewChannel({origin:url.origin,authorizeOwner});
  const approved=new WeakMap(),outstanding=new Set();
  // What the browser policy refuses is reported once per mode and short path: no query, identifier or body.
  const refused=new Set();
@@ -40,7 +42,11 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
  return Object.freeze({
    // The owner console (when supplied) is served first on /native-login/owner;
    // every other path reaches the human login channel unchanged.
-   nativeLoginRouter:ownerRouter?(req,res,next)=>ownerRouter(req,res,error=>error?next(error):human.router(req,res,next)):human.router,
+   nativeLoginRouter:(req,res,next)=>review.router(req,res,error=>{
+     if(error)return next(error);
+     if(ownerRouter)return ownerRouter(req,res,ownerError=>ownerError?next(ownerError):human.router(req,res,next));
+     return human.router(req,res,next);
+   }),
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
    approve:async(request,context)=>{
      if(closed||request?.resource!==resource||!(request.signal instanceof AbortSignal)||request.signal.aborted)
@@ -58,7 +64,8 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      if((identify!==undefined||connectAddress!==undefined)&&!isIP(connectAddress??"")){release();return false;}
      try{if(!settings(origin,pin).pin){release();return false;}}catch{release();return false;}
      if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string"))){release();return false;}
-     const entry={origin,pin,connectAddress,owner,account,captureSurfaces:new Set(captureSurfaces),release};
+     const entry={origin,pin,connectAddress,owner,account,captureSurfaces:new Set(captureSurfaces),release,
+       profile:profileKey?.(owner)};
      approved.set(request,entry);
      request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
      return true;
@@ -69,8 +76,9 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      if(closed||!target||request.signal.aborted){target?.release();throw Error("Native login admission unavailable");}
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
-     const binding=await open({origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
-       onClosed,idleTtlMs:idleTtlMs??null,
+     let detachReview=()=>{};
+     const binding=await open({reviewedReads,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
+       onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,signal,ready:checkReady,cancelSignIn,returnControl})=>{
@@ -88,7 +96,10 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
          }
        }
      });
+     if(identify&&reviewedReads.length)detachReview=review.attach(target.owner,target.origin,binding,
+       ()=>!closed&&profileKey?.(target.owner)===target.profile);
      const afterCleanup=fn=>async(...args)=>{
+       detachReview();
        const result=await fn(...args);
        target.release();
        return result;
@@ -102,7 +113,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
    consentSignInPath:signInPath??null,
    consentLoginLink:loginLink??null,
    consentAdoptionKey:profileKey??null,
-   close:async()=>{closed=true;for(const release of [...outstanding])release();await human.close();await closeOwner?.();}
+   close:async()=>{closed=true;review.close();for(const release of [...outstanding])release();await human.close();await closeOwner?.();}
  });
 }
 

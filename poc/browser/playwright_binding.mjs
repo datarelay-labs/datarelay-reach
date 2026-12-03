@@ -9,9 +9,10 @@ import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 
 export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[]}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
@@ -28,7 +29,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  }
  let proxy,context,binding,human,closeResult,mode="HUMAN";
  // The native adapter supplies reviewed AI request contracts. The gate also records what it refused during an action.
- const gate=createEffectGate({adapter:request=>allowRequest({...request,mode:"AI"})===true});
+ const reviewedScope=createReviewedBrowserScope(reviewedReads,target.origin,pin);
+ const gate=createEffectGate({adapter:request=>reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
  const lifecycle=new AbortController();
  function requireActive(){
    if(signal?.aborted||lifecycle.signal.aborted)throw Error("Playwright allocation cancelled");
@@ -37,6 +39,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    if(closeResult)return closeResult;
    mode="CLOSED";
    gate.close();
+   reviewedScope.clear();
    lifecycle.abort();
    closeResult=(async()=>{
      try{await human?.close?.();}
@@ -69,7 +72,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     effectGate:gate,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
+     effectGate:gate,reviewedScope,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="AI";

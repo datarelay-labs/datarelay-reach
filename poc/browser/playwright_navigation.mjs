@@ -32,11 +32,12 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
-  const navigationTarget=input=>product?product.navigationTarget(input):pageTarget(input)?input.path:null;
-  const isTarget=input=>product?!!navigationTarget(input):!!pageTarget(input);
+  const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&(!product||approvedPage(input.path))?input.path:null;
+  const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input);
+  const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||Object.hasOwn(controls,input.control));
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validAction,
     observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
@@ -50,7 +51,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // The generic core observes same-origin pages. A product may require a reviewed surface before exposing data.
   function scope(){
     const url=new URL(page.url());
-    return url.origin===origin?(product?product.describeSurface(url):{surface:"page"}):null;
+    if(url.origin!==origin)return null;
+    const described=product?.describeSurface(url);
+    if(described)return described;
+    return !product||approvedPage(url.pathname+url.search)?{surface:"page"}:null;
   }
   const location=()=>scope()?.surface??null;
   function targetIsCurrent(target){
@@ -183,11 +187,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")?
           {href:node.getAttribute("href"),resolved:node.href}:null);
         const target=link&&product?.reviewedLink(link.href,link.resolved,page.url(),origin);
-        if(!target&&link&&data.surface==="page"){
+        if(!target&&link){
           // Generic page: follow the observed same-origin link target as an explicit navigation inside an effect lease.
           let destination;
           try{destination=new URL(link.resolved);}catch{return {status:"EFFECT_NOT_REVIEWED"};}
-          if(destination.origin!==origin||destination.username||destination.password)return {status:"EFFECT_NOT_REVIEWED"};
+          if(destination.origin!==origin||destination.username||destination.password||destination.hash||
+             (product&&!approvedPage(destination.pathname+destination.search)))return {status:"EFFECT_NOT_REVIEWED"};
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
@@ -199,7 +204,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
               return scope()?{status:"OK",data:{...scope(),outcome:"OPENED"}}:{status:"SURFACE_NOT_OBSERVED"};
             }catch{return {status:"UPSTREAM_ERROR"};}
-          },{surface:"page"});
+          },{surface:data.surface});
           // A refused or failed navigation must not strand the assistant on an empty error document: return to the
           // page it was working on (the history entry is the one the lease started from).
           if(opened.status!=="OK"&&page.url()!==origin_url){
@@ -230,7 +235,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(await matchesReviewed(element,reviewed,actionTimeout())){matched=reviewed;break;}
       }
       // Reviewed product surfaces keep their reviewed-control rule; only a generic page may use generic interaction.
-      if(!matched)return data.surface==="page"?genericAct(input,data,element,stillCurrent,actionTimeout,reservation):{status:"EFFECT_NOT_REVIEWED"};
+      if(!matched){
+        const current=new URL(page.url());
+        return !product||approvedPage(current.pathname+current.search)?
+          genericAct(input,data,element,stillCurrent,actionTimeout,reservation):{status:"EFFECT_NOT_REVIEWED"};
+      }
       if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
       try{
         if(input.kind==="select")await element.click({trial:true,timeout:actionTimeout()});

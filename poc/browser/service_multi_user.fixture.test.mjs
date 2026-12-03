@@ -24,7 +24,7 @@ import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mjs";
 import {startServiceLauncher} from "../cert-verify/launcher.mjs";
 import {openConfiguredPlaywrightRuntime} from "../cert-verify/deployment_config.mjs";
-import {browserRead} from "./read_catalog.mjs";
+import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
@@ -81,7 +81,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const viewerStreams=new Set();
  const upstreamFailures=new Map();
  let stage="setup";
- let viewerBytes=0;
+ let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
  const byDp=label=>users.filter(user=>user.label===label);
@@ -113,6 +113,12 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     }
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
+    if(req.url==="/fixture-inventory"&&hasSession){
+     reviewedPageHits++;
+     return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
+      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button></main>');
+    }
+    if(req.url==="/fixture-mutation"&&hasSession){unreviewedEffectHits++;return json({});}
    }
    if(req.url==="/"||req.url==="/login"){
     const accounts=byDp(label);
@@ -160,6 +166,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
   roster.captureSurfaces=["dashboard"];
+  if(reuse)roster.reviewedBrowserReads=[{id:"fixture-inventory",origin:"https://127.0.0.1:"+dpPortA,
+   pin:"sha256//"+dpA.pin,build_sha256:buildDigest,reads:[{path:"/fixture-inventory",destination:"document"}]}];
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
@@ -501,6 +509,31 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     const previous=data(await call(a,"browser_capture",{kind:"viewport"}));
     const observation=data(await call(a,"browser_observe",{view:"interactive"}));
     const reference={revision:observation.revision,ref:observation.items.find(item=>item.name==="Search").ref};
+    const parse=result=>JSON.parse(result.content[0].text);
+    const target={surface:"page",path:"/fixture-inventory"};
+    assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
+    assert.equal(reviewedPageHits,0);
+    const ownerReview=await a.context.newPage(),foreignReview=await b.context.newPage();
+    const reviewUrl=origin+"/native-login/browser-review/";
+    await ownerReview.goto(reviewUrl);
+    await foreignReview.goto(reviewUrl);
+    assert.equal(await foreignReview.getByRole("button",{name:"Approve fixture-inventory"}).count(),0);
+    const staleApproval=await ownerReview.locator("form").evaluate(form=>Object.fromEntries(new FormData(form)));
+    const foreignApproval=await b.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{...staleApproval,contract:"fixture-inventory"}});
+    assert.equal(foreignApproval.status(),404);
+    await ownerReview.getByRole("button",{name:"Approve fixture-inventory"}).click();
+    await ownerReview.getByRole("heading",{name:"Read contract approved"}).waitFor();
+    assert.equal(parse(await call(a,"browser_navigate",target)).status,"OK");
+    const generic=data(await call(a,"browser_observe",{view:"interactive"}));
+    const filter=generic.items.find(item=>item.name==="Stock filter");
+    const refresh=generic.items.find(item=>item.name==="Refresh inventory");
+    assert.equal(parse(await call(a,"browser_act_ref",{kind:"fill",revision:generic.revision,ref:filter.ref,text:"Fixture"})).data.outcome,"VALUE_CONFIRMED");
+    assert.equal(parse(await call(a,"browser_act_ref",{kind:"click",revision:generic.revision,ref:refresh.ref})).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    assert.equal(reviewedPageHits,1);
+    assert.equal(parse(await call(b,"browser_navigate",target)).status,"INVALID_INPUT");
+    assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
     const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
      form:{client_id:clientId,token:a.refreshToken}});
     assert.equal(revoke.status(),200);
@@ -508,6 +541,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     await approve(a);
     await connectMcp(a);
     assert.match(out,/"event":"native_approval","reason":"native_adopted"/u);
+    const replay=await a.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{...staleApproval,contract:"fixture-inventory"}});
+    assert.equal(replay.status(),403);
+    assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.deepEqual((await owned(pid)).sort(),profiles,"the already signed-in native browser was reused");
     assert.deepEqual(logouts,[]);
     assert.equal(JSON.parse((await call(a,"artifact_fetch",{id:previous.id})).content[0].text).status,"ARTIFACT_UNAVAILABLE");
