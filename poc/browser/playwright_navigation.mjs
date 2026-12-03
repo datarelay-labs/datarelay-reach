@@ -1,3 +1,4 @@
+import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -10,7 +11,6 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","option","alert","navigation","main","table"]);
-const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
 const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"]};
@@ -32,7 +32,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&(!product||approvedPage(input.path))?input.path:null;
@@ -44,7 +44,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null,clientGeneration=0;
-  const semantics=createSemanticObserver(page);
+  const semantics=createSemanticObserver(page,approvedFrame);
+  const protectedView=()=>protectedBrowserView(page,{approvedFrame});
   function clearClientState(){
     clientGeneration++;
     semantics.invalidate();
@@ -248,7 +249,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validReady(input,isTarget))return invalid();
     return run(async()=>{
       if(!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
-      const protectedView=()=>page.locator(credentialSelector).count();
       let navigated=false;
       const onNavigate=frame=>{if(frame===page.mainFrame())navigated=true;};
       page.on("framenavigated",onNavigate);
@@ -279,11 +279,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
-      const credentialView=page.locator(credentialSelector);
       let navigated=false;
       const navigation=frame=>{if(frame===page.mainFrame())navigated=true;};
-      const stillCurrent=async()=>!navigated&&JSON.stringify(scope())===JSON.stringify(shown)&&!await credentialView.count()&&!navigated;
-      const mask=page.locator('input, textarea, select, [contenteditable], [data-secret]');
+      const stillCurrent=async()=>!navigated&&JSON.stringify(scope())===JSON.stringify(shown)&&!await protectedView()&&!navigated;
+      const mask=page.locator('input, textarea, select, [contenteditable], [data-secret], iframe, frame');
       page.on?.("framenavigated",navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
@@ -327,7 +326,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return run(async()=>{
       const shown=scope(),object=shown?.object;
       if(object?.kind!==input.kind)return {status:"SURFACE_NOT_OBSERVED"};
-      const protectedView=()=>page.locator(credentialSelector).count();
       let navigated=false;
       const onNavigate=frame=>{if(page.mainFrame()===frame)navigated=true;};
       page.on("framenavigated",onNavigate);

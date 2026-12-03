@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from "node:crypto";
+import {protectedBrowserView} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, form values,
 // URLs, raw markup, or frames. A pinned same-document ref is private.
@@ -11,7 +12,6 @@ const interactive=new Set(["button","link","tab","menuitem","checkbox","radio","
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
-const credentialSurface='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"], [data-secret]';
 const caps={nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:60000,timeout:2000};
 const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
@@ -29,13 +29,13 @@ function changes(previous,next){
  return {start,delete_count:before.length-start-end,items:next.slice(start,next.length-end)};
 }
 
-export function createSemanticObserver(page){
+export function createSemanticObserver(page,approvedFrame=null){
  let active=null,epoch=0;
  function invalidate(){epoch++;active=null;}
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
  page.on?.("framenavigated",frame=>{if(frame===page.mainFrame?.())invalidate();});
- const protectedView=async()=>await page.locator(credentialSurface).count()>0;
+ const protectedView=()=>protectedBrowserView(page,{approvedFrame,semantic:true});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
 
  async function snapshot({view,since},scope){

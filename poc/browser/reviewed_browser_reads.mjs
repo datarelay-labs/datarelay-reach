@@ -3,7 +3,7 @@
 import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 
-const destinations=new Set(["document","empty","script","style","font","image","audio","video","track","manifest"]);
+const destinations=new Set(["document","iframe","empty","script","style","font","image","audio","video","track","manifest"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
  Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 const id=value=>typeof value==="string"&&/^[a-z][a-z0-9_-]{0,63}$/u.test(value);
@@ -52,6 +52,12 @@ export function createReviewedBrowserScope(contracts,origin,pin){
   activeId:()=>activeId,
   clear:()=>{activeId=null;activeReads=[];},
   document,
+  frame:value=>{
+   let url;
+   try{url=new URL(value);}catch{return false;}
+   return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
+    activeReads.some(read=>read.destination==="iframe"&&read.method==="GET"&&read.path===url.pathname);
+  },
   allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.search&&
    ["GET","HEAD"].includes(method)&&!(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&
    activeReads.some(read=>read.method===method&&read.path===url.pathname&&read.destination===fetchDest)

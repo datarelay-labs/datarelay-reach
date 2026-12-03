@@ -86,7 +86,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const upstreamFailures=new Map();
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
- let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0;
+ let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0,lookupWrites=0;
 let profileWrites=0;
@@ -735,7 +735,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url==="/fixture-history"&&hasSession){
      historyHits++;
-     return res.writeHead(200,{"content-type":"text/html"}).end("<main><h1>Inventory history</h1></main>");
+     return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Inventory history</h1>
+       <iframe id="pane" src="/fixture-pane" style="position:absolute;left:40px;top:120px;width:200px;height:100px"></iframe>
+       <button onclick="document.getElementById('pane').src='/fixture-protected-pane'">Open protected preview</button>
+     </main>`);
+    }
+    if(req.url==="/fixture-pane"&&hasSession){
+     embeddedHits++;
+     return res.writeHead(200,{"content-type":"text/html"}).end('<body style="background:#00ff00"><h2>Embedded fixture private text</h2></body>');
+    }
+    if(req.url==="/fixture-protected-pane"&&hasSession){
+     return res.writeHead(200,{"content-type":"text/html"}).end('<input type="password" aria-label="Fixture credential">');
     }
     if(req.url==="/fixture-unlisted"&&hasSession){
      unlistedHits++;
@@ -796,13 +806,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const [alice,bob]=users;
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
-  roster.captureSurfaces=reuse?["dashboard","page"]:["dashboard"];
+  roster.captureSurfaces=reuse||readBundle?["dashboard","page"]:["dashboard"];
   if(reuse||readBundle){
    const reviewed=(id,path,build=buildDigest)=>({id,origin:"https://127.0.0.1:"+dpPortA,
     pin:"sha256//"+dpA.pin,build_sha256:build,reads:[{method:"GET",path,destination:"document"}]});
    roster.reviewedBrowserReads=[reviewed("fixture-inventory","/fixture-inventory")];
-   if(readBundle)roster.reviewedBrowserReads.push(reviewed("fixture-history","/fixture-history"),
-    reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
+   if(readBundle){
+    const history=reviewed("fixture-history","/fixture-history");
+    history.reads.push(...["/fixture-pane","/fixture-protected-pane"].map(path=>({method:"GET",path,destination:"iframe"})));
+    roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
+   }
   }
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
@@ -1096,6 +1109,30 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const observed=parse(await call(a,"browser_observe",{view:"compact"}));
     assert.ok(observed.data.items.some(item=>item.role==="heading"&&item.name==="Inventory history"));
     assert.equal(historyHits,1);
+    assert.equal(embeddedHits,1);
+    assert.doesNotMatch(JSON.stringify(observed),/Embedded fixture private text/);
+    const frameNavigation={surface:"page",path:"/fixture-pane"};
+    assert.equal(parse(await call(a,"browser_navigate",frameNavigation)).status,"INVALID_INPUT");
+    assert.equal(embeddedHits,1);
+    const capture=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));
+    assert.equal(capture.status,"OK");
+    assert.deepEqual([capture.data.width,capture.data.height],[1920,1080]);
+    const delivery=await call(a,"artifact_fetch",{id:capture.data.id});
+    const png=delivery.content[0].resource.blob;
+    assert.equal(createHash("sha256").update(Buffer.from(png,"base64")).digest("hex"),capture.data.sha256);
+    const pixel=await review.evaluate(async data=>{
+     const bytes=Uint8Array.from(atob(data),character=>character.charCodeAt(0));
+     const image=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+     const canvas=new OffscreenCanvas(image.width,image.height),ctx=canvas.getContext("2d");
+     ctx.drawImage(image,0,0);
+     return Array.from(ctx.getImageData(70,160,1,1).data);
+    },png);
+    assert.deepEqual(pixel,[255,0,255,255],"the iframe is masked in the original PNG");
+    const protectedButton=observed.data.items.find(item=>item.name==="Open protected preview");
+    const action={kind:"click",revision:observed.data.revision,ref:protectedButton.ref};
+    assert.equal(parse(await call(a,"browser_act_ref",action)).status,"OK");
+    assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"FORBIDDEN");
+    assert.equal(parse(await call(a,"browser_capture",{kind:"viewport"})).status,"FORBIDDEN");
     await review.goto(reviewUrl);
     await review.getByRole("button",{name:"Revoke browser read approval"}).click();
     await review.getByRole("heading",{name:"Read approval revoked"}).waitFor();

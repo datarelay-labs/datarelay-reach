@@ -246,6 +246,7 @@ scenarios:
     invariants:
       - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
       - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
+      - "reviewed same-origin iframe loads only as a frame, remains outside top-level semantics, and is masked in the original FHD PNG; a credential frame denies observation and capture"
       - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
       - "tenant configuration verifies saved IDS networks, Private IP and Custom Geo, AD interval and log source parser routing with exact write permits and unauthorized-state checks"
     release_gate: false
