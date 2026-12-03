@@ -188,9 +188,10 @@ export function createSemanticObserver(page,approvedFrame=null){
        frame===page.mainFrame();
      if(!expectedFrame||node.role!==selected.role||(node.name??"")!==selected.name||
         (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return {status:"STALE_REFERENCE"};
-     const box=node.box;
-     if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0)
-       return {status:"STALE_REFERENCE"};
+     // ARIA child boxes use the frame viewport. ElementHandle returns coordinates in the main viewport.
+     const box=selected.frameRef?await element.boundingBox({timeout:caps.timeout}):node.box;
+     if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0||
+        !await stillCurrent())return {status:"STALE_REFERENCE"};
      const data={...before,ref,role:node.role,...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;

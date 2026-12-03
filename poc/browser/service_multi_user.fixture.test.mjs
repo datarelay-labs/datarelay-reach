@@ -1155,7 +1155,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.ok(currentPane.data.items.some(item=>item.name==="Pane refreshed"));
     assert.doesNotMatch(JSON.stringify(currentPane),/fixture-private-value|fixture-pane/);
     const frameButton=currentPane.data.items.find(item=>item.name==="Refresh pane");
-    const captureFrame={kind:"element",revision:currentPane.data.revision,ref:frameButton.ref};
+    const frameReference={revision:currentPane.data.revision,ref:frameButton.ref};
+    const inspected=parse(await call(a,"browser_inspect_ref",frameReference));
+    assert.equal(inspected.status,"OK");
+    assert.ok(inspected.data.box.x>=40&&inspected.data.box.y>=120,"frame refs resolve in the top viewport");
+    const captureFrame={kind:"element",...frameReference};
     assert.equal(parse(await call(a,"browser_capture",captureFrame)).status,"FORBIDDEN");
     const frameNavigation={surface:"page",path:"/fixture-pane"};
     assert.equal(parse(await call(a,"browser_navigate",frameNavigation)).status,"INVALID_INPUT");
