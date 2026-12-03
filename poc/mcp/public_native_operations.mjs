@@ -22,6 +22,7 @@ const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"nu
 const watchlistSummary={id:identifier,name:string,type:watchlistType,value_count:{type:"integer",minimum:0,maximum:2000}};
 const profileName={type:"string",pattern:"^[A-Za-z0-9 _.():&-]+$",minLength:1,maxLength:256};
 const logFilterName={type:"string",minLength:1,maxLength:50};
+const viewName={type:"string",minLength:1,maxLength:256};
 const policyGroup={type:"string",minLength:1,maxLength:256};
 const profileRef=object({profile_id:identifier,policy_group:policyGroup});
 const validProfileName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.():&-]+$/u.test(value)&&Buffer.byteLength(value)<=256;
@@ -95,6 +96,10 @@ export const publicNativeOperations=freeze([
  spec("case.create","Create a Case from exact SER alert references in the session tenant","case",
   object({alerts:{type:"array",minItems:1,maxItems:100,items:object({_index:{type:"string",pattern:"^aella-ser-[a-z0-9_.-]+$",maxLength:256},_id:identifier})}}),
   object({id:identifier,alert_count:{type:"integer",minimum:1}}),"write"),
+ spec("alert.view_filter.rename","Rename one of the signed-in user's alert view filters using its current name, keeping its settings","event",
+  object({id:identifier,expected:viewName,name:viewName}),object({id:identifier,name:viewName,context:string}),"write"),
+ spec("alert.view_filter.clone","Clone one of the signed-in user's alert view filters under a new name","event",
+  object({id:identifier,name:viewName}),object({id:identifier,name:viewName,context:string}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -136,6 +141,11 @@ export function createPublicNativeDispatcher(proof){
    case "case.create":{
     if(Reflect.ownKeys(parameters).length!==1||!Array.isArray(parameters.alerts)||parameters.alerts.length>100)return {status:"INVALID_INPUT"};
     const result=await proof.createCaseCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "alert.view_filter.rename":
+   case "alert.view_filter.clone":{
+    const result=await(id==="alert.view_filter.rename"?proof.renameViewFilterCandidate(parameters):proof.cloneViewFilterCandidate(parameters));
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

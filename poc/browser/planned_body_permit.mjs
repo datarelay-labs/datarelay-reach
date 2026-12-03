@@ -77,6 +77,18 @@ export function caseCreateBody(body,parameters){
  });
 }
 
+// Alert view filter rename (PUT) and clone (POST) resend the stored settings unchanged under a new name.
+function viewFilterBody(body,parameters,clone){
+ const allowed=new Set(["name","type","context","config","description",...(clone?["is_clone"]:[])]);
+ const keys=Object.keys(body);
+ if(!["name","type","context","config"].every(key=>keys.includes(key))||!keys.every(key=>allowed.has(key)))return false;
+ if(clone&&body.is_clone!==true)return false;
+ if(body.name!==parameters.name||!text(body.type,256)||!text(body.context,256)||!plain(body.config))return false;
+ return !Object.hasOwn(body,"description")||typeof body.description==="string"&&body.description.length<=65536;
+}
+export const viewFilterRenameBody=(body,parameters)=>viewFilterBody(body,parameters,false);
+export const viewFilterCloneBody=(body,parameters)=>viewFilterBody(body,parameters,true);
+
 // Sensor Profile assignment to one sensor.
 export function sensorAssignmentBody(body,parameters){
  if(Object.keys(body).length!==2||!Object.hasOwn(body,"policy_grp")||!Array.isArray(body.entities)||body.entities.length!==1)

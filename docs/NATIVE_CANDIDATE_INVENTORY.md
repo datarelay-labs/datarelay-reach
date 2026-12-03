@@ -14,8 +14,8 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowDashboardMove` | `moveDashboardChart` | Private candidate |
 | `allowCounterChartCreate` | `createCounterChart` | Private candidate |
 | `allowTextChartCreate` | `createTextChart` | Private candidate |
-| `allowViewFilterClone` | `cloneViewFilter` | Private candidate |
-| `allowViewFilterRename` | `renameViewFilter` | Private candidate |
+| `allowViewFilterClone` | `cloneViewFilter` | `alert.view_filter.clone` |
+| `allowViewFilterRename` | `renameViewFilter` | `alert.view_filter.rename` |
 | `allowAthCreate` | `createAthDefinition` | Private candidate |
 | `allowAthManualRun` | `runAthManual` | Private candidate |
 | `allowAthSchedule` | `updateAthSchedule` | Private candidate |

@@ -99,6 +99,9 @@ const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabl
 let triageWrites=0;
 const queryCreateBodies=[],createdQueries=new Map();
 let queryCreates=0;
+const viewConfig={filters:[{field:"severity",value:"high"}]},viewBodies=[],
+  viewConfigs=new Map([["view-1",{name:"Fixture view",type:"filter",context:"alerts",config:viewConfig,description:"Fixture"}]]);
+let viewWrites=0;
 const caseCreateBodies=[];let caseCreates=0,createdCaseAlerts=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
@@ -286,6 +289,23 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(hasSession&&req.url==="/api/cases/case-new"&&caseCreates)return json({data:{_id:"case-new",cust_id:tenant,org_id:"org-"+label}});
     if(hasSession&&req.url==="/api/cases/case-new/alerts"&&caseCreates)return json({data:createdCaseAlerts.map(({_index,_id})=>({_index,_id}))});
+    const viewUrl=new URL(req.url,"http://fixture"),viewId=/^\/api\/view_configs\/([A-Za-z0-9_-]+)$/u.exec(viewUrl.pathname)?.[1];
+    if(hasSession&&(viewUrl.pathname==="/api/view_configs"||viewId)){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     if(req.method==="PUT"&&viewId||req.method==="POST"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw),clone=req.method==="POST";
+      if(JSON.stringify(Object.keys(body))!==JSON.stringify(["name","type","context","config","description",...(clone?["is_clone"]:[])])||
+         clone&&body.is_clone!==true)return res.writeHead(422).end("{}");
+      if(!clone&&!viewConfigs.has(viewId))return res.writeHead(404).end("{}");
+      viewWrites++;viewBodies.push(raw);
+      const id=clone?"view-"+(viewConfigs.size+1):viewId;
+      viewConfigs.set(id,{name:body.name,type:body.type,context:body.context,config:body.config,description:body.description});
+      return res.writeHead(clone?201:200,{"Content-Type":"application/json"}).end(JSON.stringify({data:{_id:id}}));
+     }
+     return json({data:[...viewConfigs].map(([id,row])=>({_id:id,ownerId:"user-"+name,...row}))});
+    }
     const triageUrl=new URL(req.url,"http://fixture"),triageId=/^\/api\/auto_triage_management\/([A-Za-z0-9_-]+)$/u.exec(triageUrl.pathname)?.[1];
     if(hasSession&&(triageUrl.pathname==="/api/auto_triage_management"||triageId)){
      const tenant="tenant-"+name;
@@ -934,6 +954,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await cc([ref("alert-1"),ref("alert-2")]),{status:"OK",data:{id:"case-new",alert_count:2}});
     assert.equal(caseCreateBodies[0],JSON.stringify({cust_id:triageTenant,alerts:[ref("alert-1"),ref("alert-2")]}));
     assert.equal(caseCreates,1);
+    const rv=parameters=>wl("alert.view_filter.rename",parameters),cv=parameters=>wl("alert.view_filter.clone",parameters);
+    assert.equal((await rv({id:"missing-view",expected:"Fixture view",name:"Renamed view"})).status,"NOT_OBSERVED");
+    assert.equal((await rv({id:"view-1",expected:"Stale view",name:"Renamed view"})).status,"CONFLICT");
+    assert.equal((await cv({id:"view-1",name:"Fixture view"})).status,"CONFLICT");
+    assert.equal((await rv({id:"view-1",expected:"Fixture view",name:"  "})).status,"INVALID_INPUT");
+    assert.equal(viewWrites,0);
+    assert.deepEqual(await rv({id:"view-1",expected:"Fixture view",name:"Renamed view"}),
+      {status:"OK",data:{id:"view-1",name:"Renamed view",context:"alerts"}});
+    assert.equal(viewBodies[0],JSON.stringify({name:"Renamed view",type:"filter",context:"alerts",config:viewConfig,description:"Fixture"}));
+    assert.deepEqual(await cv({id:"view-1",name:"Cloned view"}),{status:"OK",data:{id:"view-2",name:"Cloned view",context:"alerts"}});
+    assert.equal(viewBodies[1],JSON.stringify({name:"Cloned view",type:"filter",context:"alerts",config:viewConfig,description:"Fixture",is_clone:true}));
+    assert.equal(viewWrites,2);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
