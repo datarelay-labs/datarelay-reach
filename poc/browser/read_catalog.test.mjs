@@ -1166,6 +1166,27 @@ test("private watchlist rename checks prior name and verifies unchanged entries"
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("configured Watchlist value changes run only through the delta permit",async()=>{
+ const origin="https://fixture.invalid";
+ const calls=[];
+ const page={url:()=>origin,evaluate:async(fn,args)=>{
+   assert.equal(fn,browserRead);
+   calls.push(args);
+   return {status:args.nativePlan?"NATIVE_PLAN":"OK"};
+ }};
+ const proof=createReadProof(page,origin,{allowWatchlistValuesUpdate:true,authorizeWatchlistValuesUpdate:async(parameters,run)=>{
+   assert.equal(parameters.mode,"add");
+   assert.equal((await run(null,true)).status,"NATIVE_PLAN");
+   return run("fixture-effect");
+ }});
+ assert.deepEqual(await proof.updateWatchlistValues("fixture","binding",{id:"fixture",type:"string",expected:["old"],values:["replacement"]}),
+   {status:"INVALID_INPUT"});
+ assert.equal(calls.length,0);
+ assert.deepEqual(await proof.updateWatchlistValues("fixture","binding",{id:"fixture",type:"string",mode:"add",values:["new"]}),
+   {status:"OK"});
+ assert.deepEqual(calls.map(({nativePlan,nativeEffect})=>[nativePlan,nativeEffect]),[[true,null],[false,"fixture-effect"]]);
+});
+
 test("private watchlist value update checks expected entries and saved values",async()=>{
  const origin="https://fixture.invalid",target="/api/lookups/watch-1";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
