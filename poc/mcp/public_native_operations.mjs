@@ -29,11 +29,16 @@ const validProfileName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-
 const timestamp={type:"integer",minimum:0};
 const licenseStates=["valid","expiring","expired","stopped"];
 const idsNetwork=object({mode:{enum:["any","private","public","specific"]},cidrs:{type:"array",items:string}});
+const idsNetworks=object({home:idsNetwork,external:idsNetwork});
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const logSourceRouting={ingestion_port:{enum:[443,514,6514]},parser_port:{type:"integer",minimum:1,maximum:65535},
  parser_port_name:{type:"string",minLength:1},tls:{type:"boolean"},udp:{type:"boolean"}};
 const detectionMode={enum:["on","silent","off"]};
 const detectionPreference={enum:["ml","3rd party","tier1","tier2","experimental"]};
+const ipv4Cidr={type:"string",pattern:"^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$"};
+const enrichmentIp={type:"string",minLength:1};
+const geoOverride=object({latitude:{type:"number",minimum:-90,maximum:90},
+ longitude:{type:"number",minimum:-180,maximum:180},countryName:string,countryCode:string,city:string,region:string});
 const positiveInteger={type:"integer",minimum:1};
 const athDefinition={name:viewName,query_id:identifier,interval_minutes:positiveInteger,minimum_hits:positiveInteger};
 const queryWindow={id:identifier,start:timestamp,end:timestamp};
@@ -66,6 +71,9 @@ export const publicNativeOperations=freeze([
  spec("sensor.ids.networks.read","Read the saved HOME_NET and EXTERNAL_NET modes of one Sensor Profile","sensor",
   object({id:identifier}),object({id:identifier,networks:object({home:idsNetwork,external:idsNetwork}),
    propagation:{const:"NOT_VERIFIED"}})),
+ spec("sensor.ids.networks.update","Change a tenant Sensor Profile HOME_NET and EXTERNAL_NET using their saved modes and lists","sensor",
+  object({id:identifier,expected:idsNetworks,networks:idsNetworks}),
+  object({id:identifier,networks:idsNetworks,propagation:{const:"NOT_VERIFIED"}}),"write"),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
  spec("receiver.list","List the session tenant's receivers","sensor",object({}),
@@ -108,9 +116,23 @@ export const publicNativeOperations=freeze([
  spec("ingestion.port.list","Read saved log ingestion ports and parser assignments in the active tenant","parser",
   object({}),object({items:{type:"array",items:object({ingestion_port:{enum:[443,514,6514]},
    parser_port:{type:"integer"},tls:{type:"boolean"},udp:{type:"boolean"}})},completeness:{const:"unverified"}})),
+ spec("connector.ad.interval.update","Change the collection interval of an existing tenant Active Directory connector","data",
+  object({id:identifier,expected_minutes:positiveInteger,interval_minutes:positiveInteger}),
+  object({id:identifier,interval_minutes:positiveInteger,propagation:{const:"NOT_VERIFIED"}}),"write"),
+ spec("log_source.parser.update","Change the saved parser for one tenant log source using the current parser assignment","parser",
+  object({id:identifier,expected_port:logSourceRouting.parser_port,expected_name:logSourceRouting.parser_port_name,
+   parser_port:logSourceRouting.parser_port,parser_port_name:logSourceRouting.parser_port_name}),
+  object({id:identifier,parser_port:logSourceRouting.parser_port,parser_port_name:logSourceRouting.parser_port_name}),"write"),
  spec("log_source.create","Create a log source and assign a parser in the active tenant","parser",
   object({...logSourceRouting,addresses:{type:"array",minItems:1,uniqueItems:true,items:{type:"string",minLength:1}}}),
   object({id:identifier,...logSourceRouting,address_count:{type:"integer",minimum:1}}),"write"),
+ spec("enrichment.private_ip.contains","Check if an exact IPv4 CIDR is saved in tenant Private IP Enrichment","data",
+  object({cidr:ipv4Cidr}),object({cidr:ipv4Cidr,range_saved:{type:"boolean"}})),
+ spec("enrichment.private_ip.add","Add IPv4 CIDRs to tenant Private IP Enrichment while keeping stored ranges","data",
+  object({cidr:{type:"array",minItems:1,uniqueItems:true,items:ipv4Cidr}}),
+  object({range_count:timestamp,added_count:timestamp}),"write"),
+ spec("enrichment.custom_geo.lookup","Read the saved Custom Geo override for an exact tenant IP","data",
+  object({ip:enrichmentIp}),object({ip:enrichmentIp,override:{oneOf:[geoOverride,{type:"null"}]}})),
  spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
   object({source:syslogValue,parser:syslogValue,event_type:syslogValue,start:timestamp,end:timestamp}),
   object({window_start:timestamp,window_end:timestamp,reported_total:timestamp,completeness:{const:"unverified"},
@@ -195,6 +217,28 @@ export function createPublicNativeDispatcher(proof){
     return proof.inspectInventoryCandidate(id);
    case "system.dhcp_lease_period.update":{
     const result=await proof.updateDhcpLeaseCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "enrichment.private_ip.contains":
+   case "enrichment.custom_geo.lookup":{
+    const cidr=id==="enrichment.private_ip.contains",key=cidr?"cidr":"ip";
+    if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,key))return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate("data.enrichment",{type:cidr?"private_ip_ranges":"custom_geo",[key]:parameters[key]});
+   }
+   case "sensor.ids.networks.update":{
+    const result=await proof.updateSensorIdsNetworksCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "enrichment.private_ip.add":{
+    const result=await proof.addPrivateIpRangesCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "connector.ad.interval.update":{
+    const result=await proof.updateAdIntervalCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "log_source.parser.update":{
+    const result=await proof.updateLogSourceParserCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "log_source.create":{

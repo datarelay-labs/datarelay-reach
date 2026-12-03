@@ -32,7 +32,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowAssetTagsUpdate` | `updateAssetTags` | Private candidate |
 | `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Private candidate |
 | `allowLogSourceAddressesAdd` | `addLogSourceAddresses` | Private candidate |
-| `allowLogSourceParserUpdate` | `updateLogSourceParser` | Private candidate |
+| `allowLogSourceParserUpdate` | `updateLogSourceParser` | `log_source.parser.update` |
 | `allowRecipientTimezoneUpdate` | `updateRecipientTimezone` | Private candidate |
 | `allowEmailRecipientCreate` | `createEmailRecipient` | Private candidate |
 | `allowSensorLogFiltersUpdate` | `updateSensorLogFilters` | Private candidate |
@@ -40,7 +40,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowSensorTrafficFilter` | `updateSensorTrafficFilter` | Private candidate |
 | `allowSensorNetworkTuning` | `updateSensorNetworkTuning` | Private candidate |
 | `allowSensorLogForwarderUpdate` | `updateSensorLogForwarder` | Private candidate |
-| `allowSensorIdsNetworks` | `updateSensorIdsNetworks` | Private candidate |
+| `allowSensorIdsNetworks` | `updateSensorIdsNetworks` | `sensor.ids.networks.update` |
 | `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Private candidate |
 | `allowDetectionTenantAssignment` | `assignDetectionProfile` | Private candidate |
 | `allowDetectionProfileCreate` | `createDetectionProfile` | `detection.profile.create` |
@@ -63,12 +63,12 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowCaseCommentCreate` | `createCaseComment` | `case.comment.create` |
 | `allowCaseStatusUpdate` | `updateCaseStatus` | `case.status.update` |
 | `allowCaseRename` | `renameCase` | `case.rename` |
-| `allowAdIntervalUpdate` | `updateAdInterval` | Private candidate |
+| `allowAdIntervalUpdate` | `updateAdInterval` | `connector.ad.interval.update` |
 | `allowConnectorFiltersUpdate` | `updateConnectorFilters` | Private candidate |
 | `allowConnectorActivate` | `activateConnector` | Private candidate |
 | `allowNotificationFlagUpdate` | `updateNotificationFlag` | Private candidate |
 | `allowNotificationRecipientsUpdate` | `updateNotificationRecipients` | Private candidate |
-| `allowPrivateIpAdd` | `addPrivateIpRanges` | Private candidate |
+| `allowPrivateIpAdd` | `addPrivateIpRanges` | `enrichment.private_ip.add` |
 | `allowDnsTrackingAdd` | `addDnsTrackingDomains` | Private candidate |
 | `allowCustomGeoCreate` | `createCustomGeoOverride` | Private candidate |
 | `allowCustomGeoUpdate` | `updateCustomGeoCoordinates` | Private candidate |

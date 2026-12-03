@@ -4,6 +4,7 @@
 // and the browser must then send the identical bytes once. A changed body, a second
 // attempt or a page-originated copy has no permit and never leaves the relay.
 import {randomUUID} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
 
 const identifier=/^[A-Za-z0-9_-]{1,128}$/u;
 const maxWire=262144;
@@ -11,15 +12,15 @@ const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(
 const text=(value,max=256)=>typeof value==="string"&&value.length>0&&Buffer.byteLength(value)<=max&&
  !/[\x00-\x1f\x7f-\x9f]/u.test(value);
 
-export function createPlannedBodyPermit(gate,generation,{method,path,accept,tenantQuery=false}){
+export function createPlannedBodyPermit(gate,generation,{method,path,accept,tenantQuery=false,singleEntry=false}){
  return async(parameters,run)=>{
   const epoch=generation();
   if(epoch===null)return {status:"AUTH_REQUIRED"};
   const plan=await run(null,true);
   if(plan?.status!=="NATIVE_PLAN")return plan;
   const body=plan.data?.body;
-  if(!plain(body)||!accept(body,parameters))return {status:"UPSTREAM_ERROR"};
-  const wire=JSON.stringify(body);
+  if(!plain(body)||!accept(body,parameters,plan.data))return {status:"UPSTREAM_ERROR"};
+  const wire=JSON.stringify(singleEntry?[body]:body);
   if(wire.length>maxWire)return {status:"UPSTREAM_ERROR"};
   // A tenant-scoped URL carries the session tenant the browser planned with; only a plain identifier can enter it.
   const tenant=plan.data?.tenant;
@@ -157,4 +158,54 @@ export function inactiveAthBody(body,parameters,owner){
  const expected={name,conf:JSON.stringify(conf),cust_id,tenants:[cust_id],tenant_grps:[],per_tenant:false,active:false,
   ...(owner===undefined?{}:{created_user:owner})};
  return JSON.stringify(body)===JSON.stringify(expected);
+}
+
+export function privateIpRangesBody(body,{cidr},{before}){
+ if(!Array.isArray(before)||before.some(value=>typeof value!=="string")||
+    new Set(before).size!==before.length||Object.keys(body).length!==1||
+    !Array.isArray(body.upsert)||body.upsert.length!==1)return false;
+ const [entry]=body.upsert;
+ if(!plain(entry)||Object.keys(entry).length!==2||typeof entry.cust_id!=="string"||
+    !identifier.test(entry.cust_id)||!Array.isArray(entry.cidr))return false;
+ const merged=[...new Set([...before,...cidr])];
+ return merged.length>before.length&&entry.cidr.length===merged.length&&
+  merged.every((value,index)=>value===entry.cidr[index]);
+}
+
+export function sensorIdsNetworkBody(body,parameters,{before}){
+ if(!plain(before)||body.id!==parameters.id||typeof body.cust_id!=="string"||!identifier.test(body.cust_id)||
+    typeof body.dev_conf!=="string"||typeof before.dev_conf!=="string"||
+    !isDeepStrictEqual({...body,dev_conf:before.dev_conf},before))return false;
+ let prior,after;
+ try{prior=JSON.parse(before.dev_conf);after=JSON.parse(body.dev_conf);}catch{return false;}
+ if(!plain(prior)||!plain(after)||!plain(prior.ipport_groups??{})||
+    prior.tenable?.is_linking_key_configured||prior.tenable?.linking_key!==undefined)return false;
+ const desired={...prior,ipport_groups:{...prior.ipport_groups}};
+ const privateRanges=["192.168.0.0/16","10.0.0.0/8","172.16.0.0/12","169.254.0.0/16"];
+ for(const [selection,field] of [["home","HOME_NET"],["external","EXTERNAL_NET"]]){
+  const from=parameters.expected[selection],to=parameters.networks[selection];
+  if(from.mode===to.mode&&from.cidrs.length===to.cidrs.length&&from.cidrs.every(range=>to.cidrs.includes(range)))continue;
+  const negate=to.mode==="public"?"!":"",ranges=to.mode==="specific"?to.cidrs:privateRanges;
+  desired.ipport_groups[field]=to.mode==="any"?"any":negate+"["+ranges.join(",").replaceAll("/","\\/")+"]";
+ }
+ return isDeepStrictEqual(after,desired);
+}
+
+export function adIntervalBody(body,{expected_minutes,interval_minutes},{before}){
+ if(!plain(before)||body.type!=="ad"||body.is_collect!==true||body.is_respond!==false||
+    typeof body.cust_id!=="string"||!identifier.test(body.cust_id)||typeof before.conf!=="string"||
+    !isDeepStrictEqual({...body,conf:before.conf},before))return false;
+ let conf;
+ try{conf=JSON.parse(before.conf);}catch{return false;}
+ if(!plain(conf)||![expected_minutes,String(expected_minutes)].includes(conf.interval))return false;
+ return body.conf===JSON.stringify({...conf,interval:interval_minutes});
+}
+
+export function logSourceParserBody(body,{id,parser_port,parser_port_name}){
+ const keys=["_id","cust_id","addresses","ingestion_port","tls","udp","parser_port","parser_port_name"];
+ return Object.keys(body).length===keys.length&&keys.every(key=>Object.hasOwn(body,key))&&
+  body._id===id&&typeof body.cust_id==="string"&&identifier.test(body.cust_id)&&
+  Array.isArray(body.addresses)&&body.addresses.length>0&&body.addresses.every(address=>typeof address==="string"&&address)&&
+  new Set(body.addresses).size===body.addresses.length&&[443,514,6514].includes(body.ingestion_port)&&
+  typeof body.tls==="boolean"&&typeof body.udp==="boolean"&&body.parser_port===parser_port&&body.parser_port_name===parser_port_name;
 }

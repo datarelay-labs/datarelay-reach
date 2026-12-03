@@ -6,7 +6,7 @@ import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBuiltinParserPermit} from "./builtin_parser_permit.mjs";
 import {createChartPermit,createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
-import {caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logSourceCreateBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
+import {adIntervalBody,caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logSourceCreateBody,logSourceParserBody,privateIpRangesBody,savedQueryCreateBody,sensorAssignmentBody,sensorIdsNetworkBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -138,7 +138,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     const {id}=parameters;
     if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id))return {status:"INVALID_INPUT"};
     return createPlannedBodyPermit(effectGate,generation,
-      {method:"PUT",path:"/api/alert_watchers/"+id,accept:inactiveAthBody})(parameters,run);
+      {method:"PUT",path:"/api/alert_watchers/"+id,accept:(body,input)=>inactiveAthBody(body,input)})(parameters,run);
+  };
+  const sensorIdsNetworksPermit=(parameters,run)=>{
+    const {id}=parameters;
+    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id))return {status:"INVALID_INPUT"};
+    return createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/sifter_policies/"+id,accept:sensorIdsNetworkBody})(parameters,run);
   };
   const sensorProfilePermit=effectGate?createPlannedBodyPermit(effectGate,generation,
     {method:"POST",path:"/api/sifter_policies",accept:sensorProfileBody}):null;
@@ -184,15 +190,22 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowCaseCommentUpdate:true,authorizeCaseCommentUpdate:authorizeCaseComment(true),
     allowSensorProfileCreate:true,authorizeSensorProfileCreate:sensorProfilePermit,
     allowSensorProfileClone:true,authorizeSensorProfileClone:sensorProfilePermit,
+    allowSensorIdsNetworks:true,authorizeSensorIdsNetworks:sensorIdsNetworksPermit,
     allowSensorAssignment:true,authorizeSensorAssignment:sensorAssignPermit,
     allowWatchlistCreate:true,authorizeWatchlistCreate:watchlistPermits.create,
     allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowLogFilterRename:true,authorizeLogFilterRename:logFilterRenamePermit,
+    allowLogSourceParserUpdate:true,authorizeLogSourceParserUpdate:createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/logfwd_ingestion_ports",accept:logSourceParserBody,singleEntry:true}),
     allowLogSourceCreate:true,authorizeLogSourceCreate:createPlannedBodyPermit(effectGate,generation,
       {method:"POST",path:"/api/logfwd_ingestion_ports",accept:logSourceCreateBody}),
     allowAutoTriageRename:true,authorizeAutoTriageRename,
     allowDhcpUpdate:true,authorizeDhcpUpdate:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/system-config/dhcp_lease_period",accept:dhcpLeaseBody}),
+    allowAdIntervalUpdate:true,authorizeAdIntervalUpdate:createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/connectors",accept:adIntervalBody}),
+    allowPrivateIpAdd:true,authorizePrivateIpAdd:createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/enrich/private_ip_ranges",accept:privateIpRangesBody}),
     allowBuiltinParserActivate:true,authorizeBuiltinParserActivate:createBuiltinParserPermit(effectGate,generation),
     allowAthCreate:true,authorizeAthCreate:createPlannedBodyPermit(effectGate,generation,
       {method:"POST",path:"/api/alert_watchers",accept:(body,parameters)=>inactiveAthBody(body,parameters,account)}),
@@ -261,7 +274,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","createLogSourceCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

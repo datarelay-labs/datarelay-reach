@@ -68,7 +68,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -116,6 +116,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  let parserWrites=0,parserStatus="inactive";
  let leaseValue=73,leaseWrites=0;
  const createdLogSources=[];
+ let sourceParserWrites=0;
+ let adConfig={interval:"5",ad_domain:"example.invalid",use_ssl:true};
+ let adIntervalWrites=0,adExposePassword=false;
+ let idsWrites=0,idsNativeDenied=false;
+ let idsConfig={ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any",SERVICE_NET:"any"},sensor:{enabled:true}};
+ let privateIpRanges=["198.51.100.0/24"],privateIpEdits=0;
  let athWatcher=null,athWrites=0,athActive=false;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
@@ -138,7 +144,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    if(authenticate){
     if(req.url==="/auth/build_hash")return json({data:build});
     if(req.url==="/auth/getcurrentuser"&&hasSession){
-     const role=reuse&&name==="bob-dp"?"root":"tenant";
+     const role=(reuse||postInstall)&&name==="bob-dp"?"root":"tenant";
      return json({data:{user_id:"user-"+name,name,user_role:role,...(role==="tenant"?{cust_id:"tenant-"+name}:{}),org_id:"org-"+label}});
     }
     if(req.url==="/local/login/callback"&&req.method==="POST"){
@@ -224,6 +230,46 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(athWatcher?.cust_id!==tenant)return res.writeHead(404).end("{}");
      return json({data:{...athWatcher,active:athActive}});
     }
+    if(req.url==="/api/enrich/private_ip_ranges"+query&&req.method==="GET"&&hasSession)
+     return json({data:[{cust_id:tenant,org_id:"org-"+label,cidr:privateIpRanges}]});
+    if(req.url==="/api/enrich/private_ip_ranges"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.deepEqual(body,{upsert:[{cust_id:tenant,cidr:["198.51.100.0/24","192.0.2.0/24"]}]});
+     privateIpRanges=body.upsert[0].cidr;
+     privateIpEdits++;
+     return json({});
+    }
+    if(req.url==="/api/enrich/custom_geo"+query&&req.method==="GET"&&hasSession)
+     return json({data:[{cust_id:tenant,org_id:"org-"+label,ip:"192.0.2.5",latitude:1.5,longitude:-2.5,
+      countryName:"Fixture land",city:"Fixture city",internal:"omit"}]});
+    const connector=_id=>({_id,name:"Fixture AD",category:"idp",type:"ad",cust_id:tenant,org_id:"org-"+label,
+     active:true,run_on:"sensor-1",is_collect:true,is_respond:false,modified_at:3,
+     conf:JSON.stringify(adExposePassword?{...adConfig,password:"fixture secret"}:adConfig),filter_list:[{id:"filter-1"}]});
+    if(req.url==="/api/connectors/connector-1"&&req.method==="GET"&&hasSession)
+     return json({data:connector("connector-1")});
+    if(req.url==="/api/connectors/configurations"&&req.method==="GET"&&hasSession)
+     return json({data:{idp:{ad:{common_fields:[
+      {field_name:"interval",type:"number",backend_validator:"positive_integer"},{field_name:"ad_domain",type:"text"},
+      {field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"},{field_name:"password",type:"password"}
+     ]}}}});
+    const adQuery=new URLSearchParams({name:"Fixture AD",category:"idp",cust_id:tenant});
+    if(req.url==="/api/connectors?"+adQuery&&req.method==="GET"&&hasSession)
+     return json({data:[connector("connector-1")]});
+    if(req.url==="/api/connectors"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     const config={...adConfig,interval:15};
+     assert.deepEqual(body,{cust_id:tenant,name:"Fixture AD",category:"idp",type:"ad",is_collect:true,is_respond:false,
+      run_on:"sensor-1",conf:JSON.stringify(config),filter_list:["filter-1"],advanced_setting:true});
+     adConfig=config;
+     adIntervalWrites++;
+     return json({});
+    }
     const newAth=req.url==="/api/alert_watchers"&&req.method==="POST";
     const updateAth=req.url==="/api/alert_watchers/ath-fixture"&&req.method==="PUT";
     if((newAth||updateAth)&&hasSession){
@@ -258,6 +304,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      const saved={...item,_id:"created-log-source",org_id:"org-"+label};
      createdLogSources.push(saved);
      return json({data:saved});
+    }
+    if(req.url==="/api/logfwd_ingestion_ports"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.deepEqual(body,[{_id:"created-log-source",cust_id:tenant,addresses:["192.0.2.17"],
+      ingestion_port:6514,tls:true,udp:true,parser_port:5524,parser_port_name:"Reassigned parser"}]);
+     const [entry]=body;
+     Object.assign(createdLogSources[0],entry);
+     sourceParserWrites++;
+     return json({});
     }
     if(req.url==="/api/custom_objects/chart"&&req.method==="POST"&&hasSession){
      if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
@@ -405,7 +463,21 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const profileId=/^\/api\/sifter_policies\/([A-Za-z0-9_-]+)$/u.exec(sensorUrl.pathname)?.[1];
     if(hasSession&&profileId==="ids-1"&&req.method==="GET"&&sensorUrl.searchParams.get("cust_id")===tenantName)
      return json({data:{id:"ids-1",name:"IDS fixture",type:"",cust_id:tenantName,org_id:"org-"+label,
-      receiver_ids:["test-receiver"],dev_conf:JSON.stringify({ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any"}})}});
+      receiver_ids:["test-receiver"],dev_conf:JSON.stringify(idsConfig)}});
+    if(hasSession&&profileId==="ids-1"&&req.method==="PUT"&&!sensorUrl.search){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw),{dev_conf,...metadata}=body;
+     assert.deepEqual(metadata,{id:"ids-1",cust_id:tenantName,name:"IDS fixture",type:"",receiver_ids:["test-receiver"]});
+     if(idsNativeDenied)return res.writeHead(403).end("{}");
+     const next=JSON.parse(dev_conf);
+     assert.deepEqual(next,{ipport_groups:{HOME_NET:"[203.0.113.0\\/24]",
+      EXTERNAL_NET:"![192.168.0.0\\/16,10.0.0.0\\/8,172.16.0.0\\/12,169.254.0.0\\/16]",SERVICE_NET:"any"},sensor:{enabled:true}});
+     idsConfig=next;
+     idsWrites++;
+     return json({});
+    }
     if(hasSession&&(sensorUrl.pathname==="/api/sifter_policies"||profileId)){
      const profileRow=id=>({id,cust_id:tenantName,org_id:"org-"+label,...profiles.get(id)});
      if(req.method==="POST"){
@@ -594,7 +666,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const frontServer=https.createServer({key:front.key,cert:front.cert},(req,res)=>{
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
-   const trackMcp=saturate&&req.method==="POST"&&req.url==="/mcp";
+   const trackMcp=req.method==="POST"&&req.url==="/mcp";
    if(trackMcp)mcpTraffic.received++;
    const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{
     res.writeHead(answer.statusCode,answer.headers);
@@ -613,7 +685,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     upstream.destroy();
    });
    upstream.on("error",error=>{
-    if(saturate&&!res.destroyed){
+    if(!res.destroyed){
      const route=["/register","/token","/mcp","/authorize"].includes(req.url)?req.url:
       req.url.startsWith("/native-login/")?"viewer":"other";
      const code=/^[A-Z0-9_]+$/u.test(error.code??"")?error.code:"UNKNOWN";
@@ -838,13 +910,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
      },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
     }catch(error){
-     if(!saturate)throw error;
      const code=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)\b/u.exec(String(error.message))?.[0]??"REQUEST_FAILED";
      const operation=method==="tools/call"?params.name:method;
      throw Error("Fixture client MCP POST "+operation+" failed with "+code);
     }
    };
    const call=async(state,name,args)=>{
+    if(!saturate)stage=name==="execute_operation"?name+" "+args.operation_id:name;
     const response=await rpc(state,"tools/call",{name,arguments:args});
     assert.equal(response.status(),200);
     const body=await response.json();
@@ -900,6 +972,87 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       node_fixture_and_gateway_cpu_ms:Math.round((cpuDelta.user+cpuDelta.system)/1000),process_snapshot:memorySnapshot(pid)}));
    };
    if(!saturate)await Promise.all([activate(a),activate(b)]);
+   if(postInstall){
+    const parse=result=>JSON.parse(result.content[0].text);
+    const baselineNetworks={home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}};
+    const updatedNetworks={home:{mode:"specific",cidrs:["203.0.113.0/24"]},external:{mode:"public",cidrs:[]}};
+    const idsUpdate={operation_id:"sensor.ids.networks.update",parameters:{id:"ids-1",expected:baselineNetworks,networks:updatedNetworks}};
+    assert.deepEqual(parse(await call(b,"execute_operation",idsUpdate)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...idsUpdate,parameters:{...idsUpdate.parameters,expected:updatedNetworks}})),
+     {status:"CONFLICT"});
+    idsNativeDenied=true;
+    assert.deepEqual(parse(await call(a,"execute_operation",idsUpdate)),{status:"FORBIDDEN"});
+    idsNativeDenied=false;
+    assert.equal(idsWrites,0);
+    assert.deepEqual(parse(await call(a,"execute_operation",idsUpdate)),{status:"OK",data:{id:"ids-1",networks:updatedNetworks,propagation:"NOT_VERIFIED"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"sensor.ids.networks.read",parameters:{id:"ids-1"}})),
+     {status:"OK",data:{id:"ids-1",networks:updatedNetworks,propagation:"NOT_VERIFIED"}});
+    assert.equal(idsWrites,1);
+    assert.equal(leakedEffectHeaders,0);
+    const ports={operation_id:"ingestion.port.list",parameters:{}};
+    assert.deepEqual(parse(await call(a,"execute_operation",ports)),{status:"OK",data:{
+     items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
+    assert.deepEqual(parse(await call(b,"execute_operation",ports)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...ports,parameters:{cust_id:"foreign"}})),{status:"INVALID_INPUT"});
+    const contains={operation_id:"enrichment.private_ip.contains",parameters:{cidr:"192.0.2.0/24"}};
+    assert.deepEqual(parse(await call(b,"execute_operation",contains)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",contains)),{status:"OK",data:{cidr:"192.0.2.0/24",range_saved:false}});
+    const ranges={operation_id:"enrichment.private_ip.add",parameters:{cidr:["192.0.2.0/24"]}};
+    assert.deepEqual(parse(await call(a,"execute_operation",{...ranges,parameters:{cidr:["192.0.2.256/24"]}})),{status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",ranges)),{status:"OK",data:{range_count:2,added_count:1}});
+    assert.deepEqual(parse(await call(a,"execute_operation",ranges)),{status:"UNCHANGED",data:{range_count:2,added_count:0}});
+    assert.deepEqual(parse(await call(a,"execute_operation",contains)),{status:"OK",data:{cidr:"192.0.2.0/24",range_saved:true}});
+    const geo={operation_id:"enrichment.custom_geo.lookup",parameters:{ip:"192.0.2.5"}};
+    assert.deepEqual(parse(await call(b,"execute_operation",geo)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",geo)),{status:"OK",data:{ip:"192.0.2.5",
+     override:{latitude:1.5,longitude:-2.5,countryName:"Fixture land",countryCode:"",city:"Fixture city",region:""}}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geo,parameters:{ip:"192.0.2.6"}})),
+     {status:"OK",data:{ip:"192.0.2.6",override:null}});
+    assert.equal(privateIpEdits,1);
+    assert.equal(leakedEffectHeaders,0);
+    const ad={operation_id:"connector.ad.interval.update",parameters:{id:"connector-1",expected_minutes:5,interval_minutes:15}};
+    assert.deepEqual(parse(await call(b,"execute_operation",ad)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...ad,parameters:{...ad.parameters,expected_minutes:4}})),
+     {status:"CONFLICT"});
+    adExposePassword=true;
+    assert.deepEqual(parse(await call(a,"execute_operation",ad)),{status:"FORBIDDEN"});
+    adExposePassword=false;
+    assert.equal(adIntervalWrites,0);
+    assert.deepEqual(parse(await call(a,"execute_operation",ad)),{status:"OK",
+     data:{id:"connector-1",interval_minutes:15,propagation:"NOT_VERIFIED"}});
+    const sameInterval={...ad,parameters:{...ad.parameters,expected_minutes:15}};
+    assert.deepEqual(parse(await call(a,"execute_operation",sameInterval)),{status:"UNCHANGED",
+     data:{id:"connector-1",interval_minutes:15,propagation:"NOT_VERIFIED"}});
+    assert.equal(adIntervalWrites,1);
+    assert.equal(leakedEffectHeaders,0);
+    const logSource={operation_id:"log_source.create",parameters:{addresses:["192.0.2.17"],ingestion_port:6514,
+     parser_port:5523,parser_port_name:"AIX",tls:true,udp:true}};
+    assert.deepEqual(parse(await call(b,"execute_operation",logSource)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...logSource,parameters:{...logSource.parameters,tls:false}})),
+     {status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"OK",data:{id:"created-log-source",
+     ingestion_port:6514,parser_port:5523,parser_port_name:"AIX",tls:true,udp:true,address_count:1}});
+    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"CONFLICT"});
+    assert.equal(createdLogSources.length,1);
+    const parserRoute={operation_id:"log_source.parser.update",parameters:{id:"created-log-source",
+     expected_port:5523,expected_name:"AIX",parser_port:5524,parser_port_name:"Reassigned parser"}};
+    assert.deepEqual(parse(await call(b,"execute_operation",parserRoute)),{status:"FORBIDDEN"});
+    const staleRoute={...parserRoute,parameters:{...parserRoute.parameters,expected_port:5525}};
+    assert.deepEqual(parse(await call(a,"execute_operation",staleRoute)),{status:"CONFLICT"});
+    assert.equal(sourceParserWrites,0);
+    assert.deepEqual(parse(await call(a,"execute_operation",parserRoute)),
+     {status:"OK",data:{id:"created-log-source",parser_port:5524,parser_port_name:"Reassigned parser"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",ports)),{status:"OK",data:{
+     items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false},{ingestion_port:6514,parser_port:5524,tls:true,udp:true}],
+     completeness:"unverified"}});
+    assert.equal(sourceParserWrites,1);
+    assert.equal(leakedEffectHeaders,0);
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.equal(exitCode,0);
+    assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
+    assert.deepEqual(await owned(pid),[]);
+    return;
+   }
    if(saturate){
     const openViewer=async state=>{
      await approve(state);
@@ -1030,7 +1183,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
     const discovered=parse(await call(a,"search_operations",{area:"sensor"}));
     assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),
-      ["receiver.detail","sensor.ids.networks.read","receiver.list","sensor.profile.list","sensor.profile.assigned","sensor.profile.create","sensor.profile.clone","sensor.profile.assign"]);
+      ["receiver.detail","sensor.ids.networks.read","sensor.ids.networks.update","receiver.list","sensor.profile.list","sensor.profile.assigned","sensor.profile.create","sensor.profile.clone","sensor.profile.assign"]);
     const description=parse(await call(a,"describe_operation",{operation_id:"receiver.detail"}));
     assert.deepEqual(description.parameters.required,["id"]);
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
@@ -1065,21 +1218,6 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await renameQuery("Initial query","Renamed query"),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
     assert.deepEqual(parse(await call(a,"execute_operation",savedQuery)),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
     assert.equal(queryUpdates,1);
-    assert.equal(leakedEffectHeaders,0);
-    const ports={operation_id:"ingestion.port.list",parameters:{}};
-    assert.deepEqual(parse(await call(a,"execute_operation",ports)),{status:"OK",data:{
-     items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
-    assert.deepEqual(parse(await call(b,"execute_operation",ports)),{status:"FORBIDDEN"});
-    assert.deepEqual(parse(await call(a,"execute_operation",{...ports,parameters:{cust_id:"foreign"}})),{status:"INVALID_INPUT"});
-    const logSource={operation_id:"log_source.create",parameters:{addresses:["192.0.2.17"],ingestion_port:6514,
-     parser_port:5523,parser_port_name:"AIX",tls:true,udp:true}};
-    assert.deepEqual(parse(await call(b,"execute_operation",logSource)),{status:"FORBIDDEN"});
-    assert.deepEqual(parse(await call(a,"execute_operation",{...logSource,parameters:{...logSource.parameters,tls:false}})),
-     {status:"INVALID_INPUT"});
-    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"OK",data:{id:"created-log-source",
-     ingestion_port:6514,parser_port:5523,parser_port_name:"AIX",tls:true,udp:true,address_count:1}});
-    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"CONFLICT"});
-    assert.equal(createdLogSources.length,1);
     assert.equal(leakedEffectHeaders,0);
     const start=Date.now()-2000,end=start+1000;
     const syslog={operation_id:"ingestion.syslog.verify",parameters:{
@@ -1427,8 +1565,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   assert.deepEqual(await owned(pid),[]);
   for(const secret of [alice.invitation,bob.invitation])assert.ok(!out.includes(secret)&&!err.includes(secret));
  }catch(error){
-  if(saturate)t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,mcp_traffic:mcpTraffic,
-   upstream_failures:Object.fromEntries(upstreamFailures)}));
+  const relay=out.split("\n").filter(line=>line.startsWith('{"event":"browser_relay",')).slice(-6);
+  t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,mcp_traffic:mcpTraffic,
+   upstream_failures:Object.fromEntries(upstreamFailures),ath_writes:athWrites,relay}));
   throw error;
  }finally{
   if(child&&child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");
@@ -1443,6 +1582,8 @@ test("two members connect at once to different DPs, stay isolated, and each refu
  {timeout:180000},t=>runService(t));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
+test("D09 post-install Native configuration preserves state and tenant boundaries",
+ {timeout:180000},t=>runService(t,{authenticate:true,postInstall:true}));
 test("D09 ten simultaneous bindings across two DPs refuse an eleventh and recover one slot",
  {timeout:240000},t=>runService(t,{authenticate:true,saturate:true}));
 test("D09 removing a member and sending SIGHUP ends that member's running session immediately and leaves others alone",

@@ -15,6 +15,19 @@ test("built-in parser detail is a scoped read and the bulk path requires a priva
  assert.equal(allow(base+"/bulk"+scope,"PUT"),false);
 });
 
+test("AD interval preflight reads exact connector metadata and leaves effects behind a private permit",()=>{
+ const allow=(path,method="GET",mode="AI")=>allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode});
+ for(const path of ["/api/connectors/fixture","/api/connectors/configurations"]){
+   assert.equal(allow(path),true);
+   assert.equal(allow(path+"?cust_id=other"),false);
+   assert.equal(allow(path,"GET","HUMAN_VERIFIED"),false);
+   assert.equal(allow(path,"PUT"),false);
+ }
+ assert.equal(allow("/api/connectors/connection_test"),false);
+ assert.equal(allow("/api/connectors/activate"),false);
+ assert.equal(allow("/api/connectors","PUT"),false);
+});
+
 test("Playwright permits native login, read POSTs, and exact current-session cleanup by phase",()=>{
  const allow=(path,method="GET",mode="AI",body=null)=>{
    const contentType=body===null?undefined:"application/json";
