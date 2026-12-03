@@ -57,7 +57,7 @@ export const searchSchema=freezeTree({type:"object",properties:{
  page:{type:"integer",minimum:1,maximum:10000},
  page_size:{type:"integer",minimum:1,maximum:50}
 },additionalProperties:false});
-export function searchOperations(input={}){
+export function searchOperations(input={},catalog=executableCatalog){
  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).some(k=>!Object.hasOwn(searchSchema.properties,k)))throw Error("Invalid search input");
  const {query="",area,page=1,page_size=20}=input;
  if(typeof query!=="string"||query.length>128||/[\x00-\x1f\x7f]/u.test(query)||
@@ -65,7 +65,7 @@ export function searchOperations(input={}){
     !Number.isSafeInteger(page)||page<1||page>10000||!Number.isSafeInteger(page_size)||page_size<1||page_size>50)
    throw Error("Invalid search input");
  const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
- const found=executableCatalog.filter(e=>(area===undefined||e.area===area)&&
+ const found=catalog.filter(e=>(area===undefined||e.area===area)&&
    terms.every(t=>(e.operation_id+" "+e.summary+" "+e.area).toLowerCase().includes(t)));
  const offset=(page-1)*page_size;
  return {operations:found.slice(offset,offset+page_size).map(e=>({...e})),

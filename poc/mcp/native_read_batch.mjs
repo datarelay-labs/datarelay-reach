@@ -7,7 +7,8 @@ import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequ
 import {browserTools} from "./browser_tools.mjs";
 import {createReadGateway} from "./read_gateway.mjs";
 
-import {executableIds as ids,searchSchema} from "./catalog_registry.mjs";
+import {publicNativeOperations} from "./public_native_operations.mjs";
+import {executableIds as ids,executableCatalog,searchOperations,searchSchema} from "./catalog_registry.mjs";
 const empty={type:"object",properties:{},additionalProperties:false};
 const tools=[
  {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
@@ -17,7 +18,8 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null}={}){
+ if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
  if(executionBackend!==null&&(typeof executionBackend?.invoke!=="function"||typeof executionBackend?.active!=="function"))throw Error("Trusted execution backend required");
@@ -28,11 +30,42 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})}});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
+ let promotedBusy=false,promotedTimedOut=false;
+ async function dispatchPromoted(id,parameters){
+   if(promotedTimedOut||!canUseBinding())return {status:"AUTH_REQUIRED"};
+   if(promotedBusy)return {status:"LIMIT_EXCEEDED"};
+   promotedBusy=true;
+   let timer;
+   try{
+     return await Promise.race([executeNativeOperation(id,parameters),new Promise(resolve=>{
+       timer=setTimeout(()=>{
+         promotedTimedOut=true;
+         resolve({status:"UPSTREAM_TIMEOUT"});
+         try{onInvalidated("UPSTREAM_TIMEOUT");}catch{}
+       },readTimeoutMs);
+     })]);
+   }catch{return {status:"UPSTREAM_ERROR"};}
+   finally{clearTimeout(timer);promotedBusy=false;}
+ }
  const availableBrowserTools=new Map(browserTools.filter(tool=>typeof browserUi?.[tool.operation]==="function")
    .map(tool=>[tool.name,tool]));
- const listed=lifecycle?[...tools,
+ const promoted=executeNativeOperation?publicNativeOperations:[];
+ const promotedById=new Map(promoted.map(description=>[description.operation.operation_id,description]));
+ const runtimeCatalog=[...executableCatalog,...promoted.map(description=>description.operation)];
+ const runtimeTools=promoted.length?tools.map(tool=>{
+   if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations"};
+   if(tool.name==="describe_operation")return {...tool,description:"Describe an executable Native operation",
+     inputSchema:{...tool.inputSchema,properties:{operation_id:{type:"string",enum:[...ids,...promotedById.keys()]}}}};
+   if(tool.name==="execute_operation")return {...tool,description:"Execute a described Native operation under the current session",
+     inputSchema:{type:"object",oneOf:runtimeCatalog.map(operation=>({
+       ...tool.inputSchema,properties:{operation_id:{const:operation.operation_id},
+         parameters:promotedById.get(operation.operation_id)?.parameters??empty}
+     }))}};
+   return tool;
+ }):tools;
+ const listed=lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
-  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...tools];
+  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
  if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch the original PNG bytes from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
  if(readArtifact)listed.push({name:"artifact_view",description:"Inspect a saved original report capture from this session. Use artifact_fetch to retrieve the original file or browser_preview to inspect the live viewport.",
@@ -153,6 +186,20 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      return {isError:result.status!=="OK",content:[{type:"text",text:JSON.stringify(result)}]};
    }
    let body;
+   const promotedOperation=typeof args.operation_id==="string"?promotedById.get(args.operation_id):null;
+   if(promoted.length&&(params.name==="search_operations"||
+      promotedOperation&&["describe_operation","execute_operation"].includes(params.name))){
+     try{
+       if(params.name==="search_operations")body={status:"OK",...searchOperations(args,runtimeCatalog)};
+       else if(params.name==="describe_operation")body=Object.keys(args).length===1?{status:"OK",...promotedOperation}:{status:"INVALID_INPUT"};
+       else if(Object.keys(args).length!==2||!Object.hasOwn(args,"parameters"))body={status:"INVALID_INPUT"};
+       else body=await dispatchPromoted(args.operation_id,args.parameters);
+     }catch{body={status:"INVALID_INPUT"};}
+     if(params.name==="execute_operation"&&body.status!=="UPSTREAM_TIMEOUT"&&!canUseBinding())body={status:"AUTH_REQUIRED"};
+     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
+       operation:promotedOperation?.operation.operation_id??null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
+     return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
+   }
    if(executionBackend){
      try{body=transportClosed||!executionBackend.active()?{status:"AUTH_REQUIRED"}:await executionBackend.invoke(params.name,args);}
      catch{body={status:"UPSTREAM_ERROR"};}

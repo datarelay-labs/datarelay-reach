@@ -113,6 +113,9 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     }
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
+    if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
+    if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
+     return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
@@ -510,6 +513,15 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     const observation=data(await call(a,"browser_observe",{view:"interactive"}));
     const reference={revision:observation.revision,ref:observation.items.find(item=>item.name==="Search").ref};
     const parse=result=>JSON.parse(result.content[0].text);
+    const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
+    const discovered=parse(await call(a,"search_operations",{area:"sensor"}));
+    assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),["receiver.detail"]);
+    const description=parse(await call(a,"describe_operation",{operation_id:"receiver.detail"}));
+    assert.deepEqual(description.parameters.required,["id"]);
+    assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...receiver,parameters:{...receiver.parameters,cust_id:"foreign"}})),{status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.equal(reviewedPageHits,0);

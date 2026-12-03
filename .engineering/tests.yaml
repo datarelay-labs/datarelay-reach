@@ -108,6 +108,7 @@ scenarios:
       - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
       - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
       - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
+      - "the central dispatcher advertises and executes only promoted native operations, preserves native tenant readback and rejects injected input or unregistered candidates"
       - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
       - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
       - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"

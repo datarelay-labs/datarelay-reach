@@ -27,6 +27,27 @@ test("read failure does not skip cleanup, logout is not replayed",async()=>{
  assert.equal(calls,1);assert.equal(r.mcp_native_read,false);assert.equal(r.logout_request,"OUTCOME_UNKNOWN");
  assert.equal(r.native_logout_verified,false);assert.equal(r.mcp_post_logout_denied,false);
 });
+test("a promoted native operation times out without exposing late results or dispatching again",async()=>{
+ let release,calls=0;
+ const invalidations=[];
+ const {server}=createReadMcpServer({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})},{
+   readTimeoutMs:15,onInvalidated:reason=>invalidations.push(reason),executeNativeOperation:()=>{
+     calls++;
+     return new Promise(resolve=>{release=resolve;});
+   }
+ });
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"fixture",version:"0.0.1"});
+ const input={name:"execute_operation",arguments:{operation_id:"system.version",parameters:{}}};
+ try{
+   await server.connect(st);await client.connect(ct);
+   assert.equal(JSON.parse((await client.callTool(input)).content[0].text).status,"UPSTREAM_TIMEOUT");
+   release({status:"OK",data:{software_version:"7.0.0"}});
+   assert.equal(JSON.parse((await client.callTool(input)).content[0].text).status,"AUTH_REQUIRED");
+   assert.equal(calls,1);
+   assert.deepEqual(invalidations,["UPSTREAM_TIMEOUT"]);
+ }finally{await client.close();await server.close();}
+});
 
 test("logout deadline is unknown, local binding closed, and duplicate call never replays",async()=>{
  let calls=0,release;

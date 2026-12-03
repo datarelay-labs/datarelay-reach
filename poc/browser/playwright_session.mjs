@@ -9,6 +9,7 @@ import {browserRead,createReadProof} from "./read_catalog.mjs";
 import {browserLogout,requestCurrentSessionLogout} from "./native_logout.mjs";
 import {verifyNativeLogout} from "./logout_proof.mjs";
 import {settings} from "./target_settings.mjs";
+import {createPublicNativeDispatcher} from "../mcp/public_native_operations.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 
@@ -185,7 +186,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   page.once("close",browserClosed);
   page.once("crash",browserClosed);
   deadline(loginTtlMs);
-  return Object.freeze({proof:guarded,ui,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
+  return Object.freeze({proof:guarded,ui,executeNativeOperation:createPublicNativeDispatcher(guarded),inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.

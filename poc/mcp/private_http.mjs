@@ -133,7 +133,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        if(!await reauthorize())return cancelled()?rejectCancelled():reject(res,401);
        if(cancelled())return rejectCancelled();
        if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
-       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null});
+       const {server,gateway}=createReadMcpServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,executeNativeOperation:binding.executeNativeOperation??null});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
