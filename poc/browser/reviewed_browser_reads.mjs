@@ -56,14 +56,17 @@ export function createReviewedBrowserScope(contracts,origin,pin){
  const eligible=matching.filter(contract=>contract.activation!=="ordinary");
  const ordinary=matching.filter(contract=>contract.activation==="ordinary").flatMap(contract=>contract.reads);
  const reads=eligible.flatMap(contract=>contract.reads);
- let activeId=null,activeReads=[],ordinaryEnabled=false;
+ let activeId=null,activeReads=[],ordinaryEnabled=false,closed=false;
  const allowed=(method,path,destination)=>activeReads.some(read=>read.method===method&&read.destination===destination&&read.path===path)||
   ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path));
  const document=path=>typeof path==="string"&&allowed("GET",path,"document");
+ const clear=()=>{activeId=null;activeReads=[];};
  return Object.freeze({
-  enableOrdinary:()=>{ordinaryEnabled=true;},
+  enableOrdinary:()=>{if(!closed)ordinaryEnabled=true;},
+  close:()=>{closed=true;ordinaryEnabled=false;clear();},
   choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
   activate:id=>{
+   if(closed)return false;
    if(id==="*"&&eligible.length>1){
     activeReads=reads;
    }else{
@@ -75,7 +78,7 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    return true;
   },
   activeId:()=>activeId,
-  clear:()=>{activeId=null;activeReads=[];},
+  clear,
   document,
   frame:value=>{
    let url;

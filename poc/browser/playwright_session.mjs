@@ -45,10 +45,14 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       await closeBrowser();
     }
   }});
-  function browserClosed(){
+  function endBrowserScope(){
     phase="CLOSED";
+    reviewedScope?.close();
     artifacts.close();
     clearTimeout(timer);
+  }
+  function browserClosed(){
+    endBrowserScope();
     void lifecycle.nativeClosed().catch(()=>{});
   }
   function deadline(ms){
@@ -366,9 +370,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return handBack;
   }
   function dispose(){
-    phase="CLOSED";
-    artifacts.close();
-    clearTimeout(timer);
+    endBrowserScope();
     return lifecycle.dispose();
   }
   page.once("close",browserClosed);
@@ -402,9 +404,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     },
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
-      phase="CLOSED";
-      artifacts.close();
-      clearTimeout(timer);
+      endBrowserScope();
       return lifecycle.nativeClosed();
     },
     returnControl,dispose,logoutCurrent:async()=>{

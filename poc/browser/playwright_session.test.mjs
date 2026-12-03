@@ -2,7 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
-import {browserRead} from "./read_catalog.mjs";
+import {browserRead,buildDigest} from "./read_catalog.mjs";
+import {createReviewedBrowserScope,reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
 import {browserLogout} from "./native_logout.mjs";
 
 const origin="https://fixture.invalid",fingerprint="a".repeat(64);
@@ -48,6 +49,31 @@ test("Playwright proof stays dark until one human revocation is acknowledged",as
  assert.equal(state.evaluations.filter(item=>item==="logout").length,1);
  await binding.dispose();
  assert.equal(state.closed,1);
+});
+
+test("native teardown revokes both reviewed browser scopes before asynchronous cleanup",async()=>{
+ const pin="sha256//"+Buffer.alloc(32).toString("base64");
+ const contract=(id,path)=>({id,origin,pin,build_sha256:buildDigest,reads:[{method:"GET",path,destination:"document"}]});
+ const scopes=reviewedBrowserReads([{...contract("ordinary","/equipment"),activation:"ordinary"},contract("manual","/manual")]);
+ for(const end of ["dispose","identity_mismatch"]){
+  const reviewedScope=createReviewedBrowserScope(scopes,origin,pin);
+  const {binding,state}=fixture({reviewedScope});
+  assert.equal(reviewedScope.document("/equipment"),false);
+  assert.equal(await binding.returnControl(),true);
+  assert.equal(reviewedScope.document("/equipment"),true);
+  assert.equal(reviewedScope.activate("manual"),true);
+  let teardown;
+  if(end==="identity_mismatch"){
+   state.identity=false;
+   assert.equal((await binding.proof.status()).authenticated,false);
+  }else teardown=binding.dispose();
+  assert.equal(reviewedScope.document("/equipment"),false);
+  assert.equal(reviewedScope.document("/manual"),false);
+  reviewedScope.enableOrdinary();
+  assert.equal(reviewedScope.activate("manual"),false);
+  assert.equal(reviewedScope.document("/equipment"),false);
+  await (teardown??binding.dispose());
+ }
 });
 
 test("identity mismatch, failed hand-back and unexpected page origin deny or revoke authority",async()=>{
