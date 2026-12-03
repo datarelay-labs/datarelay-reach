@@ -151,13 +151,15 @@ test("work that finishes after the deadline is discarded, not fetched or cached"
  assert.equal(requests.length,0,"no request after the deadline");
  assert.equal(late.size(),0);
 });
-test("the request only gets the time left after DNS",async()=>{
+test("the request only gets the time left after DNS",async t=>{
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
  const seen=[];
  const resolver=createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs:2000,
   lookup:async()=>{await sleep(80);return ["104.18.1.1"];},request:async args=>{seen.push(args);return okResponse();}});
- assert.ok(await resolver.resolve(ID));
- assert.ok(seen[0].timeoutMs>0&&seen[0].timeoutMs<=1920,String(seen[0].timeoutMs));
- assert.ok(seen[0].connectTimeoutMs<=seen[0].timeoutMs);
+ const result=resolver.resolve(ID);
+ t.mock.timers.tick(80);
+ assert.ok(await result);
+ assert.deepEqual([seen[0].timeoutMs,seen[0].connectTimeoutMs],[1920,1920]);
 });
 test("the deadline is validated",()=>{
  for(const deadlineMs of [0,-1,1.5,"8000",30001])assert.throws(()=>createClientMetadataResolver({callbackAllowed:policy.callbackAllowed,deadlineMs}),/Trusted client metadata configuration required/u);
