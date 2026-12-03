@@ -95,6 +95,8 @@ const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"str
 const commentRows=[],commentBodies=[];
 const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",content:"rule-content"}]]);
 let logFilterWrites=0;
+const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabled:false}]]);
+let triageWrites=0;
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
@@ -240,6 +242,23 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(lookupId==="foreign-watch")return json({data:{_id:lookupId,cust_id:"foreign",org_id:"org-"+label,name:"Foreign list",type:"string",values:["x"]}});
      if(lookupId)return lookups.has(lookupId)?json({data:row(lookupId)}):res.writeHead(404).end("{}");
      return json({data:[...lookups.keys()].map(row)});
+    }
+    const triageUrl=new URL(req.url,"http://fixture"),triageId=/^\/api\/auto_triage_management\/([A-Za-z0-9_-]+)$/u.exec(triageUrl.pathname)?.[1];
+    if(hasSession&&(triageUrl.pathname==="/api/auto_triage_management"||triageId)){
+     const tenant="tenant-"+name;
+     if(req.method==="PUT"&&triageId){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(JSON.stringify(Object.keys(body))!==JSON.stringify(["tenant_id","feature_type","name","status"])||body.tenant_id!==tenant||
+         body.feature_type!=="auto_triage_phishing_email"||JSON.stringify(body.status)!=="{}")return res.writeHead(422).end("{}");
+      if(!triage.has(triageId))return res.writeHead(404).end("{}");
+      triageWrites++;triageBodies.push(raw);
+      triage.set(triageId,{...triage.get(triageId),name:body.name});
+      return res.writeHead(200,{"Content-Type":"application/json"}).end("{}");
+     }
+     if(triageUrl.pathname==="/api/auto_triage_management")
+      return json({data:[...triage].map(([id,row])=>({_id:id,tenant_id:tenant,org_id:"org-"+label,feature_type:"auto_triage_phishing_email",conf:{},...row}))});
     }
     const filterUrl=new URL(req.url,"http://fixture"),filterId=/^\/api\/logfwd_filters\/([A-Za-z0-9_-]+)$/u.exec(filterUrl.pathname)?.[1];
     if(hasSession&&filterId){
@@ -841,6 +860,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{id:"filter-1",name:"Renamed filter"}});
     assert.match(logFilterBodies[0],/^\{"cust_id":"tenant-[A-Za-z0-9_-]+","name":"Renamed filter","content":"rule-content"\}$/u);
     assert.equal(logFilterWrites,1);
+    const rt=(parameters)=>wl("auto_triage.rename",parameters);
+    const triageTenant=/"cust_id":"(tenant-[A-Za-z0-9_-]+)"/u.exec(logFilterBodies[0])?.[1];
+    assert.ok(triageTenant);
+    assert.equal((await rt({id:"triage-1",cust_id:"foreign",expected:"Phishing triage",name:"Renamed triage"})).status,"FORBIDDEN");
+    assert.equal((await rt({id:"missing-triage",cust_id:triageTenant,expected:"Phishing triage",name:"Renamed triage"})).status,"NOT_OBSERVED");
+    assert.equal((await rt({id:"triage-1",cust_id:triageTenant,expected:"Stale triage",name:"Renamed triage"})).status,"CONFLICT");
+    assert.equal((await rt({id:"triage-1",cust_id:triageTenant,expected:"Phishing triage",name:"  "})).status,"INVALID_INPUT");
+    assert.equal(triageWrites,0);
+    assert.deepEqual(await rt({id:"triage-1",cust_id:triageTenant,expected:"Phishing triage",name:"Renamed triage"}),
+      {status:"OK",data:{id:"triage-1",cust_id:triageTenant,name:"Renamed triage",disabled:false}});
+    assert.equal(triageBodies[0],JSON.stringify({tenant_id:triageTenant,feature_type:"auto_triage_phishing_email",name:"Renamed triage",status:{}}));
+    assert.equal(triageWrites,1);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);

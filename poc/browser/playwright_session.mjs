@@ -88,6 +88,19 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
+  const authorizeAutoTriageRename=async(parameters,run)=>{
+    if(phase!=="AI")return {status:"AUTH_REQUIRED"};
+    const {id,cust_id,name}=parameters;
+    const token=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
+    if(!token(id)||!token(cust_id)||cust_id==="all-tenants"||typeof name!=="string"||!name.trim()||
+       name.trim().length>256||/[\x00-\x1f\x7f-\x9f]/u.test(name))return {status:"INVALID_INPUT"};
+    const nativeEffect=randomUUID();
+    // Same normalized body the native read proof sends; the feature type is fixed by the reviewed contract.
+    const body=JSON.stringify({tenant_id:cust_id,feature_type:"auto_triage_phishing_email",name:name.trim(),status:{}});
+    const revoke=effectGate.grant({method:"PUT",path:"/api/auto_triage_management/"+id,body,nativeEffect});
+    try{return await run(nativeEffect);}
+    finally{revoke();}
+  };
   const caseStatuses=["Escalated","New","In Progress","Resolved","Cancelled"];
   const caseResolutions=["","False Positive","Benign","True Positive"];
   const authorizeCaseStatus=async(parameters,run)=>{
@@ -138,6 +151,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowWatchlistCreate:true,authorizeWatchlistCreate:watchlistPermits.create,
     allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowLogFilterRename:true,authorizeLogFilterRename:logFilterRenamePermit,
+    allowAutoTriageRename:true,authorizeAutoTriageRename,
     allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
     allowDashboardCreate:true,authorizeDashboardCreate:createDashboardPermit(effectGate,()=>phase==="AI"?clientEpoch:null)
   }:{});
@@ -190,7 +204,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

@@ -52,7 +52,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowTrafficApplicationCreate` | `createTrafficApplication` | Private candidate |
 | `allowApprovedParserActivate` | `activateApprovedParser` | Private candidate |
 | `allowBuiltinParserActivate` | `activateBuiltinParser` | Private candidate |
-| `allowAutoTriageRename` | `renameAutoTriage` | Private candidate |
+| `allowAutoTriageRename` | `renameAutoTriage` | `auto_triage.rename` |
 | `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Private candidate |
 | `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Private candidate |
 | `allowLogFilterRename` | `renameLogFilter` | `log_filter.rename` |

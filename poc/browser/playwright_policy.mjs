@@ -9,7 +9,7 @@ const loginPosts=new Set(["/auth/is_account_locked","/auth/get_user_login_strate
 const readApis=new Set(["/api/tenants","/api/cases","/api/software/version","/api/system_info","/api/user-settings","/api/devices","/api/get_sensor_record","/api/license","/api/cluster_resources","/api/external_storages","/api/receivers",
  "/api/sifter_policies","/api/connectors","/api/logfwd_ingestion_ports","/api/dms/v2/detections","/api/report-configs",
  "/api/system-config/system_notification","/api/queries","/api/cust_log/parsers","/api/view_configs","/api/enrich/private_ip_ranges",
- "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/watch_status","/api/alert_watchers","/api/custom_objects/dashboard","/api/lookups","/api/user_apps","/api/traffic_filter_tags"]);
+ "/api/enrich/dns_tracking","/api/enrich/custom_geo","/api/watch_status","/api/alert_watchers","/api/custom_objects/dashboard","/api/lookups","/api/auto_triage_management","/api/user_apps","/api/traffic_filter_tags"]);
 const dashboardResource=/^\/api\/custom_objects\/(?:dashboard|chart)\/[A-Za-z0-9_-]{1,128}$/u;
 const lookupResource=/^\/api\/lookups\/[A-Za-z0-9_-]{1,128}$/u;
 const logFilterResource=/^\/api\/logfwd_filters\/[A-Za-z0-9_-]{1,128}$/u;

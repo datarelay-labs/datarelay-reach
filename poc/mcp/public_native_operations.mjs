@@ -87,6 +87,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write"),
  spec("log_filter.rename","Rename a Log Filter using its current name, keeping its rules",
   "data",object({id:identifier,expected_name:logFilterName,name:logFilterName}),object({id:identifier,name:logFilterName}),"write"),
+ spec("auto_triage.rename","Rename an Auto Triage configuration using its current name, keeping its status and settings",
+  "detection",object({id:identifier,cust_id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
+  object({id:identifier,cust_id:identifier,name:string,disabled:{type:"boolean"}}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -115,6 +118,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "log_filter.rename":{
     const result=await proof.renameLogFilterCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "auto_triage.rename":{
+    const result=await proof.renameAutoTriageCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{
