@@ -13,9 +13,13 @@ This tracker links the active findings to implemented behavior and the evidence 
 | R07 Initial loader | PARTIAL. Credential-free real DP rendered. Fixture separates the Gateway first frame from the viewer's first paint report. | Root cause of the historical actual-client loader. |
 | R08 Concurrent reset | PARTIAL. Ten-binding reruns passed. A controlled upstream reset produced the expected relay category. | Root cause of the original intermittent reset and actual concurrent DP qualification. |
 | R09 Actual acceptance | NOT_RUN for the audited product path. | Named product, client, workload, egress and independent assessment gates in [TEST_PLAN](TEST_PLAN.md). |
-| R10 CI governance | Hosted affected tests, including all seven sandboxed Chromium cases, passed at `bfd19f6` in [run 47041893382](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/actions/runs/47041893382). The pinned governance checker passes locally. GitHub base-owned governance startup remains blocked. | Authorized event policy or a compatible canonical governance update, then an exact-candidate GitHub run. |
+| R10 CI governance | Hosted affected, adoption and reconciliation checks passed at code candidate `2c4d385` in [run 47045093761](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/actions/runs/47045093761). The pinned governance checker passes locally. The [base-owned governance run](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/actions/runs/47045090507) failed before job creation. | Authorized event policy or a compatible canonical governance update, then an exact-candidate GitHub run. |
 | R11 Current contracts | Central launcher, trusted browser review and public Native matrix are documented. The credential-free G01 probe is tracked and three earlier diagnostic scripts were archived privately. The legacy Native binding is still used by explicit historical lab fixtures. | Reconcile remaining acceptance claims after live verification. |
 
 ## R05 rendering environment
 
 An isolated LibreOffice 24.2.7.2 runtime rendered one synthetic DOCX and one synthetic PPTX to PDF. Poppler rasterized the pages at 80 DPI and the expected image was visible in both. The existing Office verifier found an image relationship referencing the same original PNG SHA-256, `a8761a5f770423614eab6b4b6c5c81bebe95bba40de136f60eb2b20c1eccc334`, in each document. The renderer ran from a private temporary directory with its own profile. R05 real client materialization and U14 remain NOT_RUN.
+
+## Local integration at `2c4d385`
+
+SYNTHETIC_TEST_PASS for 25 Python, 181 MCP, 147 browser unit, 41 Native Node, the registered Rust and parity suites, 30 direct Chromium fixtures and 12 Chromium CLI fixtures. The ten-binding saturation scenario passed, including capacity refusal and recovery. The original intermittent connection reset remains unresolved. The canceled Electron fixture and real DP acceptance were not run.
