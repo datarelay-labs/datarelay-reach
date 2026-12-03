@@ -1523,6 +1523,22 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{id:"watch-2",name:"Created list",type:"ip",value_count:3}});
     assert.match(lookupBodies[1],/^\{"name":"Created list","type":"ip","values":\["10\.0\.0\.1","10\.0\.0\.2","10\.0\.0\.3"\],"cust_id":"tenant-[A-Za-z0-9_-]+"\}$/u);
     assert.equal(lookupWrites,2);
+    // Add and remove take only the listed values; the stored values are merged on the relay and never returned.
+    const addValues=await wl("watchlist.values.add",{id:"watch-1",type:"string",values:["c","a"]});
+    assert.deepEqual(addValues,{status:"OK",data:{id:"watch-1",name:"Renamed list",type:"string",value_count:3}});
+    assert.match(lookupBodies[2],/^\{"name":"Renamed list","cust_id":"tenant-[A-Za-z0-9_-]+","type":"string","values":\["a","b","c"\]\}$/u);
+    assert.equal(lookupWrites,3);
+    assert.equal((await wl("watchlist.values.add",{id:"watch-1",type:"string",values:["a"]})).status,"UNCHANGED");
+    assert.equal((await wl("watchlist.values.remove",{id:"watch-1",type:"string",values:["zz"]})).status,"UNCHANGED");
+    assert.equal((await wl("watchlist.values.add",{id:"watch-1",type:"ip",values:["10.0.0.9"]})).status,"CONFLICT");
+    assert.equal((await wl("watchlist.values.remove",{id:"watch-1",type:"string",values:["a","b","c"]})).status,"INVALID_INPUT");
+    assert.equal((await wl("watchlist.values.add",{id:"foreign-watch",type:"string",values:["x"]})).status,"FORBIDDEN");
+    assert.equal(lookupWrites,3);
+    assert.deepEqual(await wl("watchlist.values.remove",{id:"watch-1",type:"string",values:["b","zz"]}),
+      {status:"OK",data:{id:"watch-1",name:"Renamed list",type:"string",value_count:2}});
+    assert.match(lookupBodies[3],/^\{"name":"Renamed list","cust_id":"tenant-[A-Za-z0-9_-]+","type":"string","values":\["a","c"\]\}$/u);
+    assert.equal(lookupWrites,4);
+    assert.equal(JSON.stringify(addValues).includes('"values"'),false);
     assert.deepEqual((await wl("receiver.list",{})).data.items.map(item=>item.id),["test-receiver","receiver-2"]);
     assert.deepEqual((await wl("sensor.profile.list",{})).data.items,[{id:"profile-1",name:"Base profile",type:"",receiver_count:1}]);
     assert.deepEqual(await wl("sensor.profile.assigned",{id:"sensor-1"}),

@@ -24,7 +24,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowSensorProfileClone` | `cloneSensorProfile` | `sensor.profile.clone` |
 | `allowWatchlistCreate` | `createWatchlist` | `watchlist.create` |
 | `allowWatchlistRename` | `renameWatchlist` | `watchlist.rename` |
-| `allowWatchlistValuesUpdate` | `updateWatchlistValues` | Private candidate |
+| `allowWatchlistValuesUpdate` | `updateWatchlistValues` | `watchlist.values.add`, `watchlist.values.remove` (delta form; the full-replace form stays private) |
 | `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Private candidate |
 | `allowReceiverCreate` | `createReceiver` | Private candidate |
 | `allowLogSourceCreate` | `createLogSource` | `log_source.create` |

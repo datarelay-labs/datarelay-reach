@@ -114,6 +114,12 @@ export const publicNativeOperations=freeze([
   object({id:assetId,tags:assetTags})),
  spec("asset.tags.update","Replace the tags of one Asset in the session tenant using its current tags","data",
   object({id:assetId,expected:assetTags,tags:assetTags}),object({id:assetId,tags:assetTags}),"write"),
+ spec("watchlist.values.add","Add values to a Watchlist, keeping the stored values (stored values are never returned)","detection",
+  object({id:identifier,type:watchlistType,values:{type:"array",minItems:1,maxItems:2000,uniqueItems:true,items:watchlistValue}}),
+  object(watchlistSummary),"write"),
+ spec("watchlist.values.remove","Remove listed values from a Watchlist, keeping the others (stored values are never returned)","detection",
+  object({id:identifier,type:watchlistType,values:{type:"array",minItems:1,maxItems:2000,uniqueItems:true,items:watchlistValue}}),
+  object(watchlistSummary),"write"),
  spec("case.comment.create","Add a comment to a Case as the signed-in user","case",
   object({id:identifier,comment:caseComment}),object({id:identifier,comment_id:identifier}),"write"),
  spec("case.comment.update","Edit a Case comment authored by the signed-in user using its current text","case",
@@ -427,6 +433,15 @@ export function createPublicNativeDispatcher(proof){
        !validAssetId(parameters.id)||!Array.isArray(parameters.expected)||!Array.isArray(parameters.tags))
      return {status:"INVALID_INPUT"};
     const result=await proof.updateAssetTagsCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "watchlist.values.add":
+   case "watchlist.values.remove":{
+    const keys=["id","type","values"];
+    if(Reflect.ownKeys(parameters).length!==keys.length||!keys.every(key=>Object.hasOwn(parameters,key))||
+       typeof parameters.id!=="string"||!validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
+    const result=await proof.updateWatchlistValuesCandidate({id:parameters.id,type:parameters.type,
+     mode:id==="watchlist.values.add"?"add":"remove",values:parameters.values});
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "watchlist.create":

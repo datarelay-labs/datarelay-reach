@@ -26,6 +26,23 @@ export function createWatchlistPermits(gate,generation){
    if(tenant===null)return {status:"UPSTREAM_ERROR"};
    return grantAndRun(epoch,"POST",path,{name,type,values:[...values],cust_id:tenant},run);
   },
+  // Add or remove listed values. The relay computes the exact resulting list from the stored one, so the caller
+  // never needs (and never receives) the stored values. The replace shape has no permit.
+  values:async(parameters,run)=>{
+   const epoch=generation();
+   if(epoch===null)return {status:"AUTH_REQUIRED"};
+   const {id,mode,values}=parameters;
+   if(typeof id!=="string"||!identifier.test(id)||!["add","remove"].includes(mode)||!Array.isArray(values))
+    return {status:"INVALID_INPUT"};
+   const plan=await run(null,true);
+   if(plan?.status!=="NATIVE_PLAN")return plan;
+   const tenant=tenantOf(plan),{type,values:stored,name}=plan.data;
+   if(tenant===null||typeof type!=="string"||!Array.isArray(stored)||typeof name!=="string")return {status:"UPSTREAM_ERROR"};
+   const present=new Set(stored),listed=new Set(values);
+   const next=mode==="add"?[...stored,...values.filter(value=>!present.has(value))]:stored.filter(value=>!listed.has(value));
+   if(!next.length||next.length>2000)return {status:"UPSTREAM_ERROR"};
+   return grantAndRun(epoch,"PUT",path+"/"+id,{name,cust_id:tenant,type,values:next},run);
+  },
   rename:async(parameters,run)=>{
    const epoch=generation();
    if(epoch===null)return {status:"AUTH_REQUIRED"};

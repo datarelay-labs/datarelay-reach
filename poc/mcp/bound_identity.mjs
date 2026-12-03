@@ -944,6 +944,23 @@ export function bindNativeIdentity(proof,expected){
    });
  }
  async function updateWatchlistValuesCandidate(parameters){
+   if(parameters&&Object.getPrototypeOf(parameters)===Object.prototype&&Object.hasOwn(parameters,"mode")){
+     // Add or remove listed values; the stored values stay inside the browser and relay.
+     if(Reflect.ownKeys(parameters).length!==4||!["id","type","mode","values"].every(key=>Object.hasOwn(parameters,key)))
+       return {status:"INVALID_INPUT"};
+     const {id,type,mode,values}=parameters;
+     if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||!["number","string","ip","date"].includes(type)||
+        !["add","remove"].includes(mode)||!Array.isArray(values)||!values.length||values.length>2000||new Set(values).size!==values.length||
+        !values.every(value=>type==="number"?Number.isFinite(value):typeof value==="string"&&value.length>0))
+       return {status:"INVALID_INPUT"};
+     const listed=Object.freeze([...values]);
+     return dispatchWrite("updateWatchlistValues",{id,type,mode,values:listed},null,result=>{
+       if(result?.id!==id||typeof result.name!=="string"||!result.name.trim()||!/^[A-Za-z0-9 _.()-]+$/.test(result.name)||
+          result.type!==type||!Number.isSafeInteger(result.value_count)||result.value_count<1||result.value_count>2000||
+          (mode==="add"&&result.value_count<listed.length))return null;
+       return {id,name:result.name,type,value_count:result.value_count};
+     });
+   }
    if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==4||
       !["id","type","expected","values"].every(key=>Object.hasOwn(parameters,key)))return {status:"INVALID_INPUT"};
    const {id,type,expected,values}=parameters;

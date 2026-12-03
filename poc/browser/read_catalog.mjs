@@ -1236,14 +1236,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         receiverCreate={...p};
       }else if(op.id==="watchlist.values.update"){
         const p=parameters;
+        // Two reviewed shapes: a replace with the full expected list (private) and an add/remove of listed values.
+        const delta=!!p&&Object.getPrototypeOf(p)===Object.prototype&&Object.hasOwn(p,"mode");
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==4||
-           !["id","type","expected","values"].every(key=>Object.hasOwn(p,key))||
+           !(delta?["id","type","mode","values"]:["id","type","expected","values"]).every(key=>Object.hasOwn(p,key))||
+           (delta&&!["add","remove"].includes(p.mode))||
            typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||!["number","string","ip","date"].includes(p.type))
           return {status:"INVALID_INPUT"};
         const valid=entries=>Array.isArray(entries)&&entries.length>0&&entries.length<=2000&&
           new Set(entries).size===entries.length&&[...entries].every(value=>p.type==="number"?Number.isFinite(value):typeof value==="string"&&value.length>0);
-        if(!valid(p.expected)||!valid(p.values))return {status:"INVALID_INPUT"};
-        watchlistUpdate={id:p.id,expectedValues:[...p.expected],values:[...p.values],type:p.type};
+        if((!delta&&!valid(p.expected))||!valid(p.values))return {status:"INVALID_INPUT"};
+        watchlistUpdate=delta?{id:p.id,type:p.type,delta:p.mode,values:[...p.values]}:
+          {id:p.id,expectedValues:[...p.expected],values:[...p.values],type:p.type};
       }else if(op.id==="watchlist.rename"){
         const p=parameters;
         const name=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.()-]+$/.test(value);
@@ -3419,7 +3423,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(watchlistUpdate){
-          const tenant=scopedTenant,{id,expected:priorName,expectedValues}=watchlistUpdate;
+          const tenant=scopedTenant,{id,expected:priorName,expectedValues,delta}=watchlistUpdate;
           if(!tenant)return {status:"FORBIDDEN"};
           const target=path+"/"+encodeURIComponent(id);
           const prior=await read(target,262144),data=prior.body?.data;
@@ -3438,14 +3442,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const stored=new Set(second);
             return first.every(value=>stored.has(value));
           };
-          if(expectedValues?(data.type!==watchlistUpdate.type||!sameValues(expectedValues,data.values)):data.name!==priorName)
+          if(delta?data.type!==watchlistUpdate.type:expectedValues?(data.type!==watchlistUpdate.type||!sameValues(expectedValues,data.values)):data.name!==priorName)
             return {status:"CONFLICT"};
-          const name=expectedValues?data.name:watchlistUpdate.name;
-          const values=expectedValues?watchlistUpdate.values:data.values;
+          const name=expectedValues||delta?data.name:watchlistUpdate.name;
+          // An add keeps the stored order and appends the new values; a remove keeps the rest in stored order.
+          const stored=new Set(data.values),listed=new Set(watchlistUpdate.values);
+          const values=delta==="add"?[...data.values,...watchlistUpdate.values.filter(value=>!stored.has(value))]:
+            delta==="remove"?data.values.filter(value=>!listed.has(value)):
+            expectedValues?watchlistUpdate.values:data.values;
+          if(delta&&(!values.length||values.length>2000))return {status:"INVALID_INPUT"};
           if(typeof name!=="string"||!name.trim()||!/^[A-Za-z0-9 _.()-]+$/.test(name))return {status:"OUTCOME_UNKNOWN"};
           const projection={id,name,type:data.type,value_count:values.length};
           if(data.name===name&&sameValues(data.values,values))return {status:"UNCHANGED",data:projection};
-          if(nativePlan)return {status:"NATIVE_PLAN",data:{tenant,type:data.type,values:[...data.values]}};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{tenant,type:data.type,values:[...data.values],name:data.name}};
           try{
             const response=await fetch(target,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
               signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json",
