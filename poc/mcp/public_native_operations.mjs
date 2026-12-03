@@ -100,6 +100,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,expected:viewName,name:viewName}),object({id:identifier,name:viewName,context:string}),"write"),
  spec("alert.view_filter.clone","Clone one of the signed-in user's alert view filters under a new name","event",
   object({id:identifier,name:viewName}),object({id:identifier,name:viewName,context:string}),"write"),
+ spec("dashboard.custom.rename","Rename a tenant dashboard using its current name, keeping its charts and layout","dashboard",
+  object({id:identifier,expected_name:{type:"string",minLength:1,maxLength:256},name:{type:"string",minLength:1,maxLength:256}}),
+  object({id:identifier,name:string}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -146,6 +149,10 @@ export function createPublicNativeDispatcher(proof){
    case "alert.view_filter.rename":
    case "alert.view_filter.clone":{
     const result=await(id==="alert.view_filter.rename"?proof.renameViewFilterCandidate(parameters):proof.cloneViewFilterCandidate(parameters));
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "dashboard.custom.rename":{
+    const result=await proof.renameDashboardCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

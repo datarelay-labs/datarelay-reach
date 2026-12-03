@@ -99,6 +99,7 @@ const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabl
 let triageWrites=0;
 const queryCreateBodies=[],createdQueries=new Map();
 let queryCreates=0;
+const dashRenameBodies=[];let dashRenames=0;
 const viewConfig={filters:[{field:"severity",value:"high"}]},viewBodies=[],
   viewConfigs=new Map([["view-1",{name:"Fixture view",type:"filter",context:"alerts",config:viewConfig,description:"Fixture"}]]);
 let viewWrites=0;
@@ -158,6 +159,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(data.cust_id!==tenant)return res.writeHead(403).end("{}");
      dashboards.set(data.id,data);
      return json({data:{id:data.id}});
+    }
+    const dashPut=/^\/api\/custom_objects\/dashboard\/([a-f0-9]{32})\?cust_id=([A-Za-z0-9_-]+)$/u.exec(req.url);
+    if(hasSession&&req.method==="PUT"&&dashPut){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     if(JSON.stringify(Object.keys(body))!==JSON.stringify(["name","data"])||dashPut[2]!==tenant)return res.writeHead(422).end("{}");
+     if(!dashboards.has(dashPut[1]))return res.writeHead(404).end("{}");
+     dashRenames++;dashRenameBodies.push(raw);
+     dashboards.set(dashPut[1],{...dashboards.get(dashPut[1]),name:body.name,data:body.data});
+     return json({});
     }
     const dashboardId=/^\/api\/custom_objects\/dashboard\/([a-f0-9]{32})\?/u.exec(req.url)?.[1];
     if(dashboardId&&hasSession&&dashboards.get(dashboardId)?.cust_id===tenant)
@@ -816,7 +829,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(dashboards.size,1,"a changed body must not reach the native create handler");
     assert.equal(leakedEffectHeaders,0);
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
-    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"dashboard.custom.rename",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"dashboard.custom.move_chart",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.equal(reviewedPageHits,0);
@@ -966,6 +979,19 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await cv({id:"view-1",name:"Cloned view"}),{status:"OK",data:{id:"view-2",name:"Cloned view",context:"alerts"}});
     assert.equal(viewBodies[1],JSON.stringify({name:"Cloned view",type:"filter",context:"alerts",config:viewConfig,description:"Fixture",is_clone:true}));
     assert.equal(viewWrites,2);
+    const dashId=[...dashboards.keys()][0],rd=parameters=>wl("dashboard.custom.rename",parameters);
+    assert.equal((await rd({id:dashId,expected_name:"Stale name",name:"Renamed dashboard"})).status,"CONFLICT");
+    assert.equal((await rd({id:dashId,expected_name:"Audit fixture",name:"  "})).status,"INVALID_INPUT");
+    assert.equal((await rd({id:dashId,expected_name:"Audit fixture",name:"Bad <name>"})).status,"INVALID_INPUT");
+    assert.equal(dashRenames,0);
+    assert.deepEqual(await rd({id:dashId,expected_name:"Audit fixture",name:"Renamed dashboard"}),
+      {status:"OK",data:{id:dashId,name:"Renamed dashboard"}});
+    const renamedBody=JSON.parse(dashRenameBodies[0]);
+    assert.deepEqual(Object.keys(renamedBody),["name","data"]);
+    assert.equal(renamedBody.name,"Renamed dashboard");
+    assert.equal(renamedBody.data.title,"Renamed dashboard");
+    assert.equal(renamedBody.data.id,dashId);
+    assert.equal(dashRenames,1);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);

@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
-import {caseCreateBody,createPlannedBodyPermit,logFilterRenameBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
+import {caseCreateBody,createPlannedBodyPermit,dashboardRenameBody,logFilterRenameBody,savedQueryCreateBody,sensorAssignmentBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -135,6 +135,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     {method:"POST",path:"/api/sifter_policies",accept:sensorProfileBody}):null;
   const sensorAssignPermit=effectGate?createPlannedBodyPermit(effectGate,generation,
     {method:"PUT",path:"/api/devices/_assign_policy_to_engine",accept:sensorAssignmentBody}):null;
+  const dashboardRenamePermit=effectGate?(parameters,run)=>{
+    const id=parameters?.id;
+    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id))return {status:"INVALID_INPUT"};
+    return createPlannedBodyPermit(effectGate,generation,
+      {method:"PUT",path:"/api/custom_objects/dashboard/"+encodeURIComponent(id),accept:dashboardRenameBody,tenantQuery:true})(parameters,run);
+  }:null;
   const viewFilterRenamePermit=effectGate?(parameters,run)=>{
     const id=parameters?.id;
     if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id))return {status:"INVALID_INPUT"};
@@ -164,6 +170,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowLogFilterRename:true,authorizeLogFilterRename:logFilterRenamePermit,
     allowAutoTriageRename:true,authorizeAutoTriageRename,
+    allowDashboardRename:true,authorizeDashboardRename:dashboardRenamePermit,
     allowViewFilterRename:true,authorizeViewFilterRename:viewFilterRenamePermit,
     allowViewFilterClone:true,authorizeViewFilterClone:viewFilterClonePermit,
     allowCaseCreate:true,authorizeCaseCreate:caseCreatePermit,
@@ -220,7 +227,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

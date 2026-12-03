@@ -11,7 +11,7 @@ const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(
 const text=(value,max=256)=>typeof value==="string"&&value.length>0&&Buffer.byteLength(value)<=max&&
  !/[\x00-\x1f\x7f-\x9f]/u.test(value);
 
-export function createPlannedBodyPermit(gate,generation,{method,path,accept}){
+export function createPlannedBodyPermit(gate,generation,{method,path,accept,tenantQuery=false}){
  return async(parameters,run)=>{
   const epoch=generation();
   if(epoch===null)return {status:"AUTH_REQUIRED"};
@@ -21,9 +21,12 @@ export function createPlannedBodyPermit(gate,generation,{method,path,accept}){
   if(!plain(body)||!accept(body,parameters))return {status:"UPSTREAM_ERROR"};
   const wire=JSON.stringify(body);
   if(wire.length>maxWire)return {status:"UPSTREAM_ERROR"};
+  // A tenant-scoped URL carries the session tenant the browser planned with; only a plain identifier can enter it.
+  const tenant=plan.data?.tenant;
+  if(tenantQuery&&(typeof tenant!=="string"||!identifier.test(tenant)))return {status:"UPSTREAM_ERROR"};
   if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
   const nativeEffect=randomUUID();
-  const revoke=gate.grant({method,path,body:wire,nativeEffect});
+  const revoke=gate.grant({method,path,...(tenantQuery?{search:"?cust_id="+tenant}:{}),body:wire,nativeEffect});
   try{return await run(nativeEffect,false);}
   finally{revoke();}
  };
@@ -88,6 +91,13 @@ function viewFilterBody(body,parameters,clone){
 }
 export const viewFilterRenameBody=(body,parameters)=>viewFilterBody(body,parameters,false);
 export const viewFilterCloneBody=(body,parameters)=>viewFilterBody(body,parameters,true);
+
+// Dashboard rename keeps every chart and layout and changes only the name and title.
+export function dashboardRenameBody(body,parameters){
+ if(Object.keys(body).length!==2||!Object.hasOwn(body,"name")||!Object.hasOwn(body,"data"))return false;
+ return typeof parameters.name==="string"&&body.name===parameters.name.trim()&&plain(body.data)&&
+  body.data.id===parameters.id&&body.data.title===body.name&&Array.isArray(body.data.charts);
+}
 
 // Sensor Profile assignment to one sensor.
 export function sensorAssignmentBody(body,parameters){
