@@ -48,7 +48,8 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null;
    if(mode==="AI")return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
-     lookupResource.test(path)||(!url.search&&logFilterResource.test(path))||(receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
+     lookupResource.test(path)||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
+     (receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
      sensorReadResource(url)||staticAsset.test(path);
    return false;
  }

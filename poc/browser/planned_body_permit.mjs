@@ -109,3 +109,10 @@ export function sensorAssignmentBody(body,parameters){
   identifier.test(entity.data.cust_id)&&entity.data.sifter_policy_id===assignment.profile_id&&
   entity.data.sifter_policy===assignment.policy_group;
 }
+
+// Detection Profile rename echoes the settings observed for that exact profile.
+export function detectionProfileRenameBody(body,{id,name}){
+ const keys=["_id","profile_id","name","settings"];
+ return Object.keys(body).length===keys.length&&keys.every(key=>Object.hasOwn(body,key))&&
+  body._id===id&&body.profile_id===id&&identifier.test(id)&&body.name===name.trim()&&plain(body.settings);
+}

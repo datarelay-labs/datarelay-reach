@@ -103,6 +103,9 @@ export const publicNativeOperations=freeze([
  spec("dashboard.custom.rename","Rename a tenant dashboard using its current name, keeping its charts and layout","dashboard",
   object({id:identifier,expected_name:{type:"string",minLength:1,maxLength:256},name:{type:"string",minLength:1,maxLength:256}}),
   object({id:identifier,name:string}),"write"),
+ spec("detection.profile.rename","Rename a Detection Profile while preserving settings and tenant assignments","detection",
+  object({id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
+  object({id:identifier,name:string,tenant_count:{type:"integer",minimum:0}}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -153,6 +156,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "dashboard.custom.rename":{
     const result=await proof.renameDashboardCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "detection.profile.rename":{
+    const result=await proof.renameDetectionProfileCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

@@ -107,6 +107,10 @@ const caseCreateBodies=[];let caseCreates=0,createdCaseAlerts=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
+ const detectionProfile={_id:"detection-1",org_id:"org-B",name:"Fixture detection",
+  tenants:["fixture-tenant"],settings:{new_detection_preference:{ml:"on","3rd party":"silent",
+   rule:{tier1:"on",tier2:"silent",experimental:"off"}}}};
+ let detectionWrites=0;
  let dashboardChartDrift=false,dashboardChartReads=0;
  const queryConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
@@ -126,7 +130,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    if(authenticate){
     if(req.url==="/auth/build_hash")return json({data:build});
     if(req.url==="/auth/getcurrentuser"&&hasSession){
-     return json({data:{user_id:"user-"+name,name,user_role:"tenant",cust_id:"tenant-"+name,org_id:"org-"+label}});
+     const role=reuse&&name==="bob-dp"?"root":"tenant";
+     return json({data:{user_id:"user-"+name,name,user_role:role,...(role==="tenant"?{cust_id:"tenant-"+name}:{}),org_id:"org-"+label}});
     }
     if(req.url==="/local/login/callback"&&req.method==="POST"){
      let account="";
@@ -143,6 +148,19 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
+    if((req.url==="/api/dms/profile"&&req.method==="GET")||
+       (req.url==="/api/dms/profile_settings"&&req.method==="PUT")){
+     if(!hasSession||!reuse||name!=="bob-dp")return res.writeHead(403).end("{}");
+     if(req.method==="GET")return json({data:[detectionProfile]});
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const payload=JSON.parse(raw);
+     assert.deepEqual(payload,{_id:"detection-1",profile_id:"detection-1",name:"Renamed detection",settings:detectionProfile.settings});
+     detectionProfile.name=payload.name;
+     detectionWrites++;
+     return json({});
+    }
     const tenant="tenant-"+name,query="?cust_id="+tenant;
     if(req.url==="/api/custom_objects/chart/fixture-chart"+query&&hasSession){
      dashboardChartReads++;
@@ -786,6 +804,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const observation=data(await call(a,"browser_observe",{view:"interactive"}));
     const reference={revision:observation.revision,ref:observation.items.find(item=>item.name==="Search").ref};
     const parse=result=>JSON.parse(result.content[0].text);
+    const renameDetection=(member,expected)=>call(member,"execute_operation",{operation_id:"detection.profile.rename",
+     parameters:{id:"detection-1",expected,name:"Renamed detection"}}).then(parse);
+    assert.equal((await renameDetection(a,"Fixture detection")).status,"FORBIDDEN");
+    assert.equal((await renameDetection(b,"Stale detection")).status,"CONFLICT");
+    assert.equal(detectionWrites,0);
+    const savedSettings=structuredClone(detectionProfile.settings);
+    assert.deepEqual(await renameDetection(b,"Fixture detection"),
+     {status:"OK",data:{id:"detection-1",name:"Renamed detection",tenant_count:1}});
+    assert.equal(detectionWrites,1);
+    assert.deepEqual(detectionProfile.settings,savedSettings);
+    assert.deepEqual(detectionProfile.tenants,["fixture-tenant"]);
+    assert.equal(leakedEffectHeaders,0);
     const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
     const discovered=parse(await call(a,"search_operations",{area:"sensor"}));
     assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),

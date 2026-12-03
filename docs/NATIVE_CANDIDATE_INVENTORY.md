@@ -44,7 +44,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Private candidate |
 | `allowDetectionTenantAssignment` | `assignDetectionProfile` | Private candidate |
 | `allowDetectionProfileCreate` | `createDetectionProfile` | Private candidate |
-| `allowDetectionProfileRename` | `renameDetectionProfile` | Private candidate |
+| `allowDetectionProfileRename` | `renameDetectionProfile` | `detection.profile.rename` |
 | `allowDetectionPreferenceUpdate` | `updateDetectionPreference` | Private candidate |
 | `allowTrafficGroupCreate` | `createTrafficGroup` | Private candidate |
 | `allowTrafficGroupUpdate` | `updateTrafficGroup` | Private candidate |
