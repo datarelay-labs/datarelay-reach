@@ -88,6 +88,7 @@ test("authenticated MCP resource delivery preserves original PNG bytes and does 
    await server.connect(st);
    await client.connect(ct);
    assert.deepEqual(await client.listResources(),{resources:[]});
+   assert.equal(client.getInstructions(),undefined);
    assert.deepEqual((await client.callTool({name:"browser_capture",arguments:{kind:"viewport"}})).content,
      [{type:"text",text:JSON.stringify(capture)}]);
    assert.deepEqual(await client.readResource({uri}),{contents:[{uri,mimeType:"image/png",blob:png.toString("base64")}]});
@@ -106,7 +107,8 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
  const actions=[];
  const proof={status:async()=>({authenticated:true}),
    compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})};
- const browserUi={snapshot:async()=>({status:"OK",data:{surface:"dashboard",controls:[]}}),navigate:async input=>{
+ const browserUi={snapshot:async()=>({status:"OK",data:{surface:"dashboard",controls:[]}}),
+   observe:async()=>({status:"OK"}),act_ref:async()=>({status:"OK"}),navigate:async input=>{
    actions.push(input);
    return input.surface==="cases"?{status:"OK",data:{surface:"cases"}}:{status:"INVALID_INPUT"};
  },evaluate:async()=>{throw Error("must never be exposed");}};
@@ -118,7 +120,10 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
    await server.connect(st);
    await client.connect(ct);
    const listed=(await client.listTools()).tools;
-   assert.deepEqual(listed.filter(tool=>tool.name.startsWith("browser_")).map(tool=>tool.name),["browser_snapshot","browser_navigate"]);
+   assert.deepEqual(listed.filter(tool=>tool.name.startsWith("browser_")).map(tool=>tool.name),
+     ["browser_snapshot","browser_observe","browser_act_ref","browser_navigate"]);
+   assert.match(client.getInstructions(),/^Start DP web workflows with browser_observe/u);
+   assert.match(client.getInstructions(),/verified Native operations to optimize structured search or exact readback/u);
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:[]}});
    assert.deepEqual(await call("browser_navigate",{surface:"cases"}),{status:"OK",data:{surface:"cases"}});
    assert.deepEqual(await call("browser_navigate",{surface:"https://foreign.invalid"}),{status:"INVALID_INPUT"});

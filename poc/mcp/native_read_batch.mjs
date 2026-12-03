@@ -27,7 +27,14 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  // Only the trusted enrollment owner can dispose that runtime.
  let transportClosed=false;
  const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
- const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})}});
+ const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
+ const instructions=browserFirst?[
+   "Start DP web workflows with browser_observe on the current authorized page.",
+   "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
+   "Use verified Native operations to optimize structured search or exact readback.",
+   ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
+ ].join(" "):undefined;
+ const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})},instructions});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
  let promotedBusy=false,promotedTimedOut=false;
