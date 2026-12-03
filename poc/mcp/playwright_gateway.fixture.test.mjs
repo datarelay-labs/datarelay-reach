@@ -189,7 +189,10 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(await binding.returnControl(),true);
    assert.equal(revoked,true);
    assert.equal(tokens,1);
-   assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
+   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/home"}),{status:"OK",data:{surface:"dashboard"}});
+   const ready=await call("browser_ready",{target:{surface:"page",path:"/home"},
+     witnesses:[{role:"button",name:"Search"}],wait_ms:1000});
+   assert.equal(ready.data.state,"READY");
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
    assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/unreviewed"}),{status:"INVALID_INPUT"});
    const blockedResource=fixturePage.waitForResponse(response=>new URL(response.url()).pathname==="/unreviewed");
@@ -205,7 +208,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await call("browser_preview"),{status:"SURFACE_NOT_OBSERVED"});
    assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
    assert.deepEqual(await binding.inspectVisibleCase(),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_navigate",{surface:"case_detail",id:"case-1"}),
+   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/cases/case-detail/case-1"}),
      {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
    assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
      status:"New",severity:"Low",alert_count:2}});

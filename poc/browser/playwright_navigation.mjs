@@ -19,7 +19,7 @@ const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(in
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[])])&&
   opaque(input.revision)&&opaque(input.ref)&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
   (input.kind!=="press"||pressKeys.has(input.key))&&(input.kind!=="check"||typeof input.checked==="boolean");
-// A same-origin page that is not a reviewed product surface. `path` is optional and only names the current document.
+// An approved same-origin document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
 const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&input.surface==="page"&&
   (exact(input,["surface"])||(exact(input,["surface","path"])&&typeof input.path==="string"&&pagePath.test(input.path)&&!input.path.startsWith("//")));
@@ -36,7 +36,19 @@ const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
-  const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&(!product||approvedPage(input.path))?input.path:null;
+  // The generic interface may also address a canonical, already reviewed
+  // product route. Resolve the adapter's existing contract instead of requiring
+  // the client to translate a discovered URL into a product-specific tool target.
+  function genericPathAllowed(path){
+    if(!product||approvedPage(path))return true;
+    try{
+      const url=new URL(path,origin);
+      if(url.origin!==origin||url.username||url.password||url.hash||url.pathname+url.search!==path)return false;
+      const reviewed=product.reviewedLink?.(path,url.href,origin,origin);
+      return !!reviewed&&product.navigationTarget(reviewed)===path;
+    }catch{return false;}
+  }
+  const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&genericPathAllowed(input.path)?input.path:null;
   const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
@@ -63,12 +75,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const location=()=>scope()?.surface??null;
   function targetIsCurrent(target){
     const shown=scope();
-    if(shown?.surface!==target.surface)return false;
+    if(!shown)return false;
     if(target.surface==="page"){
+      // An unspecified generic page means the currently authorized document.
+      // An explicit path still requires the exact reviewed address.
       if(target.path===undefined)return true;
       const current=new URL(page.url());
-      return current.pathname+current.search===target.path;
+      return current.pathname+current.search===target.path&&genericPathAllowed(target.path);
     }
+    if(shown.surface!==target.surface)return false;
     return product?.matchesTarget(shown,target)===true;
   }
   function budget(limit,reservation){
@@ -261,7 +276,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           let destination;
           try{destination=new URL(link.resolved);}catch{return {status:"EFFECT_NOT_REVIEWED"};}
           if(destination.origin!==origin||destination.username||destination.password||destination.hash||
-             (product&&!approvedPage(destination.pathname+destination.search)))return {status:"EFFECT_NOT_REVIEWED"};
+             !genericPathAllowed(destination.pathname+destination.search))return {status:"EFFECT_NOT_REVIEWED"};
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};

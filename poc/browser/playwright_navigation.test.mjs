@@ -233,3 +233,33 @@ test("incomplete readiness reports recent background denials and does not claim 
  assert.equal(cleared.data.state,"PARTIAL");
  assert.equal(cleared.data.blocked,undefined);
 });
+
+test("generic page targets reuse exact approved DP routes without expanding the adapter policy",async()=>{
+ const origin="https://fixture.invalid",seen=[];
+ let url=origin+"/home";
+ const visible={count:async()=>1};
+ const page={url:()=>url,goto:async destination=>{
+   seen.push(destination);url=destination;return {ok:()=>true,status:()=>200};
+ },locator:()=>({count:async()=>0}),getByRole:()=>({filter:()=>({...visible,and:()=>visible})})};
+ const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
+ const paths=[
+   ["/home","dashboard"],
+   ["/cases","cases"],
+   ["/cases/case-detail/case-1","case_detail"],
+   ["/alerts/alert/aella-ser-2026.12.02/alert-1","alert_detail"],
+   ["/visualize/creation/dashboards/custom?dashboard=chart-1","dashboard_detail"]
+ ];
+ for(const [path,surface] of paths){
+   const result=await ui.navigate({surface:"page",path});
+   assert.equal(result.status,"OK",path);
+   assert.equal(result.data.surface,surface);
+   const ready=await ui.ready({target:{surface:"page",path},witnesses:[{role:"heading",name:"Results"}],wait_ms:0});
+   assert.equal(ready.data.state,"READY",path);
+ }
+ assert.equal((await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0})).data.state,"READY");
+ for(const path of ["/login","/unreviewed","/api/cases","/home?mode=write","/not-a-route/../home",
+   "/cases/case-detail/case-1&view=other","//other.invalid/home","/home#secret"])
+   assert.deepEqual(await ui.navigate({surface:"page",path}),{status:"INVALID_INPUT"},path);
+ assert.deepEqual(seen,paths.map(([path])=>origin+path));
+ assert.deepEqual(await ui.ready({target:{surface:"page",path:"/home"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
+});
