@@ -26,6 +26,14 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    catch{quarantined.add(owner);return false;}
  }
  let bound,closing=false,listenerClosed=false,closePromise;
+ const recentFaults=new Map();
+ function transportFault(phase,reason,started){
+   if(typeof onReject!=="function")return;
+   const now=performance.now(),key=phase+" "+reason;
+   if(now-(recentFaults.get(key)??-Infinity)<1000)return;
+   recentFaults.set(key,now);
+   try{onReject({kind:"mcp_transport",phase,reason,...(started===undefined?{}:{ms:Math.round(now-started)})});}catch{}
+ }
  const reject=(res,status,reason="request_rejected")=>{
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
@@ -44,7 +52,11 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
  }
  const listener=http.createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
-   let fresh=null,binding=null,detached=false;
+   let fresh=null,binding=null,detached=false,phase="authorize";
+   const started=performance.now();
+   if(req.url==="/mcp")res.once("close",()=>{
+     if(!res.writableFinished)transportFault(phase,closing?"shutdown":"response_incomplete",started);
+   });
    res.setHeader("Cache-Control","no-store");
    try{
      if(closing||!bound||req.headers.host!==bound.host||
@@ -69,9 +81,11 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      let entry=sid?entries.get(sid):undefined;
      if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found");
      let parsed;
+     phase="body";
      try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);
      if(entry){
+       phase="authorize";
        try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
        if(closing||entries.get(sid)!==entry)return reject(res,404);
        if(req.method==="POST"){
@@ -82,6 +96,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
          res.once("finish",settled);
          res.once("close",settled);
        }
+       phase="rpc";
        await entry.transport.handleRequest(req,res,parsed);return;}
      if(req.method!=="POST"||parsed?.method!=="initialize"){
        // Fixed vocabulary only: the HTTP method and, for POST, a known JSON-RPC method name.
@@ -98,6 +113,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      }
      if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409,"session_exists");
      if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429,"capacity");
+     phase="allocation";
      pending.add(owner);
      const controller=new AbortController();
      let abort,done;
@@ -154,6 +170,7 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
        server.onclose=()=>{void fresh.dispose().catch(()=>{});};
        await server.connect(transport);
        if(cancelled())return rejectCancelled();
+       phase="rpc";
        await transport.handleRequest(req,res,parsed);
      }finally{
        clearTimeout(deadline);res.off("close",cancelOnDisconnect);
@@ -164,8 +181,15 @@ export async function openPrivateHttp({authorize,createBinding,maxSessions=4,all
      }
    }catch{if(fresh){await fresh.server.close().catch(()=>{});await fresh.dispose().catch(()=>{});}reject(res,500);}
  });
- listener.on("connection",s=>{sockets.add(s);s.once("close",()=>sockets.delete(s));if(sockets.size>32)s.destroy();});
- listener.on("clientError",(_,s)=>s.destroy());
+ listener.on("connection",s=>{
+   sockets.add(s);
+   s.once("close",()=>sockets.delete(s));
+   if(sockets.size>32){transportFault("socket","capacity");s.destroy();}
+ });
+ listener.on("clientError",(error,s)=>{
+   transportFault("socket",error.code==="ECONNRESET"?"connection_reset":"protocol_error");
+   s.destroy();
+ });
  await new Promise((resolve,reject)=>{listener.once("error",reject);listener.listen(port,"127.0.0.1",resolve);});
  bound=new URL("http://127.0.0.1:"+listener.address().port+"/mcp");
  async function waitCleanup(tasks){

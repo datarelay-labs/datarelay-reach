@@ -92,7 +92,8 @@ export function diagnosticLogger(write){
    return;
   }
   if(event?.kind==="login_render"){
-   if(["document_committed","dom_content_loaded"].includes(event.reason)&&
+   if(["browser_started","document_committed","document_cancelled","document_failed","dom_content_loaded",
+      "viewer_attached","viewer_cancelled","viewer_attach_failed"].includes(event.reason)&&
       Number.isSafeInteger(event.ms)&&event.ms>=0)
     write(JSON.stringify({event:"login_render",reason:event.reason,ms:event.ms}));
    return;
@@ -100,7 +101,16 @@ export function diagnosticLogger(write){
   if(event?.kind==="browser_relay"){
    if(["request","upstream","response"].includes(event.phase)&&
       ["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed"].includes(event.reason))
-    write(JSON.stringify({event:"browser_relay",phase:event.phase,reason:event.reason}));
+    write(JSON.stringify({event:"browser_relay",phase:event.phase,reason:event.reason,
+     ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
+   return;
+  }
+  if(event?.kind==="mcp_transport"){
+   const allowed=event.phase==="socket"?["capacity","connection_reset","protocol_error"]:
+     ["authorize","body","allocation","rpc"].includes(event.phase)?["shutdown","response_incomplete"]:[];
+   if(allowed.includes(event.reason))
+    write(JSON.stringify({event:"mcp_transport",phase:event.phase,reason:event.reason,
+     ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
    return;
   }
   if(event?.kind==="native_policy"){

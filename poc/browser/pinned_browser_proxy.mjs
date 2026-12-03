@@ -57,16 +57,17 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  const username="isoc",password=randomBytes(32).toString("base64url");
  const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));
  const sockets=new Set(),admittedPorts=new Set();
- const reported=new Set();
- function reportFailure(error,signal,phase){
+ const reported=new Map();
+ function reportFailure(error,signal,phase,started){
    const reason=signal.aborted?signal.reason==="deadline"?"deadline":"client_closed":
      error?.code==="ECONNRESET"?"connection_reset":
      error?.message==="Pinned TLS verification failed"?"tls_verification":
      error?.message==="Pinned TLS negotiation timed out"?"tls_timeout":"request_failed";
    const key=phase+" "+reason;
-   if(closed||reported.has(key))return;
-   reported.add(key);
-   try{onDiagnostic?.({kind:"browser_relay",phase,reason});}catch{}
+   const now=performance.now();
+   if(closed||now-(reported.get(key)??-Infinity)<1000)return;
+   reported.set(key,now);
+   try{onDiagnostic?.({kind:"browser_relay",phase,reason,ms:Math.round(now-started)});}catch{}
  }
  let proxy,relay,relayPort,closed=false,closeResult;
  const track=socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));};
@@ -76,6 +77,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  try{
    relay=https.createServer(ephemeral,async(req,res)=>{
      const abort=new AbortController();
+     const started=performance.now();
      const timer=setTimeout(()=>abort.abort("deadline"),60000);
      res.once("close",()=>abort.abort("client_closed"));
      let phase="request";
@@ -112,7 +114,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        }
        res.writeHead(response.status,responseHeaders).end(response.body);
      }catch(error){
-       reportFailure(error,abort.signal,phase);
+       reportFailure(error,abort.signal,phase,started);
        if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
        else res.destroy();
      }finally{clearTimeout(timer);}

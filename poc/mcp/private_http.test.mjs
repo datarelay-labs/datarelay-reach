@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {connect as connectSocket} from "node:net";
+import {once} from "node:events";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {openPrivateHttp} from "./private_http.mjs";
@@ -219,4 +221,25 @@ test("the trusted router receives only OAuth paths and the native-login subtree"
    for(const path of ["/native-login","/native-login-evil/x","/other","/native-login%2f../x"])assert.equal(await status(path),404,path);
    assert.deepEqual(seen,["/native-login/owner/","/native-login/11111111-2222-3333-4444-555555555555/frame","/authorize"]);
  }finally{await h.close();}
+});
+
+
+test("reset during an incomplete MCP POST logs its transport stage without request material",{timeout:5000},async()=>{
+ let authorizeSeen,bodyClosed;
+ const authorized=new Promise(resolve=>{authorizeSeen=resolve;});
+ const observed=new Promise(resolve=>{bodyClosed=resolve;});
+ const h=await openPrivateHttp({authorize:async()=>{authorizeSeen();return "owner";},
+   createBinding:async()=>assert.fail("partial request must never allocate"),
+   onReject:event=>{if(event.kind==="mcp_transport"&&event.phase==="body")bodyClosed(event);}});
+ const url=new URL(h.url),socket=connectSocket({host:url.hostname,port:Number(url.port)});
+ try{
+   await once(socket,"connect");
+   socket.write("POST /mcp HTTP/1.1\r\nHost: "+url.host+"\r\nAuthorization: Bearer fixture-private\r\n"+
+     "Content-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"token\":\"fixture-private");
+   await authorized;
+   socket.resetAndDestroy();
+   const {ms,...event}=await observed;
+   assert.ok(Number.isInteger(ms)&&ms>=0);
+   assert.deepEqual(event,{kind:"mcp_transport",phase:"body",reason:"response_incomplete"});
+ }finally{socket.destroy();await h.close();}
 });

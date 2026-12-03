@@ -147,6 +147,18 @@ test("login renderer diagnostics log only the fixed milestones and elapsed time"
    {event:"login_render",reason:"dom_content_loaded",ms:440}]);
 });
 
+test("transport diagnostics retain only fixed phase, failure category and duration",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ const secrets={body:"fixture-private-payload",host:"fixture-private-origin",error:"fixture-private-error"};
+ log({kind:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45,...secrets});
+ log({kind:"mcp_transport",phase:"socket",reason:"connection_reset",...secrets});
+ log({kind:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30,...secrets});
+ log({kind:"mcp_transport",phase:"fixture-private",reason:"response_incomplete",ms:45});
+ assert.deepEqual(lines,[{event:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45},
+   {event:"mcp_transport",phase:"socket",reason:"connection_reset"},
+   {event:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30}]);
+});
+
 test("browser policy denials log mode and a short path only",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(line));
  log({kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices",url:"https://dp.invalid/api/devices?token=x",cookie:"c"});

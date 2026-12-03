@@ -58,6 +58,10 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    if(binding)void binding.dispose().catch(()=>{});
  }
  signal?.addEventListener("abort",cancel,{once:true});
+ const loginStarted=performance.now();
+ const note=reason=>{
+   try{onDiagnostic?.({kind:"login_render",reason,ms:Math.round(performance.now()-loginStarted)});}catch{}
+ };
  try{
    requireActive();
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic,
@@ -69,6 +73,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});
    requireActive();
+   note("browser_started");
    const page=context.pages()[0]??await context.newPage();
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
@@ -79,10 +84,6 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
        mode="AI";
        return true;
      },closeBrowser});
-   const loginStarted=performance.now();
-   const note=reason=>{
-     try{onDiagnostic?.({kind:"login_render",reason,ms:Math.round(performance.now()-loginStarted)});}catch{}
-   };
    const contentLoaded=()=>{
      if(new URL(page.url()).origin!==target.origin)return;
      page.off("domcontentloaded",contentLoaded);
@@ -91,7 +92,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    page.on("domcontentloaded",contentLoaded);
    // The trusted viewer can show progress as soon as the login document commits.
    // A slow DP script should not prevent the viewer from attaching.
-   await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
+   try{await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});}
+   catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");throw error;}
    requireActive();
    note("document_committed");
    const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,
@@ -110,10 +112,12 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
      await Promise.race([attached,new Promise((_,reject)=>{
        watchdog=addAbortListener(lifecycle.signal,()=>reject(Error("Playwright allocation cancelled")));
      })]);
-   }finally{watchdog?.[Symbol.dispose]();}
+   }catch(error){note(lifecycle.signal.aborted?"viewer_cancelled":"viewer_attach_failed");throw error;}
+   finally{watchdog?.[Symbol.dispose]();}
    requireActive();
    if(typeof human?.revoke!=="function"||typeof human.close!=="function")
      throw Error("Authenticated human control lease required");
+   note("viewer_attached");
    return binding;
  }catch(error){
    try{

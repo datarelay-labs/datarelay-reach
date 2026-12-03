@@ -46,12 +46,14 @@ test("direct Playwright opens one pinned private page for the trusted login chan
        return {revoke:async()=>{revocations++;return false;},close:async()=>{closed++;}};
      }});
    await requestedScript;
-   assert.deepEqual(diagnostics.filter(event=>event.kind==="login_render").map(event=>event.reason),["document_committed"]);
+   assert.deepEqual(diagnostics.filter(event=>event.kind==="login_render").map(event=>event.reason),
+     ["browser_started","document_committed","viewer_attached"]);
    assert.equal(await page.evaluate(()=>document.readyState),"interactive");
    finishScript();
    await page.waitForLoadState("domcontentloaded");
    assert.deepEqual(diagnostics.filter(event=>event.kind==="login_render").map(event=>event.reason),
-     ["document_committed","dom_content_loaded"]);
+     ["browser_started","document_committed","viewer_attached","dom_content_loaded"]);
+   assert.ok(diagnostics.every(event=>Object.keys(event).sort().join(",")==="kind,ms,reason"));
    assert.deepEqual(await binding.proof.status(),{authenticated:false});
    assert.deepEqual(requests,["/","/login","/login-ready.js"]);
    const created=await ours();

@@ -66,7 +66,10 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
      }
    }finally{artifacts.close();}
    assert.equal((await page.goto(origin+"/fixture-reset")).status(),502);
-   assert.deepEqual(diagnostics,[{kind:"browser_relay",phase:"upstream",reason:"connection_reset"}]);
+   assert.equal(diagnostics.length,1);
+   const [{ms,...fault}]=diagnostics;
+   assert.deepEqual(fault,{kind:"browser_relay",phase:"upstream",reason:"connection_reset"});
+   assert.ok(Number.isInteger(ms)&&ms>=0);
    assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search","GET /fixture-reset"]);
  }finally{
    try{await browser?.close();}finally{
