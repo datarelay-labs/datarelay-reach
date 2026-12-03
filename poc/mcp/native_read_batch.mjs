@@ -36,15 +36,16 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    if(promotedBusy)return {status:"LIMIT_EXCEEDED"};
    promotedBusy=true;
    let timer;
+   const write=promotedById.get(id)?.operation.effect==="write";
    try{
      return await Promise.race([executeNativeOperation(id,parameters),new Promise(resolve=>{
        timer=setTimeout(()=>{
          promotedTimedOut=true;
-         resolve({status:"UPSTREAM_TIMEOUT"});
+         resolve({status:write?"OUTCOME_UNKNOWN":"UPSTREAM_TIMEOUT"});
          try{onInvalidated("UPSTREAM_TIMEOUT");}catch{}
        },readTimeoutMs);
      })]);
-   }catch{return {status:"UPSTREAM_ERROR"};}
+   }catch{return {status:write?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
    finally{clearTimeout(timer);promotedBusy=false;}
  }
  const availableBrowserTools=new Map(browserTools.filter(tool=>typeof browserUi?.[tool.operation]==="function")
@@ -195,7 +196,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
        else if(Object.keys(args).length!==2||!Object.hasOwn(args,"parameters"))body={status:"INVALID_INPUT"};
        else body=await dispatchPromoted(args.operation_id,args.parameters);
      }catch{body={status:"INVALID_INPUT"};}
-     if(params.name==="execute_operation"&&body.status!=="UPSTREAM_TIMEOUT"&&!canUseBinding())body={status:"AUTH_REQUIRED"};
+     if(params.name==="execute_operation"&&!["UPSTREAM_TIMEOUT","OUTCOME_UNKNOWN"].includes(body.status)&&!canUseBinding())
+       body={status:"AUTH_REQUIRED"};
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
        operation:promotedOperation?.operation.operation_id??null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};

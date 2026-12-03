@@ -4,6 +4,7 @@ const identifier={type:"string",pattern:"^[A-Za-z0-9_-]{1,128}$",maxLength:128};
 const validIdentifier=new RegExp(identifier.pattern,"u");
 const object=(properties,required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const string={type:"string"};
+const caseName={type:"string",minLength:1,maxLength:200};
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
   for(const child of Object.values(value))freeze(child);
@@ -11,8 +12,8 @@ const freeze=value=>{
  }
  return value;
 };
-const spec=(operation_id,summary,area,parameters,result)=>({
- operation:{operation_id,summary,area,effect:"read",risk_class:"ordinary_read",
+const spec=(operation_id,summary,area,parameters,result,effect="read")=>({
+ operation:{operation_id,summary,area,effect,risk_class:effect==="read"?"ordinary_read":"ordinary_write",
   native_auth_required:true,verification:"synthetic-test-pass",product_version:"7.0.0"},
  parameters,result_schema:object({status:{const:"OK"},data:result})
 });
@@ -21,7 +22,9 @@ export const publicNativeOperations=freeze([
  spec("system.version","Read the native software version","system",object({}),
   object({software_version:string})),
  spec("receiver.detail","Read a receiver by exact ID in native scope","sensor",object({id:identifier}),
-  object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"]))
+  object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
+ spec("case.rename","Rename a Case using its current saved name","case",
+  object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write")
 ]);
 
 export function createPublicNativeDispatcher(proof){
@@ -35,6 +38,15 @@ export function createPublicNativeDispatcher(proof){
     if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id,parameters);
+   case "case.rename":{
+    if(Reflect.ownKeys(parameters).length!==3||!Object.hasOwn(parameters,"id")||
+       typeof parameters.id!=="string"||!validIdentifier.test(parameters.id)||
+       !["expected_name","name"].every(key=>Object.hasOwn(parameters,key)&&typeof parameters[key]==="string"&&
+         parameters[key].trim().length>0&&parameters[key].length<=caseName.maxLength&&!/[\x00-\x1f\x7f]/u.test(parameters[key])))
+     return {status:"INVALID_INPUT"};
+    const result=await proof.renameCaseCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
    default:return {status:"UNVERIFIED_OPERATION"};
   }
  };

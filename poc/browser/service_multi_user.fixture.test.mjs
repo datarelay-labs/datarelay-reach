@@ -82,6 +82,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const upstreamFailures=new Map();
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
+ const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
+ let caseUpdates=0,leakedEffectHeaders=0;
  const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
  const byDp=label=>users.filter(user=>user.label===label);
@@ -116,10 +118,28 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
+    const caseId=/^\/api\/cases\/(case-1|read-only-case|foreign-case)$/u.exec(req.url)?.[1];
+    if(caseId&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     if(req.method==="PUT"){
+      if(caseId!=="case-1")return res.writeHead(403).end("{}");
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(Object.keys(body).length!==1||typeof body.name!=="string")return res.writeHead(422).end("{}");
+      caseUpdates++;
+      caseNames.set(caseId,body.name);
+      return json({});
+     }
+     return json({data:{_id:caseId,cust_id:caseId==="foreign-case"?"foreign":"tenant-"+name,
+      org_id:"org-"+label,name:caseNames.get(caseId),status:"New",severity:"Low"}});
+    }
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end('<main><label>Stock filter <input type="text"></label>'+
-      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button></main>');
+      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button>'+
+      '<button onclick="fetch(\'/api/cases/case-1\',{method:\'PUT\',headers:{\'Content-Type\':\'application/json\'},'+
+      'body:JSON.stringify({name:\'Renamed\'})})">Unsafe clone</button></main>');
     }
     if(req.url==="/fixture-mutation"&&hasSession){unreviewedEffectHits++;return json({});}
    }
@@ -543,6 +563,19 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.equal(parse(await call(a,"browser_act_ref",{kind:"fill",revision:generic.revision,ref:filter.ref,text:"Fixture"})).data.outcome,"VALUE_CONFIRMED");
     assert.equal(parse(await call(a,"browser_act_ref",{kind:"click",revision:generic.revision,ref:refresh.ref})).status,"EFFECT_BLOCKED");
     assert.equal(unreviewedEffectHits,0);
+    const clone=generic.items.find(item=>item.name==="Unsafe clone");
+    assert.equal(parse(await call(a,"browser_act_ref",{kind:"click",revision:generic.revision,ref:clone.ref})).status,"EFFECT_BLOCKED");
+    const rename=(id,expected_name,name)=>call(a,"execute_operation",{operation_id:"case.rename",parameters:{id,expected_name,name}}).then(parse);
+    assert.equal(caseUpdates,0);
+    assert.equal((await rename("case-1","Stale","Renamed")).status,"CONFLICT");
+    assert.equal((await rename("foreign-case","Foreign","Renamed")).status,"FORBIDDEN");
+    assert.equal((await rename("read-only-case","Read only","Renamed")).status,"FORBIDDEN");
+    assert.deepEqual(await rename("case-1","Initial","Renamed"),{status:"OK",data:{id:"case-1",name:"Renamed"}});
+    assert.equal(caseUpdates,1);
+    assert.equal(caseNames.get("case-1"),"Renamed");
+    assert.equal((await rename("case-1","Initial","Renamed")).status,"CONFLICT");
+    assert.equal(caseUpdates,1);
+    assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
     assert.equal(parse(await call(b,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");

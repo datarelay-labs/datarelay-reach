@@ -36,7 +36,8 @@ export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()
  const blocked=[],grants=new Map(),readScopes=new Set(),audit={allowed_effects:0,blocked:0};
  const inScope=pathname=>{for(const scope of readScopes)if(pathname===scope||pathname.startsWith(scope+"/"))return true;return false;};
  const armed=()=>leases>0||now()<graceUntil;
- function keyOf(request){return request.method+" "+request.url.pathname+request.url.search+" "+bodyHash(request.body);}
+ function keyOf(request){return JSON.stringify([request.method,request.url.pathname+request.url.search,
+   bodyHash(request.body),request.nativeEffect??null]);}
  function record(descriptor){
    audit.blocked++;
    if(blocked.length<maxBlocked)blocked.push({id:randomUUID(),...descriptor});
@@ -45,8 +46,8 @@ export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()
    const cls=classifyRequest({method:request.method,fetchDest:request.fetchDest,fetchSite:request.fetchSite??"same-origin"});
    if(adapter&&adapter(request)===true)return true;
    const grant=grants.get(keyOf(request));
-   if(grant&&grant.expires>now()){
-     if(--grant.uses<=0)grants.delete(keyOf(request));
+   if(grant&&grant>now()&&(request.nativeEffect===undefined||request.contentType==="application/json")){
+     grants.delete(keyOf(request));
      audit.allowed_effects++;
      return true;
    }
@@ -60,12 +61,16 @@ export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()
    arm(){leases++;let ended=false;return ()=>{if(ended)return;ended=true;leases--;graceUntil=now()+graceMs;};},
    armed,
    // Exact confirmation: method, path+query and body digest bound, bounded lifetime, single use by default.
-   grant({method,path,search="",body=null,uses=1,ttlMs=60000}){
-     if(typeof method!=="string"||typeof path!=="string"||!path.startsWith("/")||!Number.isSafeInteger(uses)||uses<1||uses>8||
+   grant({method,path,search="",body=null,nativeEffect=null,ttlMs=60000}){
+     if(typeof method!=="string"||typeof path!=="string"||!path.startsWith("/")||
+        (nativeEffect!==null&&(typeof nativeEffect!=="string"||!/^[a-f0-9-]{36}$/u.test(nativeEffect)))||
         !Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>300000)throw Error("Invalid exact effect grant");
-     const key=method+" "+path+search+" "+bodyHash(body===null?null:Buffer.from(body));
-     grants.set(key,{uses,expires:now()+ttlMs});
+     const key=keyOf({method,url:{pathname:path,search},body:body===null?null:Buffer.from(body),nativeEffect});
+     const expiry=now()+ttlMs;
+     grants.set(key,expiry);
+     return ()=>{if(grants.get(key)===expiry)grants.delete(key);};
    },
+   clearGrants:()=>grants.clear(),
    // Trusted read declaration for endpoints whose server-side effects have been checked.
    permitReads(prefixes){
      if(!Array.isArray(prefixes)||prefixes.length>32||!prefixes.every(prefix=>typeof prefix==="string"&&/^\/[A-Za-z0-9/_.-]{0,128}$/u.test(prefix)&&!prefix.includes("..")))

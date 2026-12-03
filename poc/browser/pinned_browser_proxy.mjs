@@ -81,10 +81,12 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
          chunks.push(chunk);
        }
        const body=Buffer.concat(chunks,length);
+       const nativeEffect=req.headers["x-isoc-native-effect"];
        if(closed||abort.signal.aborted||allowRequest({url,method:req.method,contentType:req.headers["content-type"],body,
+          nativeEffect,
           fetchDest:req.headers["sec-fetch-dest"],fetchSite:req.headers["sec-fetch-site"],fetchMode:req.headers["sec-fetch-mode"]})!==true)
          return res.writeHead(403).end();
-       const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)));
+       const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)&&key!=="x-isoc-native-effect"));
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
        if(/\battachment\b/i.test(response.headers["content-disposition"]??""))return res.writeHead(403).end();
        const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([key])=>!hop.has(key)));

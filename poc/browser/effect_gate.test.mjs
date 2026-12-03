@@ -70,3 +70,16 @@ test("an adapter can declare requests; the gate never contains product routes", 
  gate.close();
  assert.equal(gate.drainBlocked().length,0);
 });
+
+test("a native relay permit requires the private marker, exact bytes and content type",()=>{
+ const gate=createEffectGate();
+ const nativeEffect="34c7b7c1-5602-4ea3-8379-8fed73db28b4";
+ const body=Buffer.from('{"name":"Reviewed"}');
+ const revoke=gate.grant({method:"PUT",path:"/api/cases/case-1",body,nativeEffect});
+ assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,contentType:"application/json"})),false);
+ assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,nativeEffect,contentType:"text/plain"})),false);
+ assert.equal(gate.allow(req("PUT","/api/cases/case-2",{body,nativeEffect,contentType:"application/json"})),false);
+ assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,nativeEffect,contentType:"application/json"})),true);
+ assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,nativeEffect,contentType:"application/json"})),false);
+ revoke();
+});
