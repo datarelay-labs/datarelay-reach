@@ -33,7 +33,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -300,7 +300,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           {surface:data.surface},reservation,true),reservation);
       }
       if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
-      return genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation);
+      // SPA controls can navigate to an unreviewed page without issuing a
+      // document request. Recover the previous approved document, never
+      // redispatch the control or follow an unreviewed address.
+      return recoverNavigation(()=>genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation),
+        reservation,true);
     }):{status:"SURFACE_NOT_OBSERVED"},reservation);
   }
   function ready(input,reservation=null){
@@ -347,23 +351,61 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }finally{for(const event of frameEvents)page.off?.(event,documentChanged);}
     },reservation);
   }
+  const sensitiveMask='input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], [role="spinbutton"], [data-secret]';
   function captureSurface(control,reservation,render){
     return run(async()=>{
       const shown=scope(),surface=shown?.surface;
       if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
       let navigated=false;
-      const navigation=frame=>{if(frame===page.mainFrame())navigated=true;};
-      const stillCurrent=async()=>!navigated&&JSON.stringify(scope())===JSON.stringify(shown)&&!await protectedView()&&!navigated;
-      const mask=page.locator('input, textarea, select, [contenteditable], [data-secret], iframe, frame');
-      page.on?.("framenavigated",navigation);
+      const navigation=()=>{navigated=true;};
+      const frameEvents=["framenavigated","frameattached","framedetached"];
+      const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown)&&!await protectedView()&&!navigated;
+      const mask=page.locator(sensitiveMask+", iframe, frame");
+      for(const event of frameEvents)page.on?.(event,navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
         const output=await render({locator:control?.locator(page),mask,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
-      }finally{page.off?.("framenavigated",navigation);}
+      }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
+  }
+  // A frame may be observed without granting delivery of its pixels. Only a
+  // separately reviewed exact frame capture contract can unmask its bounded
+  // element region. The normal viewport still masks every frame.
+  async function captureFrameElement(frame,element,options,stillCurrent){
+    const url=frame.url();
+    if(!approvedFrameCapture?.(url)||frame.parentFrame()!==page.mainFrame()||!await stillCurrent())
+      return {status:"FORBIDDEN"};
+    const owner=await frame.frameElement();
+    try{
+      const selector=await owner.evaluate(node=>{
+        const src=node.getAttribute("src");
+        return node instanceof HTMLIFrameElement&&src&&!node.hasAttribute("srcdoc")?
+          "iframe[src="+CSS.escape(src)+"]":null;
+      });
+      if(!selector)return {status:"FORBIDDEN"};
+      const locator=page.locator(selector);
+      const viewport=page.viewportSize(),bounds=await element.boundingBox(),outer=await owner.boundingBox();
+      if(!viewport||!bounds||!outer)return {status:"CAPTURE_LIMIT"};
+      const rect={x:Math.ceil(bounds.x),y:Math.ceil(bounds.y),
+        width:Math.floor(bounds.x+bounds.width)-Math.ceil(bounds.x),
+        height:Math.floor(bounds.y+bounds.height)-Math.ceil(bounds.y)};
+      const inside=(box,area)=>box.x>=area.x&&box.y>=area.y&&
+        box.x+box.width<=area.x+area.width&&box.y+box.height<=area.y+area.height;
+      if(rect.width<1||rect.height<1||!inside(bounds,{x:0,y:0,...viewport})||!inside(bounds,outer))
+        return {status:"CAPTURE_LIMIT"};
+      const sameBox=async(handle,box)=>JSON.stringify(await handle.boundingBox())===JSON.stringify(box);
+      const sameFrame=async()=>await stillCurrent()&&frame.url()===url&&approvedFrameCapture(url)&&
+        frame.parentFrame()===page.mainFrame()&&await locator.count()===1&&
+        await locator.evaluate((node,expected)=>node===expected,owner)&&
+        await sameBox(owner,outer)&&await sameBox(element,bounds)&&await stillCurrent();
+      if(!await sameFrame())return {status:"FORBIDDEN"};
+      const mask=[page.locator(sensitiveMask),page.locator("iframe:not("+selector+"), frame"),frame.locator(sensitiveMask)];
+      const result=await renderOriginalPng(page,{kind:"region",rect},{...options,mask,stillCurrent:sameFrame});
+      return await sameFrame()?result:{status:"FORBIDDEN"};
+    }finally{await owner.dispose();}
   }
   async function capture(input,reservation=null){
     if(!validBrowserCapture(input))return invalid();
@@ -372,8 +414,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const output=await captureSurface(control,reservation,options=>{
       if(!Object.hasOwn(input,"ref"))return renderOriginalPng(page,input,options);
       return semantics.resolve(input,scope,async({element,frame,stillCurrent})=>{
-        if(frame!==page.mainFrame())return {status:"FORBIDDEN"};
         const sameTarget=async()=>await options.stillCurrent()&&await stillCurrent();
+        if(frame!==page.mainFrame())return captureFrameElement(frame,element,options,sameTarget);
         const captured=await renderOriginalPng(page,input,{...options,element,stillCurrent:sameTarget});
         return await sameTarget()?captured:{status:"STALE_REFERENCE"};
       });
@@ -425,7 +467,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return run(()=>recoverNavigation(()=>leased(()=>followTarget(parameters,path,reservation),
       {surface:parameters.surface},reservation,true),reservation),reservation);
   }
-  async function recoverNavigation(perform,reservation){
+  async function recoverNavigation(perform,reservation,unapprovedOnly=false){
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;
     let success=false;
     try{
@@ -435,7 +477,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{
       // The page can insert its own history entries. Only revisit the exact previously authorized URL.
       if(!success&&previous&&!previous.username&&!previous.password&&!previous.hash&&page.url()!==previous.href&&
-         (!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
+         (!unapprovedOnly||!scope())&&(!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
         try{
           if((await verify()).authenticated===true&&generation===clientGeneration&&
              (!reservation||performance.now()<reservation.expires))

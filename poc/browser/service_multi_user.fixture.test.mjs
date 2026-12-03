@@ -781,6 +781,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/fixture-pane"&&hasSession){
      embeddedHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end(`<body style="background:#00ff00">
+       <div role="img" aria-label="Pane chart" style="width:60px;height:12px;background:#00ff00"></div>
        <h2>Embedded inventory</h2><label>Pane filter <input></label>
        <button onclick="document.querySelector('h2').textContent='Pane refreshed'">Refresh pane</button>
        <button onclick="fetch('/fixture-mutation',{method:'POST'})">Save pane</button>
@@ -859,7 +860,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    roster.reviewedBrowserReads=[reviewed("fixture-inventory","/fixture-inventory")];
    if(readBundle){
     const history=reviewed("fixture-history","/fixture-history");
-    history.reads.push(...["/fixture-pane","/fixture-protected-pane"].map(path=>({method:"GET",path,destination:"iframe"})));
+    history.reads.push({method:"GET",path:"/fixture-pane",destination:"iframe",capture:true},
+      {method:"GET",path:"/fixture-protected-pane",destination:"iframe"});
     roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
     const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
     ordinary.reads.push(
@@ -1212,6 +1214,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.ok(observed.data.items.some(item=>item.name==="Embedded inventory"));
     const frameWitness={target:{surface:"page"},wait_ms:0,witnesses:[{role:"heading",name:"Embedded inventory"}]};
     assert.equal(parse(await call(a,"browser_ready",frameWitness)).data.state,"READY");
+    const chart=observed.data.items.find(item=>item.name==="Pane chart");
+    assert.ok(chart?.ref&&chart.capture_only);
+    const captureFrame={kind:"element",revision:observed.data.revision,ref:chart.ref};
+    const frameCapture=parse(await call(a,"browser_capture",captureFrame));
+    assert.equal(frameCapture.status,"OK",JSON.stringify(frameCapture));
+    assert.deepEqual([frameCapture.data.width,frameCapture.data.height],[60,12]);
+    const frameFile=await call(a,"artifact_fetch",{id:frameCapture.data.id});
+    assert.equal(createHash("sha256").update(Buffer.from(frameFile.content[0].resource.blob,"base64")).digest("hex"),
+      frameCapture.data.sha256);
     const field=observed.data.items.find(item=>item.name==="Pane filter");
     const fill={kind:"fill",revision:observed.data.revision,ref:field.ref,text:"fixture-private-value"};
     assert.equal(parse(await call(a,"browser_act_ref",fill)).data.outcome,"VALUE_CONFIRMED");
@@ -1229,8 +1240,6 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const inspected=parse(await call(a,"browser_inspect_ref",frameReference));
     assert.equal(inspected.status,"OK");
     assert.ok(inspected.data.box.x>=40&&inspected.data.box.y>=120,"frame refs resolve in the top viewport");
-    const captureFrame={kind:"element",...frameReference};
-    assert.equal(parse(await call(a,"browser_capture",captureFrame)).status,"FORBIDDEN");
     const frameNavigation={surface:"page",path:"/fixture-pane"};
     assert.equal(parse(await call(a,"browser_navigate",frameNavigation)).status,"INVALID_INPUT");
     assert.equal(embeddedHits,1);

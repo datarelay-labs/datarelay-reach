@@ -338,7 +338,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,
-     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null});
+     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),

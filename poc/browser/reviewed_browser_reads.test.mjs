@@ -84,3 +84,23 @@ test("a reviewed ordinary GET query requires exactly the verified tenant and no 
   {...ordinary,reads:[ordinary.reads[0],{...rule,method:"HEAD"}]}])
   assert.throws(()=>reviewedBrowserReads([invalid]),/Invalid reviewed browser request/);
 });
+
+test("frame pixel capture requires a separate exact reviewed opt-in and current member approval",()=>{
+ const path="/embedded-report",frame={method:"GET",path,destination:"iframe"};
+ const contract={...manual,reads:[...manual.reads,frame,{...frame,path:"/embedded-chart",capture:true}]};
+ const scope=createReviewedBrowserScope(reviewedBrowserReads([contract]),origin,pin);
+ assert.equal(scope.frame(origin+path),false);
+ assert.equal(scope.captureFrame(origin+"/embedded-chart"),false);
+ assert.deepEqual(scope.choices(),[{id:"manual",pages:["/specific-page"],capture_frames:["/embedded-chart"]}]);
+ assert.equal(scope.activate("manual"),true);
+ assert.equal(scope.frame(origin+path),true);
+ assert.equal(scope.captureFrame(origin+path),false);
+ assert.equal(scope.captureFrame(origin+"/embedded-chart"),true);
+ for(const url of [origin+"/embedded-chart?private=fixture",origin+"/embedded-chart#x","https://other.invalid/embedded-chart"])
+   assert.equal(scope.captureFrame(url),false);
+ scope.clear();
+ assert.equal(scope.captureFrame(origin+"/embedded-chart"),false);
+ for(const read of [{...frame,capture:false},{...frame,capture:true,method:"HEAD"},
+  {...frame,capture:true,path:"/auth/login"},{...frame,capture:true,path:"/api/users"},{...frame,capture:true,destination:"document"}])
+   assert.throws(()=>reviewedBrowserReads([{...manual,reads:[...manual.reads,read]}]),/Invalid reviewed browser request/);
+});

@@ -51,7 +51,7 @@ export async function renderOriginalPng(page,input,{locator,element,mask,dpr,sti
  const resized=resolution?{width:resolution.width/dpr,height:resolution.height/dpr}:null;
  const changesViewport=!!resized&&(viewport.width!==resized.width||viewport.height!==resized.height);
  const fullPage=input.kind==="full_page"||input.kind==="tile";
- const options={type:"png",scale:"device",animations:"disabled",timeout,mask:[mask]};
+ const options={type:"png",scale:"device",animations:"disabled",timeout,mask:Array.isArray(mask)?mask:[mask]};
  const target=element??locator;
  const restoreScroll=changesViewport||!!target;
  const state=(fullPage||restoreScroll)?await page.evaluate(layout):null;

@@ -21,8 +21,8 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
   const form='<form method="post" action="'+browserReviewPath+'">'+
    '<input type="hidden" name="binding" value="'+entry.id+'"><input type="hidden" name="generation" value="'+
    esc(review.generation)+'">';
-  const options=review.choices.map(({id,pages})=>"<li>"+form+'<button name="contract" value="'+esc(id)+'">Approve '+esc(id)+
-   "</button> "+pages.map(esc).join(", ")+"</form></li>").join("");
+  const options=review.choices.map(({id,pages,capture_frames=[]})=>"<li>"+form+'<button name="contract" value="'+esc(id)+'">Approve '+esc(id)+
+   "</button> "+pages.map(esc).join(", ")+(capture_frames.length?" (Element capture in reviewed frames: "+capture_frames.map(esc).join(", ")+")":"")+"</form></li>").join("");
   const approveGroup=review.choices.length>1?form+
    '<button name="contract" value="*">Approve all listed reads</button></form>':"";
   const active=review.active==="*"?"All listed reads are approved.":review.active?"Active contract "+esc(review.active)+".":"";

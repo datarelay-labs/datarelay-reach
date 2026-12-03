@@ -384,3 +384,39 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test("generic SPA action recovers its last approved page without redispatch or unreviewed network requests",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage(),gate=createEffectGate();
+   let homeHits=0,unreviewedHits=0,effects=0;
+   await page.route(origin+"/**",route=>{
+     const path=new URL(route.request().url()).pathname;
+     if(path!=="/home"){unreviewedHits++;return route.abort();}
+     homeHits++;
+     return route.fulfill({contentType:"text/html",body:`<h1>Dashboard</h1>
+       <button onclick="history.pushState(null,'','/unknown-page')">Open new page</button>
+       <button onclick="document.querySelector('h1').textContent='New view'">Local view</button>`});
+   });
+   await page.goto(origin+"/home");
+   await page.exposeFunction("fixtureClick",()=>{effects++;});
+   await page.getByRole("button",{name:"Open new page"}).evaluate(node=>{
+     node.addEventListener("click",()=>window.fixtureClick());
+   });
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+   const view=await ui.observe({view:"interactive"});
+   const ref=view.data.items.find(item=>item.name==="Open new page").ref;
+   const result=await ui.act_ref({kind:"click",revision:view.data.revision,ref});
+   assert.equal(result.status,"SURFACE_NOT_OBSERVED");
+   assert.equal(page.url(),origin+"/home");
+   assert.equal(homeHits,2,"only the previous approved document was fetched");
+   assert.equal(unreviewedHits,0);
+   assert.equal(effects,1,"the control was not replayed");
+   assert.equal((await ui.act_ref({kind:"click",revision:view.data.revision,ref})).status,"STALE_REFERENCE");
+   const fresh=await ui.observe({view:"interactive"});
+   const local=fresh.data.items.find(item=>item.name==="Local view").ref;
+   assert.equal((await ui.act_ref({kind:"click",revision:fresh.data.revision,ref:local})).status,"OK");
+   assert.equal(await page.getByRole("heading").textContent(),"New view");
+   assert.equal(homeHits,2,"valid local interaction was not reloaded");
+ }finally{await browser.close();}
+});

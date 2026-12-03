@@ -45,7 +45,10 @@ export function reviewedBrowserReads(entries=[]){
   ids.add(entry.id);
   const reads=entry.reads.map(read=>{
    const scopedQuery=ordinary&&read?.query==="native_cust_id"&&read.method==="GET"&&read.destination==="empty";
-   if(!exact(read,["method","path","destination",...(scopedQuery?["query"]:[])])||!["GET","HEAD"].includes(read.method)||
+   // Pixel delivery is distinct from permission to observe frame semantics.
+   const frameCapture=!ordinary&&read?.capture===true&&read.method==="GET"&&read.destination==="iframe"&&
+     typeof read.path==="string"&&ordinaryRead({path:read.path,destination:"document"});
+   if(!exact(read,["method","path","destination",...(scopedQuery?["query"]:[]),...(frameCapture?["capture"]:[])])||!["GET","HEAD"].includes(read.method)||
       !contractPath(read.path,ordinary)||!destinations.has(read.destination)||ordinary&&!ordinaryRead(read))
     throw Error("Invalid reviewed browser request");
    return Object.freeze({...read});
@@ -72,6 +75,11 @@ export function createReviewedBrowserScope(contracts,origin,pin){
   ordinaryEnabled&&ordinary.some(read=>read.method===method&&read.destination===destination&&matchesPath(path,read.path)&&
    queryMatches(read.query,search));
  const document=path=>typeof path==="string"&&allowed("GET",path,"document");
+ function framePath(value){
+   let url;
+   try{url=new URL(value);}catch{return null;}
+   return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash?url.pathname:null;
+ }
  const clear=()=>{activeId=null;activeReads=[];};
  return Object.freeze({
   enableOrdinary:nativeTenantDigest=>{
@@ -80,7 +88,11 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    tenantDigest=digest(nativeTenantDigest)?nativeTenantDigest:null;
   },
   close:()=>{closed=true;ordinaryEnabled=false;tenantDigest=null;clear();},
-  choices:()=>eligible.map(({id,reads})=>({id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path)})),
+  choices:()=>eligible.map(({id,reads})=>{
+   const frames=reads.filter(read=>read.capture===true).map(read=>read.path);
+   return {id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path),
+     ...(frames.length?{capture_frames:frames}:{})};
+  }),
   activate:id=>{
    if(closed)return false;
    if(id==="*"&&eligible.length>1){
@@ -96,11 +108,11 @@ export function createReviewedBrowserScope(contracts,origin,pin){
   activeId:()=>activeId,
   clear,
   document,
-  frame:value=>{
-   let url;
-   try{url=new URL(value);}catch{return false;}
-   return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&
-    allowed("GET",url.pathname,"iframe");
+  frame:value=>{const path=framePath(value);return path!==null&&allowed("GET",path,"iframe");},
+  captureFrame:value=>{
+   const path=framePath(value);
+   return !closed&&path!==null&&activeReads.some(read=>read.method==="GET"&&read.destination==="iframe"&&
+     read.path===path&&read.capture===true);
   },
   allow:({url,method,fetchDest,fetchSite,body})=>url.origin===origin&&!url.username&&!url.password&&!url.hash&&
    !(body?.length>0)&&["same-origin","none"].includes(fetchSite)&&allowed(method,url.pathname,fetchDest,url.search)
