@@ -12,13 +12,20 @@ const cursorStyle=new Set(["text","pointer","wait","not-allowed","crosshair","gr
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 
-export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null}){
+export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null,onDiagnostic=null}){
  const browserOrigin=new URL(origin);
  if(browserOrigin.protocol!=="https:"||browserOrigin.origin!==origin||typeof authorizeOwner!=="function")
    throw Error("Trusted human origin and authenticator required");
  const loginScript=loginScriptFor(continueUrl);
  const router=express.Router(),active=new Map();
  let closed=false;
+ // Secret-free viewer lifecycle (names and counters only), so a stuck sign-in can be explained from the service log.
+ const note=(reason,fields={})=>{
+   if(typeof onDiagnostic!=="function")return;
+   const safe={};
+   for(const [key,value] of Object.entries(fields))if(Number.isSafeInteger(value)&&value>=0)safe[key]=value;
+   try{onDiagnostic({kind:"viewer",reason,...safe});}catch{}
+ };
  router.use((_req,res,next)=>{
    res.set({"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
      "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"});
@@ -44,7 +51,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
    const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,cancelSignIn,
-     availability:new AbortController(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
+     availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
    signal.addEventListener("abort",entry.cancel,{once:true});
@@ -84,9 +91,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  }
 
  function streamFrames(entry,req,res){
-   let latest,waiting=false,closed=false,sequence=0,cleanup;
+   let latest,waiting=false,closed=false,sequence=0,cleanup,bytes=0,offered=0,drains=0;
+   const began=Date.now();
+   note("stream_started");
    const stop=()=>{
      if(cleanup)return cleanup;
+     note("stream_closed",{frames:sequence,offered,bytes,drains,ms:Date.now()-began});
      closed=true;
      latest=null;
      clearInterval(heartbeat);
@@ -112,6 +122,8 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
        frame.writeUInt16BE(height,10);
        data.copy(frame,12);
        res.write(frame);
+       bytes+=frame.length;
+       if(data.length&&sequence===1)note("first_frame",{ms:Date.now()-began,bytes:frame.length,width,height});
      }catch{fail();}
      finally{
        waiting=false;
@@ -122,13 +134,14 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      if(closed||!entry.enabled||!Buffer.isBuffer(data)||data.length<2||data.length>frameLimit||
         data.readUInt16BE()!==0xffd8||![width,height].every(n=>Number.isInteger(n)&&n>0&&n<=65535))return;
      latest={data,width,height};
+     offered++;
      void flush();
    };
    const stream={stop};
    entry.stream=stream;
    res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no"});
    res.flushHeaders();
-   res.on("drain",flush);
+   res.on("drain",()=>{drains++;void flush();});
    res.once("close",fail);
    const heartbeat=setInterval(()=>{
      if(!latest)latest={data:Buffer.alloc(0),width:0,height:0};
@@ -153,6 +166,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    if(!entry)return res.sendStatus(404);
    const ready=await readiness(entry);
    if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+   if(entry.reportedReady!==ready){entry.reportedReady=ready;note(ready?"ready_true":"ready_false",{ms:Date.now()-entry.created});}
    return res.sendStatus(ready?204:425);
  });
  router.get("/:id/stream",async(req,res)=>{
@@ -160,7 +174,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       (req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin"))return res.sendStatus(403);
    const entry=await admitted(req);
    if(!entry)return res.sendStatus(404);
-   if(entry.stream)return res.sendStatus(409);
+   if(entry.stream){note("stream_busy");return res.sendStatus(409);}
    if(typeof entry.page.screencast?.start!=="function"||typeof entry.page.screencast?.stop!=="function")
      return res.sendStatus(502);
    streamFrames(entry,req,res);

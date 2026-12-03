@@ -10,7 +10,7 @@ export const loginHtml=`<!doctype html>
   <h1>Stellar Cyber sign-in</h1>
   <section id="work">
   <p>Click a field on the screen below, then type, paste, or use Tab, Enter and Backspace, as you would on the sign-in page itself. Some sign-in pages ask for the account first and show the password after Next. Enter verification codes the same way. When you are signed in, choose Return control.</p>
-  <p>Product data requests are blocked in this sign-in viewer.</p>
+  <p>This is the Stellar Cyber sign-in page. Only you can see and control it; your assistant never sees this screen.</p>
   <p id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</p>
   <div id="stage">
     <img id="screen" alt="Stellar Cyber browser">

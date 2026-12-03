@@ -8,16 +8,16 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
    return allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode,
      contentType,body:Buffer.from(body===null?"":JSON.stringify(body))});
  };
- assert.equal(allow("/local/login/callback","POST","HUMAN"),true);
+ assert.equal(allow("/local/login/callback","POST","HUMAN_VERIFIED"),true);
  assert.equal(allow("/totp/verify","POST","AI"),false);
- assert.equal(allow("/auth/reset_password","POST","HUMAN"),false);
+ assert.equal(allow("/auth/reset_password","POST","HUMAN_VERIFIED"),false);
  assert.equal(allow("/auth/build_hash"),true);
  assert.equal(allow("/cases"),true);
  assert.equal(allow("/api/cases/fixture/alerts"),true);
  assert.equal(allow("/api/cases/fixture","PUT","AI",{}),false);
  for(const path of ["/api/devices/sensor-1","/api/sifter_policies/profile-1?cust_id=fixture"]){
    assert.equal(allow(path),true);
-   assert.equal(allow(path,"GET","HUMAN"),false);
+   assert.equal(allow(path,"GET","HUMAN_VERIFIED"),false);
    assert.equal(allow(path,"PUT","AI",{}),false);
  }
  assert.equal(allow("/api/devices/sensor-1?cust_id=foreign"),false);
@@ -25,7 +25,7 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/api/sifter_policies/profile-1?cust_id=fixture&extra=true"),false);
  for(const path of ["/api/receivers/receiver-1","/api/receivers/receiver-1?cust_id=fixture"]){
    assert.equal(allow(path),true);
-   assert.equal(allow(path,"GET","HUMAN"),false);
+   assert.equal(allow(path,"GET","HUMAN_VERIFIED"),false);
    assert.equal(allow(path,"PUT","AI",{}),false);
  }
  assert.equal(allow("/api/receivers/receiver-1?cust_id=fixture&extra=true"),false);
@@ -46,7 +46,7 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  }
  assert.equal(allow("/api/alert_watchers/run_playbook"),false);
  assert.equal(allow("/api/queries/query-1"),true);
- assert.equal(allow("/api/queries/query-1","GET","HUMAN"),false);
+ assert.equal(allow("/api/queries/query-1","GET","HUMAN_VERIFIED"),false);
  assert.equal(allow("/api/queries/query-1","PUT","AI",{}),false);
  assert.equal(allow("/api/queries/query-1?cust_id=foreign"),false);
  assert.equal(allow("/api/queries/_test"),false);
@@ -60,4 +60,24 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/api/auth/logout","POST","AI",logout),false);
  assert.equal(allow("/api/auth/logout?clear_all_user_sessions","POST","CLEANUP",logout),false);
  assert.equal(allow("/auth/getcurrentuser","GET","CLEANUP"),true);
+});
+
+test("sign-in phase boots the application like an ordinary browser, then narrows once native identity is verified",()=>{
+ const url=path=>new URL(path,"https://fixture.invalid");
+ for(const [path,method] of [["/media/font.woff2","GET"],["/api/system_info","GET"],["/api/ui-settings-default","GET"],
+   ["/new/route/never/registered","GET"],["/vendor/analytics/events","POST"],["/local/login/callback","POST"]])
+   assert.equal(allowPlaywrightRequest({url:url(path),method,mode:"HUMAN",body:Buffer.alloc(0)}),true,path);
+ for(const [path,method] of [["/api/system_info","GET"],["/api/cases","GET"],["/vendor/analytics/events","POST"],["/auth/reset_password","POST"]])
+   assert.equal(allowPlaywrightRequest({url:url(path),method,mode:"HUMAN_VERIFIED",body:Buffer.alloc(0)}),false,path);
+ assert.equal(allowPlaywrightRequest({url:url("/auth/getcurrentuser"),method:"GET",mode:"HUMAN_VERIFIED"}),true);
+});
+
+test("AI mode adds native rendering resources by fetch metadata and nothing that can act",()=>{
+ const ai=(path,method,fetchDest)=>allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode:"AI",fetchDest,fetchSite:"same-origin",body:Buffer.alloc(0)});
+ for(const dest of ["font","image","script","style","audio"])assert.equal(ai("/media/any.bin","GET",dest),true,dest);
+ assert.equal(ai("/api/unknown","GET","empty"),false);
+ assert.equal(ai("/api/unknown","GET","document"),false);
+ assert.equal(ai("/media/any.bin","POST","image"),false);
+ assert.equal(ai("/media/any.bin","GET",undefined),false);
+ assert.equal(allowPlaywrightRequest({url:new URL("/media/a.png","https://fixture.invalid"),method:"GET",mode:"AI",fetchDest:"image",fetchSite:"cross-site"}),false);
 });

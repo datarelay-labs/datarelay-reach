@@ -81,7 +81,8 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
          chunks.push(chunk);
        }
        const body=Buffer.concat(chunks,length);
-       if(closed||abort.signal.aborted||allowRequest({url,method:req.method,contentType:req.headers["content-type"],body})!==true)
+       if(closed||abort.signal.aborted||allowRequest({url,method:req.method,contentType:req.headers["content-type"],body,
+          fetchDest:req.headers["sec-fetch-dest"],fetchSite:req.headers["sec-fetch-site"],fetchMode:req.headers["sec-fetch-mode"]})!==true)
          return res.writeHead(403).end();
        const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)));
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});

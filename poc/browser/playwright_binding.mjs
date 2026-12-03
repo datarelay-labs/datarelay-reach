@@ -8,6 +8,7 @@ import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 
 export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true}){
@@ -26,6 +27,9 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    throw error;
  }
  let proxy,context,binding,human,closeResult,mode="HUMAN";
+ // AI-phase request boundary: the product adapter policy stays authoritative; the gate adds native rendering resources,
+ // exact confirmed effects and the per-action report of what the boundary refused.
+ const gate=createEffectGate({adapter:request=>allowRequest({...request,mode:"AI"})===true});
  const lifecycle=new AbortController();
  function requireActive(){
    if(signal?.aborted||lifecycle.signal.aborted)throw Error("Playwright allocation cancelled");
@@ -33,6 +37,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  function closeBrowser(){
    if(closeResult)return closeResult;
    mode="CLOSED";
+   gate.close();
    lifecycle.abort();
    closeResult=(async()=>{
      try{await human?.close?.();}
@@ -53,7 +58,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  signal?.addEventListener("abort",cancel,{once:true});
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,allowRequest:request=>allowRequest({...request,mode})});
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,allowRequest:request=>mode==="AI"?gate.allow(request):allowRequest({...request,mode})});
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.
@@ -65,6 +70,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+     effectGate:gate,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="AI";

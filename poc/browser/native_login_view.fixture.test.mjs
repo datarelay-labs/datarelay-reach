@@ -88,8 +88,11 @@ async function viewer(options){
 test("after Return control the viewer shows a clear completion state instead of a blank screen",{timeout:30000},async()=>{
  const v=await viewer({returnControl:async()=>true});
  try{
-  // The product's own screens are read-only here on purpose; the page says so before anyone tries them.
-  assert.match(await v.view.locator("main").innerText(),/read-only|blocked/i);
+  // The viewer tells the person what they are looking at, and must not claim the page is blocked or read-only.
+  const intro=await v.view.locator("main").innerText();
+  assert.match(intro,/sign-in page/i);
+  assert.match(intro,/only you can see and control it/i);
+  assert.doesNotMatch(intro,/read-only|blocked/i);
   assert.equal(await v.view.locator("#notice").isVisible(),false);
   await v.view.getByRole("button",{name:"Return control"}).click();
   await v.view.locator("#notice").waitFor({state:"visible",timeout:10000});

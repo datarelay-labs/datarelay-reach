@@ -61,7 +61,8 @@ export function createSemanticObserver(page){
        if(role==="iframe"||role==="document"||(typeof ref==="string"&&!internalRef.test(ref)))continue;
        const actionable=interactive.has(role),rawName=typeof node.name==="string"?node.name:"";
        const form=formFields.has(role);
-       const fieldName=form&&!(observed?.surface==="dashboard"&&rawName==="Content Search")?"":clean(node.name);
+       // Field labels are structure; values never leave the page. Reviewed product surfaces keep the narrow rule.
+       const fieldName=form&&!(observed?.surface==="dashboard"&&rawName==="Content Search")&&observed?.surface!=="page"?"":clean(node.name);
        const text=form?"":clean(node.text);
        if(roles.has(role)&&(view!=="interactive"||actionable)){
          const item={role,depth,...(fieldName?{name:fieldName}:{}),...(text?{text}:{})};

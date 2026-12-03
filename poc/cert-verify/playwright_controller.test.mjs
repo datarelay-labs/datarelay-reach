@@ -96,10 +96,10 @@ test("requests the browser policy refuses are reported by mode and two path segm
  await controller.prepareNativeBinding(request,()=>{});
  const allow=opened[0].allowRequest;
  const ask=(mode,path,search="")=>allow({url:new URL("https://dp-fixture.invalid"+path+search),method:"GET",mode,contentType:undefined,body:Buffer.alloc(0)});
- assert.equal(ask("HUMAN","/api/devices","?feature=sensor"),false);
- assert.equal(ask("HUMAN","/api/devices","?feature=sensor"),false);
- assert.equal(ask("HUMAN","/api/cases/9f8e7d6c5b4a3210","?token=secret"),false);
- assert.equal(ask("HUMAN","/login"),true);
- assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/devices"},{kind:"native_policy",reason:"denied",mode:"HUMAN",path:"/api/cases"}]);
+ assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
+ assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
+ assert.equal(ask("HUMAN_VERIFIED","/api/cases/9f8e7d6c5b4a3210","?token=secret"),false);
+ assert.equal(ask("HUMAN_VERIFIED","/login"),true);
+ assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",path:"/api/devices"},{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",path:"/api/cases"}]);
  assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor/);
 });

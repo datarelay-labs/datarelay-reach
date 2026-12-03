@@ -20,7 +20,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
     (identify!==undefined&&typeof identify!=="function")||(profileKey!==undefined&&typeof profileKey!=="function")||(onDiagnostic!==undefined&&onDiagnostic!==null&&typeof onDiagnostic!=="function")||(loginLink!==undefined&&typeof loginLink!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  // Member mode: after a hand-back this same tab returns to the Gateway to finish the OAuth connection.
- const human=createNativeHumanChannel({origin:url.origin,authorizeOwner,continueUrl:typeof loginLink==="function"?"/authorize?continue=1&returned=1":null});
+ const human=createNativeHumanChannel({origin:url.origin,authorizeOwner,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,continueUrl:typeof loginLink==="function"?"/authorize?continue=1&returned=1":null});
  const approved=new WeakMap(),outstanding=new Set();
  // What the browser policy refuses is reported once per mode and short path: no query, identifier or body.
  const refused=new Set();
