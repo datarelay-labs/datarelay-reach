@@ -9,7 +9,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowDhcpUpdate` | `updateDhcpLease` | Private candidate |
 | `allowSavedQueryRename` | `renameSavedQuery` | `query.saved.rename` |
 | `allowSavedQueryCreate` | `createSavedQuery` | Private candidate |
-| `allowDashboardCreate` | `createDashboard` | Private candidate |
+| `allowDashboardCreate` | `createDashboard` | `dashboard.custom.create` |
 | `allowDashboardRename` | `renameDashboard` | Private candidate |
 | `allowDashboardMove` | `moveDashboardChart` | Private candidate |
 | `allowCounterChartCreate` | `createCounterChart` | Private candidate |

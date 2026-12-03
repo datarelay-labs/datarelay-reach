@@ -54,7 +54,9 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const promotedById=new Map(promoted.map(description=>[description.operation.operation_id,description]));
  const runtimeCatalog=[...executableCatalog,...promoted.map(description=>description.operation)];
  const runtimeTools=promoted.length?tools.map(tool=>{
-   if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations"};
+   if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations",
+     inputSchema:{...searchSchema,properties:{...searchSchema.properties,area:{type:"string",
+       enum:[...new Set([...searchSchema.properties.area.enum,...runtimeCatalog.map(operation=>operation.area)])]}}}};
    if(tool.name==="describe_operation")return {...tool,description:"Describe an executable Native operation",
      inputSchema:{...tool.inputSchema,properties:{operation_id:{type:"string",enum:[...ids,...promotedById.keys()]}}}};
    if(tool.name==="execute_operation")return {...tool,description:"Execute a described Native operation under the current session",

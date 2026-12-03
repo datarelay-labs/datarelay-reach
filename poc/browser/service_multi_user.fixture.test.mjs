@@ -89,6 +89,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0;
  let queryName="Initial query",queryUpdates=0;
+ const dashboards=new Map();
+ let dashboardChartDrift=false,dashboardChartReads=0;
  const queryConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
  ]}]};
@@ -124,6 +126,31 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
+    const tenant="tenant-"+name,query="?cust_id="+tenant;
+    if(req.url==="/api/custom_objects/chart/fixture-chart"+query&&hasSession){
+     dashboardChartReads++;
+     return json({data:{id:"fixture-chart",object_type:"chart",cust_id:tenant,
+      name:dashboardChartDrift&&dashboardChartReads%2===0?"Changed chart":"Fixture chart",chart_type:"text"}});
+    }
+    if(req.url==="/api/custom_objects/dashboard"+query&&hasSession)
+     return json({data:[...dashboards.values()].filter(row=>row.cust_id===tenant)});
+    if(req.url==="/api/custom_objects/dashboard"&&req.method==="POST"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const data=JSON.parse(raw);
+     if(data.cust_id!==tenant)return res.writeHead(403).end("{}");
+     dashboards.set(data.id,data);
+     return json({data:{id:data.id}});
+    }
+    const dashboardId=/^\/api\/custom_objects\/dashboard\/([a-f0-9]{32})\?/u.exec(req.url)?.[1];
+    if(dashboardId&&hasSession&&dashboards.get(dashboardId)?.cust_id===tenant)
+     return json({data:dashboards.get(dashboardId)});
+    const dashboardPage=/^\/dashboards\/visualize\/([a-f0-9]{32})$/u.exec(req.url)?.[1];
+    if(dashboardPage&&hasSession&&dashboards.get(dashboardPage)?.cust_id===tenant){
+     const saved=dashboards.get(dashboardPage).data;
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main><h1>"+saved.title+"</h1><h2>"+saved.charts[0].chart_title+"</h2></main>");
+    }
     if(req.url==="/api/system-config/system_notification?cust_id=tenant-"+name&&hasSession)
      return json({data:{cust_id:"tenant-"+name,key:"system_notification",val_str:JSON.stringify({
       configuration:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false},
@@ -597,6 +624,22 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      window_start:start,window_end:end,reported_total:1,completeness:"unverified",sample:"normalized_match"
     }});
     assert.equal(parse(await call(a,"execute_operation",{...syslog,parameters:{...syslog.parameters,source:"absent"}})).data.sample,"not_observed");
+    const chart={id:"fixture-chart",density_layouts:Object.fromEntries([12,16,24].map(width=>[width,{x:0,y:0,w:3,h:2}]))};
+    const createDashboard={operation_id:"dashboard.custom.create",parameters:{name:"Audit fixture",layout:"v2",charts:[chart]}};
+    const created=parse(await call(a,"execute_operation",createDashboard));
+    assert.equal(created.status,"OK",JSON.stringify(created));
+    const dashboardTarget={surface:"dashboard_detail",id:created.data.id,view:"hub"};
+    assert.equal(parse(await call(a,"browser_navigate",dashboardTarget)).status,"OK");
+    assert.equal(parse(await call(a,"browser_ready",{target:dashboardTarget,wait_ms:1000,
+     witnesses:[{role:"heading",name:"Audit fixture"},{role:"heading",name:"Fixture chart"}]})).data?.state,"READY");
+    assert.equal(parse(await call(a,"execute_operation",createDashboard)).status,"CONFLICT");
+    assert.equal(dashboards.size,1);
+    dashboardChartDrift=true;
+    const changedPlan={...createDashboard,parameters:{...createDashboard.parameters,name:"Drift fixture"}};
+    assert.equal(parse(await call(a,"execute_operation",changedPlan)).status,"FORBIDDEN");
+    assert.equal(dashboards.size,1,"a changed body must not reach the native create handler");
+    assert.equal(leakedEffectHeaders,0);
+    assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");

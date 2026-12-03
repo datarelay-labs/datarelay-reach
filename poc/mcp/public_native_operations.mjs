@@ -7,6 +7,12 @@ const string={type:"string"};
 const caseName={type:"string",minLength:1,maxLength:200};
 const queryName={type:"string",pattern:"^[A-Za-z0-9_. -]+$",minLength:1,maxLength:256};
 const notificationFlags=["use_recipient","license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
+const coordinate={type:"integer",minimum:0};
+const grid=object({x:coordinate,y:coordinate,w:{type:"integer",minimum:1},h:{type:"integer",minimum:1}});
+const layoutEntry={oneOf:[
+ object({id:identifier,col_start:coordinate,col_end:coordinate,row_start:coordinate,row_end:coordinate}),
+ object({id:identifier,density_layouts:object({"12":grid,"16":grid,"24":grid})})
+]};
 const timestamp={type:"integer",minimum:0};
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
@@ -38,7 +44,10 @@ export const publicNativeOperations=freeze([
  spec("query.saved.detail","Read a saved query's ID and name","detection",object({id:identifier}),
   object({id:identifier,name:string})),
  spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
-  object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write")
+  object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write"),
+ spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
+  object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
+  object({id:identifier,name:string}),"write")
 ]);
 
 export function createPublicNativeDispatcher(proof){
@@ -60,6 +69,10 @@ export function createPublicNativeDispatcher(proof){
     return proof.inspectInventoryCandidate(id,parameters);
    case "query.saved.rename":{
     const result=await proof.renameSavedQueryCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "dashboard.custom.create":{
+    const result=await proof.createDashboardCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "case.rename":{

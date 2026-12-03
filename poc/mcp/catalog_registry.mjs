@@ -61,7 +61,7 @@ export function searchOperations(input={},catalog=executableCatalog){
  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).some(k=>!Object.hasOwn(searchSchema.properties,k)))throw Error("Invalid search input");
  const {query="",area,page=1,page_size=20}=input;
  if(typeof query!=="string"||query.length>128||/[\x00-\x1f\x7f]/u.test(query)||
-    (area!==undefined&&!searchSchema.properties.area.enum.includes(area))||
+    (area!==undefined&&!searchSchema.properties.area.enum.includes(area)&&!catalog.some(entry=>entry.area===area))||
     !Number.isSafeInteger(page)||page<1||page>10000||!Number.isSafeInteger(page_size)||page_size<1||page_size>50)
    throw Error("Invalid search input");
  const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);

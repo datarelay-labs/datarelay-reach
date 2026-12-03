@@ -3,6 +3,7 @@
 import {inspectPostInstall} from "./post_install_audit.mjs";
 import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -27,6 +28,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
 
   let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let reviewGeneration=randomUUID();
+  let clientEpoch=0;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
@@ -86,7 +88,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   };
   const raw=createReadProof(nativePage,origin,effectGate?{
     allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
-    allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries")
+    allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
+    allowDashboardCreate:true,authorizeDashboardCreate:createDashboardPermit(effectGate,()=>phase==="AI"?clientEpoch:null)
   }:{});
   const humanProof=createReadProof(fixedPage(()=>phase==="HUMAN",[browserRead]),origin);
   const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
@@ -137,7 +140,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","renameSavedQueryCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){
@@ -218,6 +221,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     },
     clearClientState:()=>{
       if(phase!=="AI")return false;
+      clientEpoch++;
       reviewGeneration=randomUUID();
       reviewedScope?.clear();
       effectGate?.clearGrants();
