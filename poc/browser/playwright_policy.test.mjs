@@ -2,6 +2,19 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {allowPlaywrightRequest} from "./playwright_policy.mjs";
 
+test("built-in parser detail is a scoped read and the bulk path requires a private effect permit",()=>{
+ const allow=(path,method="GET",mode="AI")=>allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode});
+ const base="/api/connector-dl/api/v1/parsers";
+ const scope="?org_id=fixture&cust_id=tenant";
+ assert.equal(allow(base+"/fixture"+scope),true);
+ assert.equal(allow(base+"/fixture"),false);
+ assert.equal(allow(base+"/fixture?org_id=fixture&cust_id=all-tenants"),false);
+ assert.equal(allow(base+"/fixture"+scope+"&extra=1"),false);
+ assert.equal(allow(base+"/fixture"+scope,"GET","HUMAN_VERIFIED"),false);
+ assert.equal(allow(base+"/bulk"+scope),false);
+ assert.equal(allow(base+"/bulk"+scope,"PUT"),false);
+});
+
 test("Playwright permits native login, read POSTs, and exact current-session cleanup by phase",()=>{
  const allow=(path,method="GET",mode="AI",body=null)=>{
    const contentType=body===null?undefined:"application/json";

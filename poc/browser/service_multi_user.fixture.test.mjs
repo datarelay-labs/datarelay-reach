@@ -112,6 +112,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   tenants:["fixture-tenant"],settings:{new_detection_preference:{ml:"on","3rd party":"silent",
    rule:{tier1:"on",tier2:"silent",experimental:"off"}}}};
  let detectionWrites=0,createdDetection=null;
+ let parserWrites=0,parserStatus="inactive";
+ const builtinParserBase="/api/connector-dl/api/v1/parsers";
+ const parserScope="?org_id=org-B&cust_id=fixture-tenant";
  let dashboardChartDrift=false,dashboardChartReads=0;
  const queryConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
@@ -155,6 +158,21 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(name!=="bob-dp")return res.writeHead(403).end("{}");
      return json({data:{org_id:"org-B",expiration_state:1000,sensor_license:[{count:2,key:"private-fixture"}],
       activation_key:"private-fixture",addon_licenses:[]}});
+    }
+    if(req.url===builtinParserBase+"/builtin-1"+parserScope||req.url===builtinParserBase+"/bulk"+parserScope){
+     if(!hasSession||!reuse||name!=="bob-dp")return res.writeHead(403).end("{}");
+     if(req.method==="GET"&&req.url===builtinParserBase+"/builtin-1"+parserScope)
+      return json({id:"builtin-1",org_id:"org-B",cust_id:"fixture-tenant",type:"built-in",mode:"legacy",
+       parser_name:"Fixture parser",version:"1",port:514,status:parserStatus,config_json:"private-fixture"});
+     if(req.method!=="PUT"||req.url!==builtinParserBase+"/bulk"+parserScope)return res.writeHead(403).end("{}");
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     assert.deepEqual(JSON.parse(raw),[{parser_id:"builtin-1",data:{org_id:"org-B",cust_id:"fixture-tenant",
+      type:"built-in",mode:"legacy",parser_name:"Fixture parser",version:"1",status:"active"}}]);
+     parserWrites++;
+     parserStatus="active";
+     return json({summary:{total:1,success_count:1,failure_count:0},results:[{status:"success",data:{id:"builtin-1"}}]});
     }
     if((req.url==="/api/dms/profile"&&["GET","POST"].includes(req.method))||
        (req.url==="/api/dms/profile_settings"&&req.method==="PUT")){
@@ -857,6 +875,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(detectionWrites,1);
     assert.deepEqual(detectionProfile.settings,savedSettings);
     assert.deepEqual(detectionProfile.tenants,["fixture-tenant"]);
+    assert.equal(leakedEffectHeaders,0);
+    const activateParser=(member,expected,cust_id="fixture-tenant")=>call(member,"execute_operation",
+     {operation_id:"parser.builtin.activate",parameters:{id:"builtin-1",cust_id,expected}}).then(parse);
+    assert.equal((await activateParser(a,"inactive")).status,"FORBIDDEN");
+    assert.equal((await activateParser(b,"inactive","all-tenants")).status,"INVALID_INPUT");
+    assert.equal((await activateParser(b,"active")).status,"CONFLICT");
+    assert.equal(parserWrites,0);
+    assert.deepEqual(await activateParser(b,"inactive"),{status:"OK",data:{id:"builtin-1",cust_id:"fixture-tenant",
+     mode:"legacy",status:"active",propagation:"NOT_VERIFIED"}});
+    assert.equal(parserWrites,1);
     assert.equal(leakedEffectHeaders,0);
     const createDetection={operation_id:"detection.profile.create",parameters:{name:"New unassigned detection"}};
     assert.equal(parse(await call(a,"execute_operation",createDetection)).status,"FORBIDDEN");

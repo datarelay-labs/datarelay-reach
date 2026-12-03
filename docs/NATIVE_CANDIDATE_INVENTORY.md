@@ -51,7 +51,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowTrafficApplicationUpdate` | `updateTrafficApplication` | Private candidate |
 | `allowTrafficApplicationCreate` | `createTrafficApplication` | Private candidate |
 | `allowApprovedParserActivate` | `activateApprovedParser` | Private candidate |
-| `allowBuiltinParserActivate` | `activateBuiltinParser` | Private candidate |
+| `allowBuiltinParserActivate` | `activateBuiltinParser` | `parser.builtin.activate` |
 | `allowAutoTriageRename` | `renameAutoTriage` | `auto_triage.rename` |
 | `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Private candidate |
 | `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Private candidate |

@@ -95,6 +95,10 @@ export const publicNativeOperations=freeze([
   object({source:syslogValue,parser:syslogValue,event_type:syslogValue,start:timestamp,end:timestamp}),
   object({window_start:timestamp,window_end:timestamp,reported_total:timestamp,completeness:{const:"unverified"},
    sample:{enum:["not_observed","parser_error","normalized_match"]}})),
+ spec("parser.builtin.activate","Activate an installed built-in parser for one tenant","parser",
+  object({id:identifier,cust_id:identifier,expected:{enum:["inactive","active"]}}),
+  object({id:identifier,cust_id:identifier,mode:{enum:["legacy","modular"]},status:{const:"active"},
+   propagation:{const:"NOT_VERIFIED"}}),"write"),
  spec("query.saved.detail","Read a saved query's ID and name","detection",object({id:identifier}),
   object({id:identifier,name:string})),
  spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
@@ -150,6 +154,10 @@ export function createPublicNativeDispatcher(proof){
     return proof.inspectInventoryCandidate(id);
    case "ingestion.syslog.verify":
     return proof.inspectInventoryCandidate(id,parameters);
+   case "parser.builtin.activate":{
+    const result=await proof.activateBuiltinParserCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
    case "query.saved.rename":{
     const result=await proof.renameSavedQueryCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;

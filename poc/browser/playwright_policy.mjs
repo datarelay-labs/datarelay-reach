@@ -17,6 +17,8 @@ const watcherResource=/^\/api\/alert_watchers\/(?!run_playbook$)[A-Za-z0-9_-]+$/
 const savedQueryResource=/^\/api\/queries\/(?!_test$)[A-Za-z0-9_-]{1,128}$/u;
 const receiverResource=/^\/api\/receivers\/[A-Za-z0-9_-]{1,128}$/u;
 const tenantQuery=/^\?cust_id=[A-Za-z0-9_-]{1,128}$/u;
+const builtinParserDetail=/^\/api\/connector-dl\/api\/v1\/parsers\/(?!bulk$)[A-Za-z0-9_-]{1,128}$/u;
+const parserScopeQuery=/^\?org_id=[A-Za-z0-9_-]{1,128}&cust_id=(?!all-tenants$)[A-Za-z0-9_-]{1,128}$/u;
 const readPosts=new Set(["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"]);
 const staticAsset=/^\/(?:[A-Za-z0-9_-]+\.(?:js|css|ico)|assets\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|css|json|svg|png|gif|webp|woff2?|ttf))$/i;
 const caseResource=/^\/api\/cases\/[A-Za-z0-9_-]+(?:\/(?:alerts|details|graph|comments|activity))?$/;
@@ -50,6 +52,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
      lookupResource.test(path)||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
      (receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
+     (builtinParserDetail.test(path)&&parserScopeQuery.test(url.search))||
      sensorReadResource(url)||staticAsset.test(path);
    return false;
  }
