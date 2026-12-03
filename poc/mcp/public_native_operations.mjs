@@ -5,6 +5,8 @@ const validIdentifier=new RegExp(identifier.pattern,"u");
 const object=(properties,required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const string={type:"string"};
 const caseName={type:"string",minLength:1,maxLength:200};
+const queryName={type:"string",pattern:"^[A-Za-z0-9_. -]+$",minLength:1,maxLength:256};
+const notificationFlags=["use_recipient","license_expired","dp_disk_space_usage","license_expiring","exceeds_license_limit"];
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
   for(const child of Object.values(value))freeze(child);
@@ -24,7 +26,13 @@ export const publicNativeOperations=freeze([
  spec("receiver.detail","Read a receiver by exact ID in native scope","sensor",object({id:identifier}),
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
  spec("case.rename","Rename a Case using its current saved name","case",
-  object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write")
+  object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
+ spec("system.notification.settings","Read saved system notification flags","system",object({}),
+  object(Object.fromEntries(notificationFlags.map(flag=>[flag,{type:"boolean"}])))),
+ spec("query.saved.detail","Read a saved query's ID and name","detection",object({id:identifier}),
+  object({id:identifier,name:string})),
+ spec("query.saved.rename","Rename a saved query without changing its conditions","detection",
+  object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write")
 ]);
 
 export function createPublicNativeDispatcher(proof){
@@ -35,9 +43,17 @@ export function createPublicNativeDispatcher(proof){
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectSystemCandidate(id);
    case "receiver.detail":
+   case "query.saved.detail":
     if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id,parameters);
+   case "system.notification.settings":
+    if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id);
+   case "query.saved.rename":{
+    const result=await proof.renameSavedQueryCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
    case "case.rename":{
     if(Reflect.ownKeys(parameters).length!==3||!Object.hasOwn(parameters,"id")||
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id)||

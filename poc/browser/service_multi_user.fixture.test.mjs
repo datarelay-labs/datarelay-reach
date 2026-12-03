@@ -88,6 +88,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0;
+ let queryName="Initial query",queryUpdates=0;
+ const queryConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+  {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
  const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
  const byDp=label=>users.filter(user=>user.label===label);
@@ -120,6 +124,24 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
+    if(req.url==="/api/system-config/system_notification?cust_id=tenant-"+name&&hasSession)
+     return json({data:{cust_id:"tenant-"+name,key:"system_notification",val_str:JSON.stringify({
+      configuration:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false},
+      recipient:{use_recipient:true,recipients:["private-fixture@example.invalid"]}
+     })}});
+    if(req.url==="/api/queries/test-query"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     if(req.method==="PUT"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      assert.deepEqual(Object.keys(body),["name"]);
+      queryName=body.name;
+      queryUpdates++;
+      return json({});
+     }
+     return json({data:{id:"test-query",cust_id:"tenant-"+name,org_id:"org-"+label,type:"query",name:queryName,conditions:queryConditions}});
+    }
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
     const caseId=/^\/api\/cases\/(case-1|read-only-case|foreign-case)$/u.exec(req.url)?.[1];
@@ -545,6 +567,16 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
     assert.deepEqual(parse(await call(a,"execute_operation",{...receiver,parameters:{...receiver.parameters,cust_id:"foreign"}})),{status:"INVALID_INPUT"});
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.notification.settings",parameters:{}})),
+     {status:"OK",data:{use_recipient:true,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
+    const savedQuery={operation_id:"query.saved.detail",parameters:{id:"test-query"}};
+    assert.deepEqual(parse(await call(a,"execute_operation",savedQuery)),{status:"OK",data:{id:"test-query",name:"Initial query"}});
+    const renameQuery=(expected,name)=>call(a,"execute_operation",{operation_id:"query.saved.rename",parameters:{id:"test-query",expected,name}}).then(parse);
+    assert.equal((await renameQuery("Wrong baseline","Renamed query")).status,"CONFLICT");
+    assert.deepEqual(await renameQuery("Initial query","Renamed query"),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",savedQuery)),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
+    assert.equal(queryUpdates,1);
+    assert.equal(leakedEffectHeaders,0);
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.comment.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");

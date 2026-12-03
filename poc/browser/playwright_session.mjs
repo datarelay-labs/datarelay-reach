@@ -74,16 +74,20 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     };
   }
   const nativePage=fixedPage(()=>["VERIFYING","AI"].includes(phase),[browserRead]);
-  const raw=createReadProof(nativePage,origin,effectGate?{allowCaseRename:true,authorizeCaseRename:async(parameters,run)=>{
+  const authorizeRename=path=>async(parameters,run)=>{
     if(phase!=="AI")return {status:"AUTH_REQUIRED"};
     const {id,name}=parameters;
-    if(!/^[A-Za-z0-9_-]{1,128}$/u.test(id)||!name.trim()||name.trim().length>200||/[\x00-\x1f\x7f]/u.test(name))
+    if(!/^[A-Za-z0-9_-]{1,128}$/u.test(id)||!name.trim()||name.trim().length>256||/[\x00-\x1f\x7f]/u.test(name))
       return {status:"INVALID_INPUT"};
     const nativeEffect=randomUUID();
-    const revoke=effectGate.grant({method:"PUT",path:"/api/cases/"+id,body:JSON.stringify({name:name.trim()}),nativeEffect});
+    const revoke=effectGate.grant({method:"PUT",path:path+"/"+id,body:JSON.stringify({name:name.trim()}),nativeEffect});
     try{return await run(nativeEffect);}
     finally{revoke();}
-  }}:{});
+  };
+  const raw=createReadProof(nativePage,origin,effectGate?{
+    allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
+    allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries")
+  }:{});
   const humanProof=createReadProof(fixedPage(()=>phase==="HUMAN",[browserRead]),origin);
   const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
     result.current_user_read===true&&typeof result.binding==="string"&&/^[a-f0-9]{64}$/.test(result.binding);
@@ -133,7 +137,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        operation==="renameCaseCandidate"?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","renameSavedQueryCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

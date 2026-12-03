@@ -7,6 +7,8 @@ The central DP binding uses the version-specific Native proof and the public reg
 | System inventory and initial post-install audit | `system.version` | Reviewed build, native GET `/api/software/version`, current identity before and after | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS in central runtime; real DP NOT_RUN |
 | Receiver saved configuration | `receiver.detail` | Reviewed build, native GET by exact receiver ID in the session's tenant, bounded metadata projection | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS in central runtime; real DP readback and telemetry NOT_RUN |
 | Ordinary Case handling | `case.rename` | Reviewed build, native PUT by exact Case ID and name, tenant and expected-name preflight, native RBAC and saved-state comparison | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for denial, stale baseline and saved name; real authorized change and cleanup NOT_RUN |
+| System notification baseline | `system.notification.settings` | Read four native trigger flags and the recipient toggle. Recipient details are excluded. | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for saved metadata; delivery NOT_RUN |
+| Saved query maintenance | `query.saved.detail`, `query.saved.rename` | Read by exact ID. Rename validates the current name, sends only the new name, checks native authorization, and verifies conditions and scope are preserved. | Discover, describe and execute through MCP | SYNTHETIC_TEST_PASS for native dispatch and readback; real DP NOT_RUN |
 
 Results retain native denial and errors. The public dispatcher rejects caller-supplied tenant scope and unknown operations, preserves the authenticated binding, and invalidates a hung operation on timeout.
 
