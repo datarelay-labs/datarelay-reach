@@ -219,6 +219,37 @@ test("render readiness requires exact visible evidence on the same approved obje
  }finally{await browser.close();}
 });
 
+test("readiness waits for a unique witness inside a reviewed direct frame",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>{
+     const path=new URL(route.request().url()).pathname;
+     const body=path==="/fixture-frame"?'<section aria-busy="true"><h2>Equipment loaded</h2></section>':
+       path==="/fixture-unreviewed"?'<h2>Equipment loaded</h2>':
+       '<main><h1>Dashboard</h1><iframe src="/fixture-frame"></iframe></main>';
+     return route.fulfill({contentType:"text/html",body});
+   });
+   await page.goto(origin+"/home");
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{
+     approvedFrame:url=>url===origin+"/fixture-frame"});
+   const input={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Equipment loaded"}],wait_ms:0};
+   assert.equal((await ui.ready(input)).data.state,"LOADING");
+   const inside=page.frameLocator("iframe").locator("section");
+   await inside.evaluate(node=>setTimeout(()=>node.removeAttribute("aria-busy"),100));
+   assert.equal((await ui.ready({...input,wait_ms:1500})).data.state,"READY");
+   await page.locator("main").evaluate(node=>{
+     const heading=document.createElement("h2");
+     heading.textContent="Equipment loaded";
+     node.append(heading);
+   });
+   assert.equal((await ui.ready(input)).data.state,"PARTIAL");
+   await page.locator("iframe").evaluate(node=>node.src="/fixture-unreviewed");
+   await page.frameLocator("iframe").getByRole("heading").waitFor();
+   assert.deepEqual(await ui.ready(input),{status:"FORBIDDEN"});
+ }finally{await browser.close();}
+});
+
 test("semantic deltas are smaller and valid only for the preceding scoped revision",{timeout:30000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{

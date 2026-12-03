@@ -274,28 +274,36 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return run(async()=>{
       if(!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
       let navigated=false;
-      const onNavigate=frame=>{if(frame===page.mainFrame())navigated=true;};
-      page.on("framenavigated",onNavigate);
+      const documentChanged=()=>{navigated=true;};
+      const frameEvents=["framenavigated","frameattached","framedetached"];
+      for(const event of frameEvents)page.on?.(event,documentChanged);
       try{
         if(await protectedView())return {status:"FORBIDDEN"};
-        const idle=page.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
-        const candidates=input.witnesses.map(({role,name,selected})=>{
-          const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
+        const documents=approvedFrame?[page,...page.mainFrame().childFrames()]:[page];
+        const candidates=input.witnesses.map(({role,name,selected})=>documents.map(document=>{
+          const idle=document.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
+          const visible=document.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
           return {visible,ready:visible.and(idle)};
-        });
-        if(input.wait_ms>0)await Promise.allSettled(candidates.map(candidate=>candidate.ready.waitFor({
-          state:"visible",timeout:budget(input.wait_ms,reservation)})));
-        const results=await Promise.all(candidates.map(async({visible,ready})=>{
-          const count=await visible.count();
-          return {available:count===1,ready:count===1&&await ready.count()===1};
         }));
+        const measure=()=>Promise.all(candidates.map(async matches=>{
+          const counts=await Promise.all(matches.map(async({visible,ready})=>[await visible.count(),await ready.count()]));
+          const count=counts.reduce((total,[visible])=>total+visible,0);
+          const ready=counts.reduce((total,[,confirmed])=>total+confirmed,0);
+          return {available:count===1,ready:count===1&&ready===1};
+        }));
+        const until=performance.now()+budget(input.wait_ms,reservation);
+        let results=await measure();
+        while(input.wait_ms>0&&!navigated&&!results.every(result=>result.ready)&&performance.now()<until){
+          await new Promise(resolve=>setTimeout(resolve,Math.min(50,until-performance.now())));
+          if(!navigated)results=await measure();
+        }
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated||!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
         const confirmed=results.filter(result=>result.ready).length;
         const state=confirmed===results.length?"READY":
           results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
         return {status:"OK",data:{...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length}};
-      }finally{page.off("framenavigated",onNavigate);}
+      }finally{for(const event of frameEvents)page.off?.(event,documentChanged);}
     },reservation);
   }
   function captureSurface(control,reservation,render){

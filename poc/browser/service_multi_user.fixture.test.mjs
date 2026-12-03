@@ -1199,6 +1199,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(historyHits,1);
     assert.equal(embeddedHits,1);
     assert.ok(observed.data.items.some(item=>item.name==="Embedded inventory"));
+    const frameWitness={target:{surface:"page"},wait_ms:0,witnesses:[{role:"heading",name:"Embedded inventory"}]};
+    assert.equal(parse(await call(a,"browser_ready",frameWitness)).data.state,"READY");
     const field=observed.data.items.find(item=>item.name==="Pane filter");
     const fill={kind:"fill",revision:observed.data.revision,ref:field.ref,text:"fixture-private-value"};
     assert.equal(parse(await call(a,"browser_act_ref",fill)).data.outcome,"VALUE_CONFIRMED");
@@ -1251,6 +1253,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const action={kind:"click",revision:currentPane.data.revision,ref:protectedButton.ref};
     assert.equal(parse(await call(a,"browser_act_ref",action)).status,"OK");
     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"FORBIDDEN");
+    assert.equal(parse(await call(a,"browser_ready",frameWitness)).status,"FORBIDDEN");
     assert.equal(parse(await call(a,"browser_capture",{kind:"viewport"})).status,"FORBIDDEN");
     assert.equal(parse(await call(a,"browser_act_ref",fill)).status,"FORBIDDEN");
     await review.goto(reviewUrl);
