@@ -210,8 +210,32 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(input.kind==="open"){
         if(data.role!=="link"||frame!==page.mainFrame())return {status:"EFFECT_NOT_REVIEWED"};
         if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
-        const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")?
-          {href:node.getAttribute("href"),resolved:node.href}:null);
+        const link=await element.evaluate(node=>{
+          if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download"))return null;
+          const href=node.getAttribute("href");
+          const local=typeof href==="string"&&/^#[A-Za-z][A-Za-z0-9_.:-]{0,127}$/u.test(href)&&
+            document.getElementById(href.slice(1))!==null;
+          return {href,resolved:node.href,local};
+        });
+        if(link?.local&&effectGate){
+          const destination=new URL(link.resolved),current=new URL(page.url());
+          if(destination.href===current.href.split("#")[0]+link.href){
+            if(!matchesLink(link.href)||!await stillCurrent())return {status:"STALE_REFERENCE"};
+            if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+            return recoverNavigation(async()=>{
+              const result=await leased(async()=>{
+                try{
+                  const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
+                  return {status:response===null?"OK":"OUTCOME_UNVERIFIED"};
+                }catch{return {status:"OUTCOME_UNVERIFIED"};}
+              },{surface:data.surface});
+              if(result.status!=="OK")return result;
+              const shown=scope();
+              return shown&&!await protectedView()&&page.url()===destination.href?
+                {status:"OK",data:{...shown,outcome:"OPENED"}}:{status:"OUTCOME_UNVERIFIED"};
+            },reservation);
+          }
+        }
         const target=link&&product?.reviewedLink(link.href,link.resolved,page.url(),origin);
         if(!target&&link){
           // Generic page: follow the observed same-origin link target as an explicit navigation inside an effect lease.

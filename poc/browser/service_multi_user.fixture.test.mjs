@@ -731,6 +731,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       '<div role="menu" aria-label="Inventory display"><button role="menuitem" onclick="document.getElementById(\'density\').hidden=false">Display density</button></div>'+
       '<div role="menu" id="density" hidden><button role="menuitemradio" aria-checked="false" '+
       'onclick="this.setAttribute(\'aria-checked\',\'true\')">Compact rows</button></div>'+
+      '<a href="#inventory-legend" onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Open legend</a>'+
+      '<h2 id="inventory-legend">Inventory legend</h2>'+
+      '<a href="#inventory-reset">Open reset help</a><h2 id="inventory-reset">Reset help</h2>'+
+      '<script>addEventListener("hashchange",()=>{if(location.hash==="#inventory-reset")'+
+      'fetch("/fixture-mutation",{method:"POST"})})</script>'+
       '<a href="/fixture-history">Open inventory history</a><a href="/fixture-unlisted">Open unlisted page</a>'+
       '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh inventory</button>'+
       '<button onclick="fetch(\'/api/cases/case-1\',{method:\'PUT\',headers:{\'Content-Type\':\'application/json\'},'+
@@ -1121,7 +1126,14 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(updated.items.find(item=>item.name==="Compact rows").checked,true);
     assert.equal((await act("click",updated,"Refresh inventory")).status,"EFFECT_BLOCKED");
     assert.equal(unreviewedEffectHits,0);
-    const open=name=>act("open",updated,name);
+    assert.equal((await act("open",updated,"Open reset help")).status,"EFFECT_BLOCKED");
+    assert.equal(unreviewedEffectHits,0);
+    const afterReset=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    assert.equal((await act("open",afterReset,"Open legend")).data.outcome,"OPENED");
+    assert.equal(unreviewedEffectHits,0);
+    assert.equal((await act("open",afterReset,"Open inventory history")).status,"STALE_REFERENCE");
+    const afterLegend=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    const open=name=>act("open",afterLegend,name);
     assert.equal((await open("Open unlisted page")).status,"EFFECT_NOT_REVIEWED");
     assert.equal(unlistedHits,0);
     assert.equal((await open("Open inventory history")).status,"OK");
