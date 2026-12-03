@@ -88,6 +88,9 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
  let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0,lookupWrites=0;
+let profileWrites=0;
+const profileBodies=[],assignBodies=[],device={sifter_policy_id:"profile-1",sifter_policy:"Default group"},
+  profiles=new Map([["profile-1",{name:"Base profile",type:"",receiver_ids:["test-receiver"]}]]);
 const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"string",values:["a","b"]}]]);
 const commentRows=[],commentBodies=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
@@ -186,6 +189,37 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
+    const sensorUrl=new URL(req.url,"http://fixture"),tenantName="tenant-"+name;
+    if(hasSession&&sensorUrl.pathname==="/api/receivers"&&sensorUrl.searchParams.get("cust_id")===tenantName)
+     return json({data:["test-receiver","receiver-2"].map(id=>({id,cust_id:tenantName,org_id:"org-"+label,name:"Receiver "+id,type:"json"}))});
+    const profileId=/^\/api\/sifter_policies\/([A-Za-z0-9_-]+)$/u.exec(sensorUrl.pathname)?.[1];
+    if(hasSession&&(sensorUrl.pathname==="/api/sifter_policies"||profileId)){
+     const profileRow=id=>({id,cust_id:tenantName,org_id:"org-"+label,...profiles.get(id)});
+     if(req.method==="POST"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(JSON.stringify(Object.keys(body))!=='["name","cust_id","receiver_ids","type"]'||body.cust_id!==tenantName)
+       return res.writeHead(422).end("{}");
+      profileWrites++;profileBodies.push(raw);
+      const id="profile-"+(profiles.size+1);
+      profiles.set(id,{name:body.name,type:body.type,receiver_ids:body.receiver_ids});
+      return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:{id}}));
+     }
+     if(profileId)return profiles.has(profileId)?json({data:profileRow(profileId)}):res.writeHead(404).end("{}");
+     return json({data:[...profiles.keys()].map(profileRow)});
+    }
+    if(hasSession&&req.method==="GET"&&sensorUrl.pathname==="/api/devices/sensor-1")
+     return json({data:{engid:"sensor-1",cust_id:tenantName,org_id:"org-"+label,hostname:"sensor-host",...device}});
+    if(hasSession&&sensorUrl.pathname==="/api/devices/_assign_policy_to_engine"&&req.method==="PUT"){
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw),entity=body.entities?.[0];
+     if(entity?.engid!=="sensor-1"||entity.data?.cust_id!==tenantName)return res.writeHead(422).end("{}");
+     profileWrites++;assignBodies.push(raw);
+     device.sifter_policy_id=entity.data.sifter_policy_id;device.sifter_policy=entity.data.sifter_policy;
+     return json({});
+    }
     const lookupUrl=new URL(req.url,"http://fixture"),lookupId=/^\/api\/lookups\/([A-Za-z0-9_-]+)$/u.exec(lookupUrl.pathname)?.[1];
     if(hasSession&&(lookupUrl.pathname==="/api/lookups"||lookupId)){
      const tenant="tenant-"+name,row=id=>({_id:id,cust_id:tenant,org_id:"org-"+label,...lookups.get(id)});
@@ -641,7 +675,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const parse=result=>JSON.parse(result.content[0].text);
     const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
     const discovered=parse(await call(a,"search_operations",{area:"sensor"}));
-    assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),["receiver.detail"]);
+    assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),
+      ["receiver.detail","receiver.list","sensor.profile.list","sensor.profile.assigned","sensor.profile.create","sensor.profile.clone","sensor.profile.assign"]);
     const description=parse(await call(a,"describe_operation",{operation_id:"receiver.detail"}));
     assert.deepEqual(description.parameters.required,["id"]);
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
@@ -757,6 +792,27 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{id:"watch-2",name:"Created list",type:"ip",value_count:3}});
     assert.match(lookupBodies[1],/^\{"name":"Created list","type":"ip","values":\["10\.0\.0\.1","10\.0\.0\.2","10\.0\.0\.3"\],"cust_id":"tenant-[A-Za-z0-9_-]+"\}$/u);
     assert.equal(lookupWrites,2);
+    assert.deepEqual((await wl("receiver.list",{})).data.items.map(item=>item.id),["test-receiver","receiver-2"]);
+    assert.deepEqual((await wl("sensor.profile.list",{})).data.items,[{id:"profile-1",name:"Base profile",type:"",receiver_count:1}]);
+    assert.deepEqual(await wl("sensor.profile.assigned",{id:"sensor-1"}),
+      {status:"OK",data:{engid:"sensor-1",profile_id:"profile-1",policy_group:"Default group"}});
+    assert.equal((await wl("sensor.profile.create",{name:"Base profile",receiver_ids:["test-receiver"]})).status,"CONFLICT");
+    assert.equal((await wl("sensor.profile.create",{name:"Orphan profile",receiver_ids:["missing-receiver"]})).status,"NOT_OBSERVED");
+    assert.equal((await wl("sensor.profile.create",{name:"Bad <name>",receiver_ids:["test-receiver"]})).status,"INVALID_INPUT");
+    assert.equal((await wl("sensor.profile.clone",{source_id:"missing-profile",name:"Copy profile"})).status,"NOT_OBSERVED");
+    const current={profile_id:"profile-1",policy_group:"Default group"};
+    assert.equal((await wl("sensor.profile.assign",{id:"sensor-1",expected:{...current,profile_id:"other"},assignment:current})).status,"CONFLICT");
+    assert.equal(profileWrites,0);
+    assert.deepEqual(await wl("sensor.profile.create",{name:"Created profile",receiver_ids:["test-receiver","receiver-2"]}),
+      {status:"OK",data:{id:"profile-2",name:"Created profile",receiver_ids:["test-receiver","receiver-2"]}});
+    assert.match(profileBodies[0],/^\{"name":"Created profile","cust_id":"tenant-[A-Za-z0-9_-]+","receiver_ids":\["test-receiver","receiver-2"\],"type":""\}$/u);
+    assert.deepEqual(await wl("sensor.profile.clone",{source_id:"profile-1",name:"Cloned profile"}),
+      {status:"OK",data:{id:"profile-3",name:"Cloned profile",source_id:"profile-1",receiver_count:1}});
+    assert.match(profileBodies[1],/^\{"name":"Cloned profile","cust_id":"tenant-[A-Za-z0-9_-]+","receiver_ids":\["test-receiver"\],"type":""\}$/u);
+    assert.deepEqual(await wl("sensor.profile.assign",{id:"sensor-1",expected:current,assignment:{profile_id:"profile-2",policy_group:"Default group"}}),
+      {status:"OK",data:{engid:"sensor-1",profile_id:"profile-2",policy_group:"Default group",propagation:"NOT_VERIFIED"}});
+    assert.match(assignBodies[0],/^\{"policy_grp":"Default group","entities":\[\{"engid":"sensor-1","name":"sensor-host","data":\{"cust_id":"tenant-[A-Za-z0-9_-]+","sifter_policy_id":"profile-2","sifter_policy":"Default group"\}\}\]\}$/u);
+    assert.equal(profileWrites,3);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);

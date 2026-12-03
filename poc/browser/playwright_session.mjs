@@ -5,6 +5,7 @@ import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
+import {createPlannedBodyPermit,sensorAssignmentBody,sensorProfileBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -116,10 +117,18 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     finally{revoke();}
   };
   const watchlistPermits=effectGate?createWatchlistPermits(effectGate,()=>phase==="AI"?clientEpoch:null):null;
+  const generation=()=>phase==="AI"?clientEpoch:null;
+  const sensorProfilePermit=effectGate?createPlannedBodyPermit(effectGate,generation,
+    {method:"POST",path:"/api/sifter_policies",accept:sensorProfileBody}):null;
+  const sensorAssignPermit=effectGate?createPlannedBodyPermit(effectGate,generation,
+    {method:"PUT",path:"/api/devices/_assign_policy_to_engine",accept:sensorAssignmentBody}):null;
   const raw=createReadProof(nativePage,origin,effectGate?{
     allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
     allowCaseStatusUpdate:true,authorizeCaseStatus,
     allowCaseCommentCreate:true,authorizeCaseCommentCreate,
+    allowSensorProfileCreate:true,authorizeSensorProfileCreate:sensorProfilePermit,
+    allowSensorProfileClone:true,authorizeSensorProfileClone:sensorProfilePermit,
+    allowSensorAssignment:true,authorizeSensorAssignment:sensorAssignPermit,
     allowWatchlistCreate:true,authorizeWatchlistCreate:watchlistPermits.create,
     allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
@@ -174,7 +183,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

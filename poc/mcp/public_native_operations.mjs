@@ -20,6 +20,10 @@ const watchlistName={type:"string",pattern:"^[A-Za-z0-9 _.()-]+$",minLength:1,ma
 const watchlistType={enum:["number","string","ip","date"]};
 const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"number"}]};
 const watchlistSummary={id:identifier,name:string,type:watchlistType,value_count:{type:"integer",minimum:0,maximum:2000}};
+const profileName={type:"string",pattern:"^[A-Za-z0-9 _.():&-]+$",minLength:1,maxLength:256};
+const policyGroup={type:"string",minLength:1,maxLength:256};
+const profileRef=object({profile_id:identifier,policy_group:policyGroup});
+const validProfileName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.():&-]+$/u.test(value)&&Buffer.byteLength(value)<=256;
 const timestamp={type:"integer",minimum:0};
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
@@ -42,6 +46,21 @@ export const publicNativeOperations=freeze([
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
+ spec("receiver.list","List the session tenant's receivers","sensor",object({}),
+  object({items:{type:"array",items:object({id:string,name:string,type:string,connection_status:string},["id","name","type"])},completeness:{const:"unverified"}})),
+ spec("sensor.profile.list","List the session tenant's Sensor Profiles","sensor",object({}),
+  object({items:{type:"array",items:object({id:identifier,name:string,type:string,receiver_count:{type:"integer",minimum:0}})},completeness:{const:"unverified"}})),
+ spec("sensor.profile.assigned","Read the Sensor Profile assigned to one sensor","sensor",object({id:identifier}),
+  object({engid:identifier,profile_id:string,policy_group:string})),
+ spec("sensor.profile.create","Create a Sensor Profile for existing receivers","sensor",
+  object({name:profileName,receiver_ids:{type:"array",minItems:1,maxItems:200,items:identifier}}),
+  object({id:identifier,name:string,receiver_ids:{type:"array",items:identifier}}),"write"),
+ spec("sensor.profile.clone","Clone an existing Sensor Profile under a new name","sensor",
+  object({source_id:identifier,name:profileName}),
+  object({id:identifier,name:string,source_id:identifier,receiver_count:{type:"integer",minimum:1}}),"write"),
+ spec("sensor.profile.assign","Assign a Sensor Profile to one sensor using its current assignment","sensor",
+  object({id:identifier,expected:profileRef,assignment:profileRef}),
+  object({engid:identifier,profile_id:string,policy_group:string,propagation:{const:"NOT_VERIFIED"}}),"write"),
  spec("watchlist.list","List the session tenant's Watchlists without their values","detection",object({}),
   object({items:{type:"array",items:object(watchlistSummary)},completeness:{const:"unverified"}})),
  spec("watchlist.detail","Read one Watchlist's name, type and value count","detection",object({id:identifier}),object(watchlistSummary)),
@@ -93,6 +112,22 @@ export function createPublicNativeDispatcher(proof){
    }
    case "dashboard.custom.create":{
     const result=await proof.createDashboardCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "receiver.list":
+   case "sensor.profile.list":
+    if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id);
+   case "sensor.profile.assigned":
+    if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||typeof parameters.id!=="string"||
+       !validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id,parameters);
+   case "sensor.profile.create":
+   case "sensor.profile.clone":
+   case "sensor.profile.assign":{
+    if(id==="sensor.profile.create"&&(!validProfileName(parameters.name)||!Array.isArray(parameters.receiver_ids)))return {status:"INVALID_INPUT"};
+    const result=await(id==="sensor.profile.create"?proof.createSensorProfileCandidate(parameters):
+     id==="sensor.profile.clone"?proof.cloneSensorProfileCandidate(parameters):proof.assignSensorProfileCandidate(parameters));
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "watchlist.list":

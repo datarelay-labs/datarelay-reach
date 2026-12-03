@@ -1,0 +1,61 @@
+// Permit exactly one native write whose body depends on the native preflight.
+// The browser first returns the body it would send (a plan). That plan is checked
+// against the validated request fields, bound to a per-call marker in the relay,
+// and the browser must then send the identical bytes once. A changed body, a second
+// attempt or a page-originated copy has no permit and never leaves the relay.
+import {randomUUID} from "node:crypto";
+
+const identifier=/^[A-Za-z0-9_-]{1,128}$/u;
+const maxWire=262144;
+const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype;
+const text=(value,max=256)=>typeof value==="string"&&value.length>0&&Buffer.byteLength(value)<=max&&
+ !/[\x00-\x1f\x7f-\x9f]/u.test(value);
+
+export function createPlannedBodyPermit(gate,generation,{method,path,accept}){
+ return async(parameters,run)=>{
+  const epoch=generation();
+  if(epoch===null)return {status:"AUTH_REQUIRED"};
+  const plan=await run(null,true);
+  if(plan?.status!=="NATIVE_PLAN")return plan;
+  const body=plan.data?.body;
+  if(!plain(body)||!accept(body,parameters))return {status:"UPSTREAM_ERROR"};
+  const wire=JSON.stringify(body);
+  if(wire.length>maxWire)return {status:"UPSTREAM_ERROR"};
+  if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
+  const nativeEffect=randomUUID();
+  const revoke=gate.grant({method,path,body:wire,nativeEffect});
+  try{return await run(nativeEffect,false);}
+  finally{revoke();}
+ };
+}
+
+const profileFields=new Set(["name","cust_id","receiver_ids","type","dev_conf","mt_sig_categories","mt_excl_mime",
+ "mt_max_file_size","prefilter_disable"]);
+
+// Sensor Profile create and clone share one native POST.
+export function sensorProfileBody(body,parameters){
+ const keys=Object.keys(body);
+ if(!["name","cust_id","receiver_ids","type"].every(key=>keys.includes(key))||!keys.every(key=>profileFields.has(key)))return false;
+ if(body.name!==parameters.name||!identifier.test(body.cust_id)||!text(body.type,256)&&body.type!=="")return false;
+ const ids=body.receiver_ids;
+ if(!Array.isArray(ids)||!ids.length||ids.length>200||!ids.every(id=>typeof id==="string"&&identifier.test(id))||
+    new Set(ids).size!==ids.length)return false;
+ if(Array.isArray(parameters.receiver_ids)&&(ids.length!==parameters.receiver_ids.length||
+    !ids.every((id,index)=>id===parameters.receiver_ids[index])))return false;
+ for(const field of ["dev_conf","mt_sig_categories","mt_excl_mime"])
+  if(Object.hasOwn(body,field)&&(typeof body[field]!=="string"||body[field].length>65536))return false;
+ if(Object.hasOwn(body,"mt_max_file_size")&&!Number.isFinite(body.mt_max_file_size))return false;
+ if(Object.hasOwn(body,"prefilter_disable")&&typeof body.prefilter_disable!=="boolean")return false;
+ return true;
+}
+
+// Sensor Profile assignment to one sensor.
+export function sensorAssignmentBody(body,parameters){
+ if(Object.keys(body).length!==2||!Object.hasOwn(body,"policy_grp")||!Array.isArray(body.entities)||body.entities.length!==1)
+  return false;
+ const [entity]=body.entities,{assignment,id}=parameters;
+ if(!plain(entity)||Object.keys(entity).length!==3||!plain(entity.data)||Object.keys(entity.data).length!==3)return false;
+ return body.policy_grp===assignment.policy_group&&entity.engid===id&&text(entity.name)&&
+  identifier.test(entity.data.cust_id)&&entity.data.sifter_policy_id===assignment.profile_id&&
+  entity.data.sifter_policy===assignment.policy_group;
+}

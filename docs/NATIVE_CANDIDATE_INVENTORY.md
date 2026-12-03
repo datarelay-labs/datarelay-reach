@@ -19,9 +19,9 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowAthCreate` | `createAthDefinition` | Private candidate |
 | `allowAthManualRun` | `runAthManual` | Private candidate |
 | `allowAthSchedule` | `updateAthSchedule` | Private candidate |
-| `allowSensorAssignment` | `assignSensorProfile` | Private candidate |
-| `allowSensorProfileCreate` | `createSensorProfile` | Private candidate |
-| `allowSensorProfileClone` | `cloneSensorProfile` | Private candidate |
+| `allowSensorAssignment` | `assignSensorProfile` | `sensor.profile.assign` |
+| `allowSensorProfileCreate` | `createSensorProfile` | `sensor.profile.create` |
+| `allowSensorProfileClone` | `cloneSensorProfile` | `sensor.profile.clone` |
 | `allowWatchlistCreate` | `createWatchlist` | `watchlist.create` |
 | `allowWatchlistRename` | `renameWatchlist` | `watchlist.rename` |
 | `allowWatchlistValuesUpdate` | `updateWatchlistValues` | Private candidate |
