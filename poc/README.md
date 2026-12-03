@@ -33,3 +33,5 @@ Do not claim fixture results as real client acceptance.
 ## Current development gate
 
 Use ROADMAP P1-V/P1-A/P2, the direct Playwright runtime in deploy/README.md and existing test registrations. The dev service has actual ChatGPT login/hand-back and initial tool observations; full real-client and role/tenant acceptance is incomplete. Credential-free fixtures and legacy Electron/preflight tests are regression tools only, not deployment paths. Preserve approved native API coverage and security.
+
+Current priority: ROADMAP P1-G, including actual unauthenticated DP login render and independent non-DP fixture with no adapter, before further human E2E. Follow DESIGN/SECURITY; no removal of proven effect protection without equivalent verification.

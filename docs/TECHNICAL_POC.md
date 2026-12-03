@@ -69,3 +69,5 @@ Actual reference login/MFA, hand-back, read-only UI navigation, PNG and server-s
 - [Member path](evidence/2026-12-02-d09-service-member-path.md)
 - [Dev service and incident evidence](evidence/2026-12-02-dev-service-e2e-readiness.md)
 - [Historical technical investigations and detailed prior results](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/blob/07dc01ed3faf322c3dd4d5f62d7fce57b996f480/docs/TECHNICAL_POC.md) — retained in Git; not current implementation instructions.
+
+Current P1-G correction: first reproduce the actual DP pre-login loading failure without credentials and compare normal browser rendering. Qualify adapter-free generic mechanics and effect isolation per G01–G06. Historical successful login is not current candidate PASS.

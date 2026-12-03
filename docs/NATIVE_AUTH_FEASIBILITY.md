@@ -12,3 +12,5 @@ The retired direct credential CLI, graphical stdio, SSH/noVNC, Electron and temp
 - [Service member path](evidence/2026-12-02-d09-service-member-path.md)
 - [Dev service readiness and incidents](evidence/2026-12-02-dev-service-e2e-readiness.md)
 - [Historical investigation record](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/blob/07dc01ed3faf322c3dd4d5f62d7fce57b996f480/docs/NATIVE_AUTH_FEASIBILITY.md) — full prior observations preserved in Git; no current execution authority.
+
+Current correction: a1a9310 actual ChatGPT pre-login FAIL at initial loading. P1-G/G01–G05 must prove actual credential-free login boot and generic-core compatibility before another user sign-in. No per-route workaround as final closure.

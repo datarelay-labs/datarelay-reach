@@ -47,3 +47,7 @@ SYNTHETIC_TEST_PASS with ten resident service bindings across two synthetic DPs.
 | 10 | Batch | 6,814 / 6,878 / 6,878 | 20 | 114,890 | 6,849 | 7,567,332 |
 
 Each row is one local round. Observation payloads totaled 254 bytes for one client and 2,540 bytes for ten in either mode. The one-client rounds kept the other nine bindings resident. Summed RSS includes shared pages and the fixture browser. Sampled process swap was zero. Active native profiles used 12,099,584 bytes in tmpfs and the fixture verified all profiles were removed. These samples use synthetic DP pages and HTTP round trips on loopback. Real DP query/render latency, production sizing and client-native file materialization remain NOT_RUN.
+
+## Generic-core compatibility finding (2026-12-03)
+
+At a1a9310, dynamic observation is implemented but action execution still depends on reviewedRefActions and product navigation, and the private relay filters browser-native requests by DP path. Real user pre-login failed; denial logs do not alone establish causality. Reuse Playwright's normal browser mechanics and separate destination/session isolation from effect authorization and optional DP optimizations. Do not introduce another browser engine or claim unrestricted actions are safe. DESIGN and G01–G06 govern remediation and regression; prior timings remain scoped synthetic evidence.
