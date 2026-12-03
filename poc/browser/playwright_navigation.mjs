@@ -97,9 +97,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
       const locator=control.locator(page);
       if(await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
-      await perform(locator,input);
-      const updated=location();
-      return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
+      const dispatch=async()=>{
+        await perform(locator,input);
+        const updated=location();
+        return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
+      };
+      return effectGate?leased(dispatch,{surface,control:input.control}):dispatch();
     });
   }
   // In-flight browser requests, to know when an interaction has settled.

@@ -99,6 +99,7 @@ test("reference actions use the exact observed element and verify a native UI ou
        <button role="tab" aria-selected="false">Unknown</button>
      </div><input placeholder="Filter cases" type="search">
      <button onclick="fetch('/fixture-effect',{method:'POST'})">Update cases</button>
+     <button onclick="fetch('/fixture-effect',{method:'POST'})">Search</button>
      <button onmouseenter="document.getElementById('local-tools').hidden=false">Case tools</button>
      <nav id="local-tools" role="menu" hidden><button role="menuitem">Open filters</button>
        <button role="menuitemcheckbox" aria-checked="false" onclick="this.setAttribute('aria-checked','true')">Only active</button>
@@ -167,6 +168,11 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y>720);
    assert.equal((await ui.act_ref(get("Far action","scroll"))).data.outcome,"IN_VIEW");
    assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y<720);
+   await page.goto(origin+"/home");
+   const shortcut=await ui.click({control:"search"});
+   assert.equal(shortcut.status,"EFFECT_BLOCKED");
+   assert.deepEqual(shortcut.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:"/fixture-effect"}]);
+   assert.equal(effects,0);
  }finally{await browser.close();}
 });
 
