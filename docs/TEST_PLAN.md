@@ -184,3 +184,14 @@ The Rev.15 follow-up fixtures also verified that an undeclared GET remains block
 For dynamic element capture, use a current semantic reference and revision on a scope authorized for capture. Verify the element PNG dimensions and original bytes, the scroll and viewport after capture, and denial for unrelated sessions or stale references. Login and credential-view exclusions apply equally to reference captures.
 
 G01–G05 are prerequisites for requesting another human login. G02–G05 fixtures prove architecture and safety behavior only, not all real product effects. A real DP failure is FAIL even when fixtures pass. Register affected fixtures in CI and record exact candidate, baseline and evidence. Do not treat a route allowlist patch or additional fixed selectors as closure of this finding.
+
+## Real-client browser and original-file evidence (R05 and R06)
+
+Run the [guided browser and original-file procedure](FULL_USER_E2E.md#one-guided-browser-and-original-file-run-per-client) once in actual ChatGPT and once in actual Claude on the exact candidate. Keep the two client records separate. Apply the existing G01–G05, U14 and acceptance authority requirements.
+
+| Evidence | Check without a lab user | Real client or DP step |
+|---|---|---|
+| Login and control | Credential-free approved DP rendering, first-frame and first-paint milestones, synthetic typed input and trusted hand-back | The authorized user supplies native credentials/MFA in the trusted viewer, returns control and verifies reconnect. Actual qualifying sessions NOT_RUN. |
+| Original PNG | Central Chromium and MCP verify scoped resource/chunk bytes, digest, foreign-member and revoked-access denial | Each client saves an actual PNG without manual Base64 and provides it to the same client workflow. Compare reported bytes and SHA-256. NOT_RUN. |
+| PPTX and DOCX | Archive verifier and local renderer exercise synthetic documents | Supply both user templates per client. Download both outputs, independently verify embedded PNG SHA-256 and visually inspect the final rendered files. NOT_RUN. |
+| DP frames and attachments | Pinned Chromium verifies direct reviewed same-origin frame observation and actions, credential and unknown frame denial, and refusal of unreviewed upload/download controls | Actual authenticated DP frame behavior NOT_RUN. DP attachment transfer requires verified version-specific request/content and scope contracts before enablement. |
