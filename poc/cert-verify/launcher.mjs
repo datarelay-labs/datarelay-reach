@@ -91,6 +91,12 @@ export function diagnosticLogger(write){
    write(JSON.stringify(record));
    return;
   }
+  if(event?.kind==="browser_relay"){
+   if(["request","upstream","response"].includes(event.phase)&&
+      ["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed"].includes(event.reason))
+    write(JSON.stringify({event:"browser_relay",phase:event.phase,reason:event.reason}));
+   return;
+  }
   if(event?.kind==="native_policy"){
    // A refused browser request: mode and a short path, never a query, identifier or body.
    write(JSON.stringify({event:"native_policy",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,mode:typeof event.mode==="string"?event.mode.slice(0,16):undefined,path:typeof event.path==="string"?event.path.slice(0,64):undefined}));

@@ -77,7 +77,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
      let detachReview=()=>{};
-     const binding=await open({reviewedReads,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
+     const binding=await open({reviewedReads,onDiagnostic,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),

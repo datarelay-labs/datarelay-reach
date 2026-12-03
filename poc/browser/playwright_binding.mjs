@@ -12,7 +12,7 @@ import {createEffectGate} from "./effect_gate.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 
 export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[]}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
@@ -60,7 +60,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  signal?.addEventListener("abort",cancel,{once:true});
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,allowRequest:request=>mode==="AI"?gate.allow(request):allowRequest({...request,mode})});
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic,
+     allowRequest:request=>mode==="AI"?gate.allow(request):allowRequest({...request,mode})});
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.

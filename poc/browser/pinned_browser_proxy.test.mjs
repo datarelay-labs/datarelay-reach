@@ -13,12 +13,13 @@ const createDpNavigation=(page,origin,verify,options)=>
 
 test("direct Chromium uses the pin-checked relay for cookies, redirects and request effects",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const paths=[];
+ const paths=[],diagnostics=[];
  const server=https.createServer({key,cert},(req,res)=>{
    paths.push(req.method+" "+req.url);
    if(req.url==="/"){
      res.writeHead(302,{location:"/home","set-cookie":["fixture=a; Path=/; Secure; HttpOnly","fixture2=b; Path=/; Secure; HttpOnly"]}).end();
    }else if(req.url==="/external")res.writeHead(302,{location:"https://other.invalid/"}).end();
+   else if(req.url==="/fixture-reset")req.socket.destroy();
    else if(req.url==="/unexpected")res.writeHead(302,{location:"/unreviewed"}).end();
    else if(req.url==="/home"){
      assert.equal(req.headers.cookie,"fixture=a; fixture2=b");
@@ -29,8 +30,8 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,allowRequest:({url,method,body})=>
-     method==="GET"&&["/","/home","/external","/unexpected"].includes(url.pathname)||
+   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,onDiagnostic:event=>diagnostics.push(event),allowRequest:({url,method,body})=>
+     method==="GET"&&["/","/home","/external","/unexpected","/fixture-reset"].includes(url.pathname)||
      method==="POST"&&url.pathname==="/search"&&body.toString()==='{"query":"fixture"}'});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
@@ -64,7 +65,9 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
        assert.equal(bytes.readUInt32BE(20),metadata.height);
      }
    }finally{artifacts.close();}
-   assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search"]);
+   assert.equal((await page.goto(origin+"/fixture-reset")).status(),502);
+   assert.deepEqual(diagnostics,[{kind:"browser_relay",phase:"upstream",reason:"connection_reset"}]);
+   assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search","GET /fixture-reset"]);
  }finally{
    try{await browser?.close();}finally{
      await relay?.close();

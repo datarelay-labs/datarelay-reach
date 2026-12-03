@@ -45,7 +45,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,onDiagnostic=null}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -57,6 +57,17 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  const username="isoc",password=randomBytes(32).toString("base64url");
  const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));
  const sockets=new Set(),admittedPorts=new Set();
+ const reported=new Set();
+ function reportFailure(error,signal,phase){
+   const reason=signal.aborted?signal.reason==="deadline"?"deadline":"client_closed":
+     error?.code==="ECONNRESET"?"connection_reset":
+     error?.message==="Pinned TLS verification failed"?"tls_verification":
+     error?.message==="Pinned TLS negotiation timed out"?"tls_timeout":"request_failed";
+   const key=phase+" "+reason;
+   if(closed||reported.has(key))return;
+   reported.add(key);
+   try{onDiagnostic?.({kind:"browser_relay",phase,reason});}catch{}
+ }
  let proxy,relay,relayPort,closed=false,closeResult;
  const track=socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));};
  function acknowledge(socket,status,headers=""){
@@ -65,8 +76,9 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  try{
    relay=https.createServer(ephemeral,async(req,res)=>{
      const abort=new AbortController();
-     const timer=setTimeout(()=>abort.abort(),60000);
-     res.once("close",()=>abort.abort());
+     const timer=setTimeout(()=>abort.abort("deadline"),60000);
+     res.once("close",()=>abort.abort("client_closed"));
+     let phase="request";
      try{
        if(closed||!admittedPorts.has(req.socket.remotePort)||(req.headers.host!==target.host&&req.headers.host!==authority)||
           typeof req.url!=="string"||!req.url.startsWith("/")||req.url.startsWith("//")||
@@ -87,7 +99,9 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
           fetchDest:req.headers["sec-fetch-dest"],fetchSite:req.headers["sec-fetch-site"],fetchMode:req.headers["sec-fetch-mode"]})!==true)
          return res.writeHead(403).end();
        const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)&&key!=="x-isoc-native-effect"));
+       phase="upstream";
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
+       phase="response";
        if(/\battachment\b/i.test(response.headers["content-disposition"]??""))return res.writeHead(403).end();
        const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([key])=>!hop.has(key)));
        // The proxy receives every redirect hop, including ones that bypass
@@ -97,7 +111,8 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
          if(redirect.origin!==config.origin||redirect.username||redirect.password)return res.writeHead(403).end();
        }
        res.writeHead(response.status,responseHeaders).end(response.body);
-     }catch{
+     }catch(error){
+       reportFailure(error,abort.signal,phase);
        if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
        else res.destroy();
      }finally{clearTimeout(timer);}

@@ -66,6 +66,8 @@ The loopback case uses one Chromium process for the synthetic human clients and 
 
 The earlier ten-binding run at `a1a9310` failed once with ECONNRESET. Three focused Rev.15 runs and a fourth with relay diagnostics passed without reproducing the reset. The instrumented run measured first viewer frame p50/p95/p99 of 162/236/236 ms, changed viewer frame of 1,319/1,363/1,363 ms and zero open viewer streams after hand-back. A failure now records the fixture stage, open-viewer count and proxy error counts by fixed route category. The root cause remains open.
 
+The service relay now reports a bounded failure category and stage without request paths, headers or session identifiers. A controlled upstream disconnect through Chromium produced an upstream `connection_reset` diagnostic and a 502. Compare that signal with viewer stream closure and the D09 fixture stage for any recurrence. This verifies the diagnostic, while the original concurrent reset cause remains open.
+
 ## G01 credential-free real DP comparison
 
 On December 3 the development host ran ordinary Chromium and isolated Chromium against the approved DP. Both showed the sign-in page. The pinned renderer harness at the `85ffbca` change compared the prior path policy with the human sign-in policy. In both variants the login fields accepted harmless test input and the renderer continued emitting frames after boot. No credentials were entered or submitted.
