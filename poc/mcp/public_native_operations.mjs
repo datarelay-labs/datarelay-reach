@@ -30,6 +30,8 @@ const timestamp={type:"integer",minimum:0};
 const licenseStates=["valid","expiring","expired","stopped"];
 const idsNetwork=object({mode:{enum:["any","private","public","specific"]},cidrs:{type:"array",items:string}});
 const syslogValue={type:"string",minLength:1,maxLength:256};
+const detectionMode={enum:["on","silent","off"]};
+const detectionPreference={enum:["ml","3rd party","tier1","tier2","experimental"]};
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
   for(const child of Object.values(value))freeze(child);
@@ -120,6 +122,9 @@ export const publicNativeOperations=freeze([
  spec("detection.profile.create","Create an unassigned Detection Profile using native defaults","detection",
   object({name:{type:"string",minLength:1,maxLength:256,pattern:"^[A-Za-z0-9_ -]+$"}}),
   object({id:identifier,name:string,tenant_count:{const:0}}),"write"),
+ spec("detection.preference.update","Change one new-detection preference on an unassigned Detection Profile","detection",
+  object({id:identifier,preference:detectionPreference,expected:detectionMode,mode:detectionMode}),
+  object({id:identifier,preference:detectionPreference,mode:detectionMode,tenant_count:{const:0}}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -181,6 +186,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "detection.profile.create":{
     const result=await proof.createDetectionProfileCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "detection.preference.update":{
+    const result=await proof.updateDetectionPreferenceCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

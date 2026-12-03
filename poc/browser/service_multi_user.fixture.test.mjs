@@ -166,8 +166,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      const payload=JSON.parse(raw);
      if(req.method==="POST"){
       assert.deepEqual(payload,{name:"New unassigned detection"});
-      createdDetection={_id:"detection-2",org_id:"org-B",name:payload.name,tenants:[]};
+      createdDetection={_id:"detection-2",org_id:"org-B",name:payload.name,tenants:[],
+       settings:structuredClone(detectionProfile.settings)};
       return json({data:{_id:createdDetection._id}});
+     }
+     if(payload._id==="detection-2"){
+      const settings=structuredClone(createdDetection.settings);
+      settings.new_detection_preference.rule.tier2="off";
+      assert.deepEqual(payload,{_id:"detection-2",profile_id:"detection-2",name:createdDetection.name,settings});
+      createdDetection.settings=settings;
+      detectionWrites++;
+      return json({});
      }
      assert.deepEqual(payload,{_id:"detection-1",profile_id:"detection-1",name:"Renamed detection",settings:detectionProfile.settings});
      detectionProfile.name=payload.name;
@@ -856,6 +865,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      {status:"OK",data:{id:"detection-2",name:"New unassigned detection",tenant_count:0}});
     assert.equal(parse(await call(b,"execute_operation",createDetection)).status,"CONFLICT");
     assert.deepEqual(createdDetection.tenants,[]);
+    assert.equal(leakedEffectHeaders,0);
+    const preference=(member,id,expected)=>call(member,"execute_operation",{operation_id:"detection.preference.update",
+     parameters:{id,preference:"tier2",expected,mode:"off"}}).then(parse);
+    assert.equal((await preference(a,"detection-2","silent")).status,"FORBIDDEN");
+    assert.equal((await preference(b,"detection-1","silent")).status,"FORBIDDEN");
+    assert.equal((await preference(b,"detection-2","on")).status,"CONFLICT");
+    assert.deepEqual(await preference(b,"detection-2","silent"),
+     {status:"OK",data:{id:"detection-2",preference:"tier2",mode:"off",tenant_count:0}});
+    assert.equal(detectionWrites,2);
+    assert.deepEqual(createdDetection.tenants,[]);
+    assert.deepEqual(createdDetection.settings.new_detection_preference.rule,{tier1:"on",tier2:"off",experimental:"off"});
     assert.equal(leakedEffectHeaders,0);
     const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
     const discovered=parse(await call(a,"search_operations",{area:"sensor"}));

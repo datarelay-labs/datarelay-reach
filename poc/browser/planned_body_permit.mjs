@@ -116,3 +116,12 @@ export function detectionProfileRenameBody(body,{id,name}){
  return Object.keys(body).length===keys.length&&keys.every(key=>Object.hasOwn(body,key))&&
   body._id===id&&body.profile_id===id&&identifier.test(id)&&body.name===name.trim()&&plain(body.settings);
 }
+
+export function detectionPreferenceBody(body,{id,preference,mode}){
+ const prefs=body.settings?.new_detection_preference;
+ if(!text(body.name)||!detectionProfileRenameBody(body,{id,name:body.name})||!plain(prefs)||
+    !["ml","3rd party","tier1","tier2","experimental"].includes(preference))return false;
+ const selected=["ml","3rd party"].includes(preference)?prefs:prefs.rule;
+ return plain(selected)&&Object.hasOwn(selected,preference)&&selected[preference]===mode&&
+  ["on","silent","off"].includes(mode);
+}
