@@ -70,6 +70,16 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
    assert.equal(allow(path,"POST","AI",{}),false,path);
    assert.equal(allow(path,"PUT","AI",{}),false,path);
  }
+ // One Asset read by identifier (colons arrive percent-encoded); never with a query, a sub-path or a write.
+ for(const path of ["/api/assets/tenant-a_02%3A00%3A00%3A00%3A00%3A01","/api/assets/asset-1"]){
+   assert.equal(allow(path),true,path);
+   assert.equal(allow(path,"GET","HUMAN_VERIFIED"),false,path);
+   assert.equal(allow(path,"POST","AI",{}),false,path);
+   assert.equal(allow(path,"PUT","AI",{}),false,path);
+ }
+ for(const path of ["/api/assets","/api/assets/","/api/assets/asset-1?cust_id=other","/api/assets/update/asset-1","/api/assets/update",
+   "/api/assets/asset-1/extra","/api/assets/..","/api/assets/%2F","/api/assets/a%2Fb"])
+   assert.equal(allow(path),false,path);
  assert.equal(allow("/api/alert_watchers/run_playbook"),false);
  assert.equal(allow("/api/logfwd_filters"),false);
  assert.equal(allow("/api/logfwd_filters/fixture-id?cust_id=fixture"),false);

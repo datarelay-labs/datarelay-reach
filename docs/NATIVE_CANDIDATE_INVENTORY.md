@@ -29,7 +29,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowReceiverCreate` | `createReceiver` | Private candidate |
 | `allowLogSourceCreate` | `createLogSource` | `log_source.create` |
 | `allowTipFeedEnable` | `enableTipFeed` | Private candidate |
-| `allowAssetTagsUpdate` | `updateAssetTags` | Private candidate |
+| `allowAssetTagsUpdate` | `updateAssetTags` | `asset.tags.update` |
 | `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Private candidate |
 | `allowLogSourceAddressesAdd` | `addLogSourceAddresses` | Private candidate |
 | `allowLogSourceParserUpdate` | `updateLogSourceParser` | `log_source.parser.update` |

@@ -16,6 +16,9 @@ const layoutEntry={oneOf:[
 const caseComment={type:"string",minLength:1,maxLength:4000};
 const caseStatus={enum:["Escalated","New","In Progress","Resolved","Cancelled"]};
 const caseResolution={enum:["","False Positive","Benign","True Positive"]};
+const assetId={type:"string",pattern:"^[A-Za-z0-9:._-]{1,200}$",maxLength:200};
+const assetTags={type:"array",maxItems:256,uniqueItems:true,items:{type:"string",minLength:1,maxLength:256}};
+const validAssetId=value=>typeof value==="string"&&/^[A-Za-z0-9:._-]{1,200}$/u.test(value)&&![".",".."].includes(value);
 const watchlistName={type:"string",pattern:"^[A-Za-z0-9 _.()-]+$",minLength:1,maxLength:256};
 const watchlistType={enum:["number","string","ip","date"]};
 const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"number"}]};
@@ -101,6 +104,10 @@ export const publicNativeOperations=freeze([
   object(watchlistSummary),"write"),
  spec("watchlist.rename","Rename a Watchlist using its current name, keeping its values","detection",
   object({id:identifier,expected:watchlistName,name:watchlistName}),object(watchlistSummary),"write"),
+ spec("asset.tags.read","Read the tags of one Asset in the session tenant","data",object({id:assetId}),
+  object({id:assetId,tags:assetTags})),
+ spec("asset.tags.update","Replace the tags of one Asset in the session tenant using its current tags","data",
+  object({id:assetId,expected:assetTags,tags:assetTags}),object({id:assetId,tags:assetTags}),"write"),
  spec("case.comment.create","Add a comment to a Case as the signed-in user","case",
   object({id:identifier,comment:caseComment}),object({id:identifier,comment_id:identifier}),"write"),
  spec("case.comment.update","Edit a Case comment authored by the signed-in user using its current text","case",
@@ -360,6 +367,18 @@ export function createPublicNativeDispatcher(proof){
     if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||typeof parameters.id!=="string"||
        !validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id,parameters);
+   case "asset.tags.read":
+    if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||!validAssetId(parameters.id))
+     return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id,parameters);
+   case "asset.tags.update":{
+    const keys=["id","expected","tags"];
+    if(Reflect.ownKeys(parameters).length!==keys.length||!keys.every(key=>Object.hasOwn(parameters,key))||
+       !validAssetId(parameters.id)||!Array.isArray(parameters.expected)||!Array.isArray(parameters.tags))
+     return {status:"INVALID_INPUT"};
+    const result=await proof.updateAssetTagsCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
    case "watchlist.create":
    case "watchlist.rename":{
     const result=await(id==="watchlist.create"?proof.createWatchlistCandidate(parameters):proof.renameWatchlistCandidate(parameters));

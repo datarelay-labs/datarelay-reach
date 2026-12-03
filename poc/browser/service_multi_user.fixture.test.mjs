@@ -125,6 +125,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   let customGeoRows=[{ip:"192.0.2.5",latitude:1.5,longitude:-2.5,countryName:"Fixture land",city:"Fixture city",internal:"omit"}];
   let customGeoEntries=[];
   let dnsTrackingDomains=["known.example"],dnsTrackingEdits=0;
+  let assetTags=["lab","telemetry"],assetEdits=0;
  let athWatcher=null,athWrites=0,athActive=false;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
@@ -244,6 +245,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      privateIpRanges=body.upsert[0].cidr;
      privateIpEdits++;
      return json({});
+    }
+    if(req.url==="/api/assets/fixture-asset-1"&&req.method==="GET"&&hasSession)
+     return json({data:{id:"fixture-asset-1",tenantid:tenant,org_id:"org-"+label,tag:assetTags,desc:"private"}});
+    if(req.url==="/api/assets/update/fixture-asset-1"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.deepEqual(body,{tag:["telemetry","asset-review"]});
+     assetTags=body.tag;
+     assetEdits++;
+     return json({data:{id:"fixture-asset-1",tag:assetTags}});
     }
     if(req.url==="/api/enrich/dns_tracking"+query&&req.method==="GET"&&hasSession)
      return json({data:[{cust_id:tenant,org_id:"org-"+label,domains:dnsTrackingDomains}]});
@@ -1043,6 +1056,22 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(parse(await call(a,"execute_operation",dns)),{status:"OK",data:{domain_count:2,added_count:1}});
     assert.deepEqual(parse(await call(a,"execute_operation",dns)),{status:"UNCHANGED",data:{domain_count:2,added_count:0}});
     assert.equal(dnsTrackingEdits,1);
+    const assetRead={operation_id:"asset.tags.read",parameters:{id:"fixture-asset-1"}};
+    assert.deepEqual(parse(await call(a,"execute_operation",assetRead)),{status:"OK",data:{id:"fixture-asset-1",tags:["lab","telemetry"]}});
+    const assetUpdate={operation_id:"asset.tags.update",
+     parameters:{id:"fixture-asset-1",expected:["telemetry","lab"],tags:["telemetry","asset-review"]}};
+    for(const parameters of [{...assetUpdate.parameters,tags:["dup","dup"]},{...assetUpdate.parameters,id:"a/b"},
+      {...assetUpdate.parameters,extra:1}])
+     assert.deepEqual(parse(await call(a,"execute_operation",{...assetUpdate,parameters})),{status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...assetUpdate,parameters:{...assetUpdate.parameters,expected:["other"]}})),
+      {status:"CONFLICT"});
+    assert.equal(assetEdits,0);
+    assert.deepEqual(parse(await call(a,"execute_operation",assetUpdate)),{status:"OK",data:{id:"fixture-asset-1",tags:["telemetry","asset-review"]}});
+    assert.equal(assetEdits,1);
+    assert.deepEqual(parse(await call(a,"execute_operation",{...assetUpdate,
+     parameters:{...assetUpdate.parameters,expected:["asset-review","telemetry"]}})),
+      {status:"UNCHANGED",data:{id:"fixture-asset-1",tags:["telemetry","asset-review"]}});
+    assert.equal(assetEdits,1);
     const geoCreate={operation_id:"enrichment.custom_geo.create",
      parameters:{ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Fixture town"}};
     assert.deepEqual(parse(await call(b,"execute_operation",geoCreate)),{status:"FORBIDDEN"});

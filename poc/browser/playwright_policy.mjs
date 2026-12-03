@@ -17,6 +17,7 @@ const logFilterResource=/^\/api\/logfwd_filters\/[A-Za-z0-9_-]{1,128}$/u;
 const watcherResource=/^\/api\/alert_watchers\/(?!run_playbook$)[A-Za-z0-9_-]+$/u;
 const savedQueryResource=/^\/api\/queries\/(?!_test$)[A-Za-z0-9_-]{1,128}$/u;
 const receiverResource=/^\/api\/receivers\/[A-Za-z0-9_-]{1,128}$/u;
+const assetResource=/^\/api\/assets\/(?!update(?:\/|$))(?:[A-Za-z0-9._-]|%3A){1,200}$/u;
 const tenantQuery=/^\?cust_id=[A-Za-z0-9_-]{1,128}$/u;
 const builtinParserDetail=/^\/api\/connector-dl\/api\/v1\/parsers\/(?!bulk$)[A-Za-z0-9_-]{1,128}$/u;
 const parserScopeQuery=/^\?org_id=[A-Za-z0-9_-]{1,128}&cust_id=(?!all-tenants$)[A-Za-z0-9_-]{1,128}$/u;
@@ -51,7 +52,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null;
    if(mode==="AI")return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
-     lookupResource.test(path)||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
+     lookupResource.test(path)||(!url.search&&assetResource.test(path)&&![".",".."].includes(path.slice(12)))||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
      (!url.search&&(path==="/api/connectors/configurations"||connectorDetail.test(path)))||
      (receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
      (path==="/api/system-config/dhcp_lease_period"&&tenantQuery.test(url.search))||

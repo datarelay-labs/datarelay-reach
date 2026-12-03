@@ -102,6 +102,20 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
+  // Asset tags: the request alone fixes the body ({tag:[...]}), so the permit binds exactly that PUT for one call.
+  const authorizeAssetTagsUpdate=async(parameters,run)=>{
+    if(phase!=="AI")return {status:"AUTH_REQUIRED"};
+    const {id,expected,tags}=parameters;
+    const valid=value=>Array.isArray(value)&&value.length<=256&&value.every(tag=>typeof tag==="string"&&tag.length>0&&tag.length<=256&&
+      tag.trim()===tag&&!/[\x00-\x1f\x7f]/u.test(tag))&&new Set(value).size===value.length;
+    if(typeof id!=="string"||!/^[A-Za-z0-9:._-]{1,200}$/u.test(id)||[".",".."].includes(id)||!valid(expected)||!valid(tags))
+      return {status:"INVALID_INPUT"};
+    const nativeEffect=randomUUID();
+    const revoke=effectGate.grant({method:"PUT",path:"/api/assets/update/"+encodeURIComponent(id),
+      body:JSON.stringify({tag:tags}),nativeEffect});
+    try{return await run(nativeEffect);}
+    finally{revoke();}
+  };
   const caseStatuses=["Escalated","New","In Progress","Resolved","Cancelled"];
   const caseResolutions=["","False Positive","Benign","True Positive"];
   const authorizeCaseStatus=async(parameters,run)=>{
@@ -208,6 +222,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       {method:"PUT",path:"/api/enrich/custom_geo",accept:customGeoCreateBody}),
     allowCustomGeoUpdate:true,authorizeCustomGeoUpdate:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/enrich/custom_geo",accept:customGeoUpdateBody}),
+    allowAssetTagsUpdate:true,authorizeAssetTagsUpdate,
     allowDnsTrackingAdd:true,authorizeDnsTrackingAdd:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/enrich/dns_tracking",accept:dnsTrackingBody}),
     allowPrivateIpAdd:true,authorizePrivateIpAdd:createPlannedBodyPermit(effectGate,generation,
@@ -280,7 +295,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","addDnsTrackingDomainsCandidate","createCustomGeoOverrideCandidate","updateCustomGeoCoordinatesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","addDnsTrackingDomainsCandidate","updateAssetTagsCandidate","createCustomGeoOverrideCandidate","updateCustomGeoCoordinatesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){
