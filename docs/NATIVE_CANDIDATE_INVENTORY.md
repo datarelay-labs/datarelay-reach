@@ -1,0 +1,80 @@
+# Private Native candidate inventory
+
+This snapshot lists the operation guards in the Node browser proof. A listed candidate is not a public operation or proof of live support. Each promotion requires a reviewed product version, exact input and output, authorization and effect checks, native readback, timeout handling, and evidence in the central dispatcher. The public [Native operations matrix](NATIVE_OPERATIONS.md) records the promoted contracts. The other guarded callbacks remain private.
+
+| Trusted guard | Browser proof callback | Central exposure |
+|---|---|---|
+| `allowSystemTimezoneUpdate` | `updateSystemTimezone` | Private candidate |
+| `allowOrganizationAiSettings` | `updateOrganizationAiSetting` | Private candidate |
+| `allowDhcpUpdate` | `updateDhcpLease` | Private candidate |
+| `allowSavedQueryRename` | `renameSavedQuery` | `query.saved.rename` |
+| `allowSavedQueryCreate` | `createSavedQuery` | Private candidate |
+| `allowDashboardCreate` | `createDashboard` | Private candidate |
+| `allowDashboardRename` | `renameDashboard` | Private candidate |
+| `allowDashboardMove` | `moveDashboardChart` | Private candidate |
+| `allowCounterChartCreate` | `createCounterChart` | Private candidate |
+| `allowTextChartCreate` | `createTextChart` | Private candidate |
+| `allowViewFilterClone` | `cloneViewFilter` | Private candidate |
+| `allowViewFilterRename` | `renameViewFilter` | Private candidate |
+| `allowAthCreate` | `createAthDefinition` | Private candidate |
+| `allowAthManualRun` | `runAthManual` | Private candidate |
+| `allowAthSchedule` | `updateAthSchedule` | Private candidate |
+| `allowSensorAssignment` | `assignSensorProfile` | Private candidate |
+| `allowSensorProfileCreate` | `createSensorProfile` | Private candidate |
+| `allowSensorProfileClone` | `cloneSensorProfile` | Private candidate |
+| `allowWatchlistCreate` | `createWatchlist` | Private candidate |
+| `allowWatchlistRename` | `renameWatchlist` | Private candidate |
+| `allowWatchlistValuesUpdate` | `updateWatchlistValues` | Private candidate |
+| `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Private candidate |
+| `allowReceiverCreate` | `createReceiver` | Private candidate |
+| `allowLogSourceCreate` | `createLogSource` | Private candidate |
+| `allowTipFeedEnable` | `enableTipFeed` | Private candidate |
+| `allowAssetTagsUpdate` | `updateAssetTags` | Private candidate |
+| `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Private candidate |
+| `allowLogSourceAddressesAdd` | `addLogSourceAddresses` | Private candidate |
+| `allowLogSourceParserUpdate` | `updateLogSourceParser` | Private candidate |
+| `allowRecipientTimezoneUpdate` | `updateRecipientTimezone` | Private candidate |
+| `allowEmailRecipientCreate` | `createEmailRecipient` | Private candidate |
+| `allowSensorLogFiltersUpdate` | `updateSensorLogFilters` | Private candidate |
+| `allowSensorBufferUpdate` | `updateSensorBuffers` | Private candidate |
+| `allowSensorTrafficFilter` | `updateSensorTrafficFilter` | Private candidate |
+| `allowSensorNetworkTuning` | `updateSensorNetworkTuning` | Private candidate |
+| `allowSensorLogForwarderUpdate` | `updateSensorLogForwarder` | Private candidate |
+| `allowSensorIdsNetworks` | `updateSensorIdsNetworks` | Private candidate |
+| `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Private candidate |
+| `allowDetectionTenantAssignment` | `assignDetectionProfile` | Private candidate |
+| `allowDetectionProfileCreate` | `createDetectionProfile` | Private candidate |
+| `allowDetectionProfileRename` | `renameDetectionProfile` | Private candidate |
+| `allowDetectionPreferenceUpdate` | `updateDetectionPreference` | Private candidate |
+| `allowTrafficGroupCreate` | `createTrafficGroup` | Private candidate |
+| `allowTrafficGroupUpdate` | `updateTrafficGroup` | Private candidate |
+| `allowTrafficApplicationUpdate` | `updateTrafficApplication` | Private candidate |
+| `allowTrafficApplicationCreate` | `createTrafficApplication` | Private candidate |
+| `allowApprovedParserActivate` | `activateApprovedParser` | Private candidate |
+| `allowBuiltinParserActivate` | `activateBuiltinParser` | Private candidate |
+| `allowAutoTriageRename` | `renameAutoTriage` | Private candidate |
+| `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Private candidate |
+| `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Private candidate |
+| `allowLogFilterRename` | `renameLogFilter` | Private candidate |
+| `allowLogFilterCreate` | `createLogFilter` | Private candidate |
+| `allowAdConnectorTest` | `testAdConnector` | Private candidate |
+| `allowCaseCreate` | `createCase` | Private candidate |
+| `allowCaseCommentUpdate` | `updateCaseComment` | Private candidate |
+| `allowCaseCommentCreate` | `createCaseComment` | Private candidate |
+| `allowCaseStatusUpdate` | `updateCaseStatus` | Private candidate |
+| `allowCaseRename` | `renameCase` | `case.rename` |
+| `allowAdIntervalUpdate` | `updateAdInterval` | Private candidate |
+| `allowConnectorFiltersUpdate` | `updateConnectorFilters` | Private candidate |
+| `allowConnectorActivate` | `activateConnector` | Private candidate |
+| `allowNotificationFlagUpdate` | `updateNotificationFlag` | Private candidate |
+| `allowNotificationRecipientsUpdate` | `updateNotificationRecipients` | Private candidate |
+| `allowPrivateIpAdd` | `addPrivateIpRanges` | Private candidate |
+| `allowDnsTrackingAdd` | `addDnsTrackingDomains` | Private candidate |
+| `allowCustomGeoCreate` | `createCustomGeoOverride` | Private candidate |
+| `allowCustomGeoUpdate` | `updateCustomGeoCoordinates` | Private candidate |
+| `reportDestinations.length` | `changeReportScheduleDay` | Private candidate |
+| `reportDestinations.length` | `rescheduleReport` | Private candidate |
+| `reportDestinations.length` | `createReportSchedule` | Private candidate |
+| `packetReceivers.length` | `updateSensorForwarding` | Private candidate |
+| `parserDraftApprovals.length` | `saveParserDraft` | Private candidate |
+| `parserDraftApprovals.length` | `finalizeParserDraft` | Private candidate |

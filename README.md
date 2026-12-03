@@ -45,4 +45,6 @@ Browser First, API Optimized: provide authenticated DP Web UI navigation and nat
 
 ## Development and acceptance
 
+The central product path is the direct Playwright launcher with the per-member service roster. The authenticated member console can approve operator-reviewed browser read contracts for its active DP binding. The public Native MCP catalog exposes selected system, receiver, Case and saved-query operations. See the [deployment guide](deploy/README.md) and [Native operations matrix](docs/NATIVE_OPERATIONS.md).
+
 Follow AGENTS.md, the current ACTIVE Work Packet and ROADMAP. Current product service is deployed for development; actual ChatGPT login/hand-back and initial reads observed, full product and client artifact acceptance remain open. Use the current Playwright deployment guide and exact-candidate TEST_PLAN/SURFACE_RECONCILIATION/FULL_USER_E2E contracts. Dated files under docs/evidence and prior Git revisions are immutable historical evidence, not current execution instructions. The sole current execution order is ROADMAP; DECISIONS, PRODUCT_SPEC, DESIGN, SECURITY and TEST_PLAN define the active contracts. No release or production approval.

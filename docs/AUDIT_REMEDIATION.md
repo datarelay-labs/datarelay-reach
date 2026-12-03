@@ -1,0 +1,17 @@
+# December 3 audit remediation
+
+This tracker links the active findings to implemented behavior and the evidence still required. [Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2) and [Draft PR #92](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/pull/92) track the workstream.
+
+| Finding | Current evidence | Open |
+|---|---|---|
+| R01 Generic DP browser operation | IMPLEMENTED / SYNTHETIC_TEST_PASS. The central composition uses generic observation and actions on a member-approved, independently reviewed page. | Authenticated real DP workflow with an additional reviewed page and new controls. |
+| R02 Trusted effect review | IMPLEMENTED / SYNTHETIC_TEST_PASS for member approval of read contracts and exact ordinary write enforcement. Foreign and previous-grant approvals deny. | Verified high-risk confirmation and execution through the trusted channel, using an independently reviewed effect contract. |
+| R03 Native MCP dispatch | IMPLEMENTED / SYNTHETIC_TEST_PASS for the promoted operations in [Native Operations](NATIVE_OPERATIONS.md). | Native build, permission, readback and effect evidence for remaining candidates and live verification of promoted operations. |
+| R04 Post-install configuration | PARTIAL. Public saved-state operations and the focused audit supply initial inventory and selected updates. | Complete representative apply, readback, propagation, ingestion, detection, notification and cleanup across supported functions. |
+| R05 Original PNG delivery | Server fixture evidence covers authenticated original bytes, SHA-256 and chunk boundaries. | Actual ChatGPT and Claude user-template PPTX and DOCX, rendered outputs and embedded-image hashes. |
+| R06 Capture and file boundaries | IMPLEMENTED / SYNTHETIC_TEST_PASS for masked element capture by current reference, in addition to viewport, region and bounded layouts. | Approved same-origin frame scope and verified upload/download contracts. Protected or unapproved frames stay denied. |
+| R07 Initial loader | PARTIAL. Credential-free real DP rendered. Fixture separates the Gateway first frame from the viewer's first paint report. | Root cause of the historical actual-client loader. |
+| R08 Concurrent reset | PARTIAL. Ten-binding reruns passed. A controlled upstream reset produced the expected relay category. | Root cause of the original intermittent reset and actual concurrent DP qualification. |
+| R09 Actual acceptance | NOT_RUN for the audited product path. | Named product, client, workload, egress and independent assessment gates in [TEST_PLAN](TEST_PLAN.md). |
+| R10 CI governance | Affected CI includes a Chromium PR fixture. The pinned governance checker passes locally. GitHub base-owned governance startup remains blocked. | Authorized event policy or a compatible canonical governance update, then an exact-candidate GitHub run. |
+| R11 Current contracts | Central launcher, trusted browser review and public Native matrix are documented. Dated evidence retains its original scope. | Complete contract reconciliation after live verification and disposition of unresolved legacy probes. |
