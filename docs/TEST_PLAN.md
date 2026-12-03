@@ -181,4 +181,6 @@ Evidence recorded for `85ffbca`:
 
 The Rev.15 follow-up fixtures also verified that an undeclared GET remains blocked when sent after the action lease or as an image request. The pinned DP Gateway fixture checks that unreviewed navigation cannot reach the server and that an unreviewed SPA URL cannot expose observations or preview images. These checks exercise the relay and browser separately.
 
+For dynamic element capture, use a current semantic reference and revision on a scope authorized for capture. Verify the element PNG dimensions and original bytes, the scroll and viewport after capture, and denial for unrelated sessions or stale references. Login and credential-view exclusions apply equally to reference captures.
+
 G01–G05 are prerequisites for requesting another human login. G02–G05 fixtures prove architecture and safety behavior only, not all real product effects. A real DP failure is FAIL even when fixtures pass. Register affected fixtures in CI and record exact candidate, baseline and evidence. Do not treat a route allowlist patch or additional fixed selectors as closure of this finding.

@@ -38,7 +38,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&(!product||approvedPage(input.path))?input.path:null;
   const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
-  const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||Object.hasOwn(controls,input.control));
+  const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
+    (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validAction,
     observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
@@ -319,7 +320,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validBrowserCapture(input))return invalid();
     const control=input.kind==="element"?controls[input.control]:null;
     const generation=clientGeneration;
-    const output=await captureSurface(control,reservation,options=>renderOriginalPng(page,input,options));
+    const output=await captureSurface(control,reservation,options=>{
+      if(!Object.hasOwn(input,"ref"))return renderOriginalPng(page,input,options);
+      return semantics.resolve(input,scope,async({element,stillCurrent})=>{
+        const sameTarget=async()=>await options.stillCurrent()&&await stillCurrent();
+        const captured=await renderOriginalPng(page,input,{...options,element,stillCurrent:sameTarget});
+        return await sameTarget()?captured:{status:"STALE_REFERENCE"};
+      });
+    });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
       output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};

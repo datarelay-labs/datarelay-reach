@@ -280,6 +280,16 @@ test("G05 native evidence on an adapter-free page: true PNG, hash, viewport rest
    assert.equal(region.status,"OK");
    // A different session cannot read this session's artifact.
    const other=sessions[1-index];
+   const reference=await find(session.ui,"button",apps[index].labels.refresh);
+   const target={kind:"element",...reference};
+   assert.deepEqual(await other.ui.capture(target),{status:"STALE_REFERENCE"});
+   const element=await session.ui.capture(target);
+   assert.equal(element.status,"OK",JSON.stringify(element));
+   assert.ok(element.data.width<200&&element.data.height<100);
+   const saved=await session.artifacts.read(element.data.id);
+   assert.equal(createHash("sha256").update(saved.data.bytes).digest("hex"),element.data.sha256);
+   await session.ui.observe({view:"interactive"});
+   assert.deepEqual(await session.ui.capture(target),{status:"STALE_REFERENCE"});
    assert.notEqual((await other.artifacts.read(data.id)).status,"OK");
    // Per-session effects stay per-session.
    other.gate.grant({method:"POST",path:apps[1-index].cfg.base+"/archive",body:JSON.stringify({id:"item-1"})});

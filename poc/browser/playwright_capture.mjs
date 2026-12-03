@@ -1,6 +1,6 @@
 // Browser screenshots use native device pixels. The CSS rectangle is bounded
-// before Chromium allocates a bitmap. Only product-selected controls or
-// numeric rectangles reach the capture path.
+// before Chromium allocates a bitmap. An element is resolved by the scoped
+// browser navigator before it reaches the capture path.
 const resolutions=Object.freeze({
  fhd:{width:1920,height:1080},qhd:{width:2560,height:1440},uhd:{width:3840,height:2160}
 });
@@ -13,7 +13,8 @@ const position=value=>Number.isSafeInteger(value)&&value>=0&&value<=2147483647;
 export function validCapture(input){
  const kind=input?.kind,hasResolution=!!input&&Object.hasOwn(input,"resolution");
  const rectangle=kind==="region"||kind==="tile";
- if(!kinds.has(kind)||!exact(input,["kind",...(kind==="element"?["control"]:[]),
+ const elementFields=Object.hasOwn(input??{},"control")?["control"]:["revision","ref"];
+ if(!kinds.has(kind)||!exact(input,["kind",...(kind==="element"?elementFields:[]),
     ...(rectangle?["rect"]:[]),...(hasResolution?["resolution"]:[])]))return false;
  if(hasResolution&&(kind!=="viewport"||typeof input.resolution!=="string"||!Object.hasOwn(resolutions,input.resolution)))return false;
  if(!rectangle)return true;
@@ -44,14 +45,15 @@ const inside=(rect,bounds)=>rect.x+rect.width<=bounds.width&&rect.y+rect.height<
 const fits=(size,dpr)=>size&&size.width>=1&&size.height>=1&&Math.ceil(size.width*dpr)<=3840&&
  Math.ceil(size.height*dpr)<=3840&&Math.ceil(size.width*dpr)*Math.ceil(size.height*dpr)<=3840*2160;
 
-export async function renderOriginalPng(page,input,{locator,mask,dpr,stillCurrent,timeout}){
+export async function renderOriginalPng(page,input,{locator,element,mask,dpr,stillCurrent,timeout}){
  const viewport=page.viewportSize(),resolution=resolutions[input.resolution];
  if(!viewport)return {status:"CAPTURE_LIMIT"};
  const resized=resolution?{width:resolution.width/dpr,height:resolution.height/dpr}:null;
  const changesViewport=!!resized&&(viewport.width!==resized.width||viewport.height!==resized.height);
  const fullPage=input.kind==="full_page"||input.kind==="tile";
  const options={type:"png",scale:"device",animations:"disabled",timeout,mask:[mask]};
- const restoreScroll=changesViewport||!!locator;
+ const target=element??locator;
+ const restoreScroll=changesViewport||!!target;
  const state=(fullPage||restoreScroll)?await page.evaluate(layout):null;
  if(!await stillCurrent())return {status:"FORBIDDEN"};
  try{
@@ -61,11 +63,11 @@ export async function renderOriginalPng(page,input,{locator,mask,dpr,stillCurren
      if(!await page.evaluate(paintAfterResize))return {status:"BROWSER_UNAVAILABLE"};
    }
    if(!await stillCurrent())return {status:"FORBIDDEN"};
-   if(locator){
-     if(await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
-     const bounds=await locator.boundingBox({timeout});
+   if(target){
+     if(locator&&await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
+     const bounds=await target.boundingBox({timeout});
      if(!fits(bounds,dpr)||bounds.width>viewport.width||bounds.height>viewport.height)return {status:"CAPTURE_LIMIT"};
-     return {status:"OK",bytes:await locator.screenshot(options)};
+     return {status:"OK",bytes:await target.screenshot(options)};
    }
    const bounds=fullPage?state:resized??viewport;
    const clip=input.rect??(fullPage?{x:0,y:0,width:bounds.width,height:bounds.height}:null);

@@ -188,7 +188,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const [alice,bob]=users;
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
-  roster.captureSurfaces=["dashboard"];
+  roster.captureSurfaces=reuse?["dashboard","page"]:["dashboard"];
   if(reuse)roster.reviewedBrowserReads=[{id:"fixture-inventory",origin:"https://127.0.0.1:"+dpPortA,
    pin:"sha256//"+dpA.pin,build_sha256:buildDigest,reads:[{path:"/fixture-inventory",destination:"document"}]}];
   await writeFile(rosterPath,JSON.stringify(roster),{mode:0o600});
@@ -560,6 +560,11 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     const generic=data(await call(a,"browser_observe",{view:"interactive"}));
     const filter=generic.items.find(item=>item.name==="Stock filter");
     const refresh=generic.items.find(item=>item.name==="Refresh inventory");
+    const elementCapture={kind:"element",revision:generic.revision,ref:refresh.ref};
+    const element=parse(await call(a,"browser_capture",elementCapture));
+    assert.equal(element.status,"OK");
+    assert.ok(element.data.width<200&&element.data.height<100);
+    assert.equal((await call(a,"artifact_fetch",{id:element.data.id})).isError,false);
     assert.equal(parse(await call(a,"browser_act_ref",{kind:"fill",revision:generic.revision,ref:filter.ref,text:"Fixture"})).data.outcome,"VALUE_CONFIRMED");
     assert.equal(parse(await call(a,"browser_act_ref",{kind:"click",revision:generic.revision,ref:refresh.ref})).status,"EFFECT_BLOCKED");
     assert.equal(unreviewedEffectHits,0);
