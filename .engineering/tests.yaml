@@ -237,7 +237,15 @@ scenarios:
       - pr
     platforms:
       - "linux"
-    command: "timeout --kill-after=15s 420s bash -lc 'cd poc/browser && npx --no-install playwright install chromium && npm run test:fixture:policy'"
+    command: >-
+      timeout --kill-after=15s 420s bash -lc '
+      cd poc/browser &&
+      npx --no-install playwright install chromium &&
+      { if [ "${GITHUB_ACTIONS:-}" = true ] &&
+      [ "$(stat -Lc %u:%a /opt/google/chrome/chrome-sandbox 2>/dev/null)" = 0:4755 ]; then
+      export CHROME_DEVEL_SANDBOX=/opt/google/chrome/chrome-sandbox;
+      fi; } &&
+      npm run test:fixture:policy'
     invariants:
       - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
       - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
