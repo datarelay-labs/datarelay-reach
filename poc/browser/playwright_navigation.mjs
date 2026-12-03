@@ -8,16 +8,16 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll","download","request_upload","upload"]);
+const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll","download","request_upload","upload","request_effect","execute_effect"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
-const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"]};
+const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[])])&&
-  opaque(input.revision)&&opaque(input.ref)&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
+  opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
   (input.kind!=="press"||pressKeys.has(input.key))&&(input.kind!=="check"||typeof input.checked==="boolean");
 // An approved same-origin document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
@@ -33,7 +33,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -238,6 +238,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
+      }
+      if(["request_effect","execute_effect"].includes(input.kind)){
+        if(!requestBrowserEffect||!executeBrowserEffect||frame!==page.mainFrame()||data.role!=="button"||
+           !data.enabled||!await element.isEnabled()||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
+        const target={document:page.url(),effect_id:input.effect_id,control:data.name,revision:input.revision,ref:input.ref};
+        if(input.kind==="request_effect")return requestBrowserEffect(target,stillCurrent);
+        return executeBrowserEffect(target,element,stillCurrent,actionTimeout());
       }
       if(["request_upload","upload"].includes(input.kind)){
         if(!requestBrowserUpload||!executeBrowserUpload||frame!==page.mainFrame()||!data.enabled||!await element.isEnabled())
@@ -489,7 +496,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   function observe(input,reservation=null){
     if(!validObserve(input))return invalid();
-    return run(async()=>location()?semantics.snapshot(input,scope):{status:"SURFACE_NOT_OBSERVED"},reservation);
+    return run(async()=>{
+      if(!location())return {status:"SURFACE_NOT_OBSERVED"};
+      const result=await semantics.snapshot(input,scope);
+      if(result.status!=="OK")return result;
+      const effects=reviewedEffects?.(page.url())??[];
+      return effects.length?{...result,data:{...result.data,reviewed_effects:effects}}:result;
+    },reservation);
   }
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);

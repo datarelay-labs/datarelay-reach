@@ -21,7 +21,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null,uploads=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
@@ -50,6 +50,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     reviewedScope?.close();
     downloads?.close();
     uploads?.close();
+    effects?.close();
     artifacts.close();
     clearTimeout(timer);
   }
@@ -394,10 +395,35 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       try{if(epoch===clientEpoch&&await stillCurrent())await element.setInputFiles([],{timeout:1000});}catch{}
     }
   }
+  async function requestBrowserEffect(target,stillCurrent){
+    if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
+    const pending=effects.request({...target,account:fingerprint});
+    return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,summary:pending.summary,
+      review_path:"/native-login/browser-review/",expires_at:pending.expires_at}}:{status:"EFFECT_NOT_REVIEWED"};
+  }
+  async function executeBrowserEffect(target,element,stillCurrent,timeout){
+    if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
+    const epoch=clientEpoch,permit=effects.begin({...target,account:fingerprint});
+    if(!permit)return {status:"CONFIRMATION_REQUIRED"};
+    const until=performance.now()+timeout;
+    try{
+      if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
+      await element.click({timeout:Math.max(1,Math.floor(until-performance.now()))});
+      while(permit.active()&&permit.response()===null&&performance.now()<until)
+        await new Promise(resolve=>setTimeout(resolve,50));
+      const status=permit.response();
+      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true||status===null)return {status:"OUTCOME_UNKNOWN"};
+      if(status===401||status===403)return {status:"FORBIDDEN"};
+      if(status<200||status>=400)return {status:"OUTCOME_UNKNOWN"};
+      return {status:"OK",data:{outcome:"SUBMITTED",http_status:status,verification:"REQUIRES_UI_READBACK"}};
+    }catch{return {status:"OUTCOME_UNKNOWN"};}
+    finally{permit.close();}
+  }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
-     requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null});
+     requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
+     reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
@@ -439,6 +465,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.
+    reviewedEffect:async()=>effects&&(await verifyAI()).authenticated===true?effects.view():null,
+    decideReviewedEffect:async(id,generation,decision,stillOwner)=>{
+      if(!effects||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
+         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
+      return effects.decide(id,decision);
+    },
     reviewedUpload:async()=>uploads&&(await verifyAI()).authenticated===true?uploads.view():null,
     selectReviewedUpload:async(id,generation,name,bytes,stillOwner)=>{
       if(!uploads||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
@@ -461,6 +493,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       clearBrowserOutput();
       downloads?.clear();
       uploads?.clear();
+      effects?.clear();
       artifacts.clear();
       return true;
     },
@@ -473,6 +506,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       clearBrowserOutput();
       downloads?.clear();
       uploads?.clear();
+      effects?.clear();
       artifacts.clear();
       return true;
     },

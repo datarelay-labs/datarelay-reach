@@ -3,6 +3,7 @@
 import {createHash} from "node:crypto";
 import {settings} from "./target_settings.mjs";
 import {buildDigest} from "./read_catalog.mjs";
+import {validEffectContract} from "./reviewed_effect.mjs";
 import {validUploadContract} from "./reviewed_upload.mjs";
 import {validDownloadSpec} from "./reviewed_download.mjs";
 
@@ -40,7 +41,8 @@ export function reviewedBrowserReads(entries=[]){
  return Object.freeze(entries.map(entry=>{
   const ordinary=entry?.activation==="ordinary";
   const hasUploads=!ordinary&&Object.hasOwn(entry??{},"uploads");
-  if(!exact(entry,["id","origin","pin","build_sha256","reads",...(ordinary?["activation"]:[]),...(hasUploads?["uploads"]:[])])||!id(entry.id)||ids.has(entry.id)||
+  const hasEffects=!ordinary&&Object.hasOwn(entry??{},"effects");
+  if(!exact(entry,["id","origin","pin","build_sha256","reads",...(ordinary?["activation"]:[]),...(hasUploads?["uploads"]:[]),...(hasEffects?["effects"]:[])])||!id(entry.id)||ids.has(entry.id)||
      !digest(entry.build_sha256)||!Array.isArray(entry.reads)||
      entry.reads.length<1||entry.reads.length>128)throw Error("Invalid reviewed browser read contract");
   const target=settings(entry.origin,entry.pin);
@@ -71,7 +73,19 @@ export function reviewedBrowserReads(entries=[]){
     uploadIds.add(item.id);return Object.freeze({...item});
    }));
   }
-  return Object.freeze({...entry,reads:Object.freeze(reads),...(uploads?{uploads}:{})});
+  let effects;
+  if(hasEffects){
+   if(!Array.isArray(entry.effects)||entry.effects.length<1||entry.effects.length>4)throw Error("Invalid reviewed effect contract");
+   const effectIds=new Set();
+   effects=Object.freeze(entry.effects.map(item=>{
+    if(!validEffectContract(item)||effectIds.has(item.id)||!pathname(item.document)||!pathname(item.path)||
+       !ordinaryRead({path:item.path,destination:"empty"})||!ordinaryRead({path:item.document,destination:"document"})||
+       !reads.some(r=>r.method==="GET"&&r.destination==="document"&&r.path===item.document))
+     throw Error("Invalid reviewed effect contract");
+    effectIds.add(item.id);return Object.freeze({...item});
+   }));
+  }
+  return Object.freeze({...entry,reads:Object.freeze(reads),...(uploads?{uploads}:{}),...(effects?{effects}:{})});
  }));
 }
 
@@ -80,7 +94,7 @@ export function createReviewedBrowserScope(contracts,origin,pin){
  const eligible=matching.filter(contract=>contract.activation!=="ordinary");
  const ordinary=matching.filter(contract=>contract.activation==="ordinary").flatMap(contract=>contract.reads);
  const reads=eligible.flatMap(contract=>contract.reads);
- let activeId=null,activeReads=[],activeUploads=[],ordinaryEnabled=false,closed=false,tenantDigest=null;
+ let activeId=null,activeReads=[],activeUploads=[],activeEffects=[],ordinaryEnabled=false,closed=false,tenantDigest=null;
  function queryMatches(rule,search){
   if(rule===undefined)return search==="";
   if(!tenantDigest)return false;
@@ -97,7 +111,7 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    try{url=new URL(value);}catch{return null;}
    return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash?url.pathname:null;
  }
- const clear=()=>{activeId=null;activeReads=[];activeUploads=[];};
+ const clear=()=>{activeId=null;activeReads=[];activeUploads=[];activeEffects=[];};
  return Object.freeze({
   enableOrdinary:nativeTenantDigest=>{
    if(closed||ordinaryEnabled)return;
@@ -105,22 +119,24 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    tenantDigest=digest(nativeTenantDigest)?nativeTenantDigest:null;
   },
   close:()=>{closed=true;ordinaryEnabled=false;tenantDigest=null;clear();},
-  choices:()=>eligible.map(({id,reads,uploads=[]})=>{
+  choices:()=>eligible.map(({id,reads,uploads=[],effects=[]})=>{
    const frames=reads.filter(read=>read.capture===true).map(read=>read.path);
    const downloads=reads.filter(read=>read.download).map(read=>({path:read.path,...read.download}));
    return {id,pages:reads.filter(read=>read.destination==="document").map(read=>read.path),
-     ...(frames.length?{capture_frames:frames}:{}),...(downloads.length?{downloads}:{}),...(uploads.length?{uploads}:{})};
+     ...(frames.length?{capture_frames:frames}:{}),...(downloads.length?{downloads}:{}),...(uploads.length?{uploads}:{}),...(effects.length?{effects}:{})};
   }),
   activate:id=>{
    if(closed)return false;
    if(id==="*"&&eligible.length>1){
     activeReads=reads;
     activeUploads=eligible.flatMap(contract=>contract.uploads??[]);
+    activeEffects=eligible.flatMap(contract=>contract.effects??[]);
    }else{
     const contract=eligible.find(candidate=>candidate.id===id);
     if(!contract)return false;
     activeReads=contract.reads;
     activeUploads=contract.uploads??[];
+    activeEffects=contract.effects??[];
    }
    activeId=id;
    return true;
@@ -134,6 +150,15 @@ export function createReviewedBrowserScope(contracts,origin,pin){
    return !closed&&path!==null&&activeReads.some(read=>read.method==="GET"&&read.destination==="iframe"&&
      read.path===path&&read.capture===true);
   },
+  effectContract:(document,id)=>{
+   const path=framePath(document);
+   if(closed||path===null)return null;
+   const matches=activeEffects.filter(e=>e.document===path&&e.id===id);
+   return matches.length===1?matches[0]:null;
+  },
+  effectsFor:document=>{const path=framePath(document);return closed||path===null?[]:activeEffects.filter(e=>e.document===path)
+    .map(({id,control,summary,impact})=>({id,control,summary,impact}));},
+  effectTarget:r=>r.url.origin===origin&&eligible.some(c=>(c.effects??[]).some(e=>e.method===r.method&&e.path===r.url.pathname)),
   uploadContract:(document,action,field)=>{
    const page=framePath(document),path=framePath(action);
    if(closed||page===null||path===null)return null;

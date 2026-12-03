@@ -1,3 +1,4 @@
+import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {test} from "node:test";
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
@@ -196,4 +197,49 @@ test("single-file data import requires exact bytes, current reference and one tr
  scopes.clear();
  assert.equal(upload.select(last.id,"values.json",bytes),false);
  upload.close();
+});
+
+test("reviewed UI changes require exact one-use owner confirmation and request bytes",()=>{
+ const body=Buffer.from('{"target":"fixture"}');
+ const contract={id:"reset",document:"/specific-page",path:"/api/fixture-reset",method:"POST",
+  body_sha256:createHash("sha256").update(body).digest("hex"),content_type:"application/json",
+  impact:"RESET",summary:"Reset synthetic fixture",control:"Reset fixture"};
+ const scope=createReviewedBrowserScope(reviewedBrowserReads([{...manual,effects:[contract]}]),origin,pin);
+ let now=100;
+ const effects=createReviewedEffect({origin,contractFor:scope.effectContract,clock:()=>now});
+ const target={document:origin+contract.document,effect_id:contract.id,control:contract.control,revision:"rev",ref:"ref",account:"a".repeat(64)};
+ const req={url:new URL(origin+contract.path),method:"POST",fetchSite:"same-origin",fetchDest:"empty",contentType:"application/json",body};
+ assert.equal(scope.effectTarget(req),true);
+ assert.equal(effects.request(target),null);
+ assert.equal(scope.activate("manual"),true);
+ assert.equal(effects.request({...target,control:"Other"}),null);
+ const pending=effects.request(target);
+ assert.equal(effects.allow(req),false);
+ assert.equal(effects.begin(target),null);
+ assert.equal(effects.decide(pending.id,"APPROVE"),true);
+ assert.equal(effects.begin({...target,account:"b".repeat(64)}),null);
+ assert.equal(effects.begin({...target,ref:"other"}),null);
+ const permit=effects.begin(target);
+ assert.ok(permit);
+ assert.equal(effects.allow({...req,body:Buffer.from("{}")}),false);
+ assert.equal(effects.allow({...req,url:new URL(req.url.href+"?extra=1")}),false);
+ assert.equal(effects.allow({...req,fetchSite:"cross-site"}),false);
+ assert.equal(effects.allow({...req,contentType:"text/plain"}),false);
+ assert.equal(effects.allow(req),true);
+ assert.equal(effects.allow(req),false);
+ effects.observe(req,{status:204});
+ assert.equal(permit.response(),204);
+ permit.close();
+ assert.equal(effects.begin(target),null);
+ const deny=effects.request(target);
+ assert.equal(effects.decide(deny.id,"DENY"),true);
+ assert.equal(effects.begin(target),null);
+ const expired=effects.request(target);
+ now+=120000;
+ assert.equal(effects.decide(expired.id,"APPROVE"),false);
+ const revoked=effects.request(target);
+ scope.clear();
+ assert.equal(effects.decide(revoked.id,"APPROVE"),false);
+ effects.close();
+ assert.throws(()=>reviewedBrowserReads([{...manual,effects:[{...contract,path:"/auth/logout"}]}]),/Invalid reviewed effect/);
 });

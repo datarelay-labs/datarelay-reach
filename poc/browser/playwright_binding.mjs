@@ -9,6 +9,7 @@ import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {createReviewedUpload} from "./reviewed_upload.mjs";
 import {createReviewedDownload,isDownloadMarker} from "./reviewed_download.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
@@ -34,7 +35,9 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  const reviewedScope=createReviewedBrowserScope(reviewedReads,target.origin,pin);
  const downloads=createReviewedDownload({contractFor:reviewedScope.downloadContract});
  const uploads=createReviewedUpload({origin:target.origin,contractFor:reviewedScope.uploadContract});
+ const effects=createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
  const gate=createEffectGate({adapter:request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
+   reviewedScope.effectTarget(request)?effects.allow(request):
    request.method==="POST"&&reviewedScope.uploadTarget(request.url.href)?uploads.allow(request):
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
  const lifecycle=new AbortController();
@@ -47,6 +50,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    gate.close();
    downloads.close();
    uploads.close();
+   effects.close();
    reviewedScope.clear();
    lifecycle.abort();
    closeResult=(async()=>{
@@ -75,7 +79,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic,
      allowRequest:request=>mode==="AI"?gate.allow(request):!isDownloadMarker(request.nativeEffect)&&allowRequest({...request,mode}),
      acceptDownload:(request,response)=>mode==="AI"&&downloads.accept(request,response),
-     observeUpload:(request,response)=>{if(mode==="AI")uploads.observe(request,response);}});
+     observeUpload:(request,response)=>{if(mode==="AI"){uploads.observe(request,response);effects.observe(request,response);}}});
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.
@@ -88,7 +92,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     effectGate:gate,reviewedScope,downloads,uploads,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
+     effectGate:gate,reviewedScope,downloads,uploads,effects,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="AI";

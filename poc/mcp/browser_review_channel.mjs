@@ -20,6 +20,7 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
   if(!entry||!entry.live())return res.sendStatus(404);
   const review=await entry.binding.reviewedBrowserReads();
   const upload=await entry.binding.reviewedUpload?.();
+  const effect=await entry.binding.reviewedEffect?.();
   if(!review||!entry.live()||await authorizeOwner(req)!==entry.owner)return res.sendStatus(404);
   const form='<form method="post" action="'+browserReviewPath+'">'+
    '<input type="hidden" name="binding" value="'+entry.id+'"><input type="hidden" name="generation" value="'+
@@ -43,11 +44,18 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
      '<button name="decision" value="APPROVE">Approve exact file import</button>'+
      '<button name="decision" value="DENY">Deny file import</button></form>':
      "<p>File import status: "+esc(upload.state)+". Return to your assistant.</p>"):"";
+  const effectPanel=effect?"<h2>Reviewed DP change</h2><p>"+esc(effect.summary)+"</p><p>Target "+
+   esc(entry.target)+esc(effect.path)+"; "+esc(effect.method)+"; impact "+esc(effect.impact)+
+   "; control "+esc(effect.control)+"; SHA-256 "+esc(effect.body_sha256)+"</p>"+
+   (effect.state==="PENDING"?'<form method="post" action="'+browserReviewPath+'effect-confirm/">'+
+    '<input type="hidden" name="binding" value="'+esc(entry.id)+'"><input type="hidden" name="generation" value="'+esc(review.generation)+
+    '"><input type="hidden" name="effect_id" value="'+esc(effect.id)+'"><button name="decision" value="APPROVE">Approve exact DP change</button>'+
+    '<button name="decision" value="DENY">Deny DP change</button></form>':"<p>Status: "+esc(effect.state)+"</p>"):"";
   return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
    "<h1>DP browser reads</h1><p>"+esc(entry.target)+"</p>"+
    (options?"<p>Choose the reviewed reads to allow for this connection.</p><ul>"+options+"</ul>"+approveGroup:
     "<p>No reviewed reads are available.</p>")+
-   (active?"<p>"+active+"</p>"+form+'<button name="contract" value="">Revoke browser read approval</button></form>':"")+uploadPanel);
+   (active?"<p>"+active+"</p>"+form+'<button name="contract" value="">Revoke browser read approval</button></form>':"")+uploadPanel+effectPanel);
  });
  router.post("/browser-review/",(req,res,next)=>req.get("origin")===origin?next():res.sendStatus(403),
   express.urlencoded({extended:false,limit:"1kb",parameterLimit:3}),async(req,res)=>{
@@ -57,7 +65,7 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
    if(typeof contract!=="string"||typeof generation!=="string"||
       !await entry.binding.approveBrowserReads(contract||null,generation,async()=>await authorizeOwner(req)===entry.owner&&entry.live()))
     return res.sendStatus(403);
-   return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
+  return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DP browser reads</title>'+
     (contract?"<h1>Read contract approved</h1><p>Return to your assistant to use the approved pages.</p>":
      "<h1>Read approval revoked</h1>"));
   });
@@ -88,6 +96,15 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
       !await entry.binding.decideReviewedUpload(upload_id,generation,decision,owns(req,entry)))return res.sendStatus(403);
    return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>Reviewed file import</title>'+
     (decision==="APPROVE"?"<h1>File import approved</h1><p>Return to your assistant. No DP write has occurred yet.</p>":"<h1>File import denied</h1>"));
+  });
+ router.post("/browser-review/effect-confirm/",sameOrigin,
+  express.urlencoded({extended:false,limit:"1kb",parameterLimit:4}),async(req,res)=>{
+   const entry=await current(req),{binding,generation,effect_id,decision}=req.body??{};
+   if(!entry||!entry.live()||binding!==entry.id||typeof entry.binding.decideReviewedEffect!=="function")return res.sendStatus(404);
+   if(typeof generation!=="string"||typeof effect_id!=="string"||!["APPROVE","DENY"].includes(decision)||
+      !await entry.binding.decideReviewedEffect(effect_id,generation,decision,owns(req,entry)))return res.sendStatus(403);
+   return res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>Reviewed DP change</title>'+
+    (decision==="APPROVE"?"<h1>DP change approved</h1><p>No DP write has occurred yet.</p>":"<h1>DP change denied</h1>"));
   });
  return Object.freeze({
   router,

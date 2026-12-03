@@ -87,7 +87,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
- let uploadWrites=0,uploadedBytes=null;
+ let uploadWrites=0,uploadedBytes=null,effectWrites=0;
  let ordinaryDocs=0,ordinaryAssets=0,ordinaryData=0,unverifiedGets=0,foreignOrdinaryQueries=0;
  const equipmentIds=["17ddc8ab-1cbc-4383-aa1b-a76673a16a01","17ddc8ab-1cbc-4383-aa1b-a76673a16a02"];
  const foreignEquipment="17ddc8ab-1cbc-4383-aa1b-a76673a16a03";
@@ -776,7 +776,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Reviewed import</h1>
       <form action="/fixture-import-submit" method="POST" enctype="multipart/form-data">
       <input type="file" aria-label="Import values" name="file" accept="application/json"><button>Import</button></form>
-      ${uploadedBytes?"<p>Import received</p>":""}</main>`);
+      ${uploadedBytes?"<p>Import received</p>":""}
+      <button onclick="fetch('/fixture-reviewed-change',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:'fixture'})})">Reset fixture counter</button></main>`);
+    }
+    if(req.url==="/fixture-reviewed-change"&&hasSession&&req.method==="POST"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     if(Buffer.concat(chunks).toString()!==JSON.stringify({target:"fixture"}))return res.writeHead(400).end();
+     effectWrites++;return res.writeHead(204).end();
     }
     if(req.url==="/fixture-import-submit"&&hasSession&&req.method==="POST"){
      uploadWrites++;
@@ -890,6 +896,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const importer=reviewed("fixture-import","/fixture-import");
     importer.uploads=[{id:"import-values",document:"/fixture-import",path:"/fixture-import-submit",field:"file",
       name:"values.json",mime_type:"application/json",max_bytes:1024,validation:"token-list-v1"}];
+    importer.effects=[{id:"reset-fixture",document:"/fixture-import",path:"/fixture-reviewed-change",method:"POST",
+      body_sha256:createHash("sha256").update(JSON.stringify({target:"fixture"})).digest("hex"),content_type:"application/json",
+      impact:"RESET",summary:"Reset only the synthetic fixture counter",control:"Reset fixture counter"}];
     roster.reviewedBrowserReads.push(importer);
     const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
     ordinary.reads.push(
@@ -1102,7 +1111,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
      },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
     }catch(error){
-     const code=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)\b/u.exec(String(error.message))?.[0]??"REQUEST_FAILED";
+     const code=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)\b/u.exec(String(error.message))?.[0]??(error.name==="TimeoutError"||/\btimeout\b.*\bexceeded\b/iu.test(String(error.message))?"CLIENT_TIMEOUT":"REQUEST_FAILED");
      const operation=method==="tools/call"?params.name:method;
      throw Error("Fixture client MCP POST "+operation+" failed with "+code);
     }
@@ -1363,6 +1372,28 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(uploadWrites,1);
     assert.notEqual((await importAction("upload")).status,"OK");
     assert.equal(uploadWrites,1);
+    const effectView=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    assert.equal(effectView.reviewed_effects[0].id,"reset-fixture");
+    const button=effectView.items.find(i=>i.name==="Reset fixture counter");
+    const effectRef={revision:effectView.revision,ref:button.ref};
+    assert.equal(parse(await call(a,"browser_act_ref",{kind:"click",...effectRef})).status,"EFFECT_BLOCKED");
+    const effectAction=kind=>call(a,"browser_act_ref",{kind,...effectRef,effect_id:"reset-fixture"}).then(parse);
+    assert.equal((await effectAction("execute_effect")).status,"CONFIRMATION_REQUIRED");
+    assert.equal((await effectAction("request_effect")).status,"CONFIRMATION_REQUIRED");
+    assert.equal(effectWrites,0);
+    await review.goto(reviewUrl);
+    const effectConfirm=review.getByRole("button",{name:"Approve exact DP change"});
+    const effectForm=await effectConfirm.evaluate(button=>Object.fromEntries(new FormData(button.form,button)));
+    assert.equal((await b.context.request.post(reviewUrl+"effect-confirm/",{ignoreHTTPSErrors:true,headers:{Origin:origin},form:effectForm})).status(),404);
+    await effectConfirm.click();
+    await review.getByRole("heading",{name:"DP change approved"}).waitFor();
+    assert.equal(effectWrites,0);
+    const submitted=await effectAction("execute_effect");
+    assert.equal(submitted.status,"OK",JSON.stringify(submitted));
+    assert.equal(submitted.data.verification,"REQUIRES_UI_READBACK");
+    assert.equal(effectWrites,1);
+    assert.notEqual((await effectAction("execute_effect")).status,"OK");
+    assert.equal(effectWrites,1);
     assert.equal(await service.shutdown.stop("SIGTERM"),0);
     assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
     assert.deepEqual(await owned(pid),[]);
