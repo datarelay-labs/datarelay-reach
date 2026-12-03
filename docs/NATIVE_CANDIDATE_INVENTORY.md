@@ -27,7 +27,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowWatchlistValuesUpdate` | `updateWatchlistValues` | Private candidate |
 | `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Private candidate |
 | `allowReceiverCreate` | `createReceiver` | Private candidate |
-| `allowLogSourceCreate` | `createLogSource` | Private candidate |
+| `allowLogSourceCreate` | `createLogSource` | `log_source.create` |
 | `allowTipFeedEnable` | `enableTipFeed` | Private candidate |
 | `allowAssetTagsUpdate` | `updateAssetTags` | Private candidate |
 | `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Private candidate |

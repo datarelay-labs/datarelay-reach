@@ -132,3 +132,12 @@ export function dhcpLeaseBody(body,{value}){
   body.key==="dhcp_lease_period"&&typeof body.cust_id==="string"&&identifier.test(body.cust_id)&&
   Number.isFinite(value)&&body.val_num===value;
 }
+
+export function logSourceCreateBody(body,parameters){
+ const fields=["ingestion_port","parser_port","parser_port_name","tls","udp"];
+ const keys=["_id","cust_id","addresses",...fields];
+ return Object.keys(body).length===keys.length&&keys.every(key=>Object.hasOwn(body,key))&&
+  body._id===""&&typeof body.cust_id==="string"&&identifier.test(body.cust_id)&&
+  fields.every(key=>body[key]===parameters[key])&&Array.isArray(body.addresses)&&
+  body.addresses.length===parameters.addresses.length&&body.addresses.every((item,index)=>item===parameters.addresses[index]);
+}

@@ -30,6 +30,8 @@ const timestamp={type:"integer",minimum:0};
 const licenseStates=["valid","expiring","expired","stopped"];
 const idsNetwork=object({mode:{enum:["any","private","public","specific"]},cidrs:{type:"array",items:string}});
 const syslogValue={type:"string",minLength:1,maxLength:256};
+const logSourceRouting={ingestion_port:{enum:[443,514,6514]},parser_port:{type:"integer",minimum:1,maximum:65535},
+ parser_port_name:{type:"string",minLength:1},tls:{type:"boolean"},udp:{type:"boolean"}};
 const detectionMode={enum:["on","silent","off"]};
 const detectionPreference={enum:["ml","3rd party","tier1","tier2","experimental"]};
 const freeze=value=>{
@@ -98,6 +100,12 @@ export const publicNativeOperations=freeze([
   object({val_num:{type:"number"}})),
  spec("system.dhcp_lease_period.update","Change an existing tenant DHCP lease period using its current native value","system",
   object({expected:{type:"number"},value:{type:"number"}}),object({val_num:{type:"number"}}),"write"),
+ spec("ingestion.port.list","Read saved log ingestion ports and parser assignments in the active tenant","parser",
+  object({}),object({items:{type:"array",items:object({ingestion_port:{enum:[443,514,6514]},
+   parser_port:{type:"integer"},tls:{type:"boolean"},udp:{type:"boolean"}})},completeness:{const:"unverified"}})),
+ spec("log_source.create","Create a log source and assign a parser in the active tenant","parser",
+  object({...logSourceRouting,addresses:{type:"array",minItems:1,uniqueItems:true,items:{type:"string",minLength:1}}}),
+  object({id:identifier,...logSourceRouting,address_count:{type:"integer",minimum:1}}),"write"),
  spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
   object({source:syslogValue,parser:syslogValue,event_type:syslogValue,start:timestamp,end:timestamp}),
   object({window_start:timestamp,window_end:timestamp,reported_total:timestamp,completeness:{const:"unverified"},
@@ -159,12 +167,17 @@ export function createPublicNativeDispatcher(proof){
     return proof.inspectInventoryCandidate(id,parameters);
    case "system.notification.settings":
    case "system.dhcp_lease_period":
+   case "ingestion.port.list":
    case "system.cluster_health":
    case "license.overview":
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id);
    case "system.dhcp_lease_period.update":{
     const result=await proof.updateDhcpLeaseCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "log_source.create":{
+    const result=await proof.createLogSourceCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "ingestion.syslog.verify":

@@ -487,7 +487,7 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
    missing=true;assert.deepEqual(await browserRead(watcherDetail),{status:"UPSTREAM_ERROR"});
    const ingestion={...args,op:{id:"ingestion.port.list",path:"/api/logfwd_ingestion_ports",method:"GET"}};
    assert.deepEqual(await browserRead(ingestion),{status:"OK",data:{items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
-   tenant="other";assert.deepEqual(await browserRead(ingestion),{status:"UPSTREAM_ERROR"});
+   tenant="other";assert.deepEqual(await browserRead(ingestion),{status:"FORBIDDEN"});
    const storage={...args,op:{id:"storage.external.list",path:"/api/external_storages",method:"GET"}};
    assert.deepEqual(await browserRead(storage),{status:"UPSTREAM_ERROR"});
    tenant="tenant-a";assert.deepEqual(await browserRead(storage),{status:"OK",data:{items:[{name:"Storage",type:"s3",mode:"cs",disk_free_in_bytes:-1}],completeness:"unverified"}});

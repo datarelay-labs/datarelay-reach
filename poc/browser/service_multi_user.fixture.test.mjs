@@ -114,6 +114,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  let detectionWrites=0,createdDetection=null;
  let parserWrites=0,parserStatus="inactive";
  let leaseValue=73,leaseWrites=0;
+ const createdLogSources=[];
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
  let dashboardChartDrift=false,dashboardChartReads=0;
@@ -214,6 +215,22 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return json({});
     }
     const tenant="tenant-"+name,query="?cust_id="+tenant;
+    if(req.url==="/api/logfwd_ingestion_ports"+query&&req.method==="GET"&&hasSession){
+     return json({data:[{_id:"log-port-1",cust_id:tenant,org_id:"org-"+label,ingestion_port:6514,
+      parser_port:6801,tls:true,udp:false,addresses:["unprojected fixture address"]},
+      ...createdLogSources.filter(row=>row.cust_id===tenant)]});
+    }
+    if(req.url==="/api/logfwd_ingestion_ports"&&req.method==="POST"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const item=JSON.parse(raw);
+     assert.deepEqual(item,{_id:"",cust_id:tenant,addresses:["192.0.2.17"],ingestion_port:6514,
+      parser_port:5523,parser_port_name:"AIX",tls:true,udp:true});
+     const saved={...item,_id:"created-log-source",org_id:"org-"+label};
+     createdLogSources.push(saved);
+     return json({data:saved});
+    }
     if(req.url==="/api/custom_objects/chart"&&req.method==="POST"&&hasSession){
      if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
      let raw="";
@@ -988,6 +1005,21 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await renameQuery("Initial query","Renamed query"),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
     assert.deepEqual(parse(await call(a,"execute_operation",savedQuery)),{status:"OK",data:{id:"test-query",name:"Renamed query"}});
     assert.equal(queryUpdates,1);
+    assert.equal(leakedEffectHeaders,0);
+    const ports={operation_id:"ingestion.port.list",parameters:{}};
+    assert.deepEqual(parse(await call(a,"execute_operation",ports)),{status:"OK",data:{
+     items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
+    assert.deepEqual(parse(await call(b,"execute_operation",ports)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...ports,parameters:{cust_id:"foreign"}})),{status:"INVALID_INPUT"});
+    const logSource={operation_id:"log_source.create",parameters:{addresses:["192.0.2.17"],ingestion_port:6514,
+     parser_port:5523,parser_port_name:"AIX",tls:true,udp:true}};
+    assert.deepEqual(parse(await call(b,"execute_operation",logSource)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...logSource,parameters:{...logSource.parameters,tls:false}})),
+     {status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"OK",data:{id:"created-log-source",
+     ingestion_port:6514,parser_port:5523,parser_port_name:"AIX",tls:true,udp:true,address_count:1}});
+    assert.deepEqual(parse(await call(a,"execute_operation",logSource)),{status:"CONFLICT"});
+    assert.equal(createdLogSources.length,1);
     assert.equal(leakedEffectHeaders,0);
     const start=Date.now()-2000,end=start+1000;
     const syslog={operation_id:"ingestion.syslog.verify",parameters:{

@@ -21,7 +21,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,allowAthSchedule=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,allowAthSchedule=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
   const origin=settings(target).origin;
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   const receiverBindings=["id","ip","port","engine_id","vxlan1_id"];
@@ -203,7 +203,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     }}:{}),
     ...(allowLogSourceCreate===true?{createLogSource:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"log_source.create",path:"/api/logfwd_ingestion_ports",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
+        {origin,op:{id:"log_source.create",path:"/api/logfwd_ingestion_ports",method:"POST"},
+         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      return authorizeLogSourceCreate?authorizeLogSourceCreate(parameters,run):run();
     }}:{}),
     ...(allowTipFeedEnable===true?{enableTipFeed:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
@@ -1416,6 +1419,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             (watchlist!==null&&path==="/api/lookups")||
             (sensorProfileCreate!==null&&path==="/api/sifter_policies")||
             (op.id==="detection.profile.create"&&path==="/api/dms/profile")||parserBulk||
+            (logSource!==null&&path==="/api/logfwd_ingestion_ports")||
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
@@ -3180,8 +3184,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const scopedPath=path+"?cust_id="+encodeURIComponent(tenant);
+          const withinScope=row=>row?.cust_id===tenant&&(row.org_id===undefined||row.org_id===scopedOrganization);
           const matches=row=>{
-            if(row?.cust_id!==tenant||row.ingestion_port!==logSource.ingestion_port||row.parser_port!==logSource.parser_port||
+            if(!withinScope(row)||row.ingestion_port!==logSource.ingestion_port||row.parser_port!==logSource.parser_port||
                row.parser_port_name!==logSource.parser_port_name||row.tls!==logSource.tls||row.udp!==logSource.udp||
                !Array.isArray(row.addresses)||row.addresses.length!==logSource.addresses.length)return false;
             const addresses=new Set(row.addresses);
@@ -3191,11 +3196,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(prior.status===403)return {status:"FORBIDDEN"};
           if(prior.status!==200||!Array.isArray(prior.body?.data))return {status:"UPSTREAM_ERROR"};
+          if(!prior.body.data.every(withinScope))return {status:"FORBIDDEN"};
           if(prior.body.data.some(matches))return {status:"CONFLICT"};
+          const body={_id:"",cust_id:tenant,...logSource};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{body}};
           try{
-            const result=await read(path,262144,{_id:"",cust_id:tenant,...logSource});
+            const result=await read(path,262144,body);
             if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
             if(result.status===403)return {status:"FORBIDDEN"};
+            if(result.status===409)return {status:"CONFLICT"};
             if(result.status===422)return {status:"INVALID_INPUT"};
             const id=result.body?.data?._id;
             if(![200,201].includes(result.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)||
@@ -4561,7 +4570,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
         const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period","system.notification.settings","dashboard.custom.detail","dashboard.custom.list","sensor.profile.list","watchlist.list"].includes(op.id);
         const requestTenant=tenantScopedRead?scopedTenant:null;
-        if(op.id==="system.dhcp_lease_period"&&!requestTenant)return {status:"FORBIDDEN"};
+        if(["system.dhcp_lease_period","ingestion.port.list"].includes(op.id)&&!requestTenant)return {status:"FORBIDDEN"};
         if(op.id==="watchlist.detail"&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
         if(["query.saved.detail","storage.external.list","sensor.profile.assigned"].includes(op.id)&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
@@ -4714,9 +4723,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
           const items=[],seen=new Set();
           for(const row of d){
+            if(row?.cust_id!==requestTenant||(row?.org_id!==undefined&&row.org_id!==scopedOrganization))
+              return {status:"FORBIDDEN"};
             if(typeof row?._id!=="string"||!row._id||seen.has(row._id)||![514,6514,443].includes(row.ingestion_port)||
-               !Number.isSafeInteger(row.parser_port)||typeof row.tls!=="boolean"||typeof row.udp!=="boolean"||
-               (requestTenant&&row.cust_id!==requestTenant))return {status:"UPSTREAM_ERROR"};
+               !Number.isSafeInteger(row.parser_port)||typeof row.tls!=="boolean"||typeof row.udp!=="boolean")
+              return {status:"UPSTREAM_ERROR"};
             seen.add(row._id);
             items.push({ingestion_port:row.ingestion_port,parser_port:row.parser_port,tls:row.tls,udp:row.udp});
           }
