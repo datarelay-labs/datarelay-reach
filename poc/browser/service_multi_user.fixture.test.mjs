@@ -79,6 +79,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const servers=[];
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
  const viewerStreams=new Set();
+ const upstreamFailures=new Map();
+ let stage="setup";
  let viewerBytes=0;
  const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
@@ -137,7 +139,16 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     answer.pipe(res);
    });
    res.once("close",()=>upstream.destroy());
-   upstream.on("error",()=>{if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();});
+   upstream.on("error",error=>{
+    if(saturate&&!res.destroyed){
+     const route=["/register","/token","/mcp","/authorize"].includes(req.url)?req.url:
+      req.url.startsWith("/native-login/")?"viewer":"other";
+     const code=/^[A-Z0-9_]+$/u.test(error.code??"")?error.code:"UNKNOWN";
+     const key=route+":"+code;
+     upstreamFailures.set(key,(upstreamFailures.get(key)??0)+1);
+    }
+    if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
+   });
    req.pipe(upstream);
   });
   await listen(frontServer,frontPort);servers.push(frontServer);
@@ -413,9 +424,11 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     };
     const active=members.slice(0,10);
     const cpu=process.cpuUsage();
+    stage="open ten viewer streams";
     for(const state of active.slice(2))await openViewer(state);
     assert.equal(viewerStreams.size,10,"all trusted streams are open at once");
     const viewing=memorySnapshot(pid);
+    stage="hand-back and MCP initialization";
     await Promise.all(active.map(activate));
     const viewerCpu=process.cpuUsage(cpu);
     assert.equal(viewerStreams.size,0,"hand-back closes all ten streams");
@@ -427,6 +440,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.deepEqual([...loggedIn].sort(),active.map(state=>state.account).sort());
     for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
     for(const group of [[a],active]){
+     stage="MCP measurement, clients="+group.length;
      await measureAi(group,false);
      await measureAi(group,true);
     }
@@ -437,6 +451,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.ok(loaded.rssKiB>baseline.rssKiB);
     t.diagnostic(JSON.stringify({active:10,baseline,loaded,profileBytes}));
     const extra=members[10];
+    stage="capacity refusal and recovery";
     await approve(extra);
     for(let attempt=0;attempt<100&&!extra.callbackUrl;attempt++)await pause(100);
     assert.ok(extra.callbackUrl,"over-capacity request terminates");
@@ -576,6 +591,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   assert.deepEqual(stopped,{code:0,signal:null},"launcher log tail: "+(out+err).split("\n").filter(line=>/"event":"(shutdown|consent_flight|native_approval)"/.test(line)).slice(-6).join(" | "));
   assert.deepEqual(await owned(pid),[]);
   for(const secret of [alice.invitation,bob.invitation])assert.ok(!out.includes(secret)&&!err.includes(secret));
+ }catch(error){
+  if(saturate)t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,
+   upstream_failures:Object.fromEntries(upstreamFailures)}));
+  throw error;
  }finally{
   if(child&&child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");
   service?.shutdown.dispose();

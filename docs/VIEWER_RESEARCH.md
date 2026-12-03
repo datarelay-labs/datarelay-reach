@@ -64,6 +64,8 @@ SYNTHETIC_TEST_PASS on the current local service fixture. Ten real Chromium DP p
 
 The loopback case uses one Chromium process for the synthetic human clients and separate DP browser profiles. RSS includes the fixture clients and shared pages. The input measurement includes Playwright actionability and a synthetic DP navigation. The earlier 1/10-context comparison isolates browser delivery and has a different timing boundary. The ten-viewer result establishes concurrency and cleanup in the fixture. Real WAN performance, deployment-host sizing and real DP acceptance remain NOT_RUN.
 
+The earlier ten-binding run at `a1a9310` failed once with ECONNRESET. Three focused Rev.15 runs and a fourth with relay diagnostics passed without reproducing the reset. The instrumented run measured first viewer frame p50/p95/p99 of 162/236/236 ms, changed viewer frame of 1,319/1,363/1,363 ms and zero open viewer streams after hand-back. A failure now records the fixture stage, open-viewer count and proxy error counts by fixed route category. The root cause remains open.
+
 ## G01 credential-free real DP comparison
 
 On December 3 the development host ran ordinary Chromium and isolated Chromium against the approved DP. Both showed the sign-in page. The pinned renderer harness at the `85ffbca` change compared the prior path policy with the human sign-in policy. In both variants the login fields accepted harmless test input and the renderer continued emitting frames after boot. No credentials were entered or submitted.
