@@ -56,7 +56,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Private candidate |
 | `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Private candidate |
 | `allowLogFilterRename` | `renameLogFilter` | `log_filter.rename` |
-| `allowLogFilterCreate` | `createLogFilter` | Private candidate |
+| `allowLogFilterCreate` | `createLogFilter` | `log_filter.create` |
 | `allowAdConnectorTest` | `testAdConnector` | Private candidate |
 | `allowCaseCreate` | `createCase` | `case.create` |
 | `allowCaseCommentUpdate` | `updateCaseComment` | `case.comment.update` |

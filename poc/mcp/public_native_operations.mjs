@@ -176,6 +176,12 @@ export const publicNativeOperations=freeze([
   object({id:identifier,expected:queryName,name:queryName}),object({id:identifier,name:queryName}),"write"),
  spec("log_filter.rename","Rename a Log Filter using its current name, keeping its rules",
   "data",object({id:identifier,expected_name:logFilterName,name:logFilterName}),object({id:identifier,name:logFilterName}),"write"),
+ spec("log_filter.create","Create an unassigned Log Filter from up to 10 field rules in a tenant",
+  "data",object({name:logFilterName,cust_id:identifier,
+   source:{oneOf:[{type:"null"},object({value:{type:"string",minLength:1},label:{type:"string",minLength:1}})]},
+   rules:{type:"array",minItems:1,maxItems:10,items:object({field:{type:"string",minLength:1},
+    type:{enum:["string","number","ip","date","boolean"]},op:{type:"string"},value:{}})}}),
+  object({id:identifier,name:logFilterName,cust_id:identifier,rule_count:{type:"integer",minimum:1},assigned:{const:false}}),"write"),
  spec("auto_triage.rename","Rename an Auto Triage configuration using its current name, keeping its status and settings",
   "detection",object({id:identifier,cust_id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
   object({id:identifier,cust_id:identifier,name:string,disabled:{type:"boolean"}}),"write"),
@@ -294,6 +300,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "log_filter.rename":{
     const result=await proof.renameLogFilterCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "log_filter.create":{
+    const result=await proof.createLogFilterCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "auto_triage.rename":{

@@ -64,6 +64,23 @@ export function logFilterRenameBody(body,parameters){
   typeof body.content==="string"&&Buffer.byteLength(body.content)<=200000;
 }
 
+// Log Filter creation: the saved content is the exact serialization of the requested source and rules.
+export function logFilterCreateBody(body,parameters){
+ if(Object.keys(body).length!==3||!["name","cust_id","content"].every(key=>Object.hasOwn(body,key)))return false;
+ if(typeof parameters.name!=="string"||body.name!==parameters.name.trim()||typeof parameters.cust_id!=="string"||
+    body.cust_id!==parameters.cust_id||!identifier.test(body.cust_id)||body.cust_id==="all-tenants"||
+    typeof body.content!=="string"||Buffer.byteLength(body.content)>200000||!Array.isArray(parameters.rules))return false;
+ const fields=new Set(),entries=[];
+ for(const rule of parameters.rules){
+  if(!plain(rule)||typeof rule.field!=="string"||rule.field==="__proto__"||fields.has(rule.field))return false;
+  fields.add(rule.field);
+  entries.push([rule.field,{type:rule.type,op:rule.op,value:["exists","does not exist"].includes(rule.op)?"":rule.value}]);
+ }
+ const source=parameters.source;
+ if(source!==null&&(!plain(source)||typeof source.value!=="string"||typeof source.label!=="string"))return false;
+ return body.content===JSON.stringify({dev_type:source?.value??"",dev_type_label:source?.label??"",rules:Object.fromEntries(entries)});
+}
+
 // Saved query creation: one event_type equality condition in the fixed native group layout.
 export function savedQueryCreateBody(body,parameters){
  if(Object.keys(body).length!==3||!["name","cust_id","conditions"].every(key=>Object.hasOwn(body,key)))return false;

@@ -95,7 +95,7 @@ const profileBodies=[],assignBodies=[],device={sifter_policy_id:"profile-1",sift
 const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"string",values:["a","b"]}]]);
 const commentRows=[],commentBodies=[],commentEdits=[];
 const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",content:"rule-content"}]]);
-let logFilterWrites=0;
+let logFilterWrites=0,logFilterCreates=0;
 const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabled:false}]]);
 let triageWrites=0;
 const queryCreateBodies=[],createdQueries=new Map();
@@ -619,6 +619,23 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      }
      if(triageUrl.pathname==="/api/auto_triage_management")
       return json({data:[...triage].map(([id,row])=>({_id:id,tenant_id:tenant,org_id:"org-"+label,feature_type:"auto_triage_phishing_email",conf:{},...row}))});
+    }
+    if(req.url==="/api/tenants?fields=cust_name,cust_id"&&hasSession)
+     return json({data:[{cust_id:"fixture-tenant",cust_name:"Fixture tenant"}]});
+    if(req.url==="/api/log_filter_sources"&&hasSession)
+     return json({data:[{value:"fixture-source",label:"Fixture source"}]});
+    if(req.url==="/api/logfwd_filters"&&req.method==="POST"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     if(JSON.stringify(Object.keys(body))!==JSON.stringify(["name","cust_id","content"])||body.cust_id!=="fixture-tenant")
+      return res.writeHead(422).end("{}");
+     assert.equal(body.content,JSON.stringify({dev_type:"",dev_type_label:"",rules:{
+      src_ip:{type:"ip",op:"matches",value:["192.0.2.0/24"]},user:{type:"string",op:"exists",value:""}}}));
+     logFilterCreates++;
+     logFilters.set("filter-created-1",{name:body.name,content:body.content,cust_id:body.cust_id});
+     return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:{_id:"filter-created-1"}}));
     }
     const filterUrl=new URL(req.url,"http://fixture"),filterId=/^\/api\/logfwd_filters\/([A-Za-z0-9_-]+)$/u.exec(filterUrl.pathname)?.[1];
     if(hasSession&&filterId){
@@ -1260,6 +1277,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      {status:"OK",data:{id:"detection-2",name:"New unassigned detection",tenant_count:0}});
     assert.equal(parse(await call(b,"execute_operation",createDetection)).status,"CONFLICT");
     assert.deepEqual(createdDetection.tenants,[]);
+    const createFilter={operation_id:"log_filter.create",parameters:{name:"New filter",cust_id:"fixture-tenant",source:null,
+     rules:[{field:"src_ip",type:"ip",op:"matches",value:["192.0.2.0/24"]},{field:"user",type:"string",op:"exists",value:null}]}};
+    assert.equal(parse(await call(a,"execute_operation",createFilter)).status,"FORBIDDEN");
+    assert.equal(parse(await call(b,"execute_operation",{...createFilter,parameters:{...createFilter.parameters,cust_id:"missing-tenant"}})).status,"NOT_OBSERVED");
+    assert.equal(parse(await call(b,"execute_operation",{...createFilter,parameters:{...createFilter.parameters,rules:[]}})).status,"INVALID_INPUT");
+    assert.equal(logFilterCreates,0);
+    assert.deepEqual(parse(await call(b,"execute_operation",createFilter)),
+     {status:"OK",data:{id:"filter-created-1",name:"New filter",cust_id:"fixture-tenant",rule_count:2,assigned:false}});
+    assert.equal(logFilterCreates,1);
     assert.equal(leakedEffectHeaders,0);
     const preference=(member,id,expected)=>call(member,"execute_operation",{operation_id:"detection.preference.update",
      parameters:{id,preference:"tier2",expected,mode:"off"}}).then(parse);

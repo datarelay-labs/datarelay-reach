@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody} from "./planned_body_permit.mjs";
+import {customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,logFilterCreateBody} from "./planned_body_permit.mjs";
 
 const create={ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Town"};
 const entry={ip:"192.0.2.9",latitude:"35.5",longitude:"139.5",countryName:"Japan",countryCode:"JP",city:"Town",region:"",cust_id:"tenant-a"};
@@ -41,4 +41,28 @@ test("dns tracking add keeps stored domains and adds only the requested new ones
  assert.equal(dnsTrackingBody({upsert:[entry,entry]},input,{before}),false);
  assert.equal(dnsTrackingBody({upsert:[{cust_id:"tenant-a",domains:["known.example"]}]},{domains:["known.example"]},{before}),false);
  assert.equal(dnsTrackingBody({upsert:[entry]},input,{before:null}),false);
+});
+
+test("log filter creation accepts only the exact serialization of the requested source and rules", () => {
+ const input={name:" New filter ",cust_id:"tenant-a",source:{value:"src",label:"Source"},
+  rules:[{field:"src_ip",type:"ip",op:"matches",value:["192.0.2.0/24"]},{field:"user",type:"string",op:"exists",value:null}]};
+ const content=JSON.stringify({dev_type:"src",dev_type_label:"Source",rules:{
+  src_ip:{type:"ip",op:"matches",value:["192.0.2.0/24"]},user:{type:"string",op:"exists",value:""}}});
+ const body={name:"New filter",cust_id:"tenant-a",content};
+ assert.equal(logFilterCreateBody(body,input),true);
+ for(const changed of [{...body,name:"Other"},{...body,cust_id:"tenant-b"},{...body,cust_id:"all-tenants"},
+  {...body,extra:1},{name:body.name,cust_id:body.cust_id},
+  {...body,content:content.replace("192.0.2.0/24","198.51.100.0/24")},
+  {...body,content:content.replace('"op":"exists"','"op":"does not exist"')},
+  {...body,content:content.replace('"dev_type":"src"','"dev_type":"other"')},
+  {...body,content:content.replace('"value":""','"value":null')},
+  {...body,content:JSON.stringify({rules:JSON.parse(content).rules,dev_type:"src",dev_type_label:"Source"})},
+  {...body,content:content.slice(0,-1)+',"extra":1}'}])
+  assert.equal(logFilterCreateBody(changed,input),false);
+ assert.equal(logFilterCreateBody(body,{...input,rules:[...input.rules,input.rules[0]]}),false);
+ assert.equal(logFilterCreateBody(body,{...input,rules:[{...input.rules[0],field:"__proto__"}]}),false);
+ assert.equal(logFilterCreateBody(body,{...input,source:{value:"src"}}),false);
+ const noSource={...input,source:null,rules:[input.rules[0]]};
+ assert.equal(logFilterCreateBody({name:"New filter",cust_id:"tenant-a",content:JSON.stringify({dev_type:"",dev_type_label:"",
+  rules:{src_ip:{type:"ip",op:"matches",value:["192.0.2.0/24"]}}})},noSource),true);
 });
