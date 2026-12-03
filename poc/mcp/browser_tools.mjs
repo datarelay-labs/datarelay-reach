@@ -29,6 +29,8 @@ const tools=[
    model({start:epochMs,end:epochMs,limit:{type:"integer",minimum:1,maximum:50},
      offset:{type:"integer",minimum:0,maximum:499},min_score:{type:"number",minimum:0,maximum:100}},
      ["start","end","limit","offset"])],
+ ["count_events","Count events by UTC minute in the current native tenant over a window of up to one hour",
+   model({start:epochMs,end:epochMs,min_score:{type:"number",minimum:0,maximum:100}},["start","end"])],
  ["preview_query","Test a supported saved query in a time window or evaluate an ATH threshold by reading its saved definition and query",
    model({kind:choice("saved_query","ath"),id:identifier,start:epochMs,end:epochMs})],
  ["preview","Return a separate masked image of the current approved DP viewport for model inspection",model()],

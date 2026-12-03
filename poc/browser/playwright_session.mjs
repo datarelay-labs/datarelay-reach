@@ -143,7 +143,9 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
-    search_events:input=>readBrowserInventory("event.search",input),preview_query:previewQuery,post_install_audit:async checks=>{
+    search_events:input=>readBrowserInventory("event.search",input),
+    count_events:input=>readBrowserInventory("event.count_by_minute",input),
+    preview_query:previewQuery,post_install_audit:async checks=>{
     if(auditing)return {status:"BROWSER_BUSY"};
     auditing=true;
     try{return await inspectPostInstall(guarded,checks);}

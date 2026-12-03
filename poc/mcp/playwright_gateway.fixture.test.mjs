@@ -13,11 +13,12 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:120000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode;
+ let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode;
  const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
  const timestamp=Date.UTC(2026,11,1);
  const searchWindow={start:timestamp-1000,end:timestamp+1000,offset:0,limit:2,min_score:70};
+ const countWindow={start:timestamp-1000,end:timestamp+1000,min_score:70};
  const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
    {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
  ]}]};
@@ -56,6 +57,16 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
        let raw="";
        for await(const chunk of req)raw+=chunk;
        const {query}=JSON.parse(raw);
+       if(query.size===0){
+         aggregations++;
+         assert.deepEqual(query,{size:0,timeout:"2s",track_total_hits:false,
+           query:{constant_score:{filter:{bool:{must:[{range:{timestamp:{gte:countWindow.start,lte:countWindow.end}}},
+             {range:{score:{gte:70}}},{term:{"tenantid.keyword":"fixture-tenant"}}]}}}},
+           aggs:{events_by_minute:{date_histogram:{field:"timestamp",fixed_interval:"1m",min_doc_count:1}}}});
+         if(aggregationMode==="denied")return json({},403);
+         return json({data:{timed_out:false,_shards:{failed:aggregationMode==="partial"?1:0},aggregations:{
+           events_by_minute:{buckets:aggregationMode==="empty"?[]:[{key:timestamp,doc_count:1}]}}}});
+       }
        if(Object.hasOwn(query,"from")){
          searches++;
          assert.deepEqual([query.from,query.size],[0,2]);
@@ -161,6 +172,8 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await call("browser_snapshot"),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_search_events",searchWindow),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("browser_count_events",countWindow),{status:"AUTH_REQUIRED"});
+   assert.equal(aggregations,0);
    assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"AUTH_REQUIRED"});
    assert.deepEqual(await call("browser_post_install_audit"),{status:"AUTH_REQUIRED"});
    assert.equal(await binding.returnControl(),true);
@@ -193,6 +206,18 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.deepEqual(await binding.inspectVisibleAlert(),{status:"SURFACE_NOT_OBSERVED"});
    assert.deepEqual(await call("browser_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT"});
    assert.equal(searches,0);
+   assert.deepEqual(await call("browser_count_events",{...countWindow,aggs:{}}),{status:"INVALID_INPUT"});
+   assert.equal(aggregations,0);
+   const countResult={window_start:countWindow.start,window_end:countWindow.end,completeness:"unverified"};
+   assert.deepEqual(await call("browser_count_events",countWindow),
+     {status:"OK",data:{items:[{minute_start:timestamp,event_count:1}],...countResult}});
+   aggregationMode="empty";
+   assert.deepEqual(await call("browser_count_events",countWindow),{status:"OK",data:{items:[],...countResult}});
+   aggregationMode="denied";
+   assert.deepEqual(await call("browser_count_events",countWindow),{status:"FORBIDDEN"});
+   aggregationMode="partial";
+   assert.deepEqual(await call("browser_count_events",countWindow),{status:"UPSTREAM_ERROR"});
+   assert.equal(aggregations,4);
    const checked=await call("browser_search_events",searchWindow);
    assert.equal(checked.status,"OK");
    assert.deepEqual(checked.data.items,[{timestamp,score:80,alert:{id:alertId,index:alertIndex}}]);

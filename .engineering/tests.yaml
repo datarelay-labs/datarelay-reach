@@ -117,6 +117,7 @@ scenarios:
       - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate masked JPEG preview only after hand-back"
       - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
       - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
+      - "MCP minute counts use the fixed tenant histogram and distinguish empty windows, native denial and partial shard failure"
       - "visible Case readback verifies an exact related Alert in the native Case roster and in the current tenant's SER data"
       - "post-installation IDS audit reads saved Home/External settings and rechecks native sensor assignment without reporting propagation"
       - "focused Private IP audit verifies the exact saved IPv4 CIDR independently of sensor IDS Home Network"
