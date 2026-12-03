@@ -13,6 +13,8 @@ const layoutEntry={oneOf:[
  object({id:identifier,col_start:coordinate,col_end:coordinate,row_start:coordinate,row_end:coordinate}),
  object({id:identifier,density_layouts:object({"12":grid,"16":grid,"24":grid})})
 ]};
+const caseStatus={enum:["Escalated","New","In Progress","Resolved","Cancelled"]};
+const caseResolution={enum:["","False Positive","Benign","True Positive"]};
 const timestamp={type:"integer",minimum:0};
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
@@ -35,6 +37,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
+ spec("case.status.update","Change a Case status using its current status and resolution","case",
+  object({id:identifier,expected_status:caseStatus,expected_resolution:caseResolution,status:caseStatus,resolution:caseResolution}),
+  object({id:identifier,status:caseStatus,resolution:caseResolution,alert_update_requested:{const:false}}),"write"),
  spec("system.notification.settings","Read saved system notification flags","system",object({}),
   object(Object.fromEntries(notificationFlags.map(flag=>[flag,{type:"boolean"}])))),
  spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
@@ -73,6 +78,13 @@ export function createPublicNativeDispatcher(proof){
    }
    case "dashboard.custom.create":{
     const result=await proof.createDashboardCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "case.status.update":{
+    const keys=["id","expected_status","expected_resolution","status","resolution"];
+    if(Reflect.ownKeys(parameters).length!==keys.length||!keys.every(key=>Object.hasOwn(parameters,key)&&typeof parameters[key]==="string")||
+       !validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
+    const result=await proof.updateCaseStatusCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "case.rename":{

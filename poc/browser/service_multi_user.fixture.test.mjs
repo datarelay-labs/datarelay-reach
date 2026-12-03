@@ -87,7 +87,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
- let caseUpdates=0,leakedEffectHeaders=0;
+ let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0;
+const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
  let dashboardChartDrift=false,dashboardChartReads=0;
@@ -191,13 +192,20 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
       let raw="";
       for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw);
+      if(Object.hasOwn(body,"status")){
+       if(!["Escalated","New","In Progress","Resolved","Cancelled"].includes(body.status))return res.writeHead(422).end("{}");
+       statusUpdates++;statusBodies.push(raw);
+       const prior=caseStates.get(caseId);
+       caseStates.set(caseId,{status:body.status,resolution:Object.hasOwn(body,"resolution")?body.resolution:prior.resolution});
+       return json({});
+      }
       if(Object.keys(body).length!==1||typeof body.name!=="string")return res.writeHead(422).end("{}");
       caseUpdates++;
       caseNames.set(caseId,body.name);
       return json({});
      }
      return json({data:{_id:caseId,cust_id:caseId==="foreign-case"?"foreign":"tenant-"+name,
-      org_id:"org-"+label,name:caseNames.get(caseId),status:"New",severity:"Low"}});
+      org_id:"org-"+label,name:caseNames.get(caseId),status:caseStates.get(caseId)?.status??"New",resolution:caseStates.get(caseId)?.resolution??"",severity:"Low"}});
     }
     if(req.url==="/fixture-inventory"&&hasSession){
      reviewedPageHits++;
@@ -678,6 +686,22 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
     assert.equal(caseUpdates,1);
     assert.equal(caseNames.get("case-1"),"Renamed");
     assert.equal((await rename("case-1","Initial","Renamed")).status,"CONFLICT");
+    assert.equal(caseUpdates,1);
+    const setStatus=(id,expected_status,expected_resolution,status,resolution)=>call(a,"execute_operation",
+      {operation_id:"case.status.update",parameters:{id,expected_status,expected_resolution,status,resolution}}).then(parse);
+    assert.equal((await setStatus("case-1","Escalated","","In Progress","")).status,"CONFLICT");
+    assert.equal((await setStatus("foreign-case","New","","In Progress","")).status,"FORBIDDEN");
+    assert.equal((await setStatus("read-only-case","New","","In Progress","")).status,"FORBIDDEN");
+    assert.equal((await setStatus("case-1","New","","Cancelled","False Positive")).status,"INVALID_INPUT");
+    assert.equal(statusUpdates,0);
+    assert.deepEqual(await setStatus("case-1","New","","In Progress",""),
+      {status:"OK",data:{id:"case-1",status:"In Progress",resolution:"",alert_update_requested:false}});
+    assert.deepEqual(statusBodies,['{"status":"In Progress"}']);
+    assert.equal((await setStatus("case-1","New","","Resolved","Benign")).status,"CONFLICT");
+    assert.deepEqual(await setStatus("case-1","In Progress","","Resolved","Benign"),
+      {status:"OK",data:{id:"case-1",status:"Resolved",resolution:"Benign",alert_update_requested:false}});
+    assert.equal(statusBodies[1],'{"status":"Resolved","resolution":"Benign","update_alerts":false}');
+    assert.equal(statusUpdates,2);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
