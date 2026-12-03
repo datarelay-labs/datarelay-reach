@@ -102,14 +102,20 @@ async function openSession(app){
    if(!ok)blockedAtRelay.push(request.method+" "+request.url.pathname);
    return ok;
  }});
- const browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
- const context=await browser.newContext({viewport:{width:1000,height:700},serviceWorkers:"block",acceptDownloads:false});
- const page=await context.newPage();
- const verify=async()=>({authenticated:true});
- const artifacts=createSessionArtifacts({origin:app.origin,verify});
- const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,captureAllowed:surface=>surface==="page"});
- return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
-   async close(){gate.close();artifacts.close();await browser.close();await relay.close();}};
+ let browser;
+ try{
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
+  const context=await browser.newContext({viewport:{width:1000,height:700},serviceWorkers:"block",acceptDownloads:false});
+  const page=await context.newPage();
+  const verify=async()=>({authenticated:true});
+  const artifacts=createSessionArtifacts({origin:app.origin,verify});
+  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,captureAllowed:surface=>surface==="page"});
+  return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
+    async close(){gate.close();artifacts.close();try{await browser.close();}finally{await relay.close();}}};
+ }catch(error){
+  try{await browser?.close();}finally{await relay.close();}
+  throw error;
+ }
 }
 function allowFixtureReads(session,cfg,...pages){
  session.gate.permitReads(["/",cfg.start,cfg.base+"/items",cfg.base+"/history","/static",...pages]);
