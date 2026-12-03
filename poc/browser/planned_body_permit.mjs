@@ -65,6 +65,18 @@ export function savedQueryCreateBody(body,parameters){
  return JSON.stringify(body.conditions)===JSON.stringify(expected);
 }
 
+// Case creation from exact SER alert references, in the order requested.
+export function caseCreateBody(body,parameters){
+ if(Object.keys(body).length!==2||!Object.hasOwn(body,"cust_id")||!Object.hasOwn(body,"alerts"))return false;
+ const alerts=parameters?.alerts;
+ if(!identifier.test(body.cust_id)||!Array.isArray(alerts)||alerts.length<1||alerts.length>100||
+    !Array.isArray(body.alerts)||body.alerts.length!==alerts.length)return false;
+ return alerts.every((alert,index)=>{
+  const sent=body.alerts[index];
+  return plain(sent)&&Object.keys(sent).length===2&&sent._index===alert._index&&sent._id===alert._id;
+ });
+}
+
 // Sensor Profile assignment to one sensor.
 export function sensorAssignmentBody(body,parameters){
  if(Object.keys(body).length!==2||!Object.hasOwn(body,"policy_grp")||!Array.isArray(body.entities)||body.entities.length!==1)

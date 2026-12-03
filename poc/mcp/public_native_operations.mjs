@@ -92,6 +92,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,cust_id:identifier,name:string,disabled:{type:"boolean"}}),"write"),
  spec("query.saved.create","Create a saved query matching one event type","detection",
   object({name:queryName,event_type:{type:"string",minLength:1,maxLength:256}}),object({id:identifier,name:queryName}),"write"),
+ spec("case.create","Create a Case from exact SER alert references in the session tenant","case",
+  object({alerts:{type:"array",minItems:1,maxItems:100,items:object({_index:{type:"string",pattern:"^aella-ser-[a-z0-9_.-]+$",maxLength:256},_id:identifier})}}),
+  object({id:identifier,alert_count:{type:"integer",minimum:1}}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -128,6 +131,11 @@ export function createPublicNativeDispatcher(proof){
    }
    case "query.saved.create":{
     const result=await proof.createSavedQueryCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "case.create":{
+    if(Reflect.ownKeys(parameters).length!==1||!Array.isArray(parameters.alerts)||parameters.alerts.length>100)return {status:"INVALID_INPUT"};
+    const result=await proof.createCaseCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

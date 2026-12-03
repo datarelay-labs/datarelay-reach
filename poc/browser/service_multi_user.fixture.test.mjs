@@ -99,6 +99,7 @@ const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabl
 let triageWrites=0;
 const queryCreateBodies=[],createdQueries=new Map();
 let queryCreates=0;
+const caseCreateBodies=[];let caseCreates=0,createdCaseAlerts=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
@@ -263,6 +264,28 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      if(lookupId)return lookups.has(lookupId)?json({data:row(lookupId)}):res.writeHead(404).end("{}");
      return json({data:[...lookups.keys()].map(row)});
     }
+    if(hasSession&&req.method==="POST"&&req.url==="/api/asset_events"){
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const clauses=JSON.parse(raw).query?.query?.constant_score?.filter?.bool?.should??[],hits=[];
+     for(const clause of clauses){
+      const index=clause.bool.filter[0].term._index;
+      for(const id of clause.bool.filter[1].ids.values)
+       if(!id.startsWith("missing"))hits.push({_index:index,_id:id,_source:{tenantid:id.startsWith("foreign")?"foreign":tenant}});
+     }
+     return json({data:{timed_out:false,_shards:{failed:0},hits:{hits}}});
+    }
+    if(hasSession&&req.method==="POST"&&req.url==="/api/cases"){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     if(JSON.stringify(Object.keys(body))!==JSON.stringify(["cust_id","alerts"])||body.cust_id!==tenant)return res.writeHead(422).end("{}");
+     caseCreates++;caseCreateBodies.push(raw);createdCaseAlerts=body.alerts;
+     return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:{_id:"case-new",cust_id:tenant,org_id:"org-"+label}}));
+    }
+    if(hasSession&&req.url==="/api/cases/case-new"&&caseCreates)return json({data:{_id:"case-new",cust_id:tenant,org_id:"org-"+label}});
+    if(hasSession&&req.url==="/api/cases/case-new/alerts"&&caseCreates)return json({data:createdCaseAlerts.map(({_index,_id})=>({_index,_id}))});
     const triageUrl=new URL(req.url,"http://fixture"),triageId=/^\/api\/auto_triage_management\/([A-Za-z0-9_-]+)$/u.exec(triageUrl.pathname)?.[1];
     if(hasSession&&(triageUrl.pathname==="/api/auto_triage_management"||triageId)){
      const tenant="tenant-"+name;
@@ -773,7 +796,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(dashboards.size,1,"a changed body must not reach the native create handler");
     assert.equal(leakedEffectHeaders,0);
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
-    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"case.create",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"dashboard.custom.rename",parameters:{}})),{status:"UNVERIFIED_OPERATION"});
     const target={surface:"page",path:"/fixture-inventory"};
     assert.equal(parse(await call(a,"browser_navigate",target)).status,"INVALID_INPUT");
     assert.equal(reviewedPageHits,0);
@@ -901,6 +924,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(queryCreateBodies[0],JSON.stringify({name:"New query",cust_id:triageTenant,
       conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}));
     assert.equal(queryCreates,1);
+    const cc=alerts=>wl("case.create",{alerts}),ref=id=>({_index:"aella-ser-fixture",_id:id});
+    assert.equal((await cc([])).status,"INVALID_INPUT");
+    assert.equal((await cc([ref("alert-1"),ref("alert-1")])).status,"INVALID_INPUT");
+    assert.equal((await cc([{_index:"other-index",_id:"alert-1"}])).status,"INVALID_INPUT");
+    assert.equal((await cc([ref("missing-1")])).status,"NOT_OBSERVED");
+    assert.equal((await cc([ref("foreign-1")])).status,"FORBIDDEN");
+    assert.equal(caseCreates,0);
+    assert.deepEqual(await cc([ref("alert-1"),ref("alert-2")]),{status:"OK",data:{id:"case-new",alert_count:2}});
+    assert.equal(caseCreateBodies[0],JSON.stringify({cust_id:triageTenant,alerts:[ref("alert-1"),ref("alert-2")]}));
+    assert.equal(caseCreates,1);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
