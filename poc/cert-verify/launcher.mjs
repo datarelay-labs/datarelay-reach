@@ -5,6 +5,7 @@
 // prerequisite, config or secret is a hard startup failure with a code only.
 //
 //   node poc/cert-verify/launcher.mjs --config deployment.json --target target.json --owner-secret-file /path/secret
+import {execFileSync} from "node:child_process";
 import {open,constants} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
@@ -150,7 +151,7 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  return Object.freeze({runtime,shutdown});
 }
 
-export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
+export async function startServiceLauncher({configPath,membersPath,sourceRevision,loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
@@ -184,13 +185,39 @@ export async function startServiceLauncher({configPath,membersPath,loginTtlMs=10
    log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
   }finally{reloading=false;}
  };
- const stopReload=()=>processHandle.removeListener("SIGHUP",onReload);
+ const onOccupancy=()=>log(JSON.stringify({event:"occupancy",...occupancy(runtime)}));
+ const stopSignals=()=>{
+  processHandle.removeListener("SIGHUP",onReload);
+  processHandle.removeListener("SIGUSR2",onOccupancy);
+ };
  processHandle.on("SIGHUP",onReload);
+ processHandle.on("SIGUSR2",onOccupancy);
  const installed=installGracefulShutdown(runtime,{process:processHandle,
-   onResult:result=>{stopReload();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code,...(result.reason?{reason:result.reason,cleanup:cleanupCounts(runtime)}:{})}));}});
- const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopReload();return installed.dispose(...args);}});
- log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions}));
+   onResult:result=>{stopSignals();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code,...(result.reason?{reason:result.reason,cleanup:cleanupCounts(runtime)}:{})}));}});
+ const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopSignals();return installed.dispose(...args);}});
+ log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions,
+  ...(typeof sourceRevision==="string"&&/^[a-f0-9]{40}$/u.test(sourceRevision)?{source_revision:sourceRevision}:{})}));
  return Object.freeze({runtime,shutdown});
+}
+
+function occupancy(runtime){
+ try{
+  const health=runtime.health(),cleanup=health?.cleanup,transport=cleanup?.transport;
+  const counts={native_reservations:cleanup?.native_reservations,
+   pending_native_preparation:cleanup?.pending_native_preparation,active_transports:transport?.active_transports,
+   pending_allocations:transport?.pending_allocations,disposing:transport?.disposing,quarantined:transport?.quarantined,
+   open_sockets:transport?.open_sockets};
+  if(health.state==="RUNNING"&&Object.values(counts).every(value=>Number.isSafeInteger(value)&&value>=0))
+   return {available:true,...counts};
+ }catch{}
+ return {available:false};
+}
+
+function checkoutRevision(){
+ try{
+  return execFileSync("git",["rev-parse","--verify","HEAD"],{cwd:new URL("../../",import.meta.url),
+   encoding:"utf8",timeout:2000,stdio:["ignore","pipe","ignore"]}).trim();
+ }catch{return undefined;}
 }
 
 // Aggregate, non-identifying cleanup counters for a shutdown that did not finish.
@@ -216,7 +243,7 @@ function parseArguments(argv){
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- try{const values=parseArguments(process.argv.slice(2));await (values.membersPath?startServiceLauncher(values):startLauncher(values));}
+ try{const values=parseArguments(process.argv.slice(2));await (values.membersPath?startServiceLauncher({...values,sourceRevision:checkoutRevision()}):startLauncher(values));}
  catch(error){
    process.stderr.write(JSON.stringify({event:"startup_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"STARTUP_FAILED"})+"\n");
    process.exit(1);

@@ -56,6 +56,28 @@ test("service launcher builds the member channel from the roster and stops clean
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
 
+test("central occupancy reports authorized local aggregate state and a validated checkout revision",async()=>{
+ const paths=await workspace(),f=fakes(),revision="a".repeat(40);
+ let state="RUNNING";
+ try{
+  const started=await startServiceLauncher({...paths,sourceRevision:revision,log:f.log,processHandle:f.proc,
+   preflight:f.preflight,openRuntime:async(...args)=>({...await f.openRuntime(...args),
+    health:()=>({state,cleanup:{native_reservations:1,pending_native_preparation:0,private:"fixture-secret",
+     transport:{active_transports:1,pending_allocations:0,disposing:0,quarantined:0,open_sockets:0,private:"fixture-secret"}}})})});
+  assert.equal(JSON.parse(f.lines[0]).source_revision,revision);
+  f.proc.emit("SIGUSR2");
+  assert.deepEqual(JSON.parse(f.lines[1]),{event:"occupancy",available:true,native_reservations:1,pending_native_preparation:0,
+   active_transports:1,pending_allocations:0,disposing:0,quarantined:0,open_sockets:0});
+  state="STOPPING";
+  f.proc.emit("SIGUSR2");
+  assert.deepEqual(JSON.parse(f.lines[2]),{event:"occupancy",available:false});
+  f.proc.emit("SIGTERM");await settle();
+  assert.equal(f.proc.listenerCount("SIGUSR2"),0);
+  assert.doesNotMatch(f.lines.join("\n"),/fixture-secret/u);
+  started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
 test("service launcher refuses personal mode, loose permissions, malformed rosters and unready prerequisites",async()=>{
  const f=fakes();
  const run=paths=>startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});

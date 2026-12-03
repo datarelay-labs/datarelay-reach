@@ -56,3 +56,19 @@ This runbook exercises the browser and U14 path on the bound candidate. The full
 5. **Verify independently.** Download the original and both outputs from the client. Compare the PNG byte count and SHA-256 with capture metadata and run the U14 verifier above on each document. Open the final rendered presentation and document and check the picture and template placement. Exercise ordinary reconnect in the same authorized run, then verify logout or revocation removes access to the capture. Record only the private run evidence, candidate and client labels, timings, verifier results and rendered visibility. Exclude credentials, tokens, cookies, login recordings and DP payloads from the work packet.
 
 Current audited candidate status for these real-client steps is **NOT_RUN**. The service's Chromium-backed synthetic fixture establishes scoped PNG delivery, and the local rendering fixture establishes archive and render verification. These are separate evidence from the guided real session.
+
+## Limited real-DP browser check on dev
+
+This read-only check can run as soon as the authorized dev candidate is verified. It covers one real sign-in and a short Generic Browser workflow. Record `NOT_RUN`, `PARTIAL`, `FAIL` or `PASS_LIMITED_BROWSER` for each client and candidate.
+
+1. Before the user connects, record the exact pushed and running dev revision, affected CI, loopback transport probe, approved DP build match, the browser scopes actually provisioned, and the credential-free viewer finding. Use a known reviewed surface as the baseline. Record an extra route family as `NOT_CONFIGURED` if the private roster has no reviewed contract for that DP. Keep the full gate statuses separate.
+2. In a fresh conversation, connect the dev MCP connector and submit the single request below. When the native viewer opens, the user completes normal sign-in and MFA there and returns control. Continue in the same conversation. The request needs no DP credentials, file uploads, template or a second prompt.
+3. Check that the assistant returned an observed baseline and at least one further reviewed UI surface using live references, evidence that the further page or its data rendered, and the result of original PNG capture. Missing permitted data or incomplete rendering is `PARTIAL`. An authenticated denial or loader failure remains an observed finding. An unconfigured family stays separately marked `NOT_CONFIGURED`. If an approved extra family is available, check two allowed objects and record whether both navigate and render the associated data without additional approval. The assistant should end the run-owned native session after collecting evidence.
+
+Copy once into a connected ChatGPT or Claude conversation:
+
+> 승인된 dev 서비스에서 현재 DP에 대한 읽기 전용 Generic Browser 점검을 시작해 주세요. 신뢰 로그인 화면이 열리면 제가 로그인과 MFA를 하고 **Return control**을 누릅니다. 그 뒤 같은 대화에서 계속하세요. 브라우저 도구로 Dashboard를 관찰하고 현재 화면에서 찾은 링크 또는 버튼으로 Alerts나 Cases를 열어 주세요. 가능한 경우 관련 화면이나 Timeline 탭을 열고, 화면에서 직접 확인한 제목·탭 상태·데이터 표시 여부를 기록하세요. 허용된 보기에 대해 FHD 원본 PNG를 캡처하고 크기·바이트 수·SHA-256을 기록하세요. 읽기 요청이 차단되면 각 단계의 상태와 `EFFECT_BLOCKED`에 있는 `method`, 마스킹된 `path`, `class`, `destination`만 기록하세요. 쿼리 값, 원본 URL, 로그인 링크나 비밀은 기록하지 마세요. 정책에 걸린 동작을 API로 대신 실행하거나 쓰기 작업을 시도하지 마세요. 승인된 화면에서 계속할 수 있으면 결과를 모은 뒤 이 점검 세션을 종료하세요.
+
+### Formal acceptance still required
+
+The formal record remains open until the same exact candidate completes Surface Reconciliation, U01–U15, G01–G06 and independent R09 review. This includes real role and tenant isolation, ten-user same/mixed-DP load, host egress and lifecycle evidence, and actual ChatGPT and Claude materialization of the original PNG, both user-supplied Office templates, rendered placement and embedded hash equality. A limited browser check does not satisfy those gates. The historical actual-client loader finding stays open until reproduced and explained or formally disposed with real evidence.
