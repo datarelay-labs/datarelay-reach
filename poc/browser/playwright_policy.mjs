@@ -52,6 +52,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
      lookupResource.test(path)||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
      (receiverResource.test(path)&&(!url.search||tenantQuery.test(url.search)))||
+     (path==="/api/system-config/dhcp_lease_period"&&tenantQuery.test(url.search))||
      (builtinParserDetail.test(path)&&parserScopeQuery.test(url.search))||
      sensorReadResource(url)||staticAsset.test(path);
    return false;

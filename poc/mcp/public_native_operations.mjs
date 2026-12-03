@@ -91,6 +91,10 @@ export const publicNativeOperations=freeze([
   object({id:identifier,status:caseStatus,resolution:caseResolution,alert_update_requested:{const:false}}),"write"),
  spec("system.notification.settings","Read saved system notification flags","system",object({}),
   object(Object.fromEntries(notificationFlags.map(flag=>[flag,{type:"boolean"}])))),
+ spec("system.dhcp_lease_period","Read the native DHCP lease period for the active tenant","system",object({}),
+  object({val_num:{type:"number"}})),
+ spec("system.dhcp_lease_period.update","Change an existing tenant DHCP lease period using its current native value","system",
+  object({expected:{type:"number"},value:{type:"number"}}),object({val_num:{type:"number"}}),"write"),
  spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
   object({source:syslogValue,parser:syslogValue,event_type:syslogValue,start:timestamp,end:timestamp}),
   object({window_start:timestamp,window_end:timestamp,reported_total:timestamp,completeness:{const:"unverified"},
@@ -148,10 +152,15 @@ export function createPublicNativeDispatcher(proof){
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id,parameters);
    case "system.notification.settings":
+   case "system.dhcp_lease_period":
    case "system.cluster_health":
    case "license.overview":
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id);
+   case "system.dhcp_lease_period.update":{
+    const result=await proof.updateDhcpLeaseCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
    case "ingestion.syslog.verify":
     return proof.inspectInventoryCandidate(id,parameters);
    case "parser.builtin.activate":{

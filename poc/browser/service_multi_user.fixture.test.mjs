@@ -113,6 +113,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    rule:{tier1:"on",tier2:"silent",experimental:"off"}}}};
  let detectionWrites=0,createdDetection=null;
  let parserWrites=0,parserStatus="inactive";
+ let leaseValue=73,leaseWrites=0;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
  let dashboardChartDrift=false,dashboardChartReads=0;
@@ -152,6 +153,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
+    if(req.url==="/api/system-config/dhcp_lease_period?cust_id=tenant-alice-dp"&&req.method==="GET"&&name==="alice-dp"&&hasSession)
+     return json({data:{key:"dhcp_lease_period",cust_id:"tenant-alice-dp",org_id:"org-A",val_num:leaseValue}});
+    if(req.url==="/api/system-config/dhcp_lease_period"&&req.method==="PUT"&&name==="alice-dp"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     assert.deepEqual(JSON.parse(raw),{key:"dhcp_lease_period",cust_id:"tenant-alice-dp",val_num:74});
+     leaseWrites++;
+     leaseValue=74;
+     return json({});
+    }
     if(req.url==="/api/cluster_resources"&&hasSession)
      return json({data:[{_id:"fixture-resource-a",status:"connected"},{_id:"fixture-resource-b",status:"disconnected"}]});
     if(req.url==="/api/license"&&hasSession){
@@ -914,6 +926,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
     assert.deepEqual(parse(await call(a,"execute_operation",{...receiver,parameters:{...receiver.parameters,cust_id:"foreign"}})),{status:"INVALID_INPUT"});
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+    const lease={operation_id:"system.dhcp_lease_period",parameters:{}};
+    assert.deepEqual(parse(await call(a,"execute_operation",lease)),{status:"OK",data:{val_num:73}});
+    assert.deepEqual(parse(await call(b,"execute_operation",lease)),{status:"FORBIDDEN"});
+    const updateLease=(member,expected)=>call(member,"execute_operation",{operation_id:"system.dhcp_lease_period.update",
+     parameters:{expected,value:74}}).then(parse);
+    assert.equal((await updateLease(b,73)).status,"FORBIDDEN");
+    assert.equal((await updateLease(a,72)).status,"CONFLICT");
+    assert.equal(leaseWrites,0);
+    assert.deepEqual(await updateLease(a,73),{status:"OK",data:{val_num:74}});
+    assert.deepEqual(parse(await call(a,"execute_operation",lease)),{status:"OK",data:{val_num:74}});
+    assert.equal(leaseWrites,1);
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.cluster_health",parameters:{}})),
      {status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
     const license={operation_id:"license.overview",parameters:{}};

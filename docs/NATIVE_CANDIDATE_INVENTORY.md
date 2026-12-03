@@ -6,7 +6,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 |---|---|---|
 | `allowSystemTimezoneUpdate` | `updateSystemTimezone` | Private candidate |
 | `allowOrganizationAiSettings` | `updateOrganizationAiSetting` | Private candidate |
-| `allowDhcpUpdate` | `updateDhcpLease` | Private candidate |
+| `allowDhcpUpdate` | `updateDhcpLease` | `system.dhcp_lease_period.update` |
 | `allowSavedQueryRename` | `renameSavedQuery` | `query.saved.rename` |
 | `allowSavedQueryCreate` | `createSavedQuery` | `query.saved.create` |
 | `allowDashboardCreate` | `createDashboard` | `dashboard.custom.create` |

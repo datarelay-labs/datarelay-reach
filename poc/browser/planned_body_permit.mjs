@@ -125,3 +125,10 @@ export function detectionPreferenceBody(body,{id,preference,mode}){
  return plain(selected)&&Object.hasOwn(selected,preference)&&selected[preference]===mode&&
   ["on","silent","off"].includes(mode);
 }
+
+export function dhcpLeaseBody(body,{value}){
+ const keys=["key","cust_id","val_num"];
+ return Object.keys(body).length===keys.length&&keys.every(key=>Object.hasOwn(body,key))&&
+  body.key==="dhcp_lease_period"&&typeof body.cust_id==="string"&&identifier.test(body.cust_id)&&
+  Number.isFinite(value)&&body.val_num===value;
+}
