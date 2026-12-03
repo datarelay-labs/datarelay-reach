@@ -59,10 +59,10 @@ async function inspectIdsAssignment(read,{sensor_id,profile_id}){
 
 export async function inspectPostInstall(proof,checks={}){
  if(!plain(checks)||Reflect.ownKeys(checks).some(key=>!["inventory","syslog","ath","alert","sensor_ids","private_ip","custom_geo",
-   "notification_settings"].includes(key)))return {status:"INVALID_INPUT"};
- const {syslog,ath,alert,sensor_ids,private_ip,custom_geo,inventory=true,notification_settings=false}=checks;
+   "notification_settings","receiver"].includes(key)))return {status:"INVALID_INPUT"};
+ const {syslog,ath,alert,sensor_ids,private_ip,custom_geo,receiver,inventory=true,notification_settings=false}=checks;
  if(typeof inventory!=="boolean"||typeof notification_settings!=="boolean"||
-    (!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip&&!custom_geo&&!notification_settings)||
+    (!inventory&&!syslog&&!ath&&!alert&&!sensor_ids&&!private_ip&&!custom_geo&&!notification_settings&&!receiver)||
     (Object.hasOwn(checks,"syslog")&&(!exact(syslog,["source","parser","event_type","start","end"])||
       ![syslog.source,syslog.parser,syslog.event_type].every(scalar)||!timestamp(syslog.start)||!timestamp(syslog.end)||
       syslog.end<=syslog.start||syslog.end-syslog.start>3600000))||
@@ -74,7 +74,8 @@ export async function inspectPostInstall(proof,checks={}){
     (Object.hasOwn(checks,"sensor_ids")&&(!exact(sensor_ids,["sensor_id","profile_id"])||
       !id(sensor_ids.sensor_id)||!id(sensor_ids.profile_id)))||
     (Object.hasOwn(checks,"private_ip")&&(!exact(private_ip,["cidr"])||!isPrivateIpCidr(private_ip.cidr)))||
-    (Object.hasOwn(checks,"custom_geo")&&(!exact(custom_geo,["ip"])||!isCustomGeoIp(custom_geo.ip))))
+    (Object.hasOwn(checks,"custom_geo")&&(!exact(custom_geo,["ip"])||!isCustomGeoIp(custom_geo.ip)))||
+    (Object.hasOwn(checks,"receiver")&&(!exact(receiver,["id"])||!id(receiver.id))))
    return {status:"INVALID_INPUT"};
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  const version=await attempt(()=>proof.inspectSystemCandidate("system.version"));
@@ -163,6 +164,17 @@ export async function inspectPostInstall(proof,checks={}){
      observations.custom_geo={status:override?"OVERRIDE_SAVED":"OVERRIDE_NOT_SAVED",ip,override,event_effect:"NOT_VERIFIED"};
      if(override)configurationReadback="PARTIAL";
    }else observations.custom_geo={status:knownFailure(result.status)};
+ }
+ if(receiver){
+   const result=await attempt(()=>proof.inspectInventoryCandidate("receiver.detail",{id:receiver.id}));
+   if(result.status==="AUTH_REQUIRED")return result;
+   const row=result.data;
+   if(result.status==="OK"&&row?.id===receiver.id&&scalar(row.name)&&scalar(row.type)&&
+      (!Object.hasOwn(row,"connection_status")||scalar(row.connection_status))){
+     observations.receiver={status:"OBSERVED",id:receiver.id,name:row.name,type:row.type,
+       ...(Object.hasOwn(row,"connection_status")?{connection_status:row.connection_status}:{}),telemetry:"NOT_VERIFIED"};
+     configurationReadback="PARTIAL";
+   }else observations.receiver={status:knownFailure(result.status)};
  }
  if((await attempt(proof.status)).authenticated!==true)return {status:"AUTH_REQUIRED"};
  return {status:"OK",data:{observations,verification:{configuration_readback:configurationReadback,ingestion,
