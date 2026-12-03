@@ -43,7 +43,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowSensorIdsNetworks` | `updateSensorIdsNetworks` | Private candidate |
 | `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Private candidate |
 | `allowDetectionTenantAssignment` | `assignDetectionProfile` | Private candidate |
-| `allowDetectionProfileCreate` | `createDetectionProfile` | Private candidate |
+| `allowDetectionProfileCreate` | `createDetectionProfile` | `detection.profile.create` |
 | `allowDetectionProfileRename` | `renameDetectionProfile` | `detection.profile.rename` |
 | `allowDetectionPreferenceUpdate` | `updateDetectionPreference` | Private candidate |
 | `allowTrafficGroupCreate` | `createTrafficGroup` | Private candidate |

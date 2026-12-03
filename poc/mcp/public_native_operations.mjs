@@ -27,6 +27,8 @@ const policyGroup={type:"string",minLength:1,maxLength:256};
 const profileRef=object({profile_id:identifier,policy_group:policyGroup});
 const validProfileName=value=>typeof value==="string"&&value.trim()&&/^[A-Za-z0-9 _.():&-]+$/u.test(value)&&Buffer.byteLength(value)<=256;
 const timestamp={type:"integer",minimum:0};
+const licenseStates=["valid","expiring","expired","stopped"];
+const idsNetwork=object({mode:{enum:["any","private","public","specific"]},cidrs:{type:"array",items:string}});
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
  if(value&&typeof value==="object"&&!Object.isFrozen(value)){
@@ -44,8 +46,17 @@ const spec=(operation_id,summary,area,parameters,result,effect="read")=>({
 export const publicNativeOperations=freeze([
  spec("system.version","Read the native software version","system",object({}),
   object({software_version:string})),
+ spec("system.cluster_health","Summarize native connected and disconnected cluster resources","system",object({}),
+  object({connected:timestamp,disconnected:timestamp,completeness:{const:"unverified"}})),
+ spec("license.overview","Read native platform license status and capacity without activation data","system",object({}),
+  object({platform_status:{enum:licenseStates},edition:{enum:["free_tier","qa","trial","production"]},
+   expiration:{type:["integer","null"]},purchased_sensors:{type:["integer","null"]},
+   add_on_status_counts:object(Object.fromEntries([...licenseStates,"unknown"].map(state=>[state,timestamp])))})),
  spec("receiver.detail","Read a receiver by exact ID in native scope","sensor",object({id:identifier}),
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
+ spec("sensor.ids.networks.read","Read the saved HOME_NET and EXTERNAL_NET modes of one Sensor Profile","sensor",
+  object({id:identifier}),object({id:identifier,networks:object({home:idsNetwork,external:idsNetwork}),
+   propagation:{const:"NOT_VERIFIED"}})),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
  spec("receiver.list","List the session tenant's receivers","sensor",object({}),
@@ -106,6 +117,9 @@ export const publicNativeOperations=freeze([
  spec("detection.profile.rename","Rename a Detection Profile while preserving settings and tenant assignments","detection",
   object({id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
   object({id:identifier,name:string,tenant_count:{type:"integer",minimum:0}}),"write"),
+ spec("detection.profile.create","Create an unassigned Detection Profile using native defaults","detection",
+  object({name:{type:"string",minLength:1,maxLength:256,pattern:"^[A-Za-z0-9_ -]+$"}}),
+  object({id:identifier,name:string,tenant_count:{const:0}}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -119,11 +133,14 @@ export function createPublicNativeDispatcher(proof){
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectSystemCandidate(id);
    case "receiver.detail":
+   case "sensor.ids.networks.read":
    case "query.saved.detail":
     if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id,parameters);
    case "system.notification.settings":
+   case "system.cluster_health":
+   case "license.overview":
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
     return proof.inspectInventoryCandidate(id);
    case "ingestion.syslog.verify":
@@ -160,6 +177,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "detection.profile.rename":{
     const result=await proof.renameDetectionProfileCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "detection.profile.create":{
+    const result=await proof.createDetectionProfileCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{

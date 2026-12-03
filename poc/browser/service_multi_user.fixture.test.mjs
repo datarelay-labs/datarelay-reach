@@ -84,6 +84,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
  const viewerStreams=new Set();
  const upstreamFailures=new Map();
+ const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
@@ -110,7 +111,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  const detectionProfile={_id:"detection-1",org_id:"org-B",name:"Fixture detection",
   tenants:["fixture-tenant"],settings:{new_detection_preference:{ml:"on","3rd party":"silent",
    rule:{tier1:"on",tier2:"silent",experimental:"off"}}}};
- let detectionWrites=0;
+ let detectionWrites=0,createdDetection=null;
  let dashboardChartDrift=false,dashboardChartReads=0;
  const queryConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
@@ -148,14 +149,26 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'</main><button>Search</button></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
-    if((req.url==="/api/dms/profile"&&req.method==="GET")||
+    if(req.url==="/api/cluster_resources"&&hasSession)
+     return json({data:[{_id:"fixture-resource-a",status:"connected"},{_id:"fixture-resource-b",status:"disconnected"}]});
+    if(req.url==="/api/license"&&hasSession){
+     if(name!=="bob-dp")return res.writeHead(403).end("{}");
+     return json({data:{org_id:"org-B",expiration_state:1000,sensor_license:[{count:2,key:"private-fixture"}],
+      activation_key:"private-fixture",addon_licenses:[]}});
+    }
+    if((req.url==="/api/dms/profile"&&["GET","POST"].includes(req.method))||
        (req.url==="/api/dms/profile_settings"&&req.method==="PUT")){
      if(!hasSession||!reuse||name!=="bob-dp")return res.writeHead(403).end("{}");
-     if(req.method==="GET")return json({data:[detectionProfile]});
+     if(req.method==="GET")return json({data:[detectionProfile,...(createdDetection?[createdDetection]:[])]});
      if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
      let raw="";
      for await(const chunk of req)raw+=chunk;
      const payload=JSON.parse(raw);
+     if(req.method==="POST"){
+      assert.deepEqual(payload,{name:"New unassigned detection"});
+      createdDetection={_id:"detection-2",org_id:"org-B",name:payload.name,tenants:[]};
+      return json({data:{_id:createdDetection._id}});
+     }
      assert.deepEqual(payload,{_id:"detection-1",profile_id:"detection-1",name:"Renamed detection",settings:detectionProfile.settings});
      detectionProfile.name=payload.name;
      detectionWrites++;
@@ -252,6 +265,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(hasSession&&sensorUrl.pathname==="/api/receivers"&&sensorUrl.searchParams.get("cust_id")===tenantName)
      return json({data:["test-receiver","receiver-2"].map(id=>({id,cust_id:tenantName,org_id:"org-"+label,name:"Receiver "+id,type:"json"}))});
     const profileId=/^\/api\/sifter_policies\/([A-Za-z0-9_-]+)$/u.exec(sensorUrl.pathname)?.[1];
+    if(hasSession&&profileId==="ids-1"&&req.method==="GET"&&sensorUrl.searchParams.get("cust_id")===tenantName)
+     return json({data:{id:"ids-1",name:"IDS fixture",type:"",cust_id:tenantName,org_id:"org-"+label,
+      receiver_ids:["test-receiver"],dev_conf:JSON.stringify({ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any"}})}});
     if(hasSession&&(sensorUrl.pathname==="/api/sifter_policies"||profileId)){
      const profileRow=id=>({id,cust_id:tenantName,org_id:"org-"+label,...profiles.get(id)});
      if(req.method==="POST"){
@@ -429,8 +445,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const frontServer=https.createServer({key:front.key,cert:front.cert},(req,res)=>{
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
+   const trackMcp=saturate&&req.method==="POST"&&req.url==="/mcp";
+   if(trackMcp)mcpTraffic.received++;
    const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{
     res.writeHead(answer.statusCode,answer.headers);
+    answer.once("aborted",()=>{if(trackMcp)mcpTraffic.gateway_response_aborted++;});
+    answer.once("error",()=>{if(!res.destroyed)res.destroy();});
     if(saturate&&answer.statusCode===200&&/^\/native-login\/[a-f0-9-]+\/stream$/u.test(req.url)){
      viewerStreams.add(res);
      res.once("close",()=>viewerStreams.delete(res));
@@ -438,13 +458,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     answer.pipe(res);
    });
-   res.once("close",()=>upstream.destroy());
+   res.once("finish",()=>{if(trackMcp)mcpTraffic.finished++;});
+   res.once("close",()=>{
+    if(trackMcp&&!res.writableFinished)mcpTraffic.client_closed_early++;
+    upstream.destroy();
+   });
    upstream.on("error",error=>{
     if(saturate&&!res.destroyed){
      const route=["/register","/token","/mcp","/authorize"].includes(req.url)?req.url:
       req.url.startsWith("/native-login/")?"viewer":"other";
      const code=/^[A-Z0-9_]+$/u.test(error.code??"")?error.code:"UNKNOWN";
-     const key=route+":"+code;
+     const key=route+":"+code+":"+(upstream.reusedSocket?"reused":"fresh");
      upstreamFailures.set(key,(upstreamFailures.get(key)??0)+1);
     }
     if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
@@ -658,11 +682,19 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const ready=await rpc(state,"notifications/initialized",undefined,{notification:true});
     assert.equal(ready.status(),202);
    };
-   const rpc=async(state,method,params,{sessionId=state.sessionId,notification=false}={})=>
-    state.context.request.post(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
-     Authorization:"Bearer "+state.token,Accept:"application/json, text/event-stream",
-     ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
-    },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
+   const rpc=async(state,method,params,{sessionId=state.sessionId,notification=false}={})=>{
+    try{
+     return await state.context.request.post(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
+      Authorization:"Bearer "+state.token,Accept:"application/json, text/event-stream",
+      ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
+     },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
+    }catch(error){
+     if(!saturate)throw error;
+     const code=/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)\b/u.exec(String(error.message))?.[0]??"REQUEST_FAILED";
+     const operation=method==="tools/call"?params.name:method;
+     throw Error("Fixture client MCP POST "+operation+" failed with "+code);
+    }
+   };
    const call=async(state,name,args)=>{
     const response=await rpc(state,"tools/call",{name,arguments:args});
     assert.equal(response.status(),200);
@@ -742,8 +774,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual([...loggedIn].sort(),active.map(state=>state.account).sort());
     for(const state of active)assert.equal((await call(state,"browser_snapshot",{})).isError,false);
     for(const group of [[a],active]){
-     stage="MCP measurement, clients="+group.length;
+     stage="MCP measurement, clients="+group.length+" separate";
      await measureAi(group,false);
+     stage="MCP measurement, clients="+group.length+" batch";
      await measureAi(group,true);
     }
     const loaded=memorySnapshot(pid);
@@ -816,15 +849,32 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(detectionProfile.settings,savedSettings);
     assert.deepEqual(detectionProfile.tenants,["fixture-tenant"]);
     assert.equal(leakedEffectHeaders,0);
+    const createDetection={operation_id:"detection.profile.create",parameters:{name:"New unassigned detection"}};
+    assert.equal(parse(await call(a,"execute_operation",createDetection)).status,"FORBIDDEN");
+    assert.equal(createdDetection,null);
+    assert.deepEqual(parse(await call(b,"execute_operation",createDetection)),
+     {status:"OK",data:{id:"detection-2",name:"New unassigned detection",tenant_count:0}});
+    assert.equal(parse(await call(b,"execute_operation",createDetection)).status,"CONFLICT");
+    assert.deepEqual(createdDetection.tenants,[]);
+    assert.equal(leakedEffectHeaders,0);
     const receiver={operation_id:"receiver.detail",parameters:{id:"test-receiver"}};
     const discovered=parse(await call(a,"search_operations",{area:"sensor"}));
     assert.deepEqual(discovered.operations.map(operation=>operation.operation_id),
-      ["receiver.detail","receiver.list","sensor.profile.list","sensor.profile.assigned","sensor.profile.create","sensor.profile.clone","sensor.profile.assign"]);
+      ["receiver.detail","sensor.ids.networks.read","receiver.list","sensor.profile.list","sensor.profile.assigned","sensor.profile.create","sensor.profile.clone","sensor.profile.assign"]);
     const description=parse(await call(a,"describe_operation",{operation_id:"receiver.detail"}));
     assert.deepEqual(description.parameters.required,["id"]);
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
     assert.deepEqual(parse(await call(a,"execute_operation",{...receiver,parameters:{...receiver.parameters,cust_id:"foreign"}})),{status:"INVALID_INPUT"});
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.cluster_health",parameters:{}})),
+     {status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
+    const license={operation_id:"license.overview",parameters:{}};
+    assert.deepEqual(parse(await call(a,"execute_operation",license)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(b,"execute_operation",license)),{status:"OK",data:{platform_status:"valid",edition:"production",
+     expiration:null,purchased_sensors:2,add_on_status_counts:{valid:0,expiring:0,expired:0,stopped:0,unknown:0}}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"sensor.ids.networks.read",parameters:{id:"ids-1"}})),
+     {status:"OK",data:{id:"ids-1",networks:{home:{mode:"specific",cidrs:["192.0.2.0/24"]},
+      external:{mode:"any",cidrs:[]}},propagation:"NOT_VERIFIED"}});
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.notification.settings",parameters:{}})),
      {status:"OK",data:{use_recipient:true,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
     const savedQuery={operation_id:"query.saved.detail",parameters:{id:"test-query"}};
@@ -1126,7 +1176,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   assert.deepEqual(await owned(pid),[]);
   for(const secret of [alice.invitation,bob.invitation])assert.ok(!out.includes(secret)&&!err.includes(secret));
  }catch(error){
-  if(saturate)t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,
+  if(saturate)t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,mcp_traffic:mcpTraffic,
    upstream_failures:Object.fromEntries(upstreamFailures)}));
   throw error;
  }finally{

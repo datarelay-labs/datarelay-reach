@@ -68,6 +68,8 @@ The earlier ten-binding run at `a1a9310` failed once with ECONNRESET. Three focu
 
 The service relay now reports a bounded failure category and stage without request paths, headers or session identifiers. A controlled upstream disconnect through Chromium produced an upstream `connection_reset` diagnostic and a 502. Compare that signal with viewer stream closure and the D09 fixture stage for any recurrence. This verifies the diagnostic, while the original concurrent reset cause remains open.
 
+At `a7c2b9e`, one suite run again recorded `ECONNRESET` during the ten-client fixture's MCP POST measurement. Viewer streams were already closed and the fixture proxy recorded no upstream request error. The immediate retry and the later instrumented saturation run passed. On recurrence, the fixture records the exact tool and batch stage plus counts for received MCP POSTs, completed responses, early client closures and aborted gateway responses. The transport cause remains unresolved.
+
 ## G01 credential-free real DP comparison
 
 On December 3 the development host ran ordinary Chromium and isolated Chromium against the approved DP. Both showed the sign-in page. The pinned renderer harness at the `85ffbca` change compared the prior path policy with the human sign-in policy. In both variants the login fields accepted harmless test input and the renderer continued emitting frames after boot. No credentials were entered or submitted.
