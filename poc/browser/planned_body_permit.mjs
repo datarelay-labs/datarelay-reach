@@ -56,6 +56,15 @@ export function logFilterRenameBody(body,parameters){
   typeof body.content==="string"&&Buffer.byteLength(body.content)<=200000;
 }
 
+// Saved query creation: one event_type equality condition in the fixed native group layout.
+export function savedQueryCreateBody(body,parameters){
+ if(Object.keys(body).length!==3||!["name","cust_id","conditions"].every(key=>Object.hasOwn(body,key)))return false;
+ if(!identifier.test(body.cust_id)||typeof parameters.name!=="string"||body.name!==parameters.name.trim())return false;
+ const expected={modifier:"or",conditions:[{modifier:"and",conditions:[
+  {field:"event_type",type:"string",op:"==",value:[parameters.event_type]}]}]};
+ return JSON.stringify(body.conditions)===JSON.stringify(expected);
+}
+
 // Sensor Profile assignment to one sensor.
 export function sensorAssignmentBody(body,parameters){
  if(Object.keys(body).length!==2||!Object.hasOwn(body,"policy_grp")||!Array.isArray(body.entities)||body.entities.length!==1)

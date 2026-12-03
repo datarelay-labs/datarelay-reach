@@ -97,6 +97,8 @@ const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",
 let logFilterWrites=0;
 const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabled:false}]]);
 let triageWrites=0;
+const queryCreateBodies=[],createdQueries=new Map();
+let queryCreates=0;
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
  const dashboards=new Map();
@@ -166,6 +168,24 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       configuration:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false},
       recipient:{use_recipient:true,recipients:["private-fixture@example.invalid"]}
      })}});
+    const queryListUrl=new URL(req.url,"http://fixture");
+    if(hasSession&&queryListUrl.pathname==="/api/queries"){
+     const tenant="tenant-"+name;
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     if(req.method==="POST"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(JSON.stringify(Object.keys(body))!==JSON.stringify(["name","cust_id","conditions"])||body.cust_id!==tenant)return res.writeHead(422).end("{}");
+      queryCreates++;queryCreateBodies.push(raw);
+      createdQueries.set("query-new",{name:body.name,conditions:body.conditions});
+      return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:{id:"query-new"}}));
+     }
+     return json({data:[{id:"test-query",cust_id:tenant,type:"query",name:queryName},
+      ...[...createdQueries].map(([id,row])=>({id,cust_id:tenant,type:"query",...row}))]});
+    }
+    if(hasSession&&req.url==="/api/queries/query-new"&&createdQueries.has("query-new"))
+     return json({data:{id:"query-new",cust_id:"tenant-"+name,org_id:"org-"+label,type:"query",...createdQueries.get("query-new")}});
     if(req.url==="/api/queries/test-query"&&hasSession){
      if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
      if(req.method==="PUT"){
@@ -872,6 +892,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {status:"OK",data:{id:"triage-1",cust_id:triageTenant,name:"Renamed triage",disabled:false}});
     assert.equal(triageBodies[0],JSON.stringify({tenant_id:triageTenant,feature_type:"auto_triage_phishing_email",name:"Renamed triage",status:{}}));
     assert.equal(triageWrites,1);
+    const cq=(parameters)=>wl("query.saved.create",parameters);
+    assert.equal((await cq({name:"Renamed query",event_type:"dns"})).status,"CONFLICT");
+    assert.equal((await cq({name:"Bad <name>",event_type:"dns"})).status,"INVALID_INPUT");
+    assert.equal((await cq({name:"New query",event_type:"  "})).status,"INVALID_INPUT");
+    assert.equal(queryCreates,0);
+    assert.deepEqual(await cq({name:"New query",event_type:"dns"}),{status:"OK",data:{id:"query-new",name:"New query"}});
+    assert.equal(queryCreateBodies[0],JSON.stringify({name:"New query",cust_id:triageTenant,
+      conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}));
+    assert.equal(queryCreates,1);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);

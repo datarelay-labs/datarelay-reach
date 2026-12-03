@@ -90,6 +90,8 @@ export const publicNativeOperations=freeze([
  spec("auto_triage.rename","Rename an Auto Triage configuration using its current name, keeping its status and settings",
   "detection",object({id:identifier,cust_id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
   object({id:identifier,cust_id:identifier,name:string,disabled:{type:"boolean"}}),"write"),
+ spec("query.saved.create","Create a saved query matching one event type","detection",
+  object({name:queryName,event_type:{type:"string",minLength:1,maxLength:256}}),object({id:identifier,name:queryName}),"write"),
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
@@ -122,6 +124,10 @@ export function createPublicNativeDispatcher(proof){
    }
    case "auto_triage.rename":{
     const result=await proof.renameAutoTriageCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "query.saved.create":{
+    const result=await proof.createSavedQueryCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "dashboard.custom.create":{
