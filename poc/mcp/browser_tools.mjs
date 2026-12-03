@@ -51,7 +51,7 @@ const tools=[
  ["search","Run Content Search on the dashboard",model({control:choice("content_search"),text})],
  ["keypress","Send a reviewed key to a reviewed control",model({control,key:choice("Enter","Escape")})],
  ["scroll","Scroll the current DP viewport",model({pixels:{type:"integer",minimum:-2000,maximum:2000}})],
- ["capture","Capture an approved viewport, element, CSS viewport region, bounded full page, or CSS document tile as an original device-pixel PNG. For an element, supply a current revision and ref or a reviewed control.",
+ ["capture","Capture an approved viewport, element, CSS viewport region, bounded full page, or CSS document tile as an original device-pixel PNG with a scoped resource URI. For an element, supply a current revision and ref or a reviewed control.",
    model({kind:choice("viewport","element","region","full_page","tile"),control,resolution:choice("fhd","qhd","uhd"),
      revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36},
      rect:model({x:{type:"integer",minimum:0},y:{type:"integer",minimum:0},

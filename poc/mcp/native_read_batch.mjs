@@ -143,7 +143,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  }
  server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:schemes?
    listed.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):listed}));
- server.setRequestHandler(CallToolRequestSchema,async({params})=>{
+ server.setRequestHandler(CallToolRequestSchema,async({params},context)=>{
    const args=params.arguments??{};
    const started=Date.now();
    if(readArtifact&&(params.name==="artifact_fetch"||params.name==="artifact_view")){
@@ -186,7 +186,18 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
          {type:"text",text:JSON.stringify({status:"OK",data})}]};}
        finally{image.fill(0);}
      }
-     return {isError:result.status!=="OK",content:[{type:"text",text:JSON.stringify(result)}]};
+     const content=[{type:"text",text:JSON.stringify(result)}];
+     const version=context.requestInfo?.headers["mcp-protocol-version"];
+     if(result.status==="OK"&&canReadArtifact()&&typeof version==="string"&&/^\d{4}-\d{2}-\d{2}$/u.test(version)&&version>="2025-06-18"){
+       const captures=browserTool.operation==="capture"?[result.data]:
+         browserTool.operation==="batch"?result.data?.results?.filter(step=>step.op==="capture"&&step.status==="OK").map(step=>step.data)??[]:[];
+       for(const item of captures){
+         if(typeof item?.id!=="string"||!artifactId.test(item.id)||item.uri!==artifactScheme+item.id||
+            item.mime_type!=="image/png"||!Number.isSafeInteger(item.bytes)||item.bytes<1||item.bytes>8*1024*1024)continue;
+         content.push({type:"resource_link",uri:item.uri,name:item.id+".png",mimeType:"image/png",size:item.bytes});
+       }
+     }
+     return {isError:result.status!=="OK",content};
    }
    let body;
    const promotedOperation=typeof args.operation_id==="string"?promotedById.get(args.operation_id):null;

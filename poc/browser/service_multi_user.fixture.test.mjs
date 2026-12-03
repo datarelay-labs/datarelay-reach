@@ -1114,11 +1114,19 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const frameNavigation={surface:"page",path:"/fixture-pane"};
     assert.equal(parse(await call(a,"browser_navigate",frameNavigation)).status,"INVALID_INPUT");
     assert.equal(embeddedHits,1);
-    const capture=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));
+    const captureTool=await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"});
+    const capture=parse(captureTool);
     assert.equal(capture.status,"OK");
     assert.deepEqual([capture.data.width,capture.data.height],[1920,1080]);
+    const resource=captureTool.content[1];
+    assert.deepEqual(resource,{type:"resource_link",uri:capture.data.uri,name:capture.data.id+".png",
+     mimeType:"image/png",size:capture.data.bytes});
+    const downloaded=await rpc(a,"resources/read",{uri:resource.uri});
+    const png=(await downloaded.json()).result.contents[0].blob;
     const delivery=await call(a,"artifact_fetch",{id:capture.data.id});
-    const png=delivery.content[0].resource.blob;
+    assert.equal(png,delivery.content[0].resource.blob);
+    const foreignFile=await rpc(b,"resources/read",{uri:resource.uri});
+    assert.equal((await foreignFile.json()).error.code,-32602);
     assert.equal(createHash("sha256").update(Buffer.from(png,"base64")).digest("hex"),capture.data.sha256);
     const pixel=await review.evaluate(async data=>{
      const bytes=Uint8Array.from(atob(data),character=>character.charCodeAt(0));
@@ -1128,6 +1136,10 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return Array.from(ctx.getImageData(70,160,1,1).data);
     },png);
     assert.deepEqual(pixel,[255,0,255,255],"the iframe is masked in the original PNG");
+    const batch=await call(a,"browser_batch",{steps:[{op:"capture",args:{kind:"viewport"}}]});
+    const batchCapture=parse(batch).data.results[0].data;
+    assert.equal(batch.content[1].uri,batchCapture.uri);
+    assert.equal(batch.content[1].type,"resource_link");
     const protectedButton=observed.data.items.find(item=>item.name==="Open protected preview");
     const action={kind:"click",revision:observed.data.revision,ref:protectedButton.ref};
     assert.equal(parse(await call(a,"browser_act_ref",action)).status,"OK");
@@ -1137,6 +1149,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     await review.getByRole("button",{name:"Revoke browser read approval"}).click();
     await review.getByRole("heading",{name:"Read approval revoked"}).waitFor();
     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"SURFACE_NOT_OBSERVED");
+    const revokedFile=await rpc(a,"resources/read",{uri:resource.uri});
+    assert.equal((await revokedFile.json()).error.code,-32602);
     const replay=await a.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},form:saved});
     assert.equal(replay.status(),403);
     assert.equal(await service.shutdown.stop("SIGTERM"),0);
