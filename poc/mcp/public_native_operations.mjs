@@ -16,6 +16,10 @@ const layoutEntry={oneOf:[
 const caseComment={type:"string",minLength:1,maxLength:4000};
 const caseStatus={enum:["Escalated","New","In Progress","Resolved","Cancelled"]};
 const caseResolution={enum:["","False Positive","Benign","True Positive"]};
+const watchlistName={type:"string",pattern:"^[A-Za-z0-9 _.()-]+$",minLength:1,maxLength:256};
+const watchlistType={enum:["number","string","ip","date"]};
+const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"number"}]};
+const watchlistSummary={id:identifier,name:string,type:watchlistType,value_count:{type:"integer",minimum:0,maximum:2000}};
 const timestamp={type:"integer",minimum:0};
 const syslogValue={type:"string",minLength:1,maxLength:256};
 const freeze=value=>{
@@ -38,6 +42,14 @@ export const publicNativeOperations=freeze([
   object({id:identifier,name:string,type:string,connection_status:string},["id","name","type"])),
  spec("case.rename","Rename a Case using its current saved name","case",
   object({id:identifier,expected_name:caseName,name:caseName}),object({id:identifier,name:caseName}),"write"),
+ spec("watchlist.list","List the session tenant's Watchlists without their values","detection",object({}),
+  object({items:{type:"array",items:object(watchlistSummary)},completeness:{const:"unverified"}})),
+ spec("watchlist.detail","Read one Watchlist's name, type and value count","detection",object({id:identifier}),object(watchlistSummary)),
+ spec("watchlist.create","Create a tenant Watchlist with an exact list of values","detection",
+  object({name:watchlistName,type:watchlistType,values:{type:"array",minItems:1,maxItems:2000,items:watchlistValue}}),
+  object(watchlistSummary),"write"),
+ spec("watchlist.rename","Rename a Watchlist using its current name, keeping its values","detection",
+  object({id:identifier,expected:watchlistName,name:watchlistName}),object(watchlistSummary),"write"),
  spec("case.comment.create","Add a comment to a Case as the signed-in user","case",
   object({id:identifier,comment:caseComment}),object({id:identifier,comment_id:identifier}),"write"),
  spec("case.status.update","Change a Case status using its current status and resolution","case",
@@ -81,6 +93,18 @@ export function createPublicNativeDispatcher(proof){
    }
    case "dashboard.custom.create":{
     const result=await proof.createDashboardCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "watchlist.list":
+    if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id);
+   case "watchlist.detail":
+    if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"id")||typeof parameters.id!=="string"||
+       !validIdentifier.test(parameters.id))return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id,parameters);
+   case "watchlist.create":
+   case "watchlist.rename":{
+    const result=await(id==="watchlist.create"?proof.createWatchlistCandidate(parameters):proof.renameWatchlistCandidate(parameters));
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "case.comment.create":{

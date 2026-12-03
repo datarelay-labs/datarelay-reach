@@ -22,8 +22,8 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowSensorAssignment` | `assignSensorProfile` | Private candidate |
 | `allowSensorProfileCreate` | `createSensorProfile` | Private candidate |
 | `allowSensorProfileClone` | `cloneSensorProfile` | Private candidate |
-| `allowWatchlistCreate` | `createWatchlist` | Private candidate |
-| `allowWatchlistRename` | `renameWatchlist` | Private candidate |
+| `allowWatchlistCreate` | `createWatchlist` | `watchlist.create` |
+| `allowWatchlistRename` | `renameWatchlist` | `watchlist.rename` |
 | `allowWatchlistValuesUpdate` | `updateWatchlistValues` | Private candidate |
 | `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Private candidate |
 | `allowReceiverCreate` | `createReceiver` | Private candidate |

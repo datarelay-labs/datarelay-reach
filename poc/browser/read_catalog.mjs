@@ -21,7 +21,7 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowAthManualRun=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,allowWatchlistRename=false,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,allowDetectionProfileCreate=false,allowDetectionPreferenceUpdate=false,allowDetectionProfileRename=false,allowBuiltinParserActivate=false,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,allowCaseCreate=false,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
+export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateIpAdd=false,allowDnsTrackingAdd=false,allowCustomGeoCreate=false,allowCustomGeoUpdate=false,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,allowLogSourceParserUpdate=false,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,allowTextChartCreate=false,allowViewFilterClone=false,allowViewFilterRename=false,allowAthCreate=false,allowAthSchedule=false,allowAthManualRun=false,allowSensorAssignment=false,allowSensorProfileCreate=false,allowSensorProfileClone=false,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,allowLogFilterCreate=false,allowLogFilterRename=false,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,allowDetectionProfileCreate=false,allowDetectionPreferenceUpdate=false,allowDetectionProfileRename=false,allowBuiltinParserActivate=false,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,allowCaseCreate=false,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
   const origin=settings(target).origin;
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   const receiverBindings=["id","ip","port","engine_id","vxlan1_id"];
@@ -167,11 +167,13 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,allowPrivateI
     }}:{}),
     ...(allowWatchlistCreate===true?{createWatchlist:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"watchlist.create",path:"/api/lookups",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.create",path:"/api/lookups",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      return authorizeWatchlistCreate?authorizeWatchlistCreate(parameters,read):read();
     }}:{}),
     ...(allowWatchlistRename===true?{renameWatchlist:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      return authorizeWatchlistRename?authorizeWatchlistRename(parameters,read):read();
     }}:{}),
     ...(allowWatchlistValuesUpdate===true?{updateWatchlistValues:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -1385,7 +1387,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const timer=setTimeout(()=>controller.abort(),manualRun||draftPreview?65000:8000);
         try {
           const r=await fetch(path,{method:body===null?"GET":parserBulk||draftFinalize||customActivation?"PUT":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json",...(nativeEffect&&((dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||
-            (caseComment!==null&&caseComment.comment_id===undefined&&path==="/api/cases/"+encodeURIComponent(caseComment.id)+"/comments"))?
+            (caseComment!==null&&caseComment.comment_id===undefined&&path==="/api/cases/"+encodeURIComponent(caseComment.id)+"/comments")||
+            (watchlist!==null&&path==="/api/lookups"))?
             {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})});
           if(r.status!==200&&!(createObject&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
@@ -3336,9 +3339,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(typeof name!=="string"||!name.trim()||!/^[A-Za-z0-9 _.()-]+$/.test(name))return {status:"OUTCOME_UNKNOWN"};
           const projection={id,name,type:data.type,value_count:values.length};
           if(data.name===name&&sameValues(data.values,values))return {status:"UNCHANGED",data:projection};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{tenant,type:data.type,values:[...data.values]}};
           try{
             const response=await fetch(target,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
-              signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json"},
+              signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json",
+                ...(nativeEffect&&!expectedValues?{"X-ISOC-Native-Effect":nativeEffect}:{})},
               body:JSON.stringify({name,cust_id:tenant,type:data.type,values})});
             await response.body?.cancel();
             if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
@@ -3355,6 +3360,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(watchlist){
           const tenant=scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{tenant}};
           try{
             const created=await read(path,262144,{...watchlist,cust_id:tenant});
             if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};

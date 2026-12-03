@@ -4,6 +4,7 @@ import {inspectPostInstall} from "./post_install_audit.mjs";
 import {randomUUID} from "node:crypto";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createDashboardPermit} from "./dashboard_create_permit.mjs";
+import {createWatchlistPermits} from "./watchlist_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -114,10 +115,13 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
+  const watchlistPermits=effectGate?createWatchlistPermits(effectGate,()=>phase==="AI"?clientEpoch:null):null;
   const raw=createReadProof(nativePage,origin,effectGate?{
     allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
     allowCaseStatusUpdate:true,authorizeCaseStatus,
     allowCaseCommentCreate:true,authorizeCaseCommentCreate,
+    allowWatchlistCreate:true,authorizeWatchlistCreate:watchlistPermits.create,
+    allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowSavedQueryRename:true,authorizeSavedQueryRename:authorizeRename("/api/queries"),
     allowDashboardCreate:true,authorizeDashboardCreate:createDashboardPermit(effectGate,()=>phase==="AI"?clientEpoch:null)
   }:{});
@@ -170,7 +174,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","renameSavedQueryCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

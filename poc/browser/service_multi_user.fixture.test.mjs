@@ -87,7 +87,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0;
  const caseNames=new Map([["case-1","Initial"],["read-only-case","Read only"],["foreign-case","Foreign"]]);
- let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0;
+ let caseUpdates=0,leakedEffectHeaders=0,statusUpdates=0,commentPosts=0,lookupWrites=0;
+const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"string",values:["a","b"]}]]);
 const commentRows=[],commentBodies=[];
 const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}]]);
  let queryName="Initial query",queryUpdates=0;
@@ -185,6 +186,25 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url===("/api/receivers/test-receiver?cust_id=tenant-"+name)&&hasSession)
      return json({data:{id:"test-receiver",cust_id:"tenant-"+name,name:"Fixture receiver",type:"json",private:"omit"}});
+    const lookupUrl=new URL(req.url,"http://fixture"),lookupId=/^\/api\/lookups\/([A-Za-z0-9_-]+)$/u.exec(lookupUrl.pathname)?.[1];
+    if(hasSession&&(lookupUrl.pathname==="/api/lookups"||lookupId)){
+     const tenant="tenant-"+name,row=id=>({_id:id,cust_id:tenant,org_id:"org-"+label,...lookups.get(id)});
+     if(req.method==="POST"||req.method==="PUT"){
+      let raw="";
+      for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);
+      if(JSON.stringify(Object.keys(body))!==JSON.stringify(req.method==="POST"?["name","type","values","cust_id"]:["name","cust_id","type","values"])||
+         body.cust_id!==tenant)return res.writeHead(422).end("{}");
+      lookupWrites++;lookupBodies.push(raw);
+      const id=req.method==="POST"?"watch-"+(lookups.size+1):lookupId;
+      if(req.method==="PUT"&&!lookups.has(id))return res.writeHead(404).end("{}");
+      lookups.set(id,{name:body.name,type:body.type,values:body.values});
+      return res.writeHead(req.method==="POST"?201:200,{"Content-Type":"application/json"}).end(JSON.stringify({data:{_id:id}}));
+     }
+     if(lookupId==="foreign-watch")return json({data:{_id:lookupId,cust_id:"foreign",org_id:"org-"+label,name:"Foreign list",type:"string",values:["x"]}});
+     if(lookupId)return lookups.has(lookupId)?json({data:row(lookupId)}):res.writeHead(404).end("{}");
+     return json({data:[...lookups.keys()].map(row)});
+    }
     if(req.url==="/api/cases/case-1/comments"&&hasSession){
      if(req.method==="POST"){
       let raw="";
@@ -722,6 +742,21 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await addComment("case-1","Triage note"),{status:"OK",data:{id:"case-1",comment_id:"comment-1"}});
     assert.equal(commentPosts,1);
     assert.deepEqual(commentBodies,['{"comment":"Triage note"}']);
+    const wl=(operation_id,parameters)=>call(a,"execute_operation",{operation_id,parameters}).then(parse);
+    assert.deepEqual(await wl("watchlist.detail",{id:"watch-1"}),{status:"OK",data:{id:"watch-1",name:"Fixture list",type:"string",value_count:2}});
+    assert.equal((await wl("watchlist.list",{})).data.items.length,1);
+    assert.equal((await wl("watchlist.detail",{id:"foreign-watch"})).status,"FORBIDDEN");
+    assert.equal((await wl("watchlist.rename",{id:"watch-1",expected:"Stale list",name:"Renamed list"})).status,"CONFLICT");
+    assert.equal((await wl("watchlist.rename",{id:"foreign-watch",expected:"Foreign list",name:"Renamed list"})).status,"FORBIDDEN");
+    assert.equal((await wl("watchlist.create",{name:"Bad <name>",type:"string",values:["a"]})).status,"INVALID_INPUT");
+    assert.equal(lookupWrites,0);
+    assert.deepEqual(await wl("watchlist.rename",{id:"watch-1",expected:"Fixture list",name:"Renamed list"}),
+      {status:"OK",data:{id:"watch-1",name:"Renamed list",type:"string",value_count:2}});
+    assert.match(lookupBodies[0],/^\{"name":"Renamed list","cust_id":"tenant-[A-Za-z0-9_-]+","type":"string","values":\["a","b"\]\}$/u);
+    assert.deepEqual(await wl("watchlist.create",{name:"Created list",type:"ip",values:["10.0.0.1","10.0.0.2","10.0.0.3"]}),
+      {status:"OK",data:{id:"watch-2",name:"Created list",type:"ip",value_count:3}});
+    assert.match(lookupBodies[1],/^\{"name":"Created list","type":"ip","values":\["10\.0\.0\.1","10\.0\.0\.2","10\.0\.0\.3"\],"cust_id":"tenant-[A-Za-z0-9_-]+"\}$/u);
+    assert.equal(lookupWrites,2);
     assert.equal(caseUpdates,1);
     assert.equal(leakedEffectHeaders,0);
     assert.equal(reviewedPageHits,1);
