@@ -59,6 +59,8 @@ Current audited candidate status for these real-client steps is **NOT_RUN**. The
 
 ## Limited real-DP browser check on dev
 
+**Dev update complete (2026-12-03 14:59 UTC).** Claude restarted `isoc-mcp-dev` via DataRelay after checking that no users were connected. The running service reports `source_revision=934f4b9284c4e14dc45fab9e182415298df1f827`, and local discovery returned HTTP 200. The limited browser check remains `NOT_RUN`.
+
 This read-only check can run as soon as the authorized dev candidate is verified. It covers one real sign-in and a short Generic Browser workflow. Record `NOT_RUN`, `PARTIAL`, `FAIL` or `PASS_LIMITED_BROWSER` for each client and candidate.
 
 1. Before the user connects, record the exact pushed and running dev revision, affected CI, loopback transport probe, approved DP build match, the browser scopes actually provisioned, and the credential-free viewer finding. Use a known reviewed surface as the baseline. Record an extra route family as `NOT_CONFIGURED` if the private roster has no reviewed contract for that DP. Keep the full gate statuses separate.
