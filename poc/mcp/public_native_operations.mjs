@@ -37,6 +37,8 @@ const detectionMode={enum:["on","silent","off"]};
 const detectionPreference={enum:["ml","3rd party","tier1","tier2","experimental"]};
 const ipv4Cidr={type:"string",pattern:"^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$"};
 const enrichmentIp={type:"string",minLength:1};
+const geoLatitude={type:"number",minimum:-90,maximum:90},geoLongitude={type:"number",minimum:-180,maximum:180};
+const geoLabels=object({city:string,region:string,countryName:string},[]);
 const geoOverride=object({latitude:{type:"number",minimum:-90,maximum:90},
  longitude:{type:"number",minimum:-180,maximum:180},countryName:string,countryCode:string,city:string,region:string});
 const positiveInteger={type:"integer",minimum:1};
@@ -131,6 +133,14 @@ export const publicNativeOperations=freeze([
  spec("enrichment.private_ip.add","Add IPv4 CIDRs to tenant Private IP Enrichment while keeping stored ranges","data",
   object({cidr:{type:"array",minItems:1,uniqueItems:true,items:ipv4Cidr}}),
   object({range_count:timestamp,added_count:timestamp}),"write"),
+ spec("enrichment.custom_geo.create","Create a Custom Geo override for one tenant IP that has no saved override","data",
+  object({ip:enrichmentIp,latitude:geoLatitude,longitude:geoLongitude,countryName:string,countryCode:string,city:string,region:string},
+   ["ip","latitude","longitude"]),
+  object({ip:enrichmentIp,latitude:geoLatitude,longitude:geoLongitude}),"write"),
+ spec("enrichment.custom_geo.coordinates.update","Change the saved coordinates and optional labels of one tenant Custom Geo override using its current values","data",
+  object({ip:enrichmentIp,latitude:geoLatitude,longitude:geoLongitude,expected_latitude:geoLatitude,expected_longitude:geoLongitude,
+   labels:geoLabels,expected_labels:geoLabels},["ip","latitude","longitude","expected_latitude","expected_longitude"]),
+  object({ip:enrichmentIp,latitude:geoLatitude,longitude:geoLongitude,labels:geoLabels},["ip","latitude","longitude"]),"write"),
  spec("enrichment.custom_geo.lookup","Read the saved Custom Geo override for an exact tenant IP","data",
   object({ip:enrichmentIp}),object({ip:enrichmentIp,override:{oneOf:[geoOverride,{type:"null"}]}})),
  spec("ingestion.syslog.verify","Check for a normalized Syslog sample from a named source and parser","parser",
@@ -227,6 +237,12 @@ export function createPublicNativeDispatcher(proof){
    }
    case "sensor.ids.networks.update":{
     const result=await proof.updateSensorIdsNetworksCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "enrichment.custom_geo.create":
+   case "enrichment.custom_geo.coordinates.update":{
+    const result=id==="enrichment.custom_geo.create"?await proof.createCustomGeoOverrideCandidate(parameters):
+     await proof.updateCustomGeoCoordinatesCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "enrichment.private_ip.add":{

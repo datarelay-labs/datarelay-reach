@@ -5,6 +5,10 @@
 // attempt or a page-originated copy has no permit and never leaves the relay.
 import {randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
+import {readFileSync} from "node:fs";
+
+const countryNames=JSON.parse(readFileSync(new URL("./custom_geo_countries.json",import.meta.url),"utf8")).countries;
+const countryCodes=Object.freeze(Object.fromEntries(Object.entries(countryNames).map(([code,name])=>[name,code])));
 
 const identifier=/^[A-Za-z0-9_-]{1,128}$/u;
 const maxWire=262144;
@@ -208,4 +212,40 @@ export function logSourceParserBody(body,{id,parser_port,parser_port_name}){
   Array.isArray(body.addresses)&&body.addresses.length>0&&body.addresses.every(address=>typeof address==="string"&&address)&&
   new Set(body.addresses).size===body.addresses.length&&[443,514,6514].includes(body.ingestion_port)&&
   typeof body.tls==="boolean"&&typeof body.udp==="boolean"&&body.parser_port===parser_port&&body.parser_port_name===parser_port_name;
+}
+
+const geoCode=name=>name===""?"":Object.hasOwn(countryCodes,name)?countryCodes[name]:undefined;
+const geoEntry=body=>plain(body)&&Object.keys(body).length===1&&Array.isArray(body.upsert)&&body.upsert.length===1&&
+ plain(body.upsert[0])&&typeof body.upsert[0].cust_id==="string"&&identifier.test(body.upsert[0].cust_id)?body.upsert[0]:null;
+
+export function customGeoCreateBody(body,parameters,{before}){
+ const entry=geoEntry(body);
+ if(!entry||before!==null)return false;
+ const code=geoCode(parameters.countryName??"");
+ if(code===undefined||(Object.hasOwn(parameters,"countryCode")&&parameters.countryCode!==code))return false;
+ return isDeepStrictEqual(entry,{countryName:"",countryCode:"",city:"",region:"",...parameters,countryCode:code,
+  latitude:String(parameters.latitude),longitude:String(parameters.longitude),cust_id:entry.cust_id});
+}
+
+export function customGeoUpdateBody(body,parameters,{before}){
+ const entry=geoEntry(body);
+ if(!entry||!plain(before)||typeof before.ip!=="string"||before.cust_id!==entry.cust_id||
+    Number(before.latitude)!==parameters.expected_latitude||Number(before.longitude)!==parameters.expected_longitude)return false;
+ const expected={ip:before.ip,latitude:String(parameters.latitude),longitude:String(parameters.longitude)};
+ for(const field of ["countryName","countryCode","city","region"]){
+  if(!Object.hasOwn(before,field))continue;
+  if(typeof before[field]!=="string")return false;
+  expected[field]=before[field];
+ }
+ const labels=parameters.labels;
+ if(labels!==undefined){
+  Object.assign(expected,labels);
+  if(Object.hasOwn(labels,"countryName")){
+   const code=geoCode(labels.countryName);
+   if(code===undefined)return false;
+   expected.countryCode=code;
+  }
+ }
+ expected.cust_id=entry.cust_id;
+ return isDeepStrictEqual(entry,expected);
 }

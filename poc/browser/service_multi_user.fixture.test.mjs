@@ -122,6 +122,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
  let idsWrites=0,idsNativeDenied=false;
  let idsConfig={ipport_groups:{HOME_NET:"[192.0.2.0/24]",EXTERNAL_NET:"any",SERVICE_NET:"any"},sensor:{enabled:true}};
  let privateIpRanges=["198.51.100.0/24"],privateIpEdits=0;
+  let customGeoRows=[{ip:"192.0.2.5",latitude:1.5,longitude:-2.5,countryName:"Fixture land",city:"Fixture city",internal:"omit"}];
+  let customGeoEntries=[];
  let athWatcher=null,athWrites=0,athActive=false;
  const builtinParserBase="/api/connector-dl/api/v1/parsers";
  const parserScope="?org_id=org-B&cust_id=fixture-tenant";
@@ -243,8 +245,20 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      return json({});
     }
     if(req.url==="/api/enrich/custom_geo"+query&&req.method==="GET"&&hasSession)
-     return json({data:[{cust_id:tenant,org_id:"org-"+label,ip:"192.0.2.5",latitude:1.5,longitude:-2.5,
-      countryName:"Fixture land",city:"Fixture city",internal:"omit"}]});
+     return json({data:customGeoRows.map(row=>({...row,cust_id:tenant,org_id:"org-"+label}))});
+    if(req.url==="/api/enrich/custom_geo"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     assert.equal(body.upsert.length,1);
+     const {cust_id,...row}=body.upsert[0];
+     assert.equal(cust_id,tenant);
+     customGeoEntries.push(row);
+     const index=customGeoRows.findIndex(item=>item.ip===row.ip);
+     if(index<0)customGeoRows.push(row);else customGeoRows[index]=row;
+     return json({});
+    }
     const connector=_id=>({_id,name:"Fixture AD",category:"idp",type:"ad",cust_id:tenant,org_id:"org-"+label,
      active:true,run_on:"sensor-1",is_collect:true,is_respond:false,modified_at:3,
      conf:JSON.stringify(adExposePassword?{...adConfig,password:"fixture secret"}:adConfig),filter_list:[{id:"filter-1"}]});
@@ -1009,6 +1023,36 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(parse(await call(a,"execute_operation",{...geo,parameters:{ip:"192.0.2.6"}})),
      {status:"OK",data:{ip:"192.0.2.6",override:null}});
     assert.equal(privateIpEdits,1);
+    assert.equal(leakedEffectHeaders,0);
+    const geoCreate={operation_id:"enrichment.custom_geo.create",
+     parameters:{ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Fixture town"}};
+    assert.deepEqual(parse(await call(b,"execute_operation",geoCreate)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geoCreate,parameters:{...geoCreate.parameters,latitude:91}})),
+     {status:"INVALID_INPUT"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geoCreate,parameters:{...geoCreate.parameters,ip:"192.0.2.5"}})),
+     {status:"CONFLICT"});
+    assert.deepEqual(customGeoEntries,[]);
+    assert.deepEqual(parse(await call(a,"execute_operation",geoCreate)),
+     {status:"OK",data:{ip:"192.0.2.9",latitude:35.5,longitude:139.5}});
+    assert.deepEqual(customGeoEntries,[{ip:"192.0.2.9",latitude:"35.5",longitude:"139.5",countryName:"Japan",countryCode:"JP",
+     city:"Fixture town",region:""}]);
+    assert.deepEqual(parse(await call(a,"execute_operation",geoCreate)),{status:"CONFLICT"});
+    const geoUpdate={operation_id:"enrichment.custom_geo.coordinates.update",
+     parameters:{ip:"192.0.2.9",latitude:36.5,longitude:140.5,expected_latitude:35.5,expected_longitude:139.5,
+      labels:{countryName:"Sweden"},expected_labels:{countryName:"Japan"}}};
+    assert.deepEqual(parse(await call(b,"execute_operation",geoUpdate)),{status:"FORBIDDEN"});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geoUpdate,parameters:{...geoUpdate.parameters,expected_latitude:1}})),
+     {status:"CONFLICT"});
+    assert.equal(customGeoEntries.length,1);
+    assert.deepEqual(parse(await call(a,"execute_operation",geoUpdate)),
+     {status:"OK",data:{ip:"192.0.2.9",latitude:36.5,longitude:140.5,labels:{countryName:"Sweden"}}});
+    assert.deepEqual(customGeoEntries[1],{ip:"192.0.2.9",latitude:"36.5",longitude:"140.5",countryName:"Sweden",countryCode:"SE",
+     city:"Fixture town",region:""});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geoUpdate,parameters:{ip:"192.0.2.9",latitude:36.5,longitude:140.5,
+     expected_latitude:36.5,expected_longitude:140.5}})),{status:"UNCHANGED",data:{ip:"192.0.2.9",latitude:36.5,longitude:140.5}});
+    assert.deepEqual(parse(await call(a,"execute_operation",{...geoUpdate,parameters:{ip:"192.0.2.5",latitude:2,longitude:3,
+     expected_latitude:1.5,expected_longitude:-2.5}})),{status:"OUTCOME_UNKNOWN"});
+    assert.equal(customGeoEntries.length,2);
     assert.equal(leakedEffectHeaders,0);
     const ad={operation_id:"connector.ad.interval.update",parameters:{id:"connector-1",expected_minutes:5,interval_minutes:15}};
     assert.deepEqual(parse(await call(b,"execute_operation",ad)),{status:"FORBIDDEN"});
