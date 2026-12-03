@@ -13,7 +13,7 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:120000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode;
+ let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode,unknownRequests=0;
  const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
  const timestamp=Date.UTC(2026,11,1);
@@ -147,6 +147,10 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    }
    if(req.url==="/home"&&hasSession(req))
      return res.writeHead(200,{"content-type":"text/html"}).end("<main>Fixture dashboard</main><button>Search</button>");
+   if(req.url==="/unreviewed"&&hasSession(req)){
+     unknownRequests++;
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Unreviewed data</main>");
+   }
    return json({},403);
  });
  let binding,cancelledBinding,fixturePage,serverMcp,client;
@@ -185,6 +189,19 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(tokens,1);
    assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
+   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/unreviewed"}),{status:"INVALID_INPUT"});
+   const blockedResource=fixturePage.waitForResponse(response=>new URL(response.url()).pathname==="/unreviewed");
+   await fixturePage.evaluate(()=>{
+     const image=document.createElement("img");
+     image.src="/unreviewed";
+     document.body.append(image);
+     history.pushState(null,"","/unreviewed");
+   });
+   assert.equal((await blockedResource).status(),403);
+   assert.equal(unknownRequests,0);
+   assert.deepEqual(await call("browser_observe",{view:"interactive"}),{status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_preview"),{status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
    assert.deepEqual(await binding.inspectVisibleCase(),{status:"SURFACE_NOT_OBSERVED"});
    assert.deepEqual(await call("browser_navigate",{surface:"case_detail",id:"case-1"}),
      {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});

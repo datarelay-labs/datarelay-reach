@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 import https from "node:https";
 import {createHash} from "node:crypto";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {chromium} from "playwright";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
+
+const createDpNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
 test("direct Chromium uses the pin-checked relay for cookies, redirects and request effects",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
@@ -49,7 +53,7 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
    try{
-     const ui=createBrowserNavigation(page,origin,verify,{artifacts,captureAllowed:surface=>surface==="dashboard"});
+     const ui=createDpNavigation(page,origin,verify,{artifacts,captureAllowed:surface=>surface==="dashboard"});
      for(const input of [{kind:"viewport"},{kind:"element",control:"search"}]){
        const capture=await ui.capture(input);
        assert.equal(capture.status,"OK");

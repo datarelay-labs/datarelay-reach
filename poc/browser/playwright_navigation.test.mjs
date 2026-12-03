@@ -1,6 +1,10 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
+
+const createDpNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
 test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
  const origin="https://fixture.invalid";
@@ -15,7 +19,7 @@ test("browser navigation builds fixed destinations and projects only reviewed vi
    assert.equal(exact,true);
    return {count:async()=>role==="button"?1:name==="Timeline"?2:0,isVisible:async()=>role==="button"};
  }};
- const browser=createBrowserNavigation(page,origin,async()=>({authenticated:authed}));
+ const browser=createDpNavigation(page,origin,async()=>({authenticated:authed}));
  assert.deepEqual(await browser.snapshot(),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
  assert.equal(browser.evaluate,undefined);
  assert.deepEqual(await browser.snapshot({selector:"body"}),{status:"INVALID_INPUT"});
@@ -36,7 +40,7 @@ test("browser navigation serializes actions and suppresses results after identit
  const origin="https://fixture.invalid";
  let complete,authed=true;
  const page={url:()=>origin+"/home",goto:()=>new Promise(resolve=>{complete=resolve;})};
- const browser=createBrowserNavigation(page,origin,async()=>({authenticated:authed}));
+ const browser=createDpNavigation(page,origin,async()=>({authenticated:authed}));
  const first=browser.navigate({surface:"dashboard"});
  await Promise.resolve();
  assert.deepEqual(await browser.snapshot(),{status:"BROWSER_BUSY"});
@@ -59,7 +63,7 @@ test("browser interaction is limited to reviewed controls, parameters and keys",
    assert.equal(exact,true);
    return {and:other=>{assert.equal(other,locator);return locator;}};
  },mouse:{wheel:async(h,v)=>calls.push(["wheel",h,v])}};
- const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const browser=createDpNavigation(page,origin,async()=>({authenticated:true}));
  for(const [op,input] of [["click",{control:"search"}],["hover",{control:"search"}],["wait",{control:"search"}],
    ["fill",{control:"content_search",text:"example"}],["search",{control:"content_search",text:"Example alert"}],
    ["keypress",{control:"content_search",key:"Escape"}],["scroll",{pixels:900}]]){
@@ -99,7 +103,7 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
    return {status:"OK",data:{id:"opaque"}};
  }};
  const verify=async()=>({authenticated:guarded});
- const browser=createBrowserNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
+ const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
@@ -112,14 +116,14 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
  page.screenshot=async()=>{guarded=false;return png;};
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
  assert.equal(reported,2);
- const disabled=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const disabled=createDpNavigation(page,origin,async()=>({authenticated:true}));
  assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
 
 test("detail navigation validates scoped object identifiers and supports Sensor Overview",async()=>{
  const origin="https://fixture.invalid",seen=[];
  let url=origin+"/home";
- const browser=createBrowserNavigation({url:()=>url,goto:async destination=>{
+ const browser=createDpNavigation({url:()=>url,goto:async destination=>{
    seen.push(destination);
    url=destination;
    return {ok:()=>true,status:()=>200};
@@ -141,7 +145,7 @@ test("capture rejects a case switch during the screenshot even on the same surfa
  let url=origin+"/cases/case-detail/case-1";
  const page={url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
    screenshot:async()=>{url=origin+"/cases/case-detail/case-2";return Buffer.from("fixture");}};
- const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+ const browser=createDpNavigation(page,origin,async()=>({authenticated:true}),{
    captureAllowed:()=>true,artifacts:{store:()=>assert.fail("changed scope cannot be stored")}
  });
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
@@ -159,7 +163,7 @@ test("a typed browser batch stops dispatching steps after its shared deadline",a
    elapsed=31000;
    return {ok:()=>true,status:()=>200};
  }};
- const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
  const result=await ui.batch({steps:[
    {op:"navigate",args:{surface:"cases"}},
    {op:"navigate",args:{surface:"alerts"},expect:{surface:"cases"}}

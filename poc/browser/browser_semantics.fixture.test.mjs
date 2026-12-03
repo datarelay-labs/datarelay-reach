@@ -4,6 +4,7 @@ import {createServer} from "node:http";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const origin="https://fixture.invalid";
 const document=`<main><h1>Event overview</h1>
@@ -11,6 +12,9 @@ const document=`<main><h1>Event overview</h1>
 <button>Duplicate</button><button>Duplicate</button><button hidden>Invisible marker</button>
 <input aria-label="Search" value="synthetic-form-secret">
 <a href="https://elsewhere.invalid/?token=fixture">Related details</a></main>`;
+
+const createDpNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
 test("pinned Chromium provides scoped semantic observations and exact ephemeral references",{timeout:30000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
@@ -20,7 +24,7 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    const page=await context.newPage(),foreign=await context.newPage();
    let authenticated=true,proofs=0;
    const verify=async()=>{proofs++;return {authenticated};};
-   const ui=createBrowserNavigation(page,origin,verify),other=createBrowserNavigation(foreign,origin,verify);
+   const ui=createDpNavigation(page,origin,verify),other=createDpNavigation(foreign,origin,verify);
    await Promise.all([page.goto(origin+"/home"),foreign.goto(origin+"/home")]);
    const started=performance.now();
    const legacy=await ui.snapshot();
@@ -93,7 +97,7 @@ test("reference actions use the exact reviewed element and verify a native UI ou
      }))</script>`}));
    await page.goto(origin+"/cases");
    const verify=async()=>({authenticated:true});
-   const ui=createBrowserNavigation(page,origin,verify);
+   const ui=createDpNavigation(page,origin,verify);
    let observed=await ui.observe({view:"interactive"});
    const get=(name,kind="select")=>({kind,revision:observed.data.revision,
      ref:observed.data.items.find(item=>item.name===name)?.ref});
@@ -134,7 +138,7 @@ test("render readiness requires exact visible evidence on the same approved obje
      <section id="results"></section></main>`}));
    await page.goto(origin+"/cases/case-detail/case-1");
    let allowed=true;
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:allowed}));
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:allowed}));
    const target={surface:"case_detail",id:"case-1"};
    const heading={role:"heading",name:"Case overview"};
    const timeline={role:"tab",name:"Timeline",selected:true};
@@ -166,7 +170,7 @@ test("semantic deltas are smaller and valid only for the preceding scoped revisi
    const page=await browser.newPage();
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:document}));
    await page.goto(origin+"/home");
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
    const {data:before}=await ui.observe({view:"compact"});
    const originalRef=before.items.find(item=>item.name==="Duplicate").ref;
    const heading=page.getByRole("heading",{name:"Event overview"});
@@ -200,7 +204,7 @@ test("typed browser batches preflight all steps, keep one browser reservation an
    await page.goto(origin+"/home");
    let checks=0,authorized=true;
    const verify=async()=>{checks++;return {authenticated:authorized};};
-   const ui=createBrowserNavigation(page,origin,verify);
+   const ui=createDpNavigation(page,origin,verify);
    const target={surface:"case_detail",id:"case-1"};
    const navigate={op:"navigate",args:target};
    const ready={op:"ready",args:{target,wait_ms:0,witnesses:[{role:"heading",name:"Event overview"}]},expect:target};
@@ -261,7 +265,7 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    const origin="http://127.0.0.1:"+server.address().port;
    const page=await browser.newPage();
    await page.goto(origin+"/home");
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
    let observed=(await ui.observe({view:"interactive"})).data;
    const open=name=>ui.act_ref({kind:"open",revision:observed.revision,ref:observed.items.find(item=>item.name===name).ref});
    for(const name of ["Foreign Cases","Alter Filter","API Link"])

@@ -179,4 +179,6 @@ Evidence recorded for `85ffbca`:
 - **G05 SYNTHETIC_TEST_PASS for covered scenarios.** The adapter-free fixture verified a native-resolution PNG, region capture, SHA-256, viewport restoration and cross-session artifact denial. The service fixture passed ten-binding capacity and cleanup in the local integration run. The earlier intermittent ECONNRESET remains under investigation.
 - **G06 NOT_RUN.** Actual authentication and client qualification are still pending.
 
+The Rev.15 follow-up fixtures also verified that an undeclared GET remains blocked when sent after the action lease or as an image request. The pinned DP Gateway fixture checks that unreviewed navigation cannot reach the server and that an unreviewed SPA URL cannot expose observations or preview images. These checks exercise the relay and browser separately.
+
 G01–G05 are prerequisites for requesting another human login. G02–G05 fixtures prove architecture and safety behavior only, not all real product effects. A real DP failure is FAIL even when fixtures pass. Register affected fixtures in CI and record exact candidate, baseline and evidence. Do not treat a route allowlist patch or additional fixed selectors as closure of this finding.

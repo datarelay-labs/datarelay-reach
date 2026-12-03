@@ -1,27 +1,9 @@
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
-// Product routes reviewed against the deployed DP reference. Only fixed same
-// origin addresses are constructed here. The relay separately checks effects.
-const surfaces=Object.freeze({
- dashboard:"/home",
- alerts:"/alerts",
- cases:"/cases",
- sensors:"/system/collect/sensors",
- panoramic:"/investigate/panoramic/suspect_private",
- threat_hunting:"/investigate/threat-hunting"
-});
-const controls=Object.freeze({
- content_search:{surfaces:["dashboard"],locator:page=>page.getByPlaceholder("Content Search",{exact:true})
-   .and(page.locator('input:is([type="text"],[type="search"],:not([type]))')),editable:true},
- search:{surfaces:["dashboard","alerts"],locator:page=>page.getByRole("button",{name:"Search",exact:true})},
- analysis:{surfaces:["cases","case_detail"],locator:page=>page.getByRole("tab",{name:"Analysis",exact:true})},
- timeline:{surfaces:["cases","case_detail"],locator:page=>page.getByRole("tab",{name:"Timeline",exact:true})}
-});
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
-const reviewedRefActions=Object.freeze({select:["analysis","timeline"],fill:["content_search"],wait:[],open:[]});
 // Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
@@ -31,84 +13,6 @@ const witnessRoles=new Set(["heading","tab","region","status","columnheader","ro
 const credentialSelector='iframe, frameset, input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
-const byPath=new Map(Object.entries(surfaces).map(([surface,path])=>[path,surface]));
-function validObject(input){
-  if(exact(input,["kind"]))return ["case","alert","dashboard"].includes(input.kind);
-  if(exact(input,["kind","counter"])&&input.kind==="dashboard"){
-    const counter=input.counter,hasDensity=Object.hasOwn(counter??{},"density");
-    return exact(counter,["chart_id","start","end",...(hasDensity?["density"]:[])])&&
-      typeof counter.chart_id==="string"&&idPattern.test(counter.chart_id)&&
-      Number.isSafeInteger(counter.start)&&Number.isSafeInteger(counter.end)&&
-      counter.start>=0&&counter.end>counter.start&&counter.end<=Date.now()&&
-      (!hasDensity||[12,16,24].includes(counter.density));
-  }
-  return exact(input,["kind","alert"])&&input.kind==="case"&&exact(input.alert,["id","index"])&&
-    typeof input.alert.id==="string"&&idPattern.test(input.alert.id)&&typeof input.alert.index==="string"&&
-    /^aella-ser-[a-z0-9_.-]{1,123}$/u.test(input.alert.index);
-}
-
-const idPattern=/^[A-Za-z0-9_-]{1,128}$/;
-const indexPattern=/^aella-[A-Za-z0-9_.-]{1,127}$/;
-const casePath=/^\/cases\/case-detail\/[A-Za-z0-9_-]{1,128}(?:&view=[A-Za-z0-9_-]+)?$/;
-const alertPath=/^\/alerts\/alert\/aella-[A-Za-z0-9_.-]{1,127}\/[A-Za-z0-9_-]{1,128}$/;
-const dashboardHubPath=/^\/dashboards\/visualize\/([A-Za-z0-9_-]{1,128})$/u;
-const dashboardClassicPath="/visualize/creation/dashboards/custom";
-function dashboardReference(path,search){
- const hub=dashboardHubPath.exec(path);
- if(hub&&!search)return {id:hub[1],view:"hub"};
- if(path===dashboardClassicPath){
-   const id=/^\?dashboard=([A-Za-z0-9_-]{1,128})$/u.exec(search)?.[1];
-   if(id)return {id,view:"classic"};
- }
- return null;
-}
-export function matchBrowserSurface(path,search=""){
- if(dashboardReference(path,search))return "dashboard_detail";
- return byPath.get(path)??(casePath.test(path)?"case_detail":alertPath.test(path)?"alert_detail":null);
-}
-
-function navigationTarget(input){
- if(!input||typeof input.surface!=="string")return null;
- if(input.surface==="dashboard_detail"){
-   if(!exact(input,["surface","id","view"])||typeof input.id!=="string"||!idPattern.test(input.id)||
-      !["hub","classic"].includes(input.view))return null;
-   return input.view==="hub"?"/dashboards/visualize/"+input.id:dashboardClassicPath+"?dashboard="+input.id;
- }
- if(input.surface==="case_detail"){
-   if(!exact(input,["surface","id"])||typeof input.id!=="string"||!idPattern.test(input.id))return null;
-   return "/cases/case-detail/"+input.id;
- }
- if(input.surface==="alert_detail"){
-   if(!exact(input,["surface","id","index"])||typeof input.id!=="string"||!idPattern.test(input.id)||
-      typeof input.index!=="string"||!indexPattern.test(input.index))return null;
-   return "/alerts/alert/"+input.index+"/"+input.id;
- }
- if(input.surface==="page")return pageTarget(input)&&typeof input.path==="string"?input.path:null;
- return exact(input,["surface"])&&Object.hasOwn(surfaces,input.surface)?surfaces[input.surface]:null;
-}
-
-function describeSurface({pathname,search}){
-  const surface=matchBrowserSurface(pathname,search);
-  if(!surface)return null;
-  const parts=pathname.split("/");
-  if(surface==="dashboard_detail")return {surface,object:{kind:"dashboard",...dashboardReference(pathname,search)}};
-  if(surface==="case_detail")return {surface,object:{kind:"case",id:parts[3].split("&view=")[0]}};
-  if(surface==="alert_detail")return {surface,object:{kind:"alert",id:parts[4],index:parts[3]}};
-  return {surface};
-}
-
-function reviewedLink(href,resolved,base,origin){
-  if(typeof href!=="string"||!href||href.length>2048)return null;
-  let url;
-  try{url=new URL(href,base);}catch{return null;}
-  if(url.href!==resolved||url.origin!==origin||url.username||url.password||url.hash)return null;
-  const shown=describeSurface(url);
-  if(!shown)return null;
-  const {surface,object}=shown;
-  const target=object?{surface,id:object.id,...(object.index?{index:object.index}:{}),...(object.view?{view:object.view}:{})}:{surface};
-  return navigationTarget(target)===url.pathname+url.search?target:null;
-}
-
 const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[])])&&
@@ -120,19 +24,22 @@ const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&
   (exact(input,["surface"])||(exact(input,["surface","path"])&&typeof input.path==="string"&&pagePath.test(input.path)&&!input.path.startsWith("//")));
 const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])&&
   ["compact","interactive"].includes(input.view)&&(!Object.hasOwn(input,"since")||opaque(input.since));
-const validReady=input=>exact(input,["target","witnesses","wait_ms"])&&(navigationTarget(input.target)||pageTarget(input.target))&&
+const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])&&isTarget(input.target)&&
   Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
   Array.isArray(input.witnesses)&&input.witnesses.length>=1&&input.witnesses.length<=3&&
   input.witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
     witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
-const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
-  (typeof input.control==="string"&&Object.hasOwn(controls,input.control)));
-const batchValidators=Object.freeze({navigate:navigationTarget,ready:validReady,act_ref:validAction,observe:validObserve,
-  capture:validBrowserCapture,inspect_object:validObject});
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null}={}){
+  if(!product&&!effectGate)throw Error("Generic browser effect gate required");
+  const controls=product?.controls??{};
+  const navigationTarget=input=>product?product.navigationTarget(input):pageTarget(input)?input.path:null;
+  const isTarget=input=>product?!!navigationTarget(input):!!pageTarget(input);
+  const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||Object.hasOwn(controls,input.control));
+  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validAction,
+    observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null,clientGeneration=0;
   const semantics=createSemanticObserver(page);
@@ -140,11 +47,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     clientGeneration++;
     semantics.invalidate();
   }
-  // Any same-origin document is observable: a reviewed product surface when one matches, otherwise a generic page.
-  // What a page may load or do is decided by the request boundary, not by this description.
+  // The generic core observes same-origin pages. A product may require a reviewed surface before exposing data.
   function scope(){
     const url=new URL(page.url());
-    return url.origin===origin?describeSurface(url)??{surface:"page"}:null;
+    return url.origin===origin?(product?product.describeSurface(url):{surface:"page"}):null;
   }
   const location=()=>scope()?.surface??null;
   function targetIsCurrent(target){
@@ -155,7 +61,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const current=new URL(page.url());
       return current.pathname+current.search===target.path;
     }
-    return ["id","index","view"].every(key=>shown.object?.[key]===target[key]);
+    return product?.matchesTarget(shown,target)===true;
   }
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
@@ -276,7 +182,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
         const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")?
           {href:node.getAttribute("href"),resolved:node.href}:null);
-        const target=link&&reviewedLink(link.href,link.resolved,page.url(),origin);
+        const target=link&&product?.reviewedLink(link.href,link.resolved,page.url(),origin);
         if(!target&&link&&data.surface==="page"){
           // Generic page: follow the observed same-origin link target as an explicit navigation inside an effect lease.
           let destination;
@@ -317,7 +223,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         catch{return {status:"UPSTREAM_ERROR"};}
       }
       let matched;
-      for(const id of reviewedRefActions[input.kind]??[]){
+      for(const id of product?.reviewedRefActions[input.kind]??[]){
         const control=controls[id];
         if(!control.surfaces.includes(data.surface))continue;
         const reviewed=control.locator(page);
@@ -352,7 +258,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }):{status:"SURFACE_NOT_OBSERVED"},reservation);
   }
   function ready(input,reservation=null){
-    if(!validReady(input))return invalid();
+    if(!validReady(input,isTarget))return invalid();
     return run(async()=>{
       if(!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
       const protectedView=()=>page.locator(credentialSelector).count();
@@ -423,7 +329,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status};
   }
   function inspectObject(input,reservation=null){
-    if(!validObject(input))return invalid();
+    if(!product?.validObject(input))return invalid();
     return run(async()=>{
       const shown=scope(),object=shown?.object;
       if(object?.kind!==input.kind)return {status:"SURFACE_NOT_OBSERVED"};
@@ -437,7 +343,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const result=await readVisibleObject(object,input);
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
-        if(result.status==="OK"&&(result.data?.id!==object.id||(object.kind==="alert"&&result.data?.index!==object.index)))
+        if(result.status==="OK"&&!product.matchesReadback(object,result.data))
           return {status:"SURFACE_NOT_OBSERVED"};
         return result;
       }finally{page.off("framenavigated",onNavigate);}
@@ -459,13 +365,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(response?.ok()!==true||!targetIsCurrent(parameters))return {status:"SURFACE_NOT_OBSERVED"};
     return {status:"OK",data:scope()};
   }
-  const objectTool=typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
+  const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
   const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture,...objectTool});
   async function batch(input){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&
-         (!Object.hasOwn(step,"expect")||navigationTarget(step.expect)||pageTarget(step.expect))))
+         (!Object.hasOwn(step,"expect")||isTarget(step.expect))))
       return invalid();
     if(busy||batchReservation)return {status:"BROWSER_BUSY"};
     const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration};
@@ -503,15 +409,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
       return {status:"OK",data:{...shown,controls:available}};
     }),
-    click:input=>action(input,[],({control})=>control!=="content_search",locator=>locator.click({timeout})),
-    select:input=>action(input,[],({control})=>["analysis","timeline"].includes(control),locator=>locator.click({timeout})),
+    click:input=>action(input,[],({control})=>!controls[control].editable,locator=>locator.click({timeout})),
+    select:input=>action(input,[],({control})=>controls[control].selectable,locator=>locator.click({timeout})),
     hover:input=>action(input,[],()=>true,locator=>locator.hover({timeout})),
     wait:input=>action(input,[],()=>true,locator=>locator.waitFor({state:"visible",timeout})),
     fill:input=>action(input,["text"],({control,text:value})=>controls[control].editable===true&&text(value),
       (locator,input)=>locator.fill(input.text,{timeout})),
-    search:input=>action(input,["text"],({control,text:value})=>control==="content_search"&&text(value)&&!!value.trim(),
+    search:input=>action(input,["text"],({control,text:value})=>controls[control].searchable&&text(value)&&!!value.trim(),
       async(locator,input)=>{await locator.fill(input.text,{timeout});await locator.press("Enter",{timeout});}),
-    keypress:input=>action(input,["key"],({control,key})=>key==="Escape"||(control==="content_search"&&key==="Enter"),
+    keypress:input=>action(input,["key"],({control,key})=>key==="Escape"||(controls[control].searchable&&key==="Enter"),
       (locator,input)=>locator.press(input.key,{timeout})),
     scroll:input=>{
       if(!exact(input,["pixels"])||!Number.isSafeInteger(input.pixels)||input.pixels===0||Math.abs(input.pixels)>2000)

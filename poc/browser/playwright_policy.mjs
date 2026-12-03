@@ -1,6 +1,6 @@
 // Browser-side and API effects use the same reviewed path registry. This
 // policy runs in the private HTTPS relay, including for redirected requests.
-import {matchBrowserSurface} from "./playwright_navigation.mjs";
+import {matchBrowserSurface} from "./dp_browser_surfaces.mjs";
 const loginPages=new Set(["/","/login","/local/login","/checkAuthentication","/landing","/mfaverify","/mfasetup"]);
 const identity=new Set(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"]);
 const loginReads=new Set(["/auth/is_authenticated_first_vector","/auth/is_sso_user","/auth/is_global_sso"]);

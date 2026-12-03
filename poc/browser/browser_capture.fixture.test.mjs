@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 
 const origin="https://fixture.invalid";
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+
+const createDpNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
 test("Chromium captures original device pixels, rerenders responsive layouts and restores the viewport",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true});
@@ -25,7 +29,7 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await page.evaluate(()=>window.scrollTo(0,50));
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
-   const ui=createBrowserNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
+   const ui=createDpNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
    async function capture(input,width,height){
      const result=await ui.capture(input);
      assert.equal(result.status,"OK",JSON.stringify(result));

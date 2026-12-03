@@ -10,7 +10,6 @@ import {chromium} from "playwright";
 import express from "../mcp/node_modules/express/index.js";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
-import {allowPlaywrightRequest} from "./playwright_policy.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
@@ -96,7 +95,7 @@ async function openSession(app){
  const blockedAtRelay=[];
  let phase="HUMAN";
  const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,allowRequest:request=>{
-   const ok=phase==="HUMAN"?allowPlaywrightRequest({...request,mode:"HUMAN"}):gate.allow(request);
+   const ok=phase==="HUMAN"||gate.allow(request);
    if(!ok)blockedAtRelay.push(request.method+" "+request.url.pathname);
    return ok;
  }});

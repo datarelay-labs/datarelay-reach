@@ -2,6 +2,7 @@
 // opener owns transport policy and the authenticated human input channel.
 import {inspectPostInstall} from "./post_install_audit.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
 import {browserLogout,requestCurrentSessionLogout} from "./native_logout.mjs";
@@ -143,7 +144,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     return readBrowserInventory(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject,effectGate});
+    {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
