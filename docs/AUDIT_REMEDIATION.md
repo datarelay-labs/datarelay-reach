@@ -27,3 +27,7 @@ An isolated LibreOffice 24.2.7.2 runtime rendered one synthetic DOCX and one syn
 ## Local integration at `2c4d385`
 
 SYNTHETIC_TEST_PASS for 25 Python, 181 MCP, 147 browser unit, 41 Native Node, the registered Rust and parity suites, 30 direct Chromium fixtures and 12 Chromium CLI fixtures. The ten-binding saturation scenario passed, including capacity refusal and recovery. The original intermittent connection reset remains unresolved. The canceled Electron fixture and real DP acceptance were not run.
+
+## Browser navigation and delayed-data diagnostics
+
+The browser navigator reports bounded masked denied-request descriptors on explicit and observed-link navigation. A successfully opened authorized document stays available even when a separate request is denied; the result carries diagnostic_status=EFFECT_BLOCKED, not a claim that all page data rendered. Incomplete readiness can report recent-session denials without asserting causation. Replacing client state clears prior diagnostics. The registered unit and G04 Chromium tests exercise successful document retention, denied navigation recovery and zero unauthorized upstream effects. This improves R01/R07 diagnostic readiness; it does not provision additional DP routes, complete R01 or replace actual-client qualification.

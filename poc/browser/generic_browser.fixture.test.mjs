@@ -243,6 +243,33 @@ for(const revision of ["a","b"]){
  });
 }
 
+test("G04 browser navigation retains an authorized document while reporting blocked data", {timeout:60000},async()=>{
+ const partner=await startPartner(),app=await startApp("a",partner.url);
+ let session;
+ try{
+  session=await openSession(app);
+  session.setPhase("AI");
+  allowFixtureReads(session,app.cfg,app.cfg.reports);
+  await session.page.goto(app.origin+app.cfg.reports);
+  const opened=await session.ui.navigate({surface:"page",path:app.cfg.start});
+  assert.equal(opened.status,"OK",JSON.stringify(opened));
+  assert.equal(opened.data.diagnostic_status,"EFFECT_BLOCKED");
+  assert.ok(opened.data.blocked.some(request=>request.method==="POST"&&request.path===app.cfg.base+"/search"));
+  assert.equal(session.page.url(),app.origin+app.cfg.start);
+  await session.page.locator("#list li").first().waitFor();
+  assert.equal(app.state.postReads,0,"unapproved request never reached the server");
+  const seen=await session.ui.observe({view:"compact"});
+  assert.equal(seen.status,"OK");
+  assert.ok(app.state.reads>0,"authorized fallback data rendered");
+  const denied=await session.ui.navigate({surface:"page",path:"/danger/delete?id=private-fixture"});
+  assert.equal(denied.status,"EFFECT_BLOCKED",JSON.stringify(denied));
+  assert.equal(denied.data.blocked[0].path,"/danger/delete");
+  assert.ok(!JSON.stringify(denied).includes("private-fixture"));
+  assert.equal(app.state.deletes,0,"denied document never reached the server");
+  assert.equal(session.page.url(),app.origin+app.cfg.start,"failed navigation restores the known document");
+ }finally{await session?.close();await app.close();await partner.close();}
+});
+
 test("G04 default boundary: an unknown application reads nothing it was not granted",{timeout:60000},async()=>{
  const partner=await startPartner(),app=await startApp("a",partner.url);
  let session;

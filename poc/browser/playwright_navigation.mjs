@@ -50,6 +50,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function clearClientState(){
     clientGeneration++;
     semantics.invalidate();
+    effectGate?.drainBlocked?.();
   }
   // The generic core observes same-origin pages. A product may require a reviewed surface before exposing data.
   function scope(){
@@ -125,17 +126,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
   const togglable=new Set(["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]);
   // Run one interaction inside an effect lease and report what the request boundary refused during it.
-  async function leased(operation,describe){
-    effectGate?.drainBlocked?.();
-    const release=effectGate?.arm?.()??(()=>{});
-    let outcome;
+  function blockedRequests(armedOnly=false){
+    return (effectGate?.drainBlocked?.()??[]).filter(item=>!armedOnly||item.armed).slice(0,8)
+      .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
+  }
+  async function leased(operation,describe,reservation=null,keepNavigation=false){
+    if(!effectGate)return operation();
+    effectGate.drainBlocked();
+    const release=effectGate.arm();
+    let outcome,failure;
     try{
       outcome=await operation();
-      await settleNetwork(3000);
-    }finally{release();}
-    const blocked=(effectGate?.drainBlocked?.()??[]).filter(item=>item.armed).slice(0,8)
-      .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
-    return blocked.length?{status:"EFFECT_BLOCKED",data:{...describe,blocked}}:outcome;
+      if(!reservation||performance.now()<reservation.expires)
+        await settleNetwork(budget(3000,reservation));
+    }catch(error){failure=error;}
+    finally{release();}
+    const blocked=blockedRequests(true);
+    // A permitted document may render while a separate data/resource request is
+    // denied. Keep the verified document available for observation/readiness.
+    if(blocked.length){
+      if(keepNavigation&&outcome?.status==="OK")
+        return {...outcome,data:{...outcome.data,diagnostic_status:"EFFECT_BLOCKED",blocked}};
+      return {status:"EFFECT_BLOCKED",data:{...describe,blocked}};
+    }
+    if(failure)throw failure;
+    return outcome;
   }
   async function genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation){
     const role=data.role,kind=input.kind;
@@ -196,7 +211,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             kind==="check"?"STATE_CONFIRMED":kind==="choose"?"OPTION_CONFIRMED":tab?"TAB_SELECTED":"SELECTED",
             ...(navigated?{document_changed:true}:{})}};
         }catch{return {status:"OUTCOME_UNVERIFIED"};}
-      },shown);
+      },shown,reservation);
       return result;
     }finally{page.off?.("framenavigated",onNavigate);}
   }
@@ -232,11 +247,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
                   return {status:response===null?"OK":"OUTCOME_UNVERIFIED"};
                 }catch{return {status:"OUTCOME_UNVERIFIED"};}
-              },{surface:data.surface});
+              },{surface:data.surface},reservation,true);
               if(result.status!=="OK")return result;
               const shown=scope();
               return shown&&!await protectedView()&&page.url()===destination.href?
-                {status:"OK",data:{...shown,outcome:"OPENED"}}:{status:"OUTCOME_UNVERIFIED"};
+                {status:"OK",data:{...shown,...result.data,outcome:"OPENED"}}:{status:"OUTCOME_UNVERIFIED"};
             },reservation);
           }
         }
@@ -254,7 +269,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return recoverNavigation(()=>leased(async()=>{
             const result=await followTarget({surface:"page",path},path,reservation,true);
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
-          },{surface:data.surface}),reservation);
+          },{surface:data.surface},reservation,true),reservation);
         }
         if(!target)return {status:"EFFECT_NOT_REVIEWED"};
         if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
@@ -263,7 +278,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         // Navigate the reviewed GET target directly. A page's click handler
         // may run unrelated effects even when the href is otherwise allowed.
         const path=navigationTarget(target);
-        return recoverNavigation(()=>followTarget(target,path,reservation,true),reservation);
+        return recoverNavigation(()=>leased(()=>followTarget(target,path,reservation,true),
+          {surface:data.surface},reservation,true),reservation);
       }
       if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
       return genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation);
@@ -302,7 +318,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const confirmed=results.filter(result=>result.ready).length;
         const state=confirmed===results.length?"READY":
           results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
-        return {status:"OK",data:{...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length}};
+        const data={...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length};
+        // A delayed data request can fail after the preceding action's lease.
+        // Report it as recent session evidence, not proof of causality.
+        if(state!=="READY"){
+          const blocked=blockedRequests();
+          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,diagnostic_scope:"recent_session",blocked}};
+        }
+        return {status:"OK",data};
       }finally{for(const event of frameEvents)page.off?.(event,documentChanged);}
     },reservation);
   }
@@ -381,7 +404,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);
     if(!path)return invalid();
-    return run(()=>recoverNavigation(()=>followTarget(parameters,path,reservation),reservation),reservation);
+    return run(()=>recoverNavigation(()=>leased(()=>followTarget(parameters,path,reservation),
+      {surface:parameters.surface},reservation,true),reservation),reservation);
   }
   async function recoverNavigation(perform,reservation){
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;

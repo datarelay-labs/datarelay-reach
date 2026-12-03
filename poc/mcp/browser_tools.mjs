@@ -19,8 +19,8 @@ const tools=[
  ["act_ref","Act on an observed reference when allowed by the browser policy. Discovering a control does not authorize its effects. Blocked requests are reported as EFFECT_BLOCKED.",
    model({revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36},
      kind:choice("wait","open","select","fill","click","check","choose","press","hover","scroll"),text,key:pressKey,checked:{type:"boolean"}},["revision","ref","kind"])],
- ["navigate","Open a reviewed DP surface. Generic same-origin destinations require an explicit browser policy.",target],
- ["ready","Check that exact visible UI evidence confirms readiness of the requested surface, object or page",model({
+ ["navigate","Open a reviewed DP surface. Generic same-origin destinations require an explicit browser policy. Blocked requests are reported as EFFECT_BLOCKED or as diagnostics on a successfully opened page.",target],
+ ["ready","Check that exact visible UI evidence confirms readiness of the requested surface, object or page. If incomplete, recent blocked requests may be reported as EFFECT_BLOCKED; they are diagnostic evidence, not proof of causality.",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
      role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),name:text,
      selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000}})],

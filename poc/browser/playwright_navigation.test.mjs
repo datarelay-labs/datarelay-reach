@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const createDpNavigation=(page,origin,verify,options)=>
@@ -175,4 +176,60 @@ test("a typed browser batch stops dispatching steps after its shared deadline",a
  assert.deepEqual(destinations,[origin+"/cases"]);
  assert.equal((await ui.navigate({surface:"dashboard"})).status,"OK");
  assert.deepEqual(destinations,[origin+"/cases",origin+"/home"]);
+});
+
+test("explicit navigation reports denied document and resource requests without disclosing query values",async()=>{
+ const origin="https://fixture.invalid",gate=createEffectGate();
+ let url=origin+"/home",attempts=0,documentAllowed=false;
+ const page={url:()=>url,goto:async destination=>{
+   if(destination.endsWith("/home")){url=destination;return {ok:()=>true,status:()=>200};}
+   attempts++;
+   assert.equal(gate.armed(),true);
+   assert.equal(gate.allow({method:"GET",url:new URL("/api/report?secret=hidden",origin),fetchDest:"empty",fetchSite:"same-origin"}),false);
+   url=destination;
+   return {ok:()=>documentAllowed,status:()=>documentAllowed?200:403};
+ }};
+ const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+ const result=await ui.navigate({surface:"cases"});
+ assert.equal(result.status,"EFFECT_BLOCKED");
+ assert.equal(result.data.blocked.length,1);
+ const {id,...descriptor}=result.data.blocked[0];
+ assert.ok(id);
+ assert.deepEqual(descriptor,{method:"GET",path:"/api/report",class:"read",destination:"empty"});
+ assert.equal(JSON.stringify(result).includes("hidden"),false);
+ assert.equal(url,origin+"/home");
+ assert.equal(attempts,1);
+ assert.equal(gate.drainBlocked().length,0);
+ documentAllowed=true;
+ const partial=await ui.navigate({surface:"cases"});
+ assert.equal(partial.status,"OK");
+ assert.equal(partial.data.surface,"cases");
+ assert.equal(partial.data.diagnostic_status,"EFFECT_BLOCKED");
+ assert.equal(partial.data.blocked[0].path,"/api/report");
+ assert.equal(url,origin+"/cases","successful navigation is retained");
+});
+
+test("incomplete readiness reports recent background denials and does not claim causality",async()=>{
+ const origin="https://fixture.invalid",gate=createEffectGate();
+ const absent={count:async()=>0};
+ const page={url:()=>origin+"/home",locator:()=>absent,
+   getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
+ const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+ const request={method:"GET",url:new URL("/api/data?cust_id=private",origin),fetchDest:"empty",fetchSite:"same-origin"};
+ assert.equal(gate.armed(),false);
+ assert.equal(gate.allow(request),false);
+ const args={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const result=await ui.ready(args);
+ assert.equal(result.status,"EFFECT_BLOCKED");
+ assert.equal(result.data.state,"PARTIAL");
+ assert.equal(result.data.diagnostic_scope,"recent_session");
+ assert.equal(result.data.blocked[0].path,"/api/data");
+ assert.equal(JSON.stringify(result).includes("private"),false);
+ assert.equal((await ui.ready(args)).data.state,"PARTIAL");
+ assert.equal(gate.allow(request),false);
+ ui.clearClientState();
+ const cleared=await ui.ready(args);
+ assert.equal(cleared.status,"OK");
+ assert.equal(cleared.data.state,"PARTIAL");
+ assert.equal(cleared.data.blocked,undefined);
 });
