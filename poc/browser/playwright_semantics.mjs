@@ -5,9 +5,10 @@ import {protectedBrowserView} from "./playwright_protected_view.mjs";
 // URLs, raw markup, or frames. A pinned same-document ref is private.
 const roles=new Set(["heading","main","navigation","region","status","alert","group","list","listitem",
  "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell",
- "button","link","tab","tablist","tabpanel","menu","menuitem","checkbox","radio","combobox",
+ "button","link","tab","tablist","tabpanel","menu","menubar","menuitem","menuitemcheckbox","menuitemradio",
+ "tree","treeitem","dialog","alertdialog","checkbox","radio","combobox",
  "listbox","option","textbox","searchbox","switch","slider","spinbutton","text"]);
-const interactive=new Set(["button","link","tab","menuitem","checkbox","radio","combobox","listbox",
+const interactive=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","combobox","listbox",
  "option","textbox","searchbox","switch","slider","spinbutton"]);
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];

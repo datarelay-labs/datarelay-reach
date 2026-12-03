@@ -10,7 +10,8 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
 const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
-const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","option","alert","navigation","main","table"]);
+const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
+  "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
 const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"]};
@@ -117,9 +118,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     return false;
   }
-  const clickable=new Set(["button","link","tab","menuitem","checkbox","radio","switch","option","combobox","listbox","slider"]);
+  const clickable=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","switch","option","combobox","listbox","slider"]);
   const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
-  const togglable=new Set(["checkbox","switch","radio"]);
+  const togglable=new Set(["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]);
   // Run one interaction inside an effect lease and report what the request boundary refused during it.
   async function leased(operation,describe){
     effectGate?.drainBlocked?.();

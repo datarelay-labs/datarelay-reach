@@ -22,7 +22,7 @@ const tools=[
  ["navigate","Open a reviewed DP surface. Generic same-origin destinations require an explicit browser policy.",target],
  ["ready","Check that exact visible UI evidence confirms readiness of the requested surface, object or page",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
-     role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","option","alert","navigation","main","table"),name:text,
+     role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),name:text,
      selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000}})],
  ["inspect_object","Read native fields for the visible Case, Alert or custom Dashboard. Optionally verify a Case Alert or query a saved Dashboard counter.",
    model({kind:choice("case","alert","dashboard"),alert:model({id:identifier,index:{type:"string",maxLength:133}}),

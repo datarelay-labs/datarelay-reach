@@ -100,7 +100,11 @@ test("reference actions use the exact observed element and verify a native UI ou
      </div><input placeholder="Filter cases" type="search">
      <button onclick="fetch('/fixture-effect',{method:'POST'})">Update cases</button>
      <button onmouseenter="document.getElementById('local-tools').hidden=false">Case tools</button>
-     <nav id="local-tools" hidden><button>Open filters</button></nav>
+     <nav id="local-tools" role="menu" hidden><button role="menuitem">Open filters</button>
+       <button role="menuitemcheckbox" aria-checked="false" onclick="this.setAttribute('aria-checked','true')">Only active</button>
+     </nav>
+     <div role="tree"><button role="treeitem" aria-expanded="false"
+      onkeydown="if(event.key==='ArrowRight')this.setAttribute('aria-expanded','true')">Event categories</button></div>
      <button style="display:block;margin-top:1800px">Far action</button></main>
      <script>document.querySelectorAll("[role=tab]").forEach(tab=>tab.addEventListener("click",()=>{
        window.clicked=tab.textContent;
@@ -150,7 +154,16 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal((await ui.act_ref({revision:observed.data.revision,ref:field.ref,kind:"fill",text:"example query"})).data.outcome,"VALUE_CONFIRMED");
    assert.equal(await page.getByPlaceholder("Filter cases").inputValue(),"example query");
    assert.equal((await ui.act_ref(get("Case tools","hover"))).data.outcome,"DISPATCHED");
-   assert.equal(await page.getByRole("button",{name:"Open filters"}).isVisible(),true);
+   assert.equal(await page.getByRole("menuitem",{name:"Open filters"}).isVisible(),true);
+   observed=await ui.observe({view:"interactive"});
+   const selected=await ui.act_ref({...get("Only active","check"),checked:true});
+   assert.equal(selected.data.outcome,"STATE_CONFIRMED");
+   const expanded=await ui.act_ref({...get("Event categories","press"),key:"ArrowRight"});
+   assert.equal(expanded.data.outcome,"DISPATCHED");
+   const afterMenu=await ui.observe({view:"interactive"});
+   assert.ok(afterMenu.data.items.some(item=>item.role==="menuitemcheckbox"&&item.name==="Only active"&&item.checked===true));
+   assert.ok(afterMenu.data.items.some(item=>item.role==="treeitem"&&item.name==="Event categories"&&item.expanded===true));
+   observed=afterMenu;
    assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y>720);
    assert.equal((await ui.act_ref(get("Far action","scroll"))).data.outcome,"IN_VIEW");
    assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y<720);
