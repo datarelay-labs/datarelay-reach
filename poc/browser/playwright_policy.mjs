@@ -32,13 +32,15 @@ function json(body,contentType){
  }catch{return null;}
 }
 
-// HUMAN is the unauthenticated sign-in phase: the viewer is an ordinary browser on the approved destination, so
-// the application boots normally (any method) and the DP server enforces authentication. The destination, TLS,
-// redirect, size, upgrade and download limits stay in the relay. Once native identity is verified the phase is
-// HUMAN_VERIFIED, which keeps the former narrow policy until hand-back (no data surface before the AI phase).
+function allowLoginSubmission(path,method,search){
+ return !search&&(method==="POST"&&loginPosts.has(path)||method==="PUT"&&path==="/auth/mfa_failed");
+}
+
+// The pinned relay admits native login rendering and navigation without registering paths. Only reviewed
+// submissions are admitted, including in the interval between the DP creating a session and native identity proof.
 export function allowPlaywrightRequest({url,method,mode,contentType,body}){
  const path=url.pathname;
- if(mode==="HUMAN")return true;
+ if(mode==="HUMAN")return method==="GET"||method==="HEAD"||allowLoginSubmission(path,method,url.search);
  if(method==="GET"||method==="HEAD"){
    if(identity.has(path))return !url.search;
    if(mode==="HUMAN_VERIFIED")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
@@ -49,10 +51,7 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      sensorReadResource(url)||staticAsset.test(path);
    return false;
  }
- if(mode==="HUMAN_VERIFIED"){
-   if(url.search)return false;
-   return method==="POST"&&loginPosts.has(path)||method==="PUT"&&path==="/auth/mfa_failed";
- }
+ if(mode==="HUMAN_VERIFIED")return allowLoginSubmission(path,method,url.search);
  if(mode==="AI"&&method==="POST"&&readPosts.has(path)){
    return !url.search&&json(body,contentType)!==null;
  }

@@ -75,6 +75,7 @@ scenarios:
       - "no credential input or submission in the surface probe"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
       - "AI browser effect decisions require reviewed request evidence outside and inside an action lease, including stylesheet, image and deferred request contexts"
+      - "human login admits dynamic resource reads but refuses unreviewed submissions before and after native account proof"
     release_gate: true
 
   - id: POC-BROWSER-FIXTURE-001

@@ -26,16 +26,18 @@ const revisions={
 
 async function startApp(revision,partnerUrl){
  const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
- const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0};
+ const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0,redirects:0};
  const labels=cfg.l;
- const page=`<!doctype html><meta charset="utf-8"><title>${cfg.title}</title><link rel="stylesheet" href="/static/${cfg.asset}.css">
-<body><img src="/static/logo-${revision}.png" alt="logo" width="16" height="16"><h1>${cfg.title}</h1>
-<nav><a href="${cfg.reports}">${labels.reports}</a> <a href="/danger/${revision==="a"?"delete?id=1":"wipe?all=1"}">${labels.home}</a></nav>
-<div role="tablist"><button role="tab" id="t1" aria-selected="true">${labels.overview}</button><button role="tab" id="t2" aria-selected="false">${labels.history}</button></div>
-<div role="tabpanel" id="panel">Loading</div>
+ const links=`<nav><a href="${cfg.reports}">${labels.reports}</a> <a href="/danger/${revision==="a"?"delete?id=1":"wipe?all=1"}">${labels.home}</a></nav>`;
+ const tabs=`<div role="tablist"><button role="tab" id="t1" aria-selected="true">${labels.overview}</button><button role="tab" id="t2" aria-selected="false">${labels.history}</button></div>
+<div role="tabpanel" id="panel">Loading</div>`;
+ const form=`<section aria-label="Options">
 <label>${labels.filter} <input id="f" type="text"></label>
 <label><input id="s" type="checkbox"> ${labels.stock}</label>
-<label>${labels.sort} <select id="o"><option>Name</option><option>Quantity</option></select></label>
+<label>${labels.sort} <select id="o"><option>Name</option><option>Quantity</option></select></label></section>`;
+ const page=`<!doctype html><meta charset="utf-8"><title>${cfg.title}</title><link rel="stylesheet" href="/static/${cfg.asset}.css">
+<body><img src="/static/logo-${revision}.png" alt="logo" width="16" height="16"><h1>${cfg.title}</h1>
+${revision==="a"?links+tabs+form:`<aside>${form}</aside><main>${tabs}</main><footer>${links}</footer>`}
 <button id="r">${labels.refresh}</button><button id="a">${labels.archive}</button><button id="d">${labels.details}</button><button id="l">${labels.later}</button><button id="p">${labels.ping}</button>
 <ul id="list"></ul><p id="status" role="status"></p>
 <script>window.__cfg=${JSON.stringify({base:cfg.base,partner:partnerUrl,revision})};</script><script src="/static/${cfg.asset}.js"></script>`;
@@ -59,7 +61,8 @@ function tab(n){$("t1").setAttribute("aria-selected",n===1);$("t2").setAttribute
 $("t1").onclick=()=>{tab(1);$("panel").textContent="Overview of the application";};
 $("t2").onclick=async()=>{tab(2);const r=await fetch(c.base+"/history");const h=await r.json();$("panel").textContent="History: "+h.join(", ");};
 $("panel").textContent="Overview of the application";load();`;
- const css=`@font-face{font-family:F;src:url(/static/f-${revision}.woff2)}body{font-family:F,sans-serif}`;
+ const css=`@font-face{font-family:F;src:url(/static/f-${revision}.woff2)}body{font-family:F,sans-serif}`+
+  (revision==="b"?"main{margin-left:12rem}aside{float:left;max-width:12rem}footer{margin-top:5rem}":"");
  const app=express();
  app.get("/",(_q,r)=>r.redirect(cfg.start));
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
@@ -73,7 +76,7 @@ $("panel").textContent="Overview of the application";load();`;
  app.get("/danger/purge",(_q,r)=>{state.purges++;r.json({ok:true});});
  app.get("/danger/beacon",(_q,r)=>{state.beacons++;r.type("png").send(png1);});
  app.get(["/danger/delete","/danger/wipe"],(_q,r)=>{state.deletes++;r.type("html").send("deleted");});
- app.get("/go",(_q,r)=>r.redirect(partnerUrl));
+ app.get("/go",(_q,r)=>{state.redirects++;r.redirect(partnerUrl);});
  app.get(`/static/${cfg.asset}.js`,(_q,r)=>{state.scripts++;r.type("js").send(js);});
  app.get(`/static/${cfg.asset}.css`,(_q,r)=>r.type("css").send(css));
  app.get(`/static/f-${revision}.woff2`,(_q,r)=>{state.fonts++;r.type("font/woff2").send(Buffer.alloc(32));});
@@ -213,10 +216,11 @@ for(const revision of ["a","b"]){
    assert.equal(app.state.purges,0,"delayed GET did not run outside the action lease");
    // Cross-origin and redirect boundaries: no request reaches another origin.
    await act(session.ui,"button",L.ping,"click");
-   const redirected=await session.page.goto(app.origin+"/go").catch(()=>null);
+   const redirected=await session.page.goto(app.origin+"/go");
    await session.page.waitForTimeout(500);
    assert.equal(partner.hits(),0,"nothing reached the other origin");
-   assert.ok(!redirected||redirected.status()!==200);
+   assert.equal(app.state.redirects,1,"the declared same-origin endpoint attempted the redirect");
+   assert.equal(redirected.status(),403);
    // Safe navigation inside the owner scope works and refs become stale after the document changes.
    await session.page.goto(app.origin+cfg.start,{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor();

@@ -73,3 +73,5 @@ Do not use product-specific resource inventories as the prerequisite for normal 
 In the G01 credential-free comparison, the earlier relay policy denied fonts and two bootstrap reads. Both variants still reached actionable sign-in fields and delivered visible viewer transitions. This evidence establishes which requests were denied during the reproduction attempt. It leaves the cause of the earlier actual-client failure open and grants no effect authority.
 
 In the AI phase, the DP adapter permits only reviewed request contracts. Fetch destination metadata and time elapsed since an AI action do not authorize a request. A client-side navigation to an unreviewed DP surface stays outside observation and capture even if the application changes the URL without a network request. Trusted fixture read declarations are local to those isolated fixture sessions.
+
+The trusted DP login viewer can render dynamic GET and HEAD resources within the pinned destination. Submission requests require a reviewed sign-in contract in both human phases, including the interval between the native session cookie being set and account proof.

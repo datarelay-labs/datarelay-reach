@@ -77,3 +77,5 @@ On December 3 the development host ran ordinary Chromium and isolated Chromium a
 | Redacted relay denials | Fonts under `/media`, `GET /api/system_info`, `GET /api/ui-settings-default` | None observed |
 
 The launcher viewer progressed from initial loading to sign-in with Return disabled while native readiness was pending. These runs distinguish successful renderer progress from successful frame delivery in the harness. They did not reproduce the user's perpetual loader. The earlier ChatGPT failure remains open. The candidate adds viewer lifecycle diagnostics for a later reproduction. Actual login, MFA and client acceptance remain NOT_RUN.
+
+After restricting submissions in the human phase to the reviewed sign-in contract, the same credential-free real DP probe again reached actionable fields. It recorded 13,827 ms to the visible field, 40 screencast frames, 228 admitted requests and zero denials. The probe cleared its input without submitting it. This verifies the renderer boot of the tightened policy on the approved DP. The earlier actual-client loader failure and G06 remain open.

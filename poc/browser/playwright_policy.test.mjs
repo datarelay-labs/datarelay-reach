@@ -65,8 +65,11 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
 test("sign-in phase boots the application like an ordinary browser, then narrows once native identity is verified",()=>{
  const url=path=>new URL(path,"https://fixture.invalid");
  for(const [path,method] of [["/media/font.woff2","GET"],["/api/system_info","GET"],["/api/ui-settings-default","GET"],
-   ["/new/route/never/registered","GET"],["/vendor/analytics/events","POST"],["/local/login/callback","POST"]])
+   ["/new/route/never/registered","GET"],["/totp/verify","POST"],["/local/login/callback","POST"]])
    assert.equal(allowPlaywrightRequest({url:url(path),method,mode:"HUMAN",body:Buffer.alloc(0)}),true,path);
+ for(const [path,method] of [["/vendor/analytics/events","POST"],["/local/login/callback?redirect=extra","POST"],
+   ["/auth/reset_password","POST"],["/api/unknown","PUT"]])
+   assert.equal(allowPlaywrightRequest({url:url(path),method,mode:"HUMAN",body:Buffer.alloc(0)}),false,path);
  for(const [path,method] of [["/api/system_info","GET"],["/api/cases","GET"],["/vendor/analytics/events","POST"],["/auth/reset_password","POST"]])
    assert.equal(allowPlaywrightRequest({url:url(path),method,mode:"HUMAN_VERIFIED",body:Buffer.alloc(0)}),false,path);
  assert.equal(allowPlaywrightRequest({url:url("/auth/getcurrentuser"),method:"GET",mode:"HUMAN_VERIFIED"}),true);
