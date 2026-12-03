@@ -81,6 +81,27 @@ export function logFilterCreateBody(body,parameters){
  return body.content===JSON.stringify({dev_type:source?.value??"",dev_type_label:source?.label??"",rules:Object.fromEntries(entries)});
 }
 
+// Custom Application Group create/update: exactly the requested name (trimmed), tenant and application list.
+export function trafficGroupBody(body,parameters){
+ if(Object.keys(body).length!==3||!["name","cust_id","apps"].every(key=>Object.hasOwn(body,key)))return false;
+ return typeof parameters.name==="string"&&body.name===parameters.name.trim()&&body.cust_id===parameters.cust_id&&
+  identifier.test(body.cust_id)&&body.cust_id!=="all-tenants"&&Array.isArray(body.apps)&&Array.isArray(parameters.apps)&&
+  isDeepStrictEqual(body.apps,parameters.apps);
+}
+
+// Custom Application create: the request fields as given, with the trimmed name.
+export function trafficApplicationCreateBody(body,parameters){
+ return typeof parameters.app_name==="string"&&identifier.test(body.cust_id)&&body.cust_id!=="all-tenants"&&
+  isDeepStrictEqual(body,{...parameters,app_name:parameters.app_name.trim()});
+}
+
+// Custom Application update: tenant plus the requested criteria; an omitted source defaults to "any".
+export function trafficApplicationUpdateBody(body,parameters){
+ const criteria=parameters.criteria;
+ return plain(criteria)&&identifier.test(body.cust_id)&&body.cust_id!=="all-tenants"&&body.cust_id===parameters.cust_id&&
+  isDeepStrictEqual(body,{cust_id:parameters.cust_id,...criteria,src_ip:criteria.src_ip??"any"});
+}
+
 // Saved query creation: one event_type equality condition in the fixed native group layout.
 export function savedQueryCreateBody(body,parameters){
  if(Object.keys(body).length!==3||!["name","cust_id","conditions"].every(key=>Object.hasOwn(body,key)))return false;

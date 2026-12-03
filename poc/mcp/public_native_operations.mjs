@@ -19,6 +19,12 @@ const caseResolution={enum:["","False Positive","Benign","True Positive"]};
 const assetId={type:"string",pattern:"^[A-Za-z0-9:._-]{1,200}$",maxLength:200};
 const assetTags={type:"array",maxItems:256,uniqueItems:true,items:{type:"string",minLength:1,maxLength:256}};
 const validAssetId=value=>typeof value==="string"&&/^[A-Za-z0-9:._-]{1,200}$/u.test(value)&&![".",".."].includes(value);
+const trafficName={type:"string",minLength:1,maxLength:256};
+const trafficCriteriaProps={proto:{enum:["http","https","tcp","udp","any"]},is_src:{type:"boolean"},src_ip:string,dst_ip:string,dst_port:string,
+ attribute:{enum:["server","uri","common_name","server_name"]},operate:{enum:["contains","begins_with","ends_with"]},
+ pattern:{type:"string",minLength:1}};
+const trafficCriteria=object(trafficCriteriaProps,["proto","is_src","dst_ip","dst_port"]);
+const trafficGroupApps={type:"array",minItems:1,maxItems:3000,uniqueItems:true,items:{type:"string",pattern:"^[0-9]+$"}};
 const watchlistName={type:"string",pattern:"^[A-Za-z0-9 _.()-]+$",minLength:1,maxLength:256};
 const watchlistType={enum:["number","string","ip","date"]};
 const watchlistValue={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"number"}]};
@@ -182,6 +188,26 @@ export const publicNativeOperations=freeze([
    rules:{type:"array",minItems:1,maxItems:10,items:object({field:{type:"string",minLength:1},
     type:{enum:["string","number","ip","date","boolean"]},op:{type:"string"},value:{}})}}),
   object({id:identifier,name:logFilterName,cust_id:identifier,rule_count:{type:"integer",minimum:1},assigned:{const:false}}),"write"),
+ spec("traffic.application.list","List the custom Applications of one tenant with identifiers, protocol and assignment state","data",
+  object({cust_id:identifier}),object({items:{type:"array",items:object({id:identifier,cust_id:identifier,name:trafficName,
+   assigned:{type:"boolean"},app_id:positiveInteger,proto:{enum:["http","https","tcp","udp","any"]}})},completeness:{const:"unverified"}})),
+ spec("traffic.group.list","List the custom Application Groups of one tenant with identifiers and application counts","data",
+  object({cust_id:identifier}),object({items:{type:"array",items:object({id:identifier,cust_id:identifier,name:trafficName,
+   assigned:{type:["boolean","null"]},app_count:timestamp})},completeness:{const:"unverified"}})),
+ spec("traffic.application.create","Create an unassigned custom Application from traffic criteria in a tenant","data",
+  object({...trafficCriteriaProps,app_name:trafficName,cust_id:identifier},["app_name","cust_id","proto","is_src","dst_ip","dst_port"]),
+  object({id:identifier,app_id:positiveInteger,app_name:trafficName,cust_id:identifier,proto:{enum:["http","https","tcp","udp","any"]},
+   assigned:{const:false}}),"write"),
+ spec("traffic.application.update","Change the criteria of an unassigned custom Application using its current criteria","data",
+  object({id:identifier,cust_id:identifier,expected:trafficCriteria,criteria:trafficCriteria}),
+  object({id:identifier,app_id:positiveInteger,app_name:trafficName,cust_id:identifier,proto:{enum:["http","https","tcp","udp","any"]},
+   assigned:{const:false}}),"write"),
+ spec("traffic.group.create","Create an unassigned custom Application Group from catalog application identifiers in a tenant","data",
+  object({name:trafficName,cust_id:identifier,apps:trafficGroupApps}),
+  object({id:identifier,name:trafficName,cust_id:identifier,app_count:positiveInteger,assigned:{const:false}}),"write"),
+ spec("traffic.group.update","Change the name and applications of an unassigned custom Application Group using its current values","data",
+  object({id:identifier,cust_id:identifier,expected:object({name:trafficName,apps:trafficGroupApps}),name:trafficName,apps:trafficGroupApps}),
+  object({id:identifier,name:trafficName,cust_id:identifier,app_count:positiveInteger,assigned:{const:false}}),"write"),
  spec("auto_triage.rename","Rename an Auto Triage configuration using its current name, keeping its status and settings",
   "detection",object({id:identifier,cust_id:identifier,expected:string,name:{type:"string",minLength:1,maxLength:256}}),
   object({id:identifier,cust_id:identifier,name:string,disabled:{type:"boolean"}}),"write"),
@@ -304,6 +330,20 @@ export function createPublicNativeDispatcher(proof){
    }
    case "log_filter.create":{
     const result=await proof.createLogFilterCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "traffic.application.list":
+   case "traffic.group.list":
+    if(Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"cust_id")||typeof parameters.cust_id!=="string"||
+       !validIdentifier.test(parameters.cust_id))return {status:"INVALID_INPUT"};
+    return proof.inspectInventoryCandidate(id,parameters);
+   case "traffic.application.create":
+   case "traffic.application.update":
+   case "traffic.group.create":
+   case "traffic.group.update":{
+    const result=await(id==="traffic.application.create"?proof.createTrafficApplicationCandidate(parameters):
+     id==="traffic.application.update"?proof.updateTrafficApplicationCandidate(parameters):
+     id==="traffic.group.create"?proof.createTrafficGroupCandidate(parameters):proof.updateTrafficGroupCandidate(parameters));
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "auto_triage.rename":{

@@ -6,7 +6,7 @@ import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBuiltinParserPermit} from "./builtin_parser_permit.mjs";
 import {createChartPermit,createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
-import {adIntervalBody,caseCreateBody,customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logFilterCreateBody,logSourceCreateBody,logSourceParserBody,privateIpRangesBody,savedQueryCreateBody,sensorAssignmentBody,sensorIdsNetworkBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
+import {adIntervalBody,caseCreateBody,customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logFilterCreateBody,trafficApplicationCreateBody,trafficApplicationUpdateBody,trafficGroupBody,logSourceCreateBody,logSourceParserBody,privateIpRangesBody,savedQueryCreateBody,sensorAssignmentBody,sensorIdsNetworkBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {browserRead,createReadProof} from "./read_catalog.mjs";
@@ -190,6 +190,12 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   }:null;
   const logFilterCreatePermit=effectGate?createPlannedBodyPermit(effectGate,generation,
     {method:"POST",path:"/api/logfwd_filters",accept:logFilterCreateBody}):null;
+  const trafficPermit=(method,base,accept,scoped)=>(parameters,run)=>{
+    const id=parameters?.id;
+    if(scoped&&(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(id)))return {status:"INVALID_INPUT"};
+    return createPlannedBodyPermit(effectGate,generation,
+      {method,path:scoped?base+"/"+encodeURIComponent(id):base,accept,tenantQuery:scoped})(parameters,run);
+  };
   const authorizeDetectionProfileCreate=async({name},run)=>{
     if(phase!=="AI")return {status:"AUTH_REQUIRED"};
     if(typeof name!=="string"||!/^[A-Za-z0-9_ -]+$/u.test(name)||!name.trim()||name.length>256)
@@ -212,6 +218,10 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     allowWatchlistRename:true,authorizeWatchlistRename:watchlistPermits.rename,
     allowLogFilterRename:true,authorizeLogFilterRename:logFilterRenamePermit,
     allowLogFilterCreate:true,authorizeLogFilterCreate:logFilterCreatePermit,
+    allowTrafficGroupCreate:true,authorizeTrafficGroupCreate:effectGate?trafficPermit("POST","/api/traffic_filter_tags",trafficGroupBody,false):null,
+    allowTrafficGroupUpdate:true,authorizeTrafficGroupUpdate:effectGate?trafficPermit("PUT","/api/traffic_filter_tags",trafficGroupBody,true):null,
+    allowTrafficApplicationCreate:true,authorizeTrafficApplicationCreate:effectGate?trafficPermit("POST","/api/user_apps",trafficApplicationCreateBody,false):null,
+    allowTrafficApplicationUpdate:true,authorizeTrafficApplicationUpdate:effectGate?trafficPermit("PUT","/api/user_apps",trafficApplicationUpdateBody,true):null,
     allowLogSourceParserUpdate:true,authorizeLogSourceParserUpdate:createPlannedBodyPermit(effectGate,generation,
       {method:"PUT",path:"/api/logfwd_ingestion_ports",accept:logSourceParserBody,singleEntry:true}),
     allowLogSourceCreate:true,authorizeLogSourceCreate:createPlannedBodyPermit(effectGate,generation,
@@ -298,7 +308,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","addDnsTrackingDomainsCandidate","updateAssetTagsCandidate","createLogFilterCandidate","createCustomGeoOverrideCandidate","updateCustomGeoCoordinatesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","addDnsTrackingDomainsCandidate","updateAssetTagsCandidate","createLogFilterCandidate","createTrafficGroupCandidate","updateTrafficGroupCandidate","createTrafficApplicationCandidate","updateTrafficApplicationCandidate","createCustomGeoOverrideCandidate","updateCustomGeoCoordinatesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){

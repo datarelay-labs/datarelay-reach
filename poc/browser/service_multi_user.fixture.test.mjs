@@ -96,6 +96,7 @@ const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"str
 const commentRows=[],commentBodies=[],commentEdits=[];
 const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",content:"rule-content"}]]);
 let logFilterWrites=0,logFilterCreates=0;
+const trafficApps=new Map(),trafficGroups=new Map(),trafficWrites=[];
 const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabled:false}]]);
 let triageWrites=0;
 const queryCreateBodies=[],createdQueries=new Map();
@@ -622,6 +623,29 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }
     if(req.url==="/api/tenants?fields=cust_name,cust_id"&&hasSession)
      return json({data:[{cust_id:"fixture-tenant",cust_name:"Fixture tenant"}]});
+    const trafficUrl=new URL(req.url,"http://fixture");
+    const trafficMatch=/^\/api\/(traffic_filter_tags|user_apps)(?:\/([A-Za-z0-9_-]+))?$/u.exec(trafficUrl.pathname);
+    if(hasSession&&trafficUrl.pathname==="/api/app_list"&&trafficUrl.search==="?cust_id=fixture-tenant")
+     return json({data:{"1001":"Fixture app one","1002":"Fixture app two"}});
+    if(hasSession&&trafficMatch&&(trafficUrl.search==="?cust_id=fixture-tenant"||(!trafficMatch[2]&&req.method==="POST"&&!trafficUrl.search))){
+     const [,kind,itemId]=trafficMatch,store=kind==="user_apps"?trafficApps:trafficGroups;
+     if(req.method==="GET"&&!itemId)return json({data:[...store.values()]});
+     if(req.method==="GET")return store.has(itemId)?json({data:store.get(itemId)}):res.writeHead(404).end("{}");
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const body=JSON.parse(raw);
+     if(body.cust_id!=="fixture-tenant")return res.writeHead(422).end("{}");
+     trafficWrites.push([req.method,kind,itemId??null]);
+     const base={org_id:"org-"+label,system:false,in_use:[]};
+     if(req.method==="POST"){
+      const id=kind==="user_apps"?"app-1":"group-1";
+      store.set(id,kind==="user_apps"?{_id:id,app_id:5001,...base,...body}:{_id:id,...base,...body});
+      return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:{_id:id}}));
+     }
+     if(req.method==="PUT"&&store.has(itemId)){store.set(itemId,{...store.get(itemId),...body});return json({});}
+     return res.writeHead(404).end("{}");
+    }
     if(req.url==="/api/log_filter_sources"&&hasSession)
      return json({data:[{value:"fixture-source",label:"Fixture source"}]});
     if(req.url==="/api/logfwd_filters"&&req.method==="POST"&&hasSession){
@@ -1286,6 +1310,34 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(parse(await call(b,"execute_operation",createFilter)),
      {status:"OK",data:{id:"filter-created-1",name:"New filter",cust_id:"fixture-tenant",rule_count:2,assigned:false}});
     assert.equal(logFilterCreates,1);
+    const group={operation_id:"traffic.group.create",parameters:{name:" Group A ",cust_id:"fixture-tenant",apps:["1001","1002"]}};
+    assert.equal(parse(await call(a,"execute_operation",group)).status,"FORBIDDEN");
+    assert.equal(parse(await call(b,"execute_operation",{...group,parameters:{...group.parameters,apps:["9999"]}})).status,"NOT_OBSERVED");
+    assert.equal(trafficWrites.length,0);
+    assert.deepEqual(parse(await call(b,"execute_operation",group)),
+     {status:"OK",data:{id:"group-1",name:"Group A",cust_id:"fixture-tenant",app_count:2,assigned:false}});
+    const groupUpdate={operation_id:"traffic.group.update",parameters:{id:"group-1",cust_id:"fixture-tenant",
+     expected:{name:"Stale",apps:["1001"]},name:"Group B",apps:["1001"]}};
+    assert.equal(parse(await call(b,"execute_operation",groupUpdate)).status,"CONFLICT");
+    assert.equal(trafficWrites.length,1);
+    assert.deepEqual(parse(await call(b,"execute_operation",{...groupUpdate,
+     parameters:{...groupUpdate.parameters,expected:{name:"Group A",apps:["1002","1001"]}}})),
+     {status:"OK",data:{id:"group-1",name:"Group B",cust_id:"fixture-tenant",app_count:1,assigned:false}});
+    assert.equal(trafficWrites.length,2);
+    const criteria={proto:"tcp",is_src:false,dst_ip:"192.0.2.0/24",dst_port:"8443"};
+    const application={operation_id:"traffic.application.create",parameters:{app_name:" Custom app ",cust_id:"fixture-tenant",...criteria}};
+    assert.equal(parse(await call(a,"execute_operation",application)).status,"FORBIDDEN");
+    assert.deepEqual(parse(await call(b,"execute_operation",application)),
+     {status:"OK",data:{id:"app-1",app_id:5001,app_name:"Custom app",cust_id:"fixture-tenant",proto:"tcp",assigned:false}});
+    assert.equal(parse(await call(b,"execute_operation",application)).status,"CONFLICT");
+    const applicationUpdate={operation_id:"traffic.application.update",
+     parameters:{id:"app-1",cust_id:"fixture-tenant",expected:criteria,criteria:{...criteria,dst_port:"9443"}}};
+    assert.equal(parse(await call(b,"execute_operation",{...applicationUpdate,
+     parameters:{...applicationUpdate.parameters,expected:{...criteria,dst_port:"1"}}})).status,"CONFLICT");
+    assert.deepEqual(parse(await call(b,"execute_operation",applicationUpdate)),
+     {status:"OK",data:{id:"app-1",app_id:5001,app_name:"Custom app",cust_id:"fixture-tenant",proto:"tcp",assigned:false}});
+    assert.deepEqual(trafficWrites,[["POST","traffic_filter_tags",null],["PUT","traffic_filter_tags","group-1"],
+     ["POST","user_apps",null],["PUT","user_apps","app-1"]]);
     assert.equal(leakedEffectHeaders,0);
     const preference=(member,id,expected)=>call(member,"execute_operation",{operation_id:"detection.preference.update",
      parameters:{id,preference:"tier2",expected,mode:"off"}}).then(parse);

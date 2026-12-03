@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,logFilterCreateBody} from "./planned_body_permit.mjs";
+import {customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,logFilterCreateBody,trafficApplicationCreateBody,trafficApplicationUpdateBody,trafficGroupBody} from "./planned_body_permit.mjs";
 
 const create={ip:"192.0.2.9",latitude:35.5,longitude:139.5,countryName:"Japan",city:"Town"};
 const entry={ip:"192.0.2.9",latitude:"35.5",longitude:"139.5",countryName:"Japan",countryCode:"JP",city:"Town",region:"",cust_id:"tenant-a"};
@@ -65,4 +65,25 @@ test("log filter creation accepts only the exact serialization of the requested 
  const noSource={...input,source:null,rules:[input.rules[0]]};
  assert.equal(logFilterCreateBody({name:"New filter",cust_id:"tenant-a",content:JSON.stringify({dev_type:"",dev_type_label:"",
   rules:{src_ip:{type:"ip",op:"matches",value:["192.0.2.0/24"]}}})},noSource),true);
+});
+
+test("custom application and group writes carry exactly the requested fields", () => {
+ const group={name:" Group ",cust_id:"tenant-a",apps:["1001","1002"]};
+ assert.equal(trafficGroupBody({name:"Group",cust_id:"tenant-a",apps:["1001","1002"]},group),true);
+ for(const changed of [{name:"Group",cust_id:"tenant-a",apps:["1002","1001"]},{name:"Group",cust_id:"tenant-a",apps:["1001"]},
+  {name:"Other",cust_id:"tenant-a",apps:["1001","1002"]},{name:"Group",cust_id:"tenant-b",apps:["1001","1002"]},
+  {name:"Group",cust_id:"all-tenants",apps:["1001","1002"]},{name:"Group",cust_id:"tenant-a",apps:["1001","1002"],extra:1}])
+  assert.equal(trafficGroupBody(changed,group),false);
+ const create={app_name:" App ",cust_id:"tenant-a",proto:"tcp",is_src:false,dst_ip:"192.0.2.0/24",dst_port:"8443"};
+ assert.equal(trafficApplicationCreateBody({...create,app_name:"App"},create),true);
+ for(const changed of [{...create,app_name:" App "},{...create,app_name:"App",dst_port:"1"},{...create,app_name:"App",cust_id:"all-tenants"},
+  {...create,app_name:"App",extra:1},{cust_id:"tenant-a",app_name:"App"}])
+  assert.equal(trafficApplicationCreateBody(changed,create),false);
+ const criteria={proto:"tcp",is_src:false,dst_ip:"192.0.2.0/24",dst_port:"9443"};
+ const update={id:"app-1",cust_id:"tenant-a",expected:criteria,criteria};
+ assert.equal(trafficApplicationUpdateBody({cust_id:"tenant-a",...criteria,src_ip:"any"},update),true);
+ for(const changed of [{cust_id:"tenant-a",...criteria},{cust_id:"tenant-a",...criteria,src_ip:"10.0.0.0/8"},
+  {cust_id:"tenant-b",...criteria,src_ip:"any"},{cust_id:"tenant-a",...criteria,src_ip:"any",app_name:"X"},
+  {cust_id:"tenant-a",...criteria,src_ip:"any",dst_port:"1"}])
+  assert.equal(trafficApplicationUpdateBody(changed,update),false);
 });

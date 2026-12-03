@@ -46,10 +46,10 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowDetectionProfileCreate` | `createDetectionProfile` | `detection.profile.create` |
 | `allowDetectionProfileRename` | `renameDetectionProfile` | `detection.profile.rename` |
 | `allowDetectionPreferenceUpdate` | `updateDetectionPreference` | `detection.preference.update` |
-| `allowTrafficGroupCreate` | `createTrafficGroup` | Private candidate |
-| `allowTrafficGroupUpdate` | `updateTrafficGroup` | Private candidate |
-| `allowTrafficApplicationUpdate` | `updateTrafficApplication` | Private candidate |
-| `allowTrafficApplicationCreate` | `createTrafficApplication` | Private candidate |
+| `allowTrafficGroupCreate` | `createTrafficGroup` | `traffic.group.create` |
+| `allowTrafficGroupUpdate` | `updateTrafficGroup` | `traffic.group.update` |
+| `allowTrafficApplicationUpdate` | `updateTrafficApplication` | `traffic.application.update` |
+| `allowTrafficApplicationCreate` | `createTrafficApplication` | `traffic.application.create` |
 | `allowApprovedParserActivate` | `activateApprovedParser` | Private candidate |
 | `allowBuiltinParserActivate` | `activateBuiltinParser` | `parser.builtin.activate` |
 | `allowAutoTriageRename` | `renameAutoTriage` | `auto_triage.rename` |

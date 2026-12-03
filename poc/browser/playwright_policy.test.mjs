@@ -80,6 +80,15 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  for(const path of ["/api/assets","/api/assets/","/api/assets/asset-1?cust_id=other","/api/assets/update/asset-1","/api/assets/update",
    "/api/assets/asset-1/extra","/api/assets/..","/api/assets/%2F","/api/assets/a%2Fb"])
    assert.equal(allow(path),false,path);
+ // Tenant-scoped application catalog and one custom Application or Group, never without the tenant query.
+ for(const path of ["/api/app_list?cust_id=fixture","/api/user_apps/app-1?cust_id=fixture","/api/traffic_filter_tags/group-1?cust_id=fixture"]){
+   assert.equal(allow(path),true,path);
+   assert.equal(allow(path,"PUT","AI",{}),false,path);
+   assert.equal(allow(path,"DELETE","AI",{}),false,path);
+ }
+ for(const path of ["/api/app_list","/api/user_apps/app-1","/api/traffic_filter_tags/group-1","/api/app_list?cust_id=a&x=1",
+   "/api/user_apps/app-1/extra?cust_id=fixture"])
+   assert.equal(allow(path),false,path);
  assert.equal(allow("/api/alert_watchers/run_playbook"),false);
  assert.equal(allow("/api/logfwd_filters"),false);
  assert.equal(allow("/api/logfwd_filters/fixture-id?cust_id=fixture"),false);
