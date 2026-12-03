@@ -86,6 +86,9 @@ export const publicNativeOperations=freeze([
   object({id:identifier,expected:watchlistName,name:watchlistName}),object(watchlistSummary),"write"),
  spec("case.comment.create","Add a comment to a Case as the signed-in user","case",
   object({id:identifier,comment:caseComment}),object({id:identifier,comment_id:identifier}),"write"),
+ spec("case.comment.update","Edit a Case comment authored by the signed-in user using its current text","case",
+  object({id:identifier,comment_id:identifier,expected_comment:caseComment,comment:caseComment}),
+  object({id:identifier,comment_id:identifier}),"write"),
  spec("case.status.update","Change a Case status using its current status and resolution","case",
   object({id:identifier,expected_status:caseStatus,expected_resolution:caseResolution,status:caseStatus,resolution:caseResolution}),
   object({id:identifier,status:caseStatus,resolution:caseResolution,alert_update_requested:{const:false}}),"write"),
@@ -254,6 +257,10 @@ export function createPublicNativeDispatcher(proof){
        typeof parameters.id!=="string"||!validIdentifier.test(parameters.id)||typeof comment!=="string"||!comment.trim()||
        comment.length>caseComment.maxLength||/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(comment))return {status:"INVALID_INPUT"};
     const result=await proof.createCaseCommentCandidate(parameters);
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
+   }
+   case "case.comment.update":{
+    const result=await proof.updateCaseCommentCandidate(parameters);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "case.status.update":{

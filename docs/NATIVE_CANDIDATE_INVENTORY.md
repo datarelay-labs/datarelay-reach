@@ -59,7 +59,7 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowLogFilterCreate` | `createLogFilter` | Private candidate |
 | `allowAdConnectorTest` | `testAdConnector` | Private candidate |
 | `allowCaseCreate` | `createCase` | `case.create` |
-| `allowCaseCommentUpdate` | `updateCaseComment` | Private candidate |
+| `allowCaseCommentUpdate` | `updateCaseComment` | `case.comment.update` |
 | `allowCaseCommentCreate` | `createCaseComment` | `case.comment.create` |
 | `allowCaseStatusUpdate` | `updateCaseStatus` | `case.status.update` |
 | `allowCaseRename` | `renameCase` | `case.rename` |

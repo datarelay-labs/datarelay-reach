@@ -93,7 +93,7 @@ let profileWrites=0;
 const profileBodies=[],assignBodies=[],device={sifter_policy_id:"profile-1",sifter_policy:"Default group"},
   profiles=new Map([["profile-1",{name:"Base profile",type:"",receiver_ids:["test-receiver"]}]]);
 const lookupBodies=[],lookups=new Map([["watch-1",{name:"Fixture list",type:"string",values:["a","b"]}]]);
-const commentRows=[],commentBodies=[];
+const commentRows=[],commentBodies=[],commentEdits=[];
 const logFilterBodies=[],logFilters=new Map([["filter-1",{name:"Fixture filter",content:"rule-content"}]]);
 let logFilterWrites=0;
 const triageBodies=[],triage=new Map([["triage-1",{name:"Phishing triage",disabled:false}]]);
@@ -457,7 +457,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       commentRows.push(item);commentPosts++;commentBodies.push(raw);
       return res.writeHead(201,{"Content-Type":"application/json"}).end(JSON.stringify({data:item}));
      }
-     return json({data:commentRows});
+     return json({data:[...commentRows,{_id:"another-author",case_id:"case-1",user:"other-user",comment:"Original"}]});
+    }
+    if(req.url==="/api/cases/case-1/comments/comment-1"&&req.method==="PUT"&&hasSession){
+     if(req.headers["x-isoc-native-effect"])leakedEffectHeaders++;
+     let raw="";
+     for await(const chunk of req)raw+=chunk;
+     const row=commentRows[0];
+     if(row?.user!=="user-"+name)return res.writeHead(403).end("{}");
+     assert.deepEqual(JSON.parse(raw),{comment:"Revised triage note"});
+     row.comment="Revised triage note";
+     commentEdits.push(raw);
+     return json({});
     }
     const caseId=/^\/api\/cases\/(case-1|read-only-case|foreign-case)$/u.exec(req.url)?.[1];
     if(caseId&&hasSession){
@@ -1072,6 +1083,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(await addComment("case-1","Triage note"),{status:"OK",data:{id:"case-1",comment_id:"comment-1"}});
     assert.equal(commentPosts,1);
     assert.deepEqual(commentBodies,['{"comment":"Triage note"}']);
+    const editComment=(comment_id,expected_comment,comment="Revised triage note")=>call(a,"execute_operation",{
+     operation_id:"case.comment.update",parameters:{id:"case-1",comment_id,expected_comment,comment}}).then(parse);
+    assert.equal((await editComment("another-author","Original")).status,"FORBIDDEN");
+    assert.equal((await editComment("comment-1","Stale text")).status,"CONFLICT");
+    assert.equal((await editComment("comment-1","Triage note","Triage note")).status,"UNCHANGED");
+    assert.equal(commentEdits.length,0);
+    assert.deepEqual(await editComment("comment-1","Triage note"),{status:"OK",data:{id:"case-1",comment_id:"comment-1"}});
+    assert.equal(commentRows[0].comment,"Revised triage note");
+    assert.deepEqual(commentEdits,['{"comment":"Revised triage note"}']);
+    assert.equal(leakedEffectHeaders,0);
     const wl=(operation_id,parameters)=>call(a,"execute_operation",{operation_id,parameters}).then(parse);
     assert.deepEqual(await wl("watchlist.detail",{id:"watch-1"}),{status:"OK",data:{id:"watch-1",name:"Fixture list",type:"string",value_count:2}});
     assert.equal((await wl("watchlist.list",{})).data.items.length,1);

@@ -120,13 +120,15 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
-  const authorizeCaseCommentCreate=async(parameters,run)=>{
+  const authorizeCaseComment=update=>async(parameters,run)=>{
     if(phase!=="AI")return {status:"AUTH_REQUIRED"};
-    const {id,comment}=parameters;
-    if(!/^[A-Za-z0-9_-]{1,128}$/u.test(id)||typeof comment!=="string"||!comment.trim()||comment.length>4000||
+    const {id,comment,comment_id}=parameters;
+    const identifier=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
+    if(!identifier(id)||(update&&!identifier(comment_id))||typeof comment!=="string"||!comment.trim()||comment.length>4000||
        /[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(comment))return {status:"INVALID_INPUT"};
     const nativeEffect=randomUUID();
-    const revoke=effectGate.grant({method:"POST",path:"/api/cases/"+id+"/comments",body:JSON.stringify({comment}),nativeEffect});
+    const path="/api/cases/"+id+"/comments"+(update?"/"+comment_id:"");
+    const revoke=effectGate.grant({method:update?"PUT":"POST",path,body:JSON.stringify({comment}),nativeEffect});
     try{return await run(nativeEffect);}
     finally{revoke();}
   };
@@ -172,7 +174,8 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
   const raw=createReadProof(nativePage,origin,effectGate?{
     allowCaseRename:true,authorizeCaseRename:authorizeRename("/api/cases"),
     allowCaseStatusUpdate:true,authorizeCaseStatus,
-    allowCaseCommentCreate:true,authorizeCaseCommentCreate,
+    allowCaseCommentCreate:true,authorizeCaseCommentCreate:authorizeCaseComment(false),
+    allowCaseCommentUpdate:true,authorizeCaseCommentUpdate:authorizeCaseComment(true),
     allowSensorProfileCreate:true,authorizeSensorProfileCreate:sensorProfilePermit,
     allowSensorProfileClone:true,authorizeSensorProfileClone:sensorProfilePermit,
     allowSensorAssignment:true,authorizeSensorAssignment:sensorAssignPermit,
@@ -246,7 +249,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       if((await verifyAI()).authenticated!==true)return unavailable();
       const result=await fn(...args);
       return (await verifyAI()).authenticated===true?result:
-        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","updateDhcpLeaseCandidate","createTextChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
+        ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","updateDhcpLeaseCandidate","createTextChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
   async function readVisibleObject({kind,id,index},{alert,counter}){
