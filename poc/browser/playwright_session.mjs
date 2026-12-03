@@ -21,7 +21,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null,uploads=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
@@ -49,6 +49,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     phase="CLOSED";
     reviewedScope?.close();
     downloads?.close();
+    uploads?.close();
     artifacts.close();
     clearTimeout(timer);
   }
@@ -359,9 +360,44 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     }catch{return {status:"DOWNLOAD_FAILED"};}
     finally{permit.close();}
   }
+  async function requestBrowserUpload(target,stillCurrent){
+    if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
+    const pending=uploads.request({...target,account:fingerprint});
+    return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,filename:pending.filename,
+      review_path:"/native-login/browser-review/",expires_at:pending.expires_at}}:{status:"FILE_TRANSFER_UNAVAILABLE"};
+  }
+  async function executeBrowserUpload(target,element,stillCurrent,timeout){
+    if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
+    const epoch=clientEpoch,permit=uploads.begin({...target,account:fingerprint});
+    if(!permit)return {status:"CONFIRMATION_REQUIRED"};
+    try{
+      if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
+      await element.setInputFiles({name:permit.name,mimeType:permit.mimeType,buffer:permit.bytes},{timeout});
+      if(!permit.started()){
+        if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
+        // Only the previously validated single-file form is submitted.
+        try{await element.evaluate(node=>node.form.requestSubmit());}catch{}
+      }
+      const until=performance.now()+timeout;
+      while(permit.active()&&permit.response()===null&&performance.now()<until)
+        await new Promise(resolve=>setTimeout(resolve,50));
+      const status=permit.response();
+      if(status!==null)try{await page.waitForLoadState("domcontentloaded",{timeout});}catch{}
+      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true)return {status:"OUTCOME_UNKNOWN"};
+      if(status===null)return {status:"OUTCOME_UNKNOWN"};
+      if(status===401||status===403)return {status:"FORBIDDEN"};
+      if(status<200||status>=400)return {status:"UPLOAD_FAILED"};
+      return {status:"OK",data:{outcome:"SUBMITTED",http_status:status,verification:"REQUIRES_UI_READBACK"}};
+    }catch{return {status:"OUTCOME_UNKNOWN"};}
+    finally{
+      permit.close();
+      try{if(epoch===clientEpoch&&await stillCurrent())await element.setInputFiles([],{timeout:1000});}catch{}
+    }
+  }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
     {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,
-     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null});
+     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
+     requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null});
   const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
@@ -403,6 +439,17 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit,readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.
+    reviewedUpload:async()=>uploads&&(await verifyAI()).authenticated===true?uploads.view():null,
+    selectReviewedUpload:async(id,generation,name,bytes,stillOwner)=>{
+      if(!uploads||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
+         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
+      return uploads.select(id,name,bytes);
+    },
+    decideReviewedUpload:async(id,generation,decision,stillOwner)=>{
+      if(!uploads||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
+         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
+      return uploads.decide(id,decision);
+    },
     reviewedBrowserReads:async()=>reviewedScope&&(await verifyAI()).authenticated===true?
       {generation:reviewGeneration,choices:reviewedScope.choices(),active:reviewedScope.activeId()}:null,
     approveBrowserReads:async(id,generation,stillCurrent)=>{
@@ -413,6 +460,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       reviewGeneration=randomUUID();
       clearBrowserOutput();
       downloads?.clear();
+      uploads?.clear();
       artifacts.clear();
       return true;
     },
@@ -424,6 +472,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       effectGate?.clearGrants();
       clearBrowserOutput();
       downloads?.clear();
+      uploads?.clear();
       artifacts.clear();
       return true;
     },

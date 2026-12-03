@@ -16,9 +16,9 @@ const tools=[
    model({view:choice("compact","interactive"),since:{type:"string",maxLength:36}},["view"])],
  ["inspect_ref","Resolve an opaque reference from the current browser observation to its visible element, including capture-only content",model({
    revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36}})],
- ["act_ref","Act on an observed reference when allowed by the browser policy. Discovering a control does not authorize its effects. Blocked requests are reported as EFFECT_BLOCKED. Download requires an observed download link and a separately reviewed file contract.",
+ ["act_ref","Act on an observed reference when allowed by the browser policy. Discovering a control does not authorize its effects. Blocked requests are reported as EFFECT_BLOCKED. Download requires an observed download link and a separately reviewed file contract. request_upload prepares a reviewed single-file form for trusted user file selection and confirmation; upload executes only the same approved reference.",
    model({revision:{type:"string",maxLength:36},ref:{type:"string",maxLength:36},
-     kind:choice("wait","open","select","fill","click","check","choose","press","hover","scroll","download"),text,key:pressKey,checked:{type:"boolean"}},["revision","ref","kind"])],
+     kind:choice("wait","open","select","fill","click","check","choose","press","hover","scroll","download","request_upload","upload"),text,key:pressKey,checked:{type:"boolean"}},["revision","ref","kind"])],
  ["navigate","Open an approved surface by its named target or an exact reviewed same-origin page path. Unreviewed destinations are denied. Blocked requests are reported as EFFECT_BLOCKED or as diagnostics on a successfully opened page.",target],
  ["ready","Check that exact visible UI evidence confirms readiness of the requested surface, object or page. If incomplete, recent blocked requests may be reported as EFFECT_BLOCKED; they are diagnostic evidence, not proof of causality.",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({

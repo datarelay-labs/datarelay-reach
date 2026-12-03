@@ -46,7 +46,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,onDiagnostic=null}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -105,6 +105,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        phase="upstream";
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
        phase="response";
+       try{observeUpload?.({url,method:req.method,body,nativeEffect},response);}catch{}
        // A reviewed explicit download is captured in the private binding.
        // Never forward attachment bytes or their filenames to page scripts.
        if(isDownloadMarker(nativeEffect)){

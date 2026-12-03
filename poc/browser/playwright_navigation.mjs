@@ -8,7 +8,7 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll","download"]);
+const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll","download","request_upload","upload"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
@@ -33,7 +33,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -238,6 +238,23 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
+      }
+      if(["request_upload","upload"].includes(input.kind)){
+        if(!requestBrowserUpload||!executeBrowserUpload||frame!==page.mainFrame()||!data.enabled||!await element.isEnabled())
+          return {status:"FILE_TRANSFER_UNAVAILABLE"};
+        const form=await element.evaluate(node=>{
+          if(!(node instanceof HTMLInputElement)||node.type!=="file"||node.multiple||!node.name||!node.form)return null;
+          const f=node.form;
+          if(f.method!=="post"||f.enctype!=="multipart/form-data"||!["","_self"].includes(f.target)||
+             [...f.elements].some(control=>control!==node&&!(["submit","button"].includes(control.type)&&!control.name)))
+            return null;
+          return {document:location.href,action:f.action,field:node.name};
+        });
+        if(!form||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
+        const target={...form,revision:input.revision,ref:input.ref};
+        if(input.kind==="request_upload")return requestBrowserUpload(target,stillCurrent);
+        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        return executeBrowserUpload(target,element,stillCurrent,actionTimeout());
       }
       if(input.kind==="download"){
         if(!downloadBrowserLink||data.role!=="link"||!data.enabled||!await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};

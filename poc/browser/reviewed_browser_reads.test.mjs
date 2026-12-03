@@ -2,6 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {reviewedBrowserReads,createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
+import {createReviewedUpload,matchesReviewedMultipart} from "./reviewed_upload.mjs";
 import {createReviewedDownload,validDownloadBytes} from "./reviewed_download.mjs";
 import {buildDigest} from "./read_catalog.mjs";
 
@@ -145,4 +146,54 @@ test("reviewed download contracts require active exact one-use browser permits a
  for(const bad of [{...rule,method:"POST"},{...rule,download:{...spec,name:"../report.csv"}},
   {...rule,download:{...spec,mime_type:"application/octet-stream"}},{...rule,download:{...spec,max_bytes:99999999}}])
    assert.throws(()=>reviewedBrowserReads([{...manual,reads:[...manual.reads,bad]}]),/Invalid reviewed browser request/);
+});
+
+test("single-file data import requires exact bytes, current reference and one trusted approval",()=>{
+ const contract={id:"import-data",document:"/specific-page",path:"/api/import-data",field:"file",name:"values.json",
+   mime_type:"application/json",max_bytes:1024,validation:"token-list-v1"};
+ const scopes=createReviewedBrowserScope(reviewedBrowserReads([{...manual,uploads:[contract]}]),origin,pin);
+ let now=100;
+ const upload=createReviewedUpload({origin,contractFor:scopes.uploadContract,clock:()=>now});
+ const target={document:origin+contract.document,action:origin+contract.path,field:"file",
+   revision:"fixture-revision",ref:"fixture-ref",account:"a".repeat(64)};
+ const bytes=Buffer.from('["alpha","beta"]');
+ assert.equal(upload.request(target),null);
+ assert.equal(scopes.activate("manual"),true);
+ const pending=upload.request(target);
+ assert.equal(pending.state,"AWAITING_FILE");
+ assert.equal(upload.begin(target),null);
+ for(const [name,data] of [["other.json",bytes],["values.json",Buffer.from('["alpha","alpha"]')],
+  ["values.json",Buffer.from('{"code":"not-a-data-list"}')],["values.json",Buffer.from('["invalid space"]')]])
+  assert.equal(upload.select(pending.id,name,data),false);
+ assert.equal(upload.select(pending.id,"values.json",bytes),true);
+ assert.equal(upload.begin(target),null);
+ assert.equal(upload.decide(pending.id,"APPROVE"),true);
+ assert.equal(upload.begin({...target,ref:"foreign"}),null);
+ const permit=upload.begin(target);
+ assert.ok(permit);
+ assert.equal(upload.begin(target),null);
+ const boundary="fixture-boundary";
+ const body=Buffer.concat([Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="values.json"\r\nContent-Type: application/json\r\n\r\n'),bytes,
+  Buffer.from('\r\n--'+boundary+'--\r\n')]);
+ const request={method:"POST",url:new URL(target.action),fetchSite:"same-origin",contentType:"multipart/form-data; boundary="+boundary,body};
+ assert.equal(matchesReviewedMultipart(request,contract,bytes),true);
+ assert.equal(upload.allow({...request,body:Buffer.concat([body,Buffer.from("extra")])}),false);
+ assert.equal(upload.allow({...request,fetchSite:"cross-site"}),false);
+ assert.equal(upload.allow(request),true);
+ assert.equal(upload.allow(request),false);
+ upload.observe(request,{status:303});
+ assert.equal(permit.response(),303);
+ permit.close();
+ assert.equal(upload.view(),null);
+ const next=upload.request(target);
+ assert.equal(upload.select(next.id,"values.json",bytes),true);
+ assert.equal(upload.decide(next.id,"DENY"),true);
+ assert.equal(upload.begin(target),null);
+ const expired=upload.request(target);
+ now+=120000;
+ assert.equal(upload.select(expired.id,"values.json",bytes),false);
+ const last=upload.request(target);
+ scopes.clear();
+ assert.equal(upload.select(last.id,"values.json",bytes),false);
+ upload.close();
 });

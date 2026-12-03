@@ -87,6 +87,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
+ let uploadWrites=0,uploadedBytes=null;
  let ordinaryDocs=0,ordinaryAssets=0,ordinaryData=0,unverifiedGets=0,foreignOrdinaryQueries=0;
  const equipmentIds=["17ddc8ab-1cbc-4383-aa1b-a76673a16a01","17ddc8ab-1cbc-4383-aa1b-a76673a16a02"];
  const foreignEquipment="17ddc8ab-1cbc-4383-aa1b-a76673a16a03";
@@ -771,6 +772,24 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       '<button onclick="fetch(\'/api/cases/case-1\',{method:\'PUT\',headers:{\'Content-Type\':\'application/json\'},'+
       'body:JSON.stringify({name:\'Renamed\'})})">Unsafe clone</button></main>');
     }
+    if(req.url==="/fixture-import"&&hasSession&&req.method==="GET"){
+     return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Reviewed import</h1>
+      <form action="/fixture-import-submit" method="POST" enctype="multipart/form-data">
+      <input type="file" aria-label="Import values" name="file" accept="application/json"><button>Import</button></form>
+      ${uploadedBytes?"<p>Import received</p>":""}</main>`);
+    }
+    if(req.url==="/fixture-import-submit"&&hasSession&&req.method==="POST"){
+     uploadWrites++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     try{
+      const data=await new Response(Buffer.concat(chunks),{headers:{"content-type":req.headers["content-type"]}}).formData();
+      const file=data.get("file");
+      if([...data.keys()].join(",")!=="file"||file.name!=="values.json"||file.type!=="application/json")
+       return res.writeHead(400).end();
+      uploadedBytes=Buffer.from(await file.arrayBuffer());
+      return res.writeHead(303,{Location:"/fixture-import"}).end();
+     }catch{return res.writeHead(400).end();}
+    }
     if(req.url==="/fixture-history"&&hasSession){
      historyHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Inventory history</h1>
@@ -868,6 +887,10 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       {method:"GET",path:"/fixture-protected-pane",destination:"iframe"},
       {method:"GET",path:"/fixture-reviewed-report",destination:"empty",download:{name:"report.csv",mime_type:"text/csv",max_bytes:1024}});
     roster.reviewedBrowserReads.push(history,reviewed("wrong-build","/fixture-unlisted","a".repeat(64)));
+    const importer=reviewed("fixture-import","/fixture-import");
+    importer.uploads=[{id:"import-values",document:"/fixture-import",path:"/fixture-import-submit",field:"file",
+      name:"values.json",mime_type:"application/json",max_bytes:1024,validation:"token-list-v1"}];
+    roster.reviewedBrowserReads.push(importer);
     const ordinary={...reviewed("ordinary-equipment","/fixture-equipment/{uuid}/overview"),activation:"ordinary"};
     ordinary.reads.push(
      {method:"GET",path:"/fixture-equipment/{uuid}/summary",destination:"empty",query:"native_cust_id"},
@@ -1303,6 +1326,43 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal((await revokedFile.json()).error.code,-32602);
     const replay=await a.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},form:saved});
     assert.equal(replay.status(),403);
+    // Actual trusted owner file selection, one-use approval, native form
+    // serialization, relay enforcement and independent product-state proof.
+    await review.goto(reviewUrl);
+    await review.getByRole("button",{name:label}).click();
+    await review.getByRole("heading",{name:"Read contract approved"}).waitFor();
+    assert.equal(parse(await call(a,"browser_navigate",{surface:"page",path:"/fixture-import"})).status,"OK");
+    const importView=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+    const importControl=importView.items.find(item=>item.name==="Import values");
+    assert.ok(importControl?.ref,JSON.stringify(importView.items));
+    const importRef={revision:importView.revision,ref:importControl.ref};
+    const importAction=kind=>call(a,"browser_act_ref",{kind,...importRef}).then(parse);
+    assert.equal((await importAction("upload")).status,"CONFIRMATION_REQUIRED");
+    const requested=await importAction("request_upload");
+    assert.equal(requested.status,"CONFIRMATION_REQUIRED",JSON.stringify(requested));
+    assert.equal(uploadWrites,0);
+    await review.goto(reviewUrl);
+    const fileBytes=Buffer.from('["alpha","beta"]');
+    await review.getByLabel("Choose import file").setInputFiles({name:"values.json",mimeType:"application/json",buffer:fileBytes});
+    await review.getByRole("button",{name:"Validate import file"}).click();
+    await review.getByRole("button",{name:"Approve exact file import"}).waitFor();
+    assert.match(await review.locator("body").textContent(),new RegExp(createHash("sha256").update(fileBytes).digest("hex")));
+    const confirm=review.getByRole("button",{name:"Approve exact file import"});
+    const confirmForm=await confirm.evaluate(button=>Object.fromEntries(new FormData(button.form,button)));
+    const foreignConfirm=await b.context.request.post(reviewUrl+"upload-confirm/",{ignoreHTTPSErrors:true,
+      headers:{Origin:origin},form:confirmForm});
+    assert.equal(foreignConfirm.status(),404);
+    assert.equal((await importAction("upload")).status,"CONFIRMATION_REQUIRED");
+    await confirm.click();
+    await review.getByRole("heading",{name:"File import approved"}).waitFor();
+    assert.equal(uploadWrites,0,"approval alone cannot write to the DP");
+    const imported=await importAction("upload");
+    assert.equal(imported.status,"OK",JSON.stringify(imported));
+    assert.equal(imported.data.outcome,"SUBMITTED");
+    assert.deepEqual(uploadedBytes,fileBytes);
+    assert.equal(uploadWrites,1);
+    assert.notEqual((await importAction("upload")).status,"OK");
+    assert.equal(uploadWrites,1);
     assert.equal(await service.shutdown.stop("SIGTERM"),0);
     assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
     assert.deepEqual(await owned(pid),[]);
