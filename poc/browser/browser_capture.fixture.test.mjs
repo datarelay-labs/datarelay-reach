@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 
@@ -74,4 +75,43 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    assert.deepEqual(page.viewportSize(),viewport);
    artifacts.close();
  }finally{await browser.close();}
+});
+
+test("compact browser observation provides capture-only references for visible charts and tables",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ let artifacts;
+ try{
+   const page=await browser.newPage({viewport:{width:800,height:600}});
+   await page.route(origin+"/home",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+     <main><figure aria-label="Event chart" style="width:320px;height:180px;background:#008800">
+     <canvas role="img" aria-label="Event distribution" width="300" height="140"></canvas>
+     <figcaption>Events</figcaption></figure>
+     <table aria-label="Severity summary" style="width:300px;height:100px"><tr><th>Severity</th><td>High</td></tr></table>
+     <button>Search</button></main>`}));
+   await page.goto(origin+"/home");
+   const verify=async()=>({authenticated:true});
+   artifacts=createSessionArtifacts({origin,verify});
+   const gate=createEffectGate();
+   const ui=createDpNavigation(page,origin,verify,{artifacts,effectGate:gate,captureAllowed:()=>true});
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK");
+   const items=observed.data.items;
+   for(const name of ["Event distribution","Severity summary"]){
+     const item=items.find(item=>item.name===name);
+     assert.ok(item?.ref&&item.capture_only,JSON.stringify(items));
+     const target={revision:observed.data.revision,ref:item.ref};
+     assert.equal((await ui.inspect_ref(target)).data.capture_only,true);
+     assert.deepEqual(await ui.act_ref({...target,kind:"click"}),{status:"EFFECT_NOT_REVIEWED"});
+     const captured=await ui.capture({kind:"element",...target});
+     assert.equal(captured.status,"OK",JSON.stringify(captured));
+     const retrieved=await artifacts.read(captured.data.id);
+     assert.equal(hash(retrieved.data.bytes),captured.data.sha256);
+     assert.ok(captured.data.width>0&&captured.data.height>0);
+   }
+   const table=items.find(item=>item.name==="Severity summary");
+   await page.locator("table").evaluate(node=>node.remove());
+   assert.equal((await ui.capture({kind:"element",revision:observed.data.revision,ref:table.ref})).status,"STALE_REFERENCE");
+   const controls=await ui.observe({view:"interactive"});
+   assert.ok(controls.data.items.every(item=>!item.capture_only));
+ }finally{artifacts?.close();await browser.close();}
 });

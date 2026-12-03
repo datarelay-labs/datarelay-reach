@@ -234,6 +234,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
+      if(data.capture_only)return {status:"EFFECT_NOT_REVIEWED"};
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};

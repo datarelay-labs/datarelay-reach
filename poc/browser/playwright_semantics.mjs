@@ -4,12 +4,14 @@ import {protectedBrowserView} from "./playwright_protected_view.mjs";
 // ARIA strings are page data. Never forward Playwright refs, form values,
 // URLs, raw markup, or frame identifiers. A pinned document ref is private.
 const roles=new Set(["heading","main","navigation","region","status","alert","group","list","listitem",
- "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell",
+ "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell","img","figure",
  "button","link","tab","tablist","tabpanel","menu","menubar","menuitem","menuitemcheckbox","menuitemradio",
  "tree","treeitem","dialog","alertdialog","checkbox","radio","combobox",
  "listbox","option","textbox","searchbox","switch","slider","spinbutton","text"]);
 const interactive=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","combobox","listbox",
  "option","textbox","searchbox","switch","slider","spinbutton"]);
+// Only compact observations expose capture-only references for rendered content.
+const captureRoles=new Set(["table","grid","img","figure","region","group","tabpanel"]);
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
@@ -83,12 +85,13 @@ export function createSemanticObserver(page,approvedFrame=null){
          const item={role,depth,...(fieldName?{name:fieldName}:{}),...(text?{text}:{})};
          for(const key of flags)if(typeof node[key]==="boolean"||(["checked","pressed"].includes(key)&&node[key]==="mixed"))item[key]=node[key];
          const box=node.box;
-       if(actionable&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(key)&&plain(box)&&
+       if((actionable||captureRoles.has(role))&&typeof ref==="string"&&internalRef.test(ref)&&rawName.length<=512&&!seen.has(key)&&plain(box)&&
             ["x","y","width","height"].every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0){
            const prior=priorRefs.get(key);
            const link=role==="link"?linkDigest(node.url):null;
            const opaque=prior?.role===role&&prior.name===rawName&&prior.link===link?prior.opaque:randomUUID();
            item.ref=opaque;
+           if(!actionable)item.capture_only=true;
            refs.set(opaque,{ref,frameRef,role,name:rawName,link});
            seen.add(key);
          }
@@ -193,7 +196,8 @@ export function createSemanticObserver(page,approvedFrame=null){
      if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0||
         !await stillCurrent())return {status:"STALE_REFERENCE"};
      const data={...before,ref,role:node.role,...(!formFields.has(node.role)&&selected.name?{name:clean(selected.name)}:{}),
-       box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true};
+       box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true,
+       ...(!interactive.has(node.role)?{capture_only:true}:{})};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
      return useElement?await useElement({data,element,frame,stillCurrent,matchesLink}):{status:"OK",data};
    }catch(error){
