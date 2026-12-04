@@ -773,6 +773,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       'body:JSON.stringify({name:\'Renamed\'})})">Unsafe clone</button></main>');
     }
     if(req.url==="/fixture-import"&&hasSession&&req.method==="GET"){
+     if(uploadedBytes)await pause(750); // deliberately delayed POST/redirect/GET completion
      return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1>Reviewed import</h1>
       <form action="/fixture-import-submit" method="POST" enctype="multipart/form-data">
       <input type="file" aria-label="Import values" name="file" accept="application/json"><button>Import</button></form>
@@ -1365,7 +1366,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     await confirm.click();
     await review.getByRole("heading",{name:"File import approved"}).waitFor();
     assert.equal(uploadWrites,0,"approval alone cannot write to the DP");
+    const uploadStarted=performance.now();
     const imported=await importAction("upload");
+    assert.ok(performance.now()-uploadStarted<15000,"reviewed upload must complete within the tool budget");
     assert.equal(imported.status,"OK",JSON.stringify(imported));
     assert.equal(imported.data.outcome,"SUBMITTED");
     assert.deepEqual(uploadedBytes,fileBytes);

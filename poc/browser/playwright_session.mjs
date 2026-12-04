@@ -371,28 +371,75 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
     const epoch=clientEpoch,permit=uploads.begin({...target,account:fingerprint});
     if(!permit)return {status:"CONFIRMATION_REQUIRED"};
-    try{
-      if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
-      await element.setInputFiles({name:permit.name,mimeType:permit.mimeType,buffer:permit.bytes},{timeout});
+    // A native form submission can replace the execution context while the
+    // MCP call is awaiting it. One deadline covers selection, dispatch,
+    // response and redirect settling; never wait on the detached input.
+    const until=performance.now()+timeout;
+    let committed=false,loaded=false,expired=false,timer;
+    const onNavigate=frame=>{if(frame===page.mainFrame()){committed=true;loaded=false;}};
+    const onLoaded=()=>{if(committed)loaded=true;};
+    page.on("framenavigated",onNavigate);
+    page.on("domcontentloaded",onLoaded);
+    const remaining=()=>Math.max(1,Math.ceil(until-performance.now()));
+    const deadline=new Promise(resolve=>{timer=setTimeout(()=>{
+      expired=true;
+      permit.close();
+      resolve({status:"OUTCOME_UNKNOWN"});
+    },remaining());});
+    const work=(async()=>{
+      if(!permit.active()||!await stillCurrent()||expired||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
+      await element.setInputFiles({name:permit.name,mimeType:permit.mimeType,buffer:permit.bytes},{timeout:remaining()});
       if(!permit.started()){
-        if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
-        // Only the previously validated single-file form is submitted.
-        try{await element.evaluate(node=>node.form.requestSubmit());}catch{}
+        if(!permit.active()||!await stillCurrent()||expired||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
+        // Schedule the one native submission after the evaluation returns,
+        // rather than holding an evaluation open across document replacement.
+        await element.evaluate((node,expected)=>{
+          const form=node.form;
+          if(!node.isConnected||!form||location.href!==expected.document||form.action!==expected.action||
+             node.name!==expected.field||form.method!=="post"||form.enctype!=="multipart/form-data"||
+             !["","_self"].includes(form.target)||[...form.elements].some(control=>control!==node&&
+               !(["submit","button"].includes(control.type)&&!control.name)))return false;
+          setTimeout(()=>{if(node.isConnected&&node.form===form&&location.href===expected.document&&
+            form.action===expected.action&&node.name===expected.field)form.requestSubmit();},0);
+          return true;
+        },{document:target.document,action:target.action,field:target.field});
       }
-      const until=performance.now()+timeout;
-      while(permit.active()&&permit.response()===null&&performance.now()<until)
-        await new Promise(resolve=>setTimeout(resolve,50));
+      while(!expired&&permit.active()&&performance.now()<until){
+        const response=permit.response();
+        if(response!==null&&(!(response>=300&&response<400)||committed&&loaded))break;
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      if(expired||epoch!==clientEpoch||!permit.active())return {status:"OUTCOME_UNKNOWN"};
       const status=permit.response();
-      if(status!==null)try{await page.waitForLoadState("domcontentloaded",{timeout});}catch{}
-      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true)return {status:"OUTCOME_UNKNOWN"};
-      if(status===null)return {status:"OUTCOME_UNKNOWN"};
+      if(status===null||status>=300&&status<400&&(!committed||!loaded))return {status:"OUTCOME_UNKNOWN"};
+      if((await verifyAI()).authenticated!==true||expired||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
       if(status===401||status===403)return {status:"FORBIDDEN"};
       if(status<200||status>=400)return {status:"UPLOAD_FAILED"};
       return {status:"OK",data:{outcome:"SUBMITTED",http_status:status,verification:"REQUIRES_UI_READBACK"}};
-    }catch{return {status:"OUTCOME_UNKNOWN"};}
-    finally{
+    })().catch(()=>({status:"OUTCOME_UNKNOWN"}));
+    try{
+      const result=await Promise.race([work,deadline]);
+      // A stuck browser operation must not remain eligible to send a later
+      // request or leave staged files accessible. Close only this binding.
+      if(expired)browserClosed();
+      return result;
+    }finally{
+      clearTimeout(timer);
       permit.close();
-      try{if(epoch===clientEpoch&&await stillCurrent())await element.setInputFiles([],{timeout:1000});}catch{}
+      page.off("framenavigated",onNavigate);
+      page.off("domcontentloaded",onLoaded);
+      if(!expired&&!committed&&epoch===clientEpoch){
+        // No old-document cleanup on a committed redirect. If the context is
+        // stalled, revoke the binding instead of blocking the tool indefinitely.
+        let cleanupTimer;
+        try{
+          const cleaned=await Promise.race([(async()=>{
+            if(await stillCurrent())await element.setInputFiles([],{timeout:1000});
+            return true;
+          })().catch(()=>false),new Promise(resolve=>{cleanupTimer=setTimeout(()=>resolve(false),1000);})]);
+          if(!cleaned)browserClosed();
+        }finally{clearTimeout(cleanupTimer);}
+      }
     }
   }
   async function requestBrowserEffect(target,stillCurrent){
