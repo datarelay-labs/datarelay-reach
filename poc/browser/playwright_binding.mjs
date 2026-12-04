@@ -6,13 +6,16 @@ import {mkdtemp,rm,statfs} from "node:fs/promises";
 import {join} from "node:path";
 import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {createDpSessionAuth} from "./dp_session_auth.mjs";
+import {createDpAdapter} from "./dp_adapter.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {createReviewedUpload} from "./reviewed_upload.mjs";
-import {createReviewedDownload,isDownloadMarker} from "./reviewed_download.mjs";
+import {createReviewedDownload} from "./reviewed_download.mjs";
+import {isDownloadMarker} from "./download_format.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 import {createInitializationRecovery} from "./initialization_recovery.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
@@ -37,13 +40,13 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    throw error;
  }
  let proxy,context,page,binding,human,closeResult,mode="HUMAN",humanVerified=false,humanTenantDigest=null;
- const recovery=createInitializationRecovery({origin:target.origin,reviewedRead:initializationRead,
+ const recovery=universal?null:createInitializationRecovery({origin:target.origin,reviewedRead:initializationRead,
    approvedDocument:url=>!!dpBrowserSurfaces.reviewedLink(url.href,url.href,target.origin,target.origin)});
  // The native adapter supplies reviewed AI request contracts. The gate also records what it refused during an action.
- const reviewedScope=createReviewedBrowserScope(reviewedReads,target.origin,pin);
- const downloads=createReviewedDownload({contractFor:reviewedScope.downloadContract});
- const uploads=createReviewedUpload({origin:target.origin,contractFor:reviewedScope.uploadContract});
- const effects=createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
+ const reviewedScope=universal?null:createReviewedBrowserScope(reviewedReads,target.origin,pin);
+ const downloads=universal?null:createReviewedDownload({contractFor:reviewedScope.downloadContract});
+ const uploads=universal?null:createReviewedUpload({origin:target.origin,contractFor:reviewedScope.uploadContract});
+ const effects=universal?null:createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
  const labelPath=createRequestPathLabel();
  const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
    reviewedScope.effectTarget(request)?effects.allow(request):
@@ -72,13 +75,13 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  function closeBrowser(){
    if(closeResult)return closeResult;
    mode="CLOSED";
-   recovery.clear();
+   recovery?.clear();
    humanTenantDigest=null;
    gate.close();
-   downloads.close();
-   uploads.close();
-   effects.close();
-   reviewedScope.clear();
+   downloads?.close();
+   uploads?.close();
+   effects?.close();
+   reviewedScope?.clear();
    lifecycle.abort();
    closeResult=(async()=>{
      try{await human?.close?.();}
@@ -113,8 +116,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
        if(!allowed&&page&&!reviewedScope.effectTarget(request))recovery.denied(request,mode,page.url());
        return allowed;
      },
-     acceptDownload:(request,response)=>mode==="AI"&&downloads.accept(request,response),
-     observeUpload:(request,response)=>{if(mode==="AI"){uploads.observe(request,response);effects.observe(request,response);}}});
+     acceptDownload:(request,response)=>mode==="AI"&&downloads?.accept(request,response)===true,
+     observeUpload:(request,response)=>{if(mode==="AI"){uploads?.observe(request,response);effects?.observe(request,response);}}});
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.
@@ -124,16 +127,17 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    requireActive();
    note("browser_started");
    page=context.pages()[0]??await context.newPage();
-   page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery.documentChanged();});
+   page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed:universal?()=>true:captureAllowed,product:universal?null:dpBrowserSurfaces,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     policyProfile,effectGate:gate,reviewedScope:universal?null:reviewedScope,downloads:universal?null:downloads,
-     uploads:universal?null:uploads,effects:universal?null:effects,requestFailures:()=>recentFailures.splice(0),
-     recoverInitialization:async()=>recovery.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted),
+   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,
+     captureAllowed:universal?()=>true:captureAllowed,createSessionAuth:createDpSessionAuth,
+     createAdapter:universal?null:createDpAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+     policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
+     recoverInitialization:async()=>recovery?.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted)??"SKIPPED",
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
-         if(humanVerified&&!verified)recovery.documentChanged();
+         if(humanVerified&&!verified)recovery?.documentChanged();
          humanVerified=verified===true;
          humanTenantDigest=humanVerified?tenantDigest:null;
          if(authenticated===null){

@@ -1,7 +1,7 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
 import {createHash,randomUUID} from "node:crypto";
-import {validDownloadBytes} from "./reviewed_download.mjs";
+import {validDownloadBytes} from "./download_format.mjs";
 
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
 const maxDimension=3840,maxPixels=3840*2160;

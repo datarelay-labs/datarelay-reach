@@ -6,6 +6,7 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {validDownloadSpec,validDownloadBytes} from "../browser/reviewed_download.mjs";
 import {browserTools} from "./browser_tools.mjs";
+import {browserTools as reviewedBrowserTools} from "./dp_browser_tools.mjs";
 import {createReadGateway} from "./read_gateway.mjs";
 
 import {publicNativeOperations} from "./public_native_operations.mjs";
@@ -19,7 +20,7 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed"}={}){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -28,11 +29,12 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  // Only the trusted enrollment owner can dispose that runtime.
  let transportClosed=false;
  const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
+ const universal=policyProfile==="universal";
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
  const instructions=browserFirst?[
-   "Start DP web workflows with browser_observe on the current authorized page.",
+   universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
    "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
-   "Use verified Native operations to optimize structured search or exact readback.",
+   ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
  ].join(" "):undefined;
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})},instructions});
@@ -56,12 +58,12 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    }catch{return {status:write?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
    finally{clearTimeout(timer);promotedBusy=false;}
  }
- const availableBrowserTools=new Map(browserTools.filter(tool=>typeof browserUi?.[tool.operation]==="function")
+ const availableBrowserTools=new Map((universal?browserTools:reviewedBrowserTools).filter(tool=>typeof browserUi?.[tool.operation]==="function")
    .map(tool=>[tool.name,tool]));
- const promoted=executeNativeOperation?publicNativeOperations:[];
+ const promoted=!universal&&executeNativeOperation?publicNativeOperations:[];
  const promotedById=new Map(promoted.map(description=>[description.operation.operation_id,description]));
  const runtimeCatalog=[...executableCatalog,...promoted.map(description=>description.operation)];
- const runtimeTools=promoted.length?tools.map(tool=>{
+ const runtimeTools=universal?[tools[0]]:promoted.length?tools.map(tool=>{
    if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations",
      inputSchema:{...searchSchema,properties:{...searchSchema.properties,area:{type:"string",
        enum:[...new Set([...searchSchema.properties.area.enum,...runtimeCatalog.map(operation=>operation.area)])]}}}};
@@ -77,7 +79,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const listed=lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
- if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch original PNG evidence or an explicitly reviewed downloaded file from this authorized browser session. Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
+ if(readArtifact)listed.push({name:"artifact_fetch",description:(universal?"Fetch an original PNG from this browser session.":"Fetch original PNG evidence or an explicitly reviewed downloaded file from this authorized browser session.")+" Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
  if(readArtifact)listed.push({name:"artifact_view",description:"Inspect a saved original report capture from this session. Use artifact_fetch to retrieve the original file or browser_preview to inspect the live viewport.",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
@@ -223,6 +225,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      }
      return {isError:result.status!=="OK",content};
    }
+   if(universal&&!listed.some(tool=>tool.name===params.name))
+     return {isError:true,content:[{type:"text",text:JSON.stringify({status:"UNVERIFIED_OPERATION"})}]};
    let body;
    const promotedOperation=typeof args.operation_id==="string"?promotedById.get(args.operation_id):null;
    if(promoted.length&&(params.name==="search_operations"||

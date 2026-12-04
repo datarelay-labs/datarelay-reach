@@ -2,6 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {createDpSessionAuth} from "./dp_session_auth.mjs";
+import {createDpAdapter} from "./dp_adapter.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {createReviewedBrowserScope,reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
 import {browserLogout} from "./native_logout.mjs";
@@ -21,7 +23,7 @@ function fixture(overrides={}){
    return {authenticated:state.auth,current_user_read:state.auth,identity_match:state.identity,
      ...(args.binding===null?{binding:state.binding}:{})};
  };
- const binding=bindPlaywrightSession({page,origin,account:"fixture",
+ const binding=bindPlaywrightSession({page,origin,account:"fixture",createSessionAuth:createDpSessionAuth,createAdapter:createDpAdapter,
    revokeHuman:async()=>true,closeBrowser:async()=>{state.closed++;state.notifications.emit("cleanup");},
    onClosed:()=>state.notifications.emit("revoked"),loginTtlMs:30000,sessionTtlMs:30000,...overrides});
  return {binding,page,state};
@@ -239,5 +241,18 @@ test("a failed native proof revokes the prior verified initialization state",asy
    assert.deepEqual(states.map(([auth,verified])=>[auth,verified]),[[true,true],[null,false]]);
    page.evaluate=evaluate;
    assert.equal(await binding.humanReady(),true);
+ }finally{await binding.dispose();}
+});
+
+test("universal session exposes authentication proof without composing DP-native operations",async()=>{
+ const {binding}=fixture({policyProfile:"universal",createAdapter:()=>assert.fail("unexpected adapter composition"),effectGate:{clearGrants(){}}});
+ try{
+  assert.equal(await binding.returnControl(),true);
+  assert.deepEqual(await binding.proof.status(),{authenticated:true,current_user_read:true});
+  assert.deepEqual(Object.keys(binding.proof),["status","compareVisibleIdentifier"]);
+  assert.equal(binding.executeNativeOperation,undefined);
+  assert.equal(binding.ui.inspect_object,undefined);
+  assert.equal(binding.ui.search_events,undefined);
+  assert.equal(binding.ui.click,undefined);
  }finally{await binding.dispose();}
 });

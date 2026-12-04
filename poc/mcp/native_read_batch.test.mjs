@@ -270,3 +270,41 @@ test("approved download artifacts keep original text bytes and reject wrong scop
    await assert.rejects(client.readResource({uri}),/Artifact unavailable/);
  }finally{await client.close();await server.close();}
 });
+
+test("universal listing is product-agnostic and the reviewed listing matches Rev18 step 2b",async()=>{
+ const ok=async()=>({status:"OK"});
+ const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:ok};
+ const operations=["snapshot","observe","inspect_ref","act_ref","navigate","ready","inspect_object",
+   "search_events","count_events","preview_query","preview","post_install_audit","click","select","hover",
+   "wait","fill","search","keypress","scroll","capture","batch"];
+ const browserUi=Object.fromEntries(operations.map(operation=>[operation,ok]));
+ for(const policyProfile of ["universal","reviewed"]){
+  const {server}=createReadMcpServer(proof,{policyProfile,browserUi,executeNativeOperation:ok,readArtifact:ok,logoutCurrent:ok});
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"browser-listing-fixture",version:"0.0.1"});
+  try{
+   await server.connect(st);
+   await client.connect(ct);
+   const {tools}=await client.listTools();
+   if(policyProfile==="reviewed"){
+    // Full ordered listing from the step 2b server, including descriptions and schemas.
+    assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
+      "423faa5bc0fe1171ea20717972ab9b324cd42aa91f78020ba457b964ad2c026d");
+   }else{
+    assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
+      "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_navigate","browser_ready",
+      "browser_preview","browser_scroll","browser_capture","browser_batch"]);
+    assert.doesNotMatch(JSON.stringify(tools),/dashboard|content_search|threat_hunting|inspect_object|reviewed|effect_id|request_upload|\bDP\b/iu);
+    assert.doesNotMatch(client.getInstructions(),/\bDP\b|Native operations/u);
+    const navigate=tools.find(tool=>tool.name==="browser_navigate");
+    assert.deepEqual(navigate.inputSchema.properties.surface.enum,["page"]);
+    assert.ok(navigate.inputSchema.properties.path);
+    assert.ok(navigate.inputSchema.properties.url);
+    for(const name of ["browser_inspect_object","search_operations"]){
+     const result=await client.callTool({name,arguments:{}});
+     assert.equal(JSON.parse(result.content[0].text).status,"UNVERIFIED_OPERATION");
+    }
+   }
+  }finally{await client.close();await server.close();}
+ }
+});

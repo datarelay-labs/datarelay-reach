@@ -9,7 +9,7 @@ import {join} from "node:path";
 import {promisify} from "node:util";
 import {createHash,randomBytes,timingSafeEqual,X509Certificate} from "node:crypto";
 import {settings} from "./target_settings.mjs";
-import {isDownloadMarker} from "./reviewed_download.mjs";
+import {isDownloadMarker} from "./download_format.mjs";
 import {createPinnedTransport} from "./pinned_transport.mjs";
 import {createRequestDiagnostics} from "./request_diagnostics.mjs";
 

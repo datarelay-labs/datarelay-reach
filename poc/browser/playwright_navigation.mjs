@@ -51,7 +51,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{return false;}
   }
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&genericPathAllowed(input.path)?input.path:null;
-  const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input);
+  function absoluteTarget(input){
+    if(!universal||!exact(input,["surface","url"])||input.surface!=="page"||typeof input.url!=="string"||
+       input.url.length>2048||/[\s#\\]/u.test(input.url))return null;
+    try{
+      const url=new URL(input.url);
+      return url.origin===origin&&url.protocol==="https:"&&!url.username&&!url.password?url.href:null;
+    }catch{return null;}
+  }
+  const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input)??absoluteTarget(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
@@ -82,6 +90,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(target.surface==="page"){
       // An unspecified generic page means the currently authorized document.
       // An explicit path still requires the exact reviewed address.
+      if(Object.hasOwn(target,"url"))return absoluteTarget(target)===page.url();
       if(target.path===undefined)return true;
       const current=new URL(page.url());
       return current.pathname+current.search===target.path&&genericPathAllowed(target.path);
@@ -609,7 +618,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
       return {status:"OK",data:{...shown,controls:available}};
     }),
-    click:input=>action(input,[],({control})=>!controls[control].editable,locator=>locator.click({timeout})),
+    ...(!universal?{click:input=>action(input,[],({control})=>!controls[control].editable,locator=>locator.click({timeout})),
     select:input=>action(input,[],({control})=>controls[control].selectable,locator=>locator.click({timeout})),
     hover:input=>action(input,[],()=>true,locator=>locator.hover({timeout})),
     wait:input=>action(input,[],()=>true,locator=>locator.waitFor({state:"visible",timeout})),
@@ -618,7 +627,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     search:input=>action(input,["text"],({control,text:value})=>controls[control].searchable&&text(value)&&!!value.trim(),
       async(locator,input)=>{await locator.fill(input.text,{timeout});await locator.press("Enter",{timeout});}),
     keypress:input=>action(input,["key"],({control,key})=>key==="Escape"||(controls[control].searchable&&key==="Enter"),
-      (locator,input)=>locator.press(input.key,{timeout})),
+      (locator,input)=>locator.press(input.key,{timeout}))}:{}),
     scroll:input=>{
       if(!exact(input,["pixels"])||!Number.isSafeInteger(input.pixels)||input.pixels===0||Math.abs(input.pixels)>2000)
         return Promise.resolve({status:"INVALID_INPUT"});

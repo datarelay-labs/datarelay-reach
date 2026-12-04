@@ -324,3 +324,24 @@ test("blocked-request reports separate denied reads from blocked effects without
    assert.equal(JSON.stringify(result).includes("private"),false,kind);
  }
 });
+
+test("universal navigation accepts pinned absolute URLs and rejects foreign or ambiguous addresses",async()=>{
+ const origin="https://fixture.invalid",requests=[];
+ let current=origin+"/";
+ const page={url:()=>current,goto:async destination=>{
+  requests.push(destination);
+  current=destination;
+  return {ok:()=>true,status:()=>200};
+ }};
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",effectGate:createEffectGate()});
+ const target={surface:"page",url:origin+"/preferences?mode=compact"};
+ assert.deepEqual(await browser.navigate(target),{status:"OK",data:{surface:"page"}});
+ for(const invalid of [
+  {...target,path:"/preferences"},
+  {...target,url:"https://another.invalid/preferences"},
+  {...target,url:"https://user@fixture.invalid/preferences"},
+  {...target,url:"//fixture.invalid/preferences"}
+ ])assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
+ assert.deepEqual(requests,[target.url]);
+});
