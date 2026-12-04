@@ -109,7 +109,7 @@ test("binding-private pool bounds active work, cancels queued reads, rechecks de
  try{
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const origin="https://127.0.0.1:"+server.address().port,trust="sha256//"+pin;
-  a=createPinnedTransport(origin,trust);b=createPinnedTransport(origin,trust);
+  a=createPinnedTransport(origin,trust,{readPool:true});b=createPinnedTransport(origin,trust,{readPool:true});
   wrong=createPinnedTransport(origin,"sha256//"+Buffer.alloc(32).toString("base64"));
   const opt=(extra={})=>({method:"GET",headers:{Cookie:"fixture=a"},body:Buffer.alloc(0),signal:AbortSignal.timeout(8000),maxBytes:128,...extra});
   await assert.rejects(wrong.request(origin+"/wrong",opt()),/TLS verification failed/);
@@ -162,7 +162,7 @@ test("aged pooled connection is never reused and no request is replayed",{timeou
  try{
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const origin="https://127.0.0.1:"+server.address().port;
-  transport=createPinnedTransport(origin,"sha256//"+pin);
+  transport=createPinnedTransport(origin,"sha256//"+pin,{readPool:true});
   const opt=()=>({method:"GET",headers:{},body:Buffer.alloc(0),signal:AbortSignal.timeout(2000),maxBytes:128});
   await transport.request(origin+"/",opt());
   await new Promise(r=>setImmediate(r));
@@ -175,4 +175,19 @@ test("aged pooled connection is never reused and no request is replayed",{timeou
  }finally{
   Date.now=realNow;transport?.close();server.closeAllConnections();await new Promise(r=>server.close(r));
  }
+});
+
+test("default transport keeps fresh connections after the actual DP pooling regression",{timeout:5000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ let transport;
+ const hits=[];
+ const server=https.createServer({key,cert},(q,r)=>{hits.push(q.socket);r.end("fixture");});
+ try{
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  const origin="https://127.0.0.1:"+server.address().port;
+  transport=createPinnedTransport(origin,"sha256//"+pin);
+  const opt=()=>({method:"GET",headers:{},body:Buffer.alloc(0),signal:AbortSignal.timeout(2000),maxBytes:128});
+  await transport.request(origin+"/",opt());await transport.request(origin+"/",opt());
+  assert.equal(hits.length,2);assert.notEqual(hits[0],hits[1]);
+ }finally{transport?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

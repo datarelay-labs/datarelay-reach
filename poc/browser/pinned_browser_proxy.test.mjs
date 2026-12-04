@@ -166,3 +166,40 @@ test("G04 proxy destination denial is bounded and does not disclose foreign orig
   if(upstream.listening)await new Promise(resolve=>upstream.close(resolve));
  }
 });
+
+test("G04 experimental read pool denies queued requests after human authority changes",{timeout:15000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ let relay,browser,mode="HUMAN",admitted=0,upstream=0;
+ const held=[],diagnostics=[];
+ const server=https.createServer({key,cert},(q,r)=>{
+   if(q.url==="/"){r.writeHead(200,{"content-type":"text/html"}).end("<main>fixture</main>");return;}
+   if(q.url.startsWith("/hold?")){upstream++;held.push(()=>r.end("ok"));return;}
+   r.writeHead(404).end();
+ });
+ try{
+   await new Promise(r=>server.listen(0,"127.0.0.1",r));
+   const origin="https://127.0.0.1:"+server.address().port;
+   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,readPool:true,requestMode:()=>mode,onDiagnostic:e=>diagnostics.push(e),allowRequest:req=>{
+     if(req.url.pathname==="/")return req.method==="GET";
+     if(req.url.pathname==="/hold"&&mode==="HUMAN"&&req.method==="GET"){admitted++;return true;}
+     return false;
+   }});
+   browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:relay.args,timeout:5000});
+   const contexts=await Promise.all([browser.newContext({serviceWorkers:"block"}),browser.newContext({serviceWorkers:"block"})]);
+   const pages=await Promise.all(contexts.map(c=>c.newPage()));
+   await Promise.all(pages.map(p=>p.goto(origin+"/")));
+   const results=Promise.all(pages.map((p,n)=>p.evaluate(n=>Promise.all(Array.from({length:6},(_,i)=>fetch("/hold?fixture="+n+"-"+i).then(r=>r.status))),n)));
+   results.catch(()=>{});
+   const until=Date.now()+10000;
+   while((admitted!==12||upstream!==8)&&Date.now()<until)await new Promise(r=>setTimeout(r,20));
+   assert.equal(admitted,12);assert.equal(upstream,8);
+   mode="AI";held.splice(0).forEach(done=>done());
+   const statuses=(await results).flat();
+   assert.equal(statuses.filter(x=>x===200).length,8);
+   assert.equal(statuses.filter(x=>x===403).length,4);
+   assert.equal(upstream,8);
+   assert.equal(diagnostics.filter(e=>e.kind==="browser_request"&&e.source==="policy"&&e.status===403&&e.mode==="HUMAN").length,1);
+ }finally{
+   held.splice(0).forEach(done=>done());await browser?.close();await relay?.close();server.closeAllConnections();await new Promise(r=>server.close(r));
+ }
+});

@@ -12,12 +12,13 @@ const trustErrors=new Set([
   "UNABLE_TO_GET_ISSUER_CERT_LOCALLY","UNABLE_TO_VERIFY_LEAF_SIGNATURE"
 ]);
 
-export function createPinnedTransport(origin,pin,{connectAddress}={}){
+export function createPinnedTransport(origin,pin,{connectAddress,readPool=false}={}){
   const config=settings(origin,pin);
   const target=new URL(config.origin);
   const hostname=target.hostname.replace(/^\[|\]$/g,"");
   if(connectAddress!==undefined&&!isIP(connectAddress))throw Error("Invalid pinned TLS destination");
   const verifier=createVerifier(config.origin,pin);
+  // Experimental opt-in only: actual DP pre-login returned intermittent 522.
   // Only bodyless GET/HEAD use a binding-private pool. Effect submissions retain
   // the original fresh-connection path; neither path retries requests.
   const pool=new https.Agent({keepAlive:true,maxSockets:8,maxFreeSockets:4,maxTotalSockets:8});
@@ -98,7 +99,7 @@ export function createPinnedTransport(origin,pin,{connectAddress}={}){
        !Number.isSafeInteger(maxBytes)||maxBytes<1||!(signal instanceof AbortSignal)||signal.aborted)
       return Promise.reject(Error("Pinned request rejected"));
     const forwarded=Object.fromEntries(Object.entries(headers??{}).filter(([name])=>!hopHeaders.has(name.toLowerCase())));
-    const pooled=reuse===true&&(method==="GET"||method==="HEAD")&&!(body?.length>0);
+    const pooled=readPool===true&&reuse===true&&(method==="GET"||method==="HEAD")&&!(body?.length>0);
     const send=()=>new Promise((resolve,reject)=>{
       if(closed||signal.aborted){reject(cancelled());return;}
       const outgoing=https.request(destination,{agent:pooled?pool:fresh,method,headers:forwarded,signal,isocHandshakeSignal:signal},incoming=>{

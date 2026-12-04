@@ -47,11 +47,11 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined,readPool=false}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
- const upstream=createPinnedTransport(config.origin,pin,{connectAddress});
+ const upstream=createPinnedTransport(config.origin,pin,{connectAddress,readPool});
  const ephemeral=await createRelayCertificate().catch(()=>{
    upstream.close();
    throw Error("Local browser relay unavailable");
