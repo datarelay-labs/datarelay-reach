@@ -46,11 +46,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,signal,owner,returnControl,ready=null,cancelSignIn=null}){
+ function attach({page,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
+      (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,cancelSignIn,
+   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,loadIssue,cancelSignIn,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
@@ -173,6 +174,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const ready=await readiness(entry);
    if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
    if(entry.reportedReady!==ready){entry.reportedReady=ready;note(ready?"ready_true":"ready_false",{ms:Date.now()-entry.created});}
+   // Never weaken the native identity readiness check. Only the owner sees
+   // this advisory, and only while authentication is still unverified.
+   if(!ready)try{
+     if(entry.loadIssue?.()===true)res.set("X-ISOC-Login-Load","upstream-error");
+   }catch{}
    return res.sendStatus(ready?204:425);
  });
  router.get("/:id/stream",async(req,res)=>{

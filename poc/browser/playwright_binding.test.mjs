@@ -183,3 +183,32 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
    if(server.listening)await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test("G01 real Chromium reports same-origin login script HTTP 522 separately from authentication",{timeout:15000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const hits=[];
+ const server=https.createServer({key,cert},(req,res)=>{
+   hits.push(req.url);
+   if(req.url==="/")return res.writeHead(200,{"content-type":"text/html"}).end('<script defer src="/fixture-boot.js"></script><main>Loading</main>');
+   if(req.url==="/fixture-boot.js")return res.writeHead(522).end();
+   return res.writeHead(404).end();
+ });
+ let binding,human,returns=0;
+ const events=[];
+ try{
+   await new Promise(r=>server.listen(0,"127.0.0.1",r));
+   const origin="https://127.0.0.1:"+server.address().port;
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:8000,sessionTtlMs:8000,
+     allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/fixture-boot.js"].includes(url.pathname),
+     onDiagnostic:e=>events.push(e),attachHuman:async info=>{human=info;return {revoke:async()=>{returns++;return false;},close:async()=>{}};}});
+   await human.page.waitForLoadState("domcontentloaded");
+   assert.equal(human.loadIssue(),true);
+   assert.equal(await human.page.locator("main").innerText(),"Loading");
+   assert.equal(await human.ready(),false);
+   assert.equal(returns,0);
+   assert.equal(hits.filter(path=>path==="/fixture-boot.js").length,1);
+   assert.ok(events.some(e=>e.kind==="browser_request"&&e.source==="upstream"&&e.status===522&&e.destination==="script"));
+ }finally{
+   await binding?.dispose();server.closeAllConnections();await new Promise(r=>server.close(r));
+ }
+});

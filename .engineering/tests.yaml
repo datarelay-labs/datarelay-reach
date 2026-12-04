@@ -251,5 +251,6 @@ scenarios:
       - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and is masked in the original FHD PNG; a credential frame denies observation and capture"
       - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
       - "initialization recovery: one canonical GET before AI hand-back, visible chart, unchanged login count, zero unreviewed effects; ordinary resource/data reads retain exact body and tenant binding"
+      - "upstream login resource failure is distinguished from native readiness in the owner-only viewer; no automatic retry or premature hand-back"
       - "tenant configuration verifies saved IDS networks, Private IP and Custom Geo, AD interval and log source parser routing with exact write permits and unauthorized-state checks"
     release_gate: false

@@ -91,10 +91,10 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),
-       attachHuman:async({page,signal,ready:checkReady,cancelSignIn,returnControl})=>{
+       attachHuman:async({page,signal,ready:checkReady,loadIssue=null,cancelSignIn,returnControl})=>{
          if(closed||signal.aborted||typeof checkReady!=="function"||typeof cancelSignIn!=="function")
            throw Error("Native login admission unavailable");
-         const lease=human.attach({page,signal,owner:target.owner,ready:checkReady,cancelSignIn,returnControl});
+         const lease=human.attach({page,signal,owner:target.owner,ready:checkReady,loadIssue,cancelSignIn,returnControl});
          try{
            const ready=await publishLogin({owner:target.owner,request_id:request.request_id,
              url:url.origin+"/native-login/"+lease.id+"/",signal:lease.signal});

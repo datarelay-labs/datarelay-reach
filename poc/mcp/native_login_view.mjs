@@ -302,16 +302,18 @@ document.getElementById("input").addEventListener("submit",event=>{
   input.value = "";
   sendText(text);
 });
-function setReady(ready) {
+function setReady(ready,loadIssue=false) {
   submit.disabled = !ready || returning || stopped;
-  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." : "Waiting for Stellar Cyber to confirm sign-in.";
+  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." :
+    loadIssue ? "A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect." :
+    "Waiting for Stellar Cyber to confirm sign-in.";
 }
 async function checkReadiness() {
   while (!stopped) {
     if (!returning) {
       try {
         const response = await fetch("ready",{cache:"no-store"});
-        if (!returning && !stopped) setReady(response.status === 204);
+        if (!returning && !stopped) setReady(response.status === 204,response.status === 425 && response.headers.get("X-ISOC-Login-Load") === "upstream-error");
       } catch { if (!returning && !stopped) setReady(false); }
     }
     await pause(1250);

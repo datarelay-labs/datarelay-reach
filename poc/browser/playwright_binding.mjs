@@ -48,7 +48,14 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
  // Keep only bounded non-secret counts, never request payloads or user URLs.
  const recentFailures=[];
- const noteRequest=event=>{try{onDiagnostic?.(event);}catch{}};
+ let loginResourceFailed=false;
+ const noteRequest=event=>{
+   // A same-target document/script server error can leave a healthy viewer
+   // showing an incomplete login page. Retain only a binding-local boolean.
+   if(event.kind==="browser_request"&&event.mode==="HUMAN"&&event.source==="upstream"&&
+      event.status>=500&&["document","script"].includes(event.destination))loginResourceFailed=true;
+   try{onDiagnostic?.(event);}catch{}
+ };
  const noteFailure=event=>{
    if(["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"].includes(event.mode)){
      recentFailures.push(event);
@@ -147,7 +154,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    requireActive();
    note("document_committed");
    const attached=Promise.resolve().then(()=>attachHuman({page,signal:lifecycle.signal,
-     ready:binding.humanReady,cancelSignIn:binding.cancelHuman,returnControl:async()=>{
+     ready:binding.humanReady,loadIssue:()=>loginResourceFailed,
+     cancelSignIn:binding.cancelHuman,returnControl:async()=>{
      await attached;
      return binding.returnControl();
    }})).then(async channel=>{

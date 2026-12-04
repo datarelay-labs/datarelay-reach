@@ -95,7 +95,7 @@ async function viewer(options){
  });
  app.use("/native-login",channel.router);
  const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}},mouse:{click:async()=>{},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
- const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:options.returnControl});
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:options.returnControl,ready:options.ready??null,loadIssue:options.loadIssue??null});
  const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
  const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
  await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
@@ -152,5 +152,21 @@ test("a viewer whose sign-in session ended, or could not be verified, says so an
   await v.view.locator("#notice").waitFor({state:"visible",timeout:10000});
   assert.match(await v.view.locator("#notice-title").innerText(),/ended/i);
   assert.equal(await v.view.locator("#stage").isVisible(),false);
+ }finally{await v.close();}
+});
+
+test("G01 viewer reports upstream resource failure without bypassing native readiness",{timeout:15000},async()=>{
+ let signedIn=false,returned=0;
+ const v=await viewer({ready:async()=>signedIn,loadIssue:()=>true,returnControl:async()=>{returned++;return true;}});
+ try{
+   await v.view.getByText("A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect.",{exact:true}).waitFor();
+   assert.equal(await v.view.getByRole("button",{name:"Return control"}).isDisabled(),true);
+   assert.equal(returned,0);
+   signedIn=true;
+   await v.view.getByText(/Stellar Cyber confirmed sign-in/).waitFor();
+   assert.equal(await v.view.getByRole("button",{name:"Return control"}).isEnabled(),true);
+   await v.view.getByRole("button",{name:"Return control"}).click();
+   await v.view.getByRole("heading",{name:"Sign-in complete"}).waitFor();
+   assert.equal(returned,1);
  }finally{await v.close();}
 });

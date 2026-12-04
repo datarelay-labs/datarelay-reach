@@ -13,7 +13,7 @@ test("human frames and input are owner-scoped and the server revokes before hand
  const page={viewportSize:()=>({width:640,height:480}),screencast:{
    start:async({onFrame})=>{casts++;sendFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});sendFrame();},
    stop:async()=>{stops++;}},keyboard:{press:async()=>{keys++;}}};
- const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>signedIn,returnControl:async()=>{
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>signedIn,loadIssue:()=>true,returnControl:async()=>{
    assert.equal(lease.signal.aborted,true,"the listing link ends before hand-back");
    handbacks++;
    return true;
@@ -34,8 +34,12 @@ test("human frames and input are owner-scoped and the server revokes before hand
    assert.match(await viewer.text(),/Return control/);
    assert.equal((await get("view.js","owner-b")).status,404);
    assert.equal((await get("view.js","owner-a")).status,200);
-   assert.equal((await get("ready","owner-b")).status,404);
-   assert.equal((await get("ready","owner-a")).status,425);
+   const foreignReady=await get("ready","owner-b");
+   assert.equal(foreignReady.status,404);
+   assert.equal(foreignReady.headers.get("X-ISOC-Login-Load"),null);
+   const pendingReady=await get("ready","owner-a");
+   assert.equal(pendingReady.status,425);
+   assert.equal(pendingReady.headers.get("X-ISOC-Login-Load"),"upstream-error");
    assert.equal((await post("return","owner-a",{})).status,425);
    assert.equal(handbacks,0);
    assert.equal((await get("stream")).status,404);
@@ -59,6 +63,10 @@ test("human frames and input are owner-scoped and the server revokes before hand
    assert.equal((await post("input","owner-a",{kind:"key",key:"Enter"})).status,204);
    assert.equal(keys,1);
    signedIn=true;
+   await new Promise(r=>setTimeout(r,1100));
+   const confirmed=await get("ready","owner-a");
+   assert.equal(confirmed.status,204);
+   assert.equal(confirmed.headers.get("X-ISOC-Login-Load"),null);
    assert.equal((await post("return","owner-a",{})).status,204);
    sendFrame();
    await assert.rejects(reader.read());
