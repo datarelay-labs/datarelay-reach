@@ -192,3 +192,22 @@ test("per-binding request diagnostics separate relay policy from upstream HTTP a
  log({kind:"browser_request",...lines[0],path:"/private-leak",body:"private-leak"});
  assert.equal(lines.length,4);
 });
+
+test("post-login evidence has its own bounded budget and repeated failures still reach readiness",async()=>{
+ const {createRequestDiagnostics}=await import("../browser/request_diagnostics.mjs");
+ const logs=[],failures=[];
+ const emit=createRequestDiagnostics(e=>logs.push(e),{successLimit:1,errorLimit:1,onFailure:e=>failures.push(e)});
+ const send=(mode,path,status)=>emit({request:{url:new URL(path,"https://fixture.invalid"),
+   method:"GET",fetchDest:"empty",fetchSite:"same-origin"},mode,source:"upstream",reason:"http",status,ms:1});
+ for(const mode of ["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"]){
+   send(mode,"/private/a?token=secret",200);send(mode,"/private/b",200);
+   send(mode,"/api/software_version",403);send(mode,"/api/software_version",403);
+   send(mode,"/private/c",502);
+ }
+ assert.equal(logs.length,10);
+ assert.equal(failures.length,15);
+ assert.deepEqual(logs.filter(e=>e.mode==="AI").map(e=>e.status),[200,403]);
+ assert.deepEqual(failures.filter(e=>e.mode==="AI").map(e=>e.status),[403,403,502]);
+ assert.ok(failures.every(e=>Object.keys(e).sort().join(",")==="category,mode,source,status"));
+ assert.doesNotMatch(JSON.stringify(logs)+JSON.stringify(failures),/token|secret|private/);
+});

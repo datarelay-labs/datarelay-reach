@@ -160,6 +160,17 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
    assert.equal(ready.data.initialization_recovery,"REFRESHED");
    assert.deepEqual(await genericReads(),[200,403,200,403,true]);
    assert.deepEqual(generic,{scripts:2,reads:2,posts:2,unexpected:0});
+   // Reading readiness drains recent failures. A repeated denial must still
+   // be visible even though the journal intentionally deduplicates it.
+   const pending={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Missing fixture witness"}],wait_ms:0};
+   await binding.ui.ready(pending);
+   for(let i=0;i<2;i++){
+     assert.equal(await page.evaluate(()=>fetch("/api/unreviewed-effect",{method:"POST"}).then(r=>r.status)),403);
+     const incomplete=await binding.ui.ready(pending);
+     assert.notEqual(incomplete.data.state,"READY");
+     assert.ok(incomplete.data.request_failures?.some(e=>e.mode==="AI"&&e.source==="policy"&&e.status===403));
+   }
+   assert.equal(events.filter(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.category==="effect"&&e.status===403&&e.path.startsWith("route:")).length,2);
    assert.equal(await human.returnControl(),true);
    assert.deepEqual([documents,logins,reads,mutations],[2,1,1,0]);
    assert.ok(events.some(e=>e.kind==="browser_request"&&e.source==="policy"&&e.mode==="HUMAN_AUTHENTICATED"&&e.status===403));

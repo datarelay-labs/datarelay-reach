@@ -46,12 +46,12 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
  // Keep only bounded non-secret counts, never request payloads or user URLs.
  const recentFailures=[];
- const noteRequest=event=>{
-   if(event.kind==="browser_request"&&event.status>=400&&["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"].includes(event.mode)){
-     recentFailures.push({mode:event.mode,source:event.source,status:event.status,category:event.category});
+ const noteRequest=event=>{try{onDiagnostic?.(event);}catch{}};
+ const noteFailure=event=>{
+   if(["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"].includes(event.mode)){
+     recentFailures.push(event);
      if(recentFailures.length>32)recentFailures.shift();
    }
-   try{onDiagnostic?.(event);}catch{}
  };
  const lifecycle=new AbortController();
  function requireActive(){
@@ -91,7 +91,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  };
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
        const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&

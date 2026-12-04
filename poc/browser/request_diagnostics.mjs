@@ -25,11 +25,13 @@ export function sanitizeRequestDiagnostic(event){
   ...(event.upstream_status===undefined?{}:{upstream_status:event.upstream_status})};
 }
 
-export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128}={}){
+export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null}={}){
  const key=randomBytes(32),binding=randomBytes(12).toString("hex"),seen=new Set();
- let successes=0,errors=0;
+ // Reserve a separate fixed budget for each phase: pre-login resources cannot
+ // exhaust the evidence for authenticated initialization or hand-back.
+ const counts=new Map();
  return ({request,mode,source,reason,status:code,upstream_status,ms})=>{
-  if(typeof emit!=="function")return;
+  if(typeof emit!=="function"&&typeof onFailure!=="function")return;
   try{
    const path=request.url.pathname;
    const label=publicPaths.has(path)?path:"route:"+createHmac("sha256",key).update(path).digest("hex").slice(0,24);
@@ -39,11 +41,17 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128}={
     source,reason,status:code,ms:Math.max(0,Math.round(ms)),upstream_status};
    if(!sanitizeRequestDiagnostic(event))return;
    const failed=source!=="upstream"||code>=400;
-   if(failed?errors>=errorLimit:successes>=successLimit)return;
+   // Readiness receives a bounded, private stream of actual failures, independent
+   // of the journal's deduplication or exhausted logging quota.
+   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,status:code,category:event.category});}catch{}
+   if(typeof emit!=="function")return;
+   const phase=counts.get(event.mode)??{successes:0,errors:0};
+   if(failed?phase.errors>=errorLimit:phase.successes>=successLimit)return;
    const signature=JSON.stringify([event.mode,event.method,event.path,event.category,event.destination,source,reason,code,upstream_status]);
    if(seen.has(signature))return;
    seen.add(signature);
-   if(failed)errors++;else successes++;
+   if(failed)phase.errors++;else phase.successes++;
+   counts.set(event.mode,phase);
    emit(event);
   }catch{}
  };

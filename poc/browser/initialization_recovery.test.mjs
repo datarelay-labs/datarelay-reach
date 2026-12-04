@@ -56,3 +56,15 @@ test("a known reviewed read-only POST is a recovery trigger, not a replay payloa
  assert.equal(f.calls.length,1);
  assert.deepEqual(Object.keys(f.calls[0][1]).sort(),["timeout","waitUntil"]);
 });
+
+test("a same-URL document replacement during the recovery eligibility check suppresses refresh",async()=>{
+ const f=fixture();
+ let finish;
+ f.page.locator=()=>({count:()=>new Promise(resolve=>{finish=resolve;})});
+ f.recovery.denied(req(),"HUMAN_AUTHENTICATED",doc);
+ const recovery=f.recovery.recover(f.page,f.active);
+ f.recovery.documentChanged();
+ finish(0);
+ assert.equal(await recovery,"SKIPPED");
+ assert.equal(f.calls.length,0);
+});
