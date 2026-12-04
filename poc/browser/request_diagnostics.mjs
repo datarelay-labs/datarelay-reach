@@ -1,0 +1,50 @@
+// Bounded, per-binding relay evidence. Only fixed public route labels or
+// ephemeral keyed aliases leave the relay. No URL, query, body or identity.
+import {createHmac,randomBytes} from "node:crypto";
+import {classifyRequest} from "./effect_gate.mjs";
+
+const modes=new Set(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED","UNKNOWN"]);
+const methods=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS","OTHER"]);
+const destinations=new Set(["document","iframe","frame","empty","script","style","font","image","audio","video","track","manifest","other"]);
+const categories=new Set(["navigation","render","read","effect"]);
+const publicPaths=new Set(["/","/login","/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser",
+ "/api/software_version","/api/software/version","/api/system_info","/api/user-settings","/api/dashboard/chart-data"]);
+const reasons=new Map([["policy",new Set(["denied"])],["upstream",new Set(["http"])],
+ ["relay",new Set(["attachment","redirect","download","transport"])]]);
+const hex=value=>typeof value==="string"&&/^[a-f0-9]{24}$/u.test(value);
+const status=value=>Number.isInteger(value)&&value>=100&&value<=599;
+const pathLabel=value=>publicPaths.has(value)||typeof value==="string"&&/^route:[a-f0-9]{24}$/u.test(value);
+
+export function sanitizeRequestDiagnostic(event){
+ if(!hex(event?.binding)||!modes.has(event.mode)||!methods.has(event.method)||!destinations.has(event.destination)||
+    !categories.has(event.category)||!pathLabel(event.path)||!reasons.get(event.source)?.has(event.reason)||
+    !status(event.status)||!Number.isSafeInteger(event.ms)||event.ms<0||
+    (event.upstream_status!==undefined&&!status(event.upstream_status)))return null;
+ return {event:"browser_request",binding:event.binding,mode:event.mode,method:event.method,path:event.path,
+  category:event.category,destination:event.destination,source:event.source,reason:event.reason,status:event.status,ms:event.ms,
+  ...(event.upstream_status===undefined?{}:{upstream_status:event.upstream_status})};
+}
+
+export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128}={}){
+ const key=randomBytes(32),binding=randomBytes(12).toString("hex"),seen=new Set();
+ let successes=0,errors=0;
+ return ({request,mode,source,reason,status:code,upstream_status,ms})=>{
+  if(typeof emit!=="function")return;
+  try{
+   const path=request.url.pathname;
+   const label=publicPaths.has(path)?path:"route:"+createHmac("sha256",key).update(path).digest("hex").slice(0,24);
+   const event={kind:"browser_request",binding,mode:modes.has(mode)?mode:"UNKNOWN",
+    method:methods.has(request.method)?request.method:"OTHER",path:label,
+    category:classifyRequest(request),destination:destinations.has(request.fetchDest)?request.fetchDest:"other",
+    source,reason,status:code,ms:Math.max(0,Math.round(ms)),upstream_status};
+   if(!sanitizeRequestDiagnostic(event))return;
+   const failed=source!=="upstream"||code>=400;
+   if(failed?errors>=errorLimit:successes>=successLimit)return;
+   const signature=JSON.stringify([event.mode,event.method,event.path,event.category,event.destination,source,reason,code,upstream_status]);
+   if(seen.has(signature))return;
+   seen.add(signature);
+   if(failed)errors++;else successes++;
+   emit(event);
+  }catch{}
+ };
+}

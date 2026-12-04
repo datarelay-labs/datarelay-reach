@@ -6,6 +6,7 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {chromium} from "playwright";
+import {allowPlaywrightRequest} from "./playwright_policy.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 
 const createDpNavigation=(page,origin,verify,options)=>
@@ -13,13 +14,14 @@ const createDpNavigation=(page,origin,verify,options)=>
 
 test("direct Chromium uses the pin-checked relay for cookies, redirects and request effects",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const paths=[],diagnostics=[];
+ const paths=[],diagnostics=[],requests=[];
  const server=https.createServer({key,cert},(req,res)=>{
    paths.push(req.method+" "+req.url);
    if(req.url==="/"){
      res.writeHead(302,{location:"/home","set-cookie":["fixture=a; Path=/; Secure; HttpOnly","fixture2=b; Path=/; Secure; HttpOnly"]}).end();
    }else if(req.url==="/external")res.writeHead(302,{location:"https://other.invalid/"}).end();
    else if(req.url==="/fixture-reset")req.socket.destroy();
+   else if(req.url==="/native-denied")res.writeHead(403).end();
    else if(req.url==="/fixture-attachment")res.writeHead(200,{"Content-Disposition":'attachment; filename="fixture.txt"',
      "Content-Type":"application/octet-stream"}).end("attachment bytes");
    else if(req.url==="/unexpected")res.writeHead(302,{location:"/unreviewed"}).end();
@@ -32,8 +34,8 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,onDiagnostic:event=>diagnostics.push(event),allowRequest:({url,method,body})=>
-     method==="GET"&&["/","/home","/external","/unexpected","/fixture-reset","/fixture-attachment"].includes(url.pathname)||
+   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,requestMode:()=>"HUMAN_VERIFIED",onDiagnostic:event=>(event.kind==="browser_request"?requests:diagnostics).push(event),allowRequest:({url,method,body})=>
+     method==="GET"&&["/","/home","/external","/unexpected","/fixture-reset","/fixture-attachment","/native-denied"].includes(url.pathname)||
      method==="POST"&&url.pathname==="/search"&&body.toString()==='{"query":"fixture"}'});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
@@ -50,9 +52,13 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
      const search=await fetch("/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:"fixture"})});
      const unsafe=await fetch("/search",{method:"POST",body:"unreviewed"});
      const write=await fetch("/write",{method:"PUT",body:"fixture"});
-     return [search.status,unsafe.status,write.status];
+     const native=await fetch("/native-denied");
+     return [search.status,unsafe.status,write.status,native.status];
    });
-   assert.deepEqual(statuses,[204,403,403]);
+   assert.deepEqual(statuses,[204,403,403,403]);
+   assert.ok(requests.some(e=>e.source==="policy"&&e.status===403&&e.mode==="HUMAN_VERIFIED"));
+   assert.ok(requests.some(e=>e.source==="upstream"&&e.status===403&&e.mode==="HUMAN_VERIFIED"));
+   assert.equal(new Set(requests.map(e=>e.binding)).size,1);
    const attachment=await page.evaluate(async()=>{
      const response=await fetch("/fixture-attachment");
      return {status:response.status,disposition:response.headers.get("content-disposition"),
@@ -78,7 +84,50 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
    const [{ms,...fault}]=diagnostics;
    assert.deepEqual(fault,{kind:"browser_relay",phase:"upstream",reason:"connection_reset"});
    assert.ok(Number.isInteger(ms)&&ms>=0);
-   assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search","GET /fixture-attachment","GET /fixture-reset"]);
+   assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search","GET /native-denied","GET /fixture-attachment","GET /fixture-reset"]);
+ }finally{
+   try{await browser?.close();}finally{
+     await relay?.close();
+     if(server.listening)await new Promise(resolve=>server.close(resolve));
+   }
+ }
+});
+
+test("G04 Chromium async dashboard reads survive verified hand-back without forwarding unknown effects",{timeout:30000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const hits=[];
+ const server=https.createServer({key,cert},(req,res)=>{
+   hits.push(req.method+" "+req.url);
+   if(req.url==="/home")res.writeHead(200,{"content-type":"text/html"}).end('<main id="chart">Loading</main>');
+   else res.writeHead(200,{"content-type":"application/json"}).end('{"value":42}');
+ });
+ let relay,browser,mode="HUMAN_AUTHENTICATED";
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   const origin="https://127.0.0.1:"+server.address().port;
+   relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,requestMode:()=>mode,
+     allowRequest:req=>allowPlaywrightRequest({...req,mode,humanVerified:mode==="VERIFYING"})});
+   browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
+   const page=await browser.newPage({serviceWorkers:"block",acceptDownloads:false});
+   await page.goto(origin+"/home");
+   const render=()=>page.evaluate(async()=>{
+     const results=await Promise.all([
+       fetch("/api/system_info"),
+       fetch("/api/dashboard/chart-data",{method:"POST",headers:{"Content-Type":"application/json"},body:'{"chart":"fixture"}'}),
+       fetch("/api/unknown",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})]);
+     if(results.slice(0,2).every(r=>r.ok))document.querySelector("#chart").textContent=String((await results[1].json()).value);
+     return results.map(r=>r.status);
+   });
+   assert.deepEqual(await render(),[403,403,403]);
+   assert.equal(await page.locator("#chart").textContent(),"Loading");
+   for(const next of ["HUMAN_VERIFIED","VERIFYING","AI"]){
+     mode=next;
+     assert.deepEqual(await render(),[200,200,403]);
+     assert.equal(await page.locator("#chart").textContent(),"42");
+   }
+   assert.equal(hits.filter(x=>x==="GET /api/system_info").length,3);
+   assert.equal(hits.filter(x=>x==="POST /api/dashboard/chart-data").length,3);
+   assert.equal(hits.filter(x=>x.includes("/api/unknown")).length,0);
  }finally{
    try{await browser?.close();}finally{
      await relay?.close();

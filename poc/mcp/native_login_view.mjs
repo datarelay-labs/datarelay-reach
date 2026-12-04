@@ -304,7 +304,7 @@ document.getElementById("input").addEventListener("submit",event=>{
 });
 function setReady(ready) {
   submit.disabled = !ready || returning || stopped;
-  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control." : "Waiting for Stellar Cyber to confirm sign-in.";
+  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." : "Waiting for Stellar Cyber to confirm sign-in.";
 }
 async function checkReadiness() {
   while (!stopped) {

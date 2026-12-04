@@ -11,6 +11,7 @@ import {createHash,randomBytes,timingSafeEqual,X509Certificate} from "node:crypt
 import {settings} from "./target_settings.mjs";
 import {isDownloadMarker} from "./reviewed_download.mjs";
 import {createPinnedTransport} from "./pinned_transport.mjs";
+import {createRequestDiagnostics} from "./request_diagnostics.mjs";
 
 const exec=promisify(execFile);
 const sizeLimit=32*1024*1024;
@@ -46,7 +47,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -59,6 +60,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));
  const sockets=new Set(),admittedPorts=new Set();
  const reported=new Map();
+ const reportRequest=createRequestDiagnostics(typeof requestMode==="function"?onDiagnostic:null);
  function reportFailure(error,signal,phase,started){
    const reason=signal.aborted?signal.reason==="deadline"?"deadline":"client_closed":
      error?.code==="ECONNRESET"?"connection_reset":
@@ -81,7 +83,10 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
      const started=performance.now();
      const timer=setTimeout(()=>abort.abort("deadline"),60000);
      res.once("close",()=>abort.abort("client_closed"));
-     let phase="request";
+     let phase="request",request,mode;
+     const note=(source,reason,status,upstream_status)=>{
+       if(request)reportRequest({request,mode,source,reason,status,upstream_status,ms:performance.now()-started});
+     };
      try{
        if(closed||!admittedPorts.has(req.socket.remotePort)||(req.headers.host!==target.host&&req.headers.host!==authority)||
           typeof req.url!=="string"||!req.url.startsWith("/")||req.url.startsWith("//")||
@@ -97,10 +102,13 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        }
        const body=Buffer.concat(chunks,length);
        const nativeEffect=req.headers["x-isoc-native-effect"];
-       if(closed||abort.signal.aborted||allowRequest({url,method:req.method,contentType:req.headers["content-type"],body,
-          nativeEffect,
-          fetchDest:req.headers["sec-fetch-dest"],fetchSite:req.headers["sec-fetch-site"],fetchMode:req.headers["sec-fetch-mode"]})!==true)
+       request={url,method:req.method,contentType:req.headers["content-type"],body,nativeEffect,
+          fetchDest:req.headers["sec-fetch-dest"],fetchSite:req.headers["sec-fetch-site"],fetchMode:req.headers["sec-fetch-mode"]};
+       mode=requestMode?.();
+       if(closed||abort.signal.aborted||allowRequest(request)!==true){
+         note("policy","denied",403);
          return res.writeHead(403).end();
+       }
        const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)&&key!=="x-isoc-native-effect"));
        phase="upstream";
        const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
@@ -112,19 +120,22 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
          let accepted=false;
          try{accepted=!closed&&!abort.signal.aborted&&acceptDownload?.({url,nativeEffect},response)===true;}
          finally{response.body.fill(0);}
+         note("relay","download",accepted?204:403,response.status);
          return res.writeHead(accepted?204:403,{"Cache-Control":"no-store"}).end();
        }
-       if(/\battachment\b/i.test(response.headers["content-disposition"]??""))return res.writeHead(403).end();
+       if(/\battachment\b/i.test(response.headers["content-disposition"]??"")){note("relay","attachment",403,response.status);return res.writeHead(403).end();}
        const responseHeaders=Object.fromEntries(Object.entries(response.headers).filter(([key])=>!hop.has(key)));
        // The proxy receives every redirect hop, including ones that bypass
        // Playwright route callbacks. Deny cross-origin redirects at the source.
        if(typeof responseHeaders.location==="string"&&response.status>=300&&response.status<400){
          const redirect=new URL(responseHeaders.location,url);
-         if(redirect.origin!==config.origin||redirect.username||redirect.password)return res.writeHead(403).end();
+         if(redirect.origin!==config.origin||redirect.username||redirect.password){note("relay","redirect",403,response.status);return res.writeHead(403).end();}
        }
+       note("upstream","http",response.status);
        res.writeHead(response.status,responseHeaders).end(response.body);
      }catch(error){
        reportFailure(error,abort.signal,phase,started);
+       note("relay","transport",502);
        if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();
        else res.destroy();
      }finally{clearTimeout(timer);}

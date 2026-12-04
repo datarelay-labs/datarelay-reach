@@ -59,7 +59,9 @@ test("native teardown revokes both reviewed browser scopes before asynchronous c
   const reviewedScope=createReviewedBrowserScope(scopes,origin,pin);
   const {binding,state}=fixture({reviewedScope});
   assert.equal(reviewedScope.document("/equipment"),false);
+  assert.equal(binding.reviewAvailable(),false);
   assert.equal(await binding.returnControl(),true);
+  assert.equal(binding.reviewAvailable(),true);
   assert.equal(reviewedScope.document("/equipment"),true);
   assert.equal(reviewedScope.activate("manual"),true);
   let teardown;
@@ -69,6 +71,7 @@ test("native teardown revokes both reviewed browser scopes before asynchronous c
   }else teardown=binding.dispose();
   assert.equal(reviewedScope.document("/equipment"),false);
   assert.equal(reviewedScope.document("/manual"),false);
+  assert.equal(binding.reviewAvailable(),false);
   reviewedScope.enableOrdinary();
   assert.equal(reviewedScope.activate("manual"),false);
   assert.equal(reviewedScope.document("/equipment"),false);
@@ -188,4 +191,19 @@ test("idle expiry: background status polling never extends a session, real tool 
 test("idle limit configuration is validated",()=>{
  assert.throws(()=>fixture({sessionTtlMs:null}),/Invalid trusted Playwright binding/);
  for(const idleTtlMs of [0,-1,1.5,"1",2**31])assert.throws(()=>fixture({idleTtlMs}),/Invalid trusted Playwright binding/);
+});
+
+test("native authenticated flag alone cannot activate verified phase or AI control",async()=>{
+ const calls=[];
+ const {binding,state}=fixture({onHumanAuthentication:(auth,verified)=>calls.push([auth,verified]),onControlVerified:()=>calls.push("AI")});
+ try{
+   state.identity=false;
+   assert.equal(await binding.humanReady(),false);
+   assert.deepEqual(calls,[[true,false]]);
+   state.identity=true;
+   assert.equal(await binding.humanReady(),true);
+   assert.deepEqual(calls,[[true,false],[true,true]]);
+   assert.equal(await binding.returnControl(),true);
+   assert.deepEqual(calls,[[true,false],[true,true],"AI"]);
+ }finally{await binding.dispose();}
 });

@@ -44,14 +44,17 @@ function allowLoginSubmission(path,method,search){
 
 // The pinned relay admits native login rendering and navigation without registering paths. Only reviewed
 // submissions are admitted, including in the interval between the DP creating a session and native identity proof.
-export function allowPlaywrightRequest({url,method,mode,contentType,body}){
+export function allowPlaywrightRequest({url,method,mode,contentType,body,fetchDest,fetchSite,nativeEffect,humanVerified=false}){
  const path=url.pathname;
+ const verifiedPhase=mode==="HUMAN_VERIFIED"||mode==="VERIFYING"&&humanVerified===true;
+ const verifiedData=verifiedPhase&&fetchDest==="empty"&&fetchSite==="same-origin"&&nativeEffect===undefined;
  if(mode==="HUMAN")return method==="GET"||method==="HEAD"||allowLoginSubmission(path,method,url.search);
  if(method==="GET"||method==="HEAD"){
    if(identity.has(path))return !url.search;
-   if(mode==="HUMAN_VERIFIED")return loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
-     /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null;
-   if(mode==="AI")return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
+   if(["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING"].includes(mode)&&
+     (loginPages.has(path)||loginReads.has(path)||staticAsset.test(path)||
+      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null))return true;
+   if(mode==="AI"||verifiedData&&!(body?.length>0))return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||dashboardResource.test(path)||
      lookupResource.test(path)||(trafficResource.test(path)&&tenantQuery.test(url.search))||(path==="/api/app_list"&&tenantQuery.test(url.search))||(!url.search&&assetResource.test(path)&&![".",".."].includes(path.slice(12)))||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
      (!url.search&&(path==="/api/connectors/configurations"||connectorDetail.test(path)))||
@@ -61,8 +64,8 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body}){
      sensorReadResource(url)||staticAsset.test(path);
    return false;
  }
- if(mode==="HUMAN_VERIFIED")return allowLoginSubmission(path,method,url.search);
- if(mode==="AI"&&method==="POST"&&readPosts.has(path)){
+ if((mode==="HUMAN_AUTHENTICATED"||mode==="HUMAN_VERIFIED")&&allowLoginSubmission(path,method,url.search))return true;
+ if((mode==="AI"||verifiedData)&&method==="POST"&&readPosts.has(path)){
    return !url.search&&json(body,contentType)!==null;
  }
  if(mode==="CLEANUP"&&method==="POST"&&path==="/api/auth/logout"&&!url.search){

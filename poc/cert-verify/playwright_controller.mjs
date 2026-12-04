@@ -31,7 +31,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
    const allowed=allowPlaywrightRequest(request);
    if(allowed===true||typeof onDiagnostic!=="function")return allowed;
    try{
-     const mode=["HUMAN","HUMAN_VERIFIED","AI","CLEANUP","CLOSED"].includes(request.mode)?request.mode:"UNKNOWN";
+     const mode=["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED"].includes(request.mode)?request.mode:"UNKNOWN";
      const category=classifyRequest(request);
      const key=mode+" "+category;
      if(!refused.has(key)){
@@ -45,9 +45,15 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
  return Object.freeze({
    // The owner console (when supplied) is served first on /native-login/owner;
    // every other path reaches the human login channel unchanged.
-   nativeLoginRouter:(req,res,next)=>review.router(req,res,error=>{
+   nativeLoginRouter:(req,res,next)=>review.router(req,res,async error=>{
      if(error)return next(error);
-     if(ownerRouter)return ownerRouter(req,res,ownerError=>ownerError?next(ownerError):human.router(req,res,next));
+     if(ownerRouter){
+       // This is a display hint only; all review actions recheck owner, binding and generation.
+       if(req.method==="GET"&&(req.path==="/member/"||req.path==="/member")){
+         try{res.locals.browserReviewAvailable=await review.available(req);}catch{res.locals.browserReviewAvailable=false;}
+       }
+       return ownerRouter(req,res,ownerError=>ownerError?next(ownerError):human.router(req,res,next));
+     }
      return human.router(req,res,next);
    }),
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,

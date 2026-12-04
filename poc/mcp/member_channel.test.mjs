@@ -109,6 +109,7 @@ test("a member enters their own DP address and DP account on the trusted page",a
   const shown=await web.call("GET","/native-login/member/",{headers:{Cookie:cookie}});
   assert.match(shown.text,/dp-a\.example\.test/);assert.match(shown.text,/alice-dp/);
   assert.doesNotMatch(shown.text,/sha256\/\//);
+  assert.doesNotMatch(shown.text,/Review browser reads/);
  }finally{await web.close();}
 });
 
@@ -278,4 +279,41 @@ test("an invalid roster reload leaves the current roster untouched",async()=>{
   await channel.close();
   assert.throws(()=>channel.reload([{id:"alice",codeHash:good}]),/Trusted member channel configuration required/);
  }finally{await web.close();}
+});
+
+
+test("review UI is available only for a current owner binding with a matching manual contract",async()=>{
+ const {createBrowserReviewChannel}=await import("./browser_review_channel.mjs");
+ const {channel}=build();
+ const review=createBrowserReviewChannel({origin,authorizeOwner:channel.authorizeOwner});
+ const router=express.Router();
+ router.use(review.router);
+ router.use(async(req,res,next)=>{
+  res.locals.browserReviewAvailable=await review.available(req);
+  return channel.router(req,res,next);
+ });
+ const web=await serve(router);
+ const path="/native-login/browser-review/",consolePath="/native-login/member/";
+ let ready=false,live=true;
+ const binding={reviewAvailable:()=>ready,reviewedBrowserReads:async()=>ready?{generation:"fixture-generation",choices:[{id:"fixture-read",pages:["/fixture"]}],active:null}:null,
+  approveBrowserReads:async()=>false};
+ try{
+  const alice=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
+  const bob=await member(web,"bob",code("b"),"dp-b.example.test","bob-dp");
+  const get=(path,cookie)=>web.call("GET",path,{headers:{Cookie:cookie}});
+  assert.equal((await get(path,"")).status,404);
+  assert.match((await get(path,alice)).text,/Browser review unavailable/);
+  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
+  const detach=review.attach("alice","https://dp-a.example.test",binding,()=>live);
+  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
+  ready=true;
+  assert.match((await get(consolePath,alice)).text,/Review browser reads/);
+  assert.match((await get(path,alice)).text,/Approve fixture-read/);
+  assert.doesNotMatch((await get(consolePath,bob)).text,/Review browser reads/);
+  assert.doesNotMatch((await get(path,bob)).text,/fixture-read|dp-a/);
+  live=false;
+  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
+  assert.match((await get(path,alice)).text,/Browser review unavailable/);
+  detach();
+ }finally{review.close();await web.close();}
 });

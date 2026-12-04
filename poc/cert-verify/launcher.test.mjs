@@ -166,3 +166,29 @@ test("browser policy denials log only the fixed mode and request category",()=>{
  log({kind:"native_policy",reason:"denied",mode:"HUMAN",category:"fixture-secret"});
  assert.deepEqual(lines,[{event:"native_policy",reason:"denied",mode:"HUMAN",category:"render"}]);
 });
+
+
+test("per-binding request diagnostics separate relay policy from upstream HTTP and redact unknown paths",async()=>{
+ const {createRequestDiagnostics}=await import("../browser/request_diagnostics.mjs");
+ const lines=[],log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ const emit=createRequestDiagnostics(log,{successLimit:1,errorLimit:3});
+ const request={url:new URL("https://private-fixture.invalid/api/software_version?token=private-value"),method:"GET",fetchDest:"empty",fetchSite:"same-origin",body:Buffer.from("private-body")};
+ const record=(changes={})=>emit({request,mode:"HUMAN_VERIFIED",source:"policy",reason:"denied",status:403,ms:2,...changes});
+ record();record();
+ record({source:"upstream",reason:"http",status:403});
+ const unknown={...request,url:new URL("https://private-fixture.invalid/tenant/private-identifier?secret=private-query")};
+ record({request:unknown});
+ record({request:{...unknown,url:new URL("https://private-fixture.invalid/another-private")}}); // error budget exhausted
+ record({mode:"AI",source:"upstream",reason:"http",status:200});
+ record({mode:"AI",source:"upstream",reason:"http",status:201}); // success budget exhausted
+ assert.equal(lines.length,4);
+ assert.deepEqual(lines.map(({source,status,mode})=>[source,status,mode]),[
+  ["policy",403,"HUMAN_VERIFIED"],["upstream",403,"HUMAN_VERIFIED"],
+  ["policy",403,"HUMAN_VERIFIED"],["upstream",200,"AI"]]);
+ assert.equal(lines[0].path,"/api/software_version");
+ assert.match(lines[2].path,/^route:[a-f0-9]{24}$/u);
+ assert.equal(new Set(lines.map(x=>x.binding)).size,1);
+ assert.doesNotMatch(JSON.stringify(lines),/private|token|secret/);
+ log({kind:"browser_request",...lines[0],path:"/private-leak",body:"private-leak"});
+ assert.equal(lines.length,4);
+});

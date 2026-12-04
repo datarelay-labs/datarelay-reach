@@ -30,7 +30,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    await rm(profile,{recursive:true,force:true});
    throw error;
  }
- let proxy,context,binding,human,closeResult,mode="HUMAN";
+ let proxy,context,binding,human,closeResult,mode="HUMAN",humanVerified=false;
  // The native adapter supplies reviewed AI request contracts. The gate also records what it refused during an action.
  const reviewedScope=createReviewedBrowserScope(reviewedReads,target.origin,pin);
  const downloads=createReviewedDownload({contractFor:reviewedScope.downloadContract});
@@ -40,6 +40,15 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    reviewedScope.effectTarget(request)?effects.allow(request):
    request.method==="POST"&&reviewedScope.uploadTarget(request.url.href)?uploads.allow(request):
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
+ // Keep only bounded non-secret counts, never request payloads or user URLs.
+ const recentFailures=[];
+ const noteRequest=event=>{
+   if(event.kind==="browser_request"&&event.status>=400&&["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"].includes(event.mode)){
+     recentFailures.push({mode:event.mode,source:event.source,status:event.status,category:event.category});
+     if(recentFailures.length>32)recentFailures.shift();
+   }
+   try{onDiagnostic?.(event);}catch{}
+ };
  const lifecycle=new AbortController();
  function requireActive(){
    if(signal?.aborted||lifecycle.signal.aborted)throw Error("Playwright allocation cancelled");
@@ -76,8 +85,9 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  };
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic,
-     allowRequest:request=>mode==="AI"?gate.allow(request):!isDownloadMarker(request.nativeEffect)&&allowRequest({...request,mode}),
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,
+     allowRequest:request=>mode==="AI"?gate.allow(request):!isDownloadMarker(request.nativeEffect)&&
+       !reviewedScope.effectTarget(request)&&allowRequest({...request,mode,humanVerified}),
      acceptDownload:(request,response)=>mode==="AI"&&downloads.accept(request,response),
      observeUpload:(request,response)=>{if(mode==="AI"){uploads.observe(request,response);effects.observe(request,response);}}});
    requireActive();
@@ -92,10 +102,15 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     effectGate:gate,reviewedScope,downloads,uploads,effects,onHumanAuthentication:authenticated=>{if(mode==="HUMAN"||mode==="HUMAN_VERIFIED")mode=authenticated?"HUMAN_VERIFIED":"HUMAN";},
+     effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),onHumanAuthentication:(authenticated,verified)=>{
+       if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
+         humanVerified=verified===true;
+         mode=authenticated?(humanVerified?"HUMAN_VERIFIED":"HUMAN_AUTHENTICATED"):"HUMAN";
+       }
+     },onControlVerified:()=>{mode="AI";humanVerified=false;},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
-       mode="AI";
+       mode="VERIFYING";
        return true;
      },closeBrowser});
    const contentLoaded=()=>{

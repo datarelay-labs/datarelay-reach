@@ -8,6 +8,11 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
  const entries=new Map();
  const router=express.Router();
  const current=async req=>entries.get(await authorizeOwner(req));
+ const available=async req=>{
+  const entry=await current(req);
+  return !!entry&&entry.live()&&entry.binding.reviewAvailable?.()===true;
+ };
+ const unavailable=res=>res.status(404).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>Browser review unavailable</title><h1>Browser review unavailable</h1><p>No review is available for your current connection. Return to the member console to check your connection.</p><p><a href="/native-login/member/">Return to member console</a></p>');
  const owns=(req,entry)=>async()=>await authorizeOwner(req)===entry.owner&&entry.live();
  const sameOrigin=(req,res,next)=>req.get("origin")===origin?next():res.sendStatus(403);
  router.use("/browser-review",(_req,res,next)=>{
@@ -16,12 +21,15 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
   next();
  });
  router.get("/browser-review/",async(req,res)=>{
-  const entry=await current(req);
-  if(!entry||!entry.live())return res.sendStatus(404);
+  const owner=await authorizeOwner(req);
+  if(!owner)return res.sendStatus(404);
+  const entry=entries.get(owner);
+  if(!entry||!entry.live())return unavailable(res);
   const review=await entry.binding.reviewedBrowserReads();
   const upload=await entry.binding.reviewedUpload?.();
   const effect=await entry.binding.reviewedEffect?.();
-  if(!review||!entry.live()||await authorizeOwner(req)!==entry.owner)return res.sendStatus(404);
+  if(!entry.live()||await authorizeOwner(req)!==entry.owner)return res.sendStatus(404);
+  if(!review||(!review.choices.length&&!review.active&&!upload&&!effect))return unavailable(res);
   const form='<form method="post" action="'+browserReviewPath+'">'+
    '<input type="hidden" name="binding" value="'+entry.id+'"><input type="hidden" name="generation" value="'+
    esc(review.generation)+'">';
@@ -107,7 +115,7 @@ export function createBrowserReviewChannel({origin,authorizeOwner}){
     (decision==="APPROVE"?"<h1>DP change approved</h1><p>No DP write has occurred yet.</p>":"<h1>DP change denied</h1>"));
   });
  return Object.freeze({
-  router,
+  router,available,
   attach(owner,target,binding,stillCurrent){
    if(typeof binding?.reviewedBrowserReads!=="function"||typeof binding?.approveBrowserReads!=="function")return ()=>{};
    const entry={id:randomUUID(),owner,target,binding,live:()=>entries.get(owner)===entry&&stillCurrent()};

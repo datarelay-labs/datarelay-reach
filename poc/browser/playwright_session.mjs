@@ -21,11 +21,11 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication].every(fn=>typeof fn==="function")||
+     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures].every(fn=>typeof fn==="function")||
      !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
@@ -274,9 +274,10 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     if(phase!=="HUMAN")return false;
     try{
       const result=await humanProof.identityBinding(account);
-      // The request policy follows the native sign-in state: ordinary browser boot before it, narrow after it.
-      if(phase==="HUMAN"&&typeof result?.authenticated==="boolean")try{onHumanAuthentication(result.authenticated);}catch{}
-      if(phase!=="HUMAN"||!verifiedIdentity(result))return false;
+      // Native authentication alone is not proof of the approved account.
+      const verified=verifiedIdentity(result)&&(humanFingerprint===null||humanFingerprint===result.binding);
+      if(phase==="HUMAN"&&typeof result?.authenticated==="boolean")try{onHumanAuthentication(result.authenticated,verified);}catch{}
+      if(phase!=="HUMAN"||!verified)return false;
       humanFingerprint=result.binding;
       return true;
     }catch{return false;}
@@ -467,7 +468,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     finally{permit.close();}
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject,effectGate,product:dpBrowserSurfaces,
+    {captureAllowed,artifacts,readVisibleObject,effectGate,requestFailures,product:dpBrowserSurfaces,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
@@ -488,10 +489,11 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
         if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
         phase="VERIFYING";
         const result=await raw.identityBinding(account);
-        if(phase!=="VERIFYING"||!verifiedIdentity(result))return false;
+        if(phase!=="VERIFYING"||!verifiedIdentity(result)||(humanFingerprint!==null&&humanFingerprint!==result.binding))return false;
         fingerprint=result.binding;
         humanFingerprint=null;
         reviewedScope?.enableOrdinary(result.tenant_digest);
+        onControlVerified();
         phase="AI";
         absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
         deadline(Math.min(idleTtlMs??Infinity,sessionTtlMs??Infinity));
@@ -529,6 +531,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
          !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
       return uploads.decide(id,decision);
     },
+    reviewAvailable:()=>phase==="AI"&&!!reviewedScope?.choices().length,
     reviewedBrowserReads:async()=>reviewedScope&&(await verifyAI()).authenticated===true?
       {generation:reviewGeneration,choices:reviewedScope.choices(),active:reviewedScope.activeId()}:null,
     approveBrowserReads:async(id,generation,stillCurrent)=>{

@@ -263,3 +263,24 @@ test("generic page targets reuse exact approved DP routes without expanding the 
  assert.deepEqual(seen,paths.map(([path])=>origin+path));
  assert.deepEqual(await ui.ready({target:{surface:"page",path:"/home"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
 });
+
+test("partial readiness distinguishes recent upstream and policy failures without replay",async()=>{
+ const origin="https://fixture.invalid",gate=createEffectGate(),absent={count:async()=>0};
+ const failures=[{mode:"HUMAN_VERIFIED",source:"policy",status:403,category:"read"},
+   {mode:"AI",source:"upstream",status:403,category:"read"}];
+ let navigations=0;
+ const page={url:()=>origin+"/home",goto:async()=>{navigations++;},locator:()=>absent,
+   getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
+ const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate,requestFailures:()=>failures.splice(0)});
+ const input={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const result=await ui.ready(input);
+ assert.equal(result.status,"OK");
+ assert.equal(result.data.state,"PARTIAL");
+ assert.deepEqual(result.data.request_failures.map(x=>x.source),["policy","upstream"]);
+ assert.equal(result.data.diagnostic_scope,"recent_session");
+ assert.equal((await ui.ready(input)).data.request_failures,undefined);
+ failures.push({mode:"AI",source:"policy",status:403,category:"read"});
+ ui.clearClientState();
+ assert.equal((await ui.ready(input)).data.request_failures,undefined);
+ assert.equal(navigations,0);
+});

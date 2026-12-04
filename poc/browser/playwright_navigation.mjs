@@ -33,7 +33,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -63,6 +63,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     clientGeneration++;
     semantics.invalidate();
     effectGate?.drainBlocked?.();
+    requestFailures();
   }
   // The generic core observes same-origin pages. A product may require a reviewed surface before exposing data.
   function scope(){
@@ -382,7 +383,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         // Report it as recent session evidence, not proof of causality.
         if(state!=="READY"){
           const blocked=blockedRequests();
-          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,diagnostic_scope:"recent_session",blocked}};
+          const failures=requestFailures();
+          const diagnostic=failures.length?{request_failures:failures.slice(-8),diagnostic_scope:"recent_session"}:{};
+          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope:"recent_session",blocked}};
+          if(failures.length)return {status:"OK",data:{...data,...diagnostic}};
+
         }
         return {status:"OK",data};
       }finally{for(const event of frameEvents)page.off?.(event,documentChanged);}

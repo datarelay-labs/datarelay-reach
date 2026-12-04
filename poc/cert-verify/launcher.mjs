@@ -1,3 +1,4 @@
+import {sanitizeRequestDiagnostic} from "../browser/request_diagnostics.mjs";
 // Process entrypoint for the direct-Playwright Gateway. It joins the existing
 // reviewed pieces and adds no new trust: operator configuration, an operator
 // owner secret (0600 file, never a command-line argument or log field), the
@@ -99,6 +100,11 @@ export function diagnosticLogger(write){
     write(JSON.stringify({event:"login_render",reason:event.reason,ms:event.ms}));
    return;
   }
+  if(event?.kind==="browser_request"){
+   const record=sanitizeRequestDiagnostic(event);
+   if(record)write(JSON.stringify(record));
+   return;
+  }
   if(event?.kind==="browser_relay"){
    if(["request","upstream","response"].includes(event.phase)&&
       ["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed"].includes(event.reason))
@@ -115,7 +121,7 @@ export function diagnosticLogger(write){
    return;
   }
   if(event?.kind==="native_policy"){
-   if(event.reason==="denied"&&["HUMAN","HUMAN_VERIFIED","AI","CLEANUP","CLOSED","UNKNOWN"].includes(event.mode)&&
+   if(event.reason==="denied"&&["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED","UNKNOWN"].includes(event.mode)&&
       ["navigation","render","read","effect"].includes(event.category))
     write(JSON.stringify({event:"native_policy",reason:event.reason,mode:event.mode,category:event.category}));
    return;

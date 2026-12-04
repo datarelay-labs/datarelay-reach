@@ -134,3 +134,30 @@ test("AI mode requires a reviewed contract for resources and unknown navigation"
  assert.equal(ai("/media/any.bin","GET",undefined),false);
  assert.equal(allowPlaywrightRequest({url:new URL("/media/a.png","https://fixture.invalid"),method:"GET",mode:"AI",fetchDest:"image",fetchSite:"cross-site"}),false);
 });
+
+test("verified browser initialization shares reviewed data reads across hand-back",()=>{
+ const allowed=(path,mode,extra={})=>allowPlaywrightRequest({
+   url:new URL(path,"https://fixture.invalid"),mode,method:"GET",
+   fetchDest:"empty",fetchSite:"same-origin",body:Buffer.alloc(0),...extra});
+ const chart={method:"POST",contentType:"application/json",body:Buffer.from('{"chart":"fixture"}')};
+ for(const [mode,humanVerified] of [["HUMAN_VERIFIED",true],["VERIFYING",true],["AI",false]]){
+   const phase={humanVerified};
+   for(const path of ["/api/system_info","/api/software/version","/api/user-settings"])
+     assert.equal(allowed(path,mode,phase),true,path);
+   assert.equal(allowed("/api/dashboard/chart-data",mode,{...phase,...chart}),true);
+   assert.equal(allowed("/api/dashboard/chart-data",mode,{...phase,...chart,body:Buffer.from("[]")}),false);
+   assert.equal(allowed("/api/dashboard/chart-data?extra=1",mode,{...phase,...chart}),false);
+   assert.equal(allowed("/api/unknown",mode,phase),false);
+   assert.equal(allowed("/api/unknown",mode,{...phase,...chart}),false);
+   assert.equal(allowed("/api/cases",mode,{...phase,method:"DELETE"}),false);
+ }
+ for(const mode of ["HUMAN_AUTHENTICATED","VERIFYING"]){
+   assert.equal(allowed("/api/system_info",mode),false);
+   assert.equal(allowed("/api/dashboard/chart-data",mode,chart),false);
+ }
+ for(const extra of [{fetchSite:"cross-site"},{fetchDest:"document"},{nativeEffect:"download"},{body:Buffer.from("x")}])
+   assert.equal(allowed("/api/system_info","HUMAN_VERIFIED",extra),false);
+ assert.equal(allowed("/api/dashboard/chart-data","HUMAN_VERIFIED",{...chart,fetchDest:"image"}),false);
+ assert.equal(allowed("/api/dashboard/chart-data","HUMAN_VERIFIED",{...chart,fetchSite:"cross-site"}),false);
+ assert.equal(allowed("/totp/verify","VERIFYING",{...chart,humanVerified:true}),false);
+});
