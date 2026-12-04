@@ -161,3 +161,61 @@ test("verified browser initialization shares reviewed data reads across hand-bac
  assert.equal(allowed("/api/dashboard/chart-data","HUMAN_VERIFIED",{...chart,fetchSite:"cross-site"}),false);
  assert.equal(allowed("/totp/verify","VERIFYING",{...chart,humanVerified:true}),false);
 });
+
+// DP UI build 1d34e22e (credential-free static bundle) loads icon and UI fonts from /media and calls its
+// application-shell data service on every page. Evidence: docs/evidence/2026-12-04-dashboard-initialization.md.
+const shellRequest=(path,{method="GET",mode="HUMAN_VERIFIED",fetchDest="empty",fetchSite="same-origin",...extra}={})=>
+  allowPlaywrightRequest({url:new URL(path,"https://fixture.invalid"),method,mode,fetchDest,fetchSite,humanVerified:mode==="HUMAN_VERIFIED"||mode==="VERIFYING",body:Buffer.alloc(0),...extra});
+
+test("DP build fonts and images under /media render in verified and AI phases; nothing else under /media does",()=>{
+ for(const mode of ["HUMAN_VERIFIED","AI"]){
+   for(const [path,fetchDest] of [["/media/fontawesome-webfont-5GKVPAEF.woff2?v=4.7.0","font"],["/media/fontawesome-webfont-RJ6LE7IU.ttf?v=4.7.0","font"],
+      ["/media/inter-latin-wght-normal-NRMW37G5.woff2","font"],["/media/logo-ABCD1234.svg","image"],["/media/bg-ABCD1234.png","image"]])
+     assert.equal(shellRequest(path,{mode,fetchDest}),true,mode+" "+path);
+   for(const path of ["/media/any.bin","/media/a/b.woff2","/media/..%2fapi%2fcases.png","/media/.woff2","/media/x.woff2/","/media/x.html","/media/x.js.map","/mediafont.woff2"])
+     assert.equal(shellRequest(path,{mode,fetchDest:"font"}),false,mode+" "+path);
+   assert.equal(shellRequest("/media/inter-latin-wght-normal-NRMW37G5.woff2",{mode,fetchDest:"font",method:"POST"}),false);
+   assert.equal(shellRequest("/media/inter-latin-wght-normal-NRMW37G5.woff2",{mode,fetchDest:"font",fetchSite:"cross-site"}),false);
+ }
+});
+
+test("software version alias resolves to its canonical read before policy and gains nothing",()=>{
+ for(const mode of ["HUMAN_VERIFIED","AI"]){
+   for(const path of ["/api/software_version","/api/software/version"])assert.equal(shellRequest(path,{mode}),true,mode+" "+path);
+   for(const path of ["/api/software_version?scope=private","/api/software_version/","/api/software_version/x","/api/Software_Version","/api/software_version%2f","/api/software_version%00",
+      "/api/software//version","/api/software_versions","/api//software_version"])
+     assert.equal(shellRequest(path,{mode}),false,mode+" "+path);
+   for(const method of ["POST","PUT","PATCH","DELETE"])
+     assert.equal(shellRequest("/api/software_version",{mode,method,contentType:"application/json",body:Buffer.from("{}")}),false,mode+" "+method);
+   assert.equal(shellRequest("/api/software_version",{mode,fetchSite:"cross-site"}),false);
+   // Raw-API document navigation in AI mode is governed by the navigation layer, not by this policy.
+   if(mode==="HUMAN_VERIFIED")assert.equal(shellRequest("/api/software_version",{mode,fetchDest:"document"}),false);
+   // AI-mode native markers are resolved by the effect-gate adapter chain before this policy; only the verified phase checks them here.
+   if(mode==="HUMAN_VERIFIED")assert.equal(shellRequest("/api/software_version",{mode,nativeEffect:"download"}),false);
+   assert.equal(shellRequest("/api/software_version",{mode,body:Buffer.from("x")}),false);
+ }
+ // The sign-in boundary does not widen: data reads still need a verified native identity.
+ for(const mode of ["HUMAN_AUTHENTICATED","VERIFYING"])
+   assert.equal(shellRequest("/api/software_version",{mode,humanVerified:false}),false,mode);
+});
+
+test("application shell configuration reads are admitted exactly, with no query or effect widening",()=>{
+ const shell=["/api/ui-settings","/api/ui-settings/support_portal","/api/tenant_groups","/api/global_tenant_group","/api/software_license",
+   "/api/running_mode/deployment_mode","/api/running_mode/forensic","/api/organization_name"];
+ for(const mode of ["HUMAN_VERIFIED","AI"]){
+   for(const path of shell){
+     assert.equal(shellRequest(path,{mode}),true,mode+" "+path);
+     assert.equal(shellRequest(path+"?extra=1",{mode}),false,mode+" query "+path);
+     assert.equal(shellRequest(path+"/",{mode}),false,mode+" slash "+path);
+     for(const method of ["POST","PUT","PATCH","DELETE"])
+       assert.equal(shellRequest(path,{mode,method,contentType:"application/json",body:Buffer.from("{}")}),false,mode+" "+method+" "+path);
+   }
+   assert.equal(shellRequest("/api/software_license?cust_id=tenant-1",{mode}),true,mode);
+   assert.equal(shellRequest("/api/software_license?cust_id=a&x=1",{mode}),false,mode);
+   // Same-purpose routes that were not reviewed or that change state stay closed.
+   for(const path of ["/api/ui-telemetry","/api/user_track","/api/user_track/profile","/api/phonehome","/api/ui-settings-default/x","/api/ui-settings/mfa","/api/ui-settings/session_timeout",
+      "/api/ui-settings/time-zone","/api/users","/api/users/tokens","/api/redirectlocal","/api/software_upgrade/upgrade","/api/software_image","/api/running_mode","/api/running_mode/x"])
+     assert.equal(shellRequest(path,{mode}),false,mode+" "+path);
+   assert.equal(shellRequest("/api/ui-telemetry",{mode,method:"POST",contentType:"application/json",body:Buffer.from("{}")}),false,mode+" telemetry stays an effect");
+ }
+});

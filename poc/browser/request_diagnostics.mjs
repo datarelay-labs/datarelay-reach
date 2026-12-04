@@ -1,7 +1,7 @@
 // Bounded, per-binding relay evidence. Only fixed public route labels or
 // ephemeral keyed aliases leave the relay. No URL, query, body or identity.
 import {randomBytes} from "node:crypto";
-import {createRequestPathLabel,isRequestPathLabel} from "./request_path_label.mjs";
+import {createRequestPathLabel,isRequestPathLabel,isRequestRouteShape,routeShape} from "./request_path_label.mjs";
 import {classifyRequest} from "./effect_gate.mjs";
 
 const modes=new Set(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED","UNKNOWN"]);
@@ -17,10 +17,12 @@ export function sanitizeRequestDiagnostic(event){
  if(!hex(event?.binding)||!modes.has(event.mode)||!methods.has(event.method)||!destinations.has(event.destination)||
     !categories.has(event.category)||!isRequestPathLabel(event.path)||!reasons.get(event.source)?.has(event.reason)||
     !status(event.status)||!Number.isSafeInteger(event.ms)||event.ms<0||
-    (event.upstream_status!==undefined&&!status(event.upstream_status)))return null;
+    (event.upstream_status!==undefined&&!status(event.upstream_status))||
+    (event.shape!==undefined&&!isRequestRouteShape(event.shape)))return null;
  return {event:"browser_request",binding:event.binding,mode:event.mode,method:event.method,path:event.path,
   category:event.category,destination:event.destination,source:event.source,reason:event.reason,status:event.status,ms:event.ms,
-  ...(event.upstream_status===undefined?{}:{upstream_status:event.upstream_status})};
+  ...(event.upstream_status===undefined?{}:{upstream_status:event.upstream_status}),
+  ...(event.shape===undefined?{}:{shape:event.shape})};
 }
 
 export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null,labelPath=createRequestPathLabel()}={}){
@@ -35,7 +37,8 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
    const event={kind:"browser_request",binding,mode:modes.has(mode)?mode:"UNKNOWN",
     method:methods.has(request.method)?request.method:"OTHER",path:label,
     category:classifyRequest(request),destination:destinations.has(request.fetchDest)?request.fetchDest:"other",
-    source,reason,status:code,ms:Math.max(0,Math.round(ms)),upstream_status};
+    source,reason,status:code,ms:Math.max(0,Math.round(ms)),upstream_status,
+    ...(routeShape(request.url.pathname)===null?{}:{shape:routeShape(request.url.pathname)})};
    if(!sanitizeRequestDiagnostic(event))return;
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
