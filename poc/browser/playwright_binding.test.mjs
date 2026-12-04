@@ -212,3 +212,59 @@ test("G01 real Chromium reports same-origin login script HTTP 522 separately fro
    await binding?.dispose();server.closeAllConnections();await new Promise(r=>server.close(r));
  }
 });
+
+// Rev18 Universal Browser Core: with the universal profile the relay adds no path/method rule and the target's own
+// response (here a 403 with its own body) reaches the page unchanged. The reviewed profile is the contrast.
+async function relayProfile(policyProfile){
+ const {key,cert,pin}=await createRelayCertificate();
+ const seen=[];
+ const server=https.createServer({key,cert},(req,res)=>{
+   seen.push(req.method+" "+req.url);
+   req.resume();
+   if(req.url==="/")res.writeHead(200,{"content-type":"text/html"}).end("<main>App</main>");
+   else if(req.url==="/api/unlisted/data")res.writeHead(200,{"content-type":"application/json"}).end('{"ok":true}');
+   else if(req.url==="/api/unlisted/save"&&req.method==="POST")res.writeHead(200,{"content-type":"text/plain"}).end("saved");
+   else if(req.url==="/api/forbidden")res.writeHead(403,{"content-type":"application/json"}).end('{"error":"native denial"}');
+   else res.writeHead(404).end();
+ });
+ let binding,page;
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   const origin="https://127.0.0.1:"+server.address().port;
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:5000,sessionTtlMs:5000,policyProfile,
+     allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&url.pathname==="/",
+     attachHuman:async input=>{page=input.page;return {revoke:async()=>false,close:async()=>{}};}});
+   await page.waitForLoadState("domcontentloaded");
+   const results=await page.evaluate(async()=>{
+     const out=[];
+     for(const [method,path] of [["GET","/api/unlisted/data"],["POST","/api/unlisted/save"],["GET","/api/forbidden"]]){
+       const response=await fetch(path,{method,headers:method==="POST"?{"content-type":"application/json"}:{},body:method==="POST"?"{}":undefined});
+       out.push([response.status,await response.text()]);
+     }
+     return out;
+   });
+   return {results,seen:seen.filter(entry=>entry.includes("/api/"))};
+ }finally{
+   await binding?.dispose();
+   await new Promise(resolve=>server.close(resolve));
+ }
+}
+
+test("universal profile passes unregistered requests and returns the target's denial unchanged",{timeout:30000},async()=>{
+ const {results,seen}=await relayProfile("universal");
+ assert.deepEqual(results,[[200,'{"ok":true}'],[200,"saved"],[403,'{"error":"native denial"}']]);
+ assert.deepEqual(seen,["GET /api/unlisted/data","POST /api/unlisted/save","GET /api/forbidden"]);
+});
+
+test("reviewed profile (adapter regression) still refuses unregistered requests before they reach the target",{timeout:30000},async()=>{
+ const {results,seen}=await relayProfile("reviewed");
+ assert.deepEqual(results.map(item=>item[0]),[403,403,403]);
+ assert.deepEqual(results.map(item=>item[1]),["","",""]);
+ assert.deepEqual(seen,[]);
+});
+
+test("an unknown policy profile is refused",async()=>{
+ const {pin}=await createRelayCertificate();
+ await assert.rejects(()=>openPlaywrightBinding({origin:"https://127.0.0.1:1",pin:"sha256//"+pin,account:"a",loginTtlMs:1000,sessionTtlMs:1000,
+   policyProfile:"allow-all",allowRequest:()=>false,attachHuman:async()=>({})}),/configuration required/);
+});

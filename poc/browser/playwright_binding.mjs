@@ -16,13 +16,16 @@ import {createReviewedDownload,isDownloadMarker} from "./reviewed_download.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 import {createInitializationRecovery} from "./initialization_recovery.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
+import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
 export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null,initializationRead=()=>false}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null,initializationRead=()=>false,policyProfile="reviewed"}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
-    typeof onClosed!=="function"||typeof initializationRead!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
+    typeof onClosed!=="function"||typeof initializationRead!=="function"||!isPolicyProfile(policyProfile)||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
+ // "universal": destination-bound pass-through, no adapter. "reviewed": the previous product adapter policy.
+ const universal=policyProfile==="universal";
  const memory="/dev/shm";
  if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
  if(signal?.aborted)throw Error("Playwright allocation cancelled");
@@ -42,7 +45,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  const uploads=createReviewedUpload({origin:target.origin,contractFor:reviewedScope.uploadContract});
  const effects=createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
  const labelPath=createRequestPathLabel();
- const gate=createEffectGate({labelPath,adapter:request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
+ const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
    reviewedScope.effectTarget(request)?effects.allow(request):
    request.method==="POST"&&reviewedScope.uploadTarget(request.url.href)?uploads.allow(request):
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
@@ -103,6 +106,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
+       if(universal)return allowUniversalRequest({mode});
        const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&
          (humanVerified&&["HUMAN_VERIFIED","VERIFYING"].includes(mode)&&reviewedScope.allowInitialization(request,humanTenantDigest)||
           allowRequest({...request,mode,humanVerified})===true);
@@ -123,7 +127,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed:universal?()=>true:captureAllowed,product:universal?null:dpBrowserSurfaces,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
      recoverInitialization:async()=>recovery.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
