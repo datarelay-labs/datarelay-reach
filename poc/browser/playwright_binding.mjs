@@ -13,12 +13,14 @@ import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {createReviewedUpload} from "./reviewed_upload.mjs";
 import {createReviewedDownload,isDownloadMarker} from "./reviewed_download.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
+import {createInitializationRecovery} from "./initialization_recovery.mjs";
+import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null,initializationRead=()=>false}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
-    typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
+    typeof onClosed!=="function"||typeof initializationRead!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
  const memory="/dev/shm";
  if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
@@ -30,7 +32,9 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    await rm(profile,{recursive:true,force:true});
    throw error;
  }
- let proxy,context,binding,human,closeResult,mode="HUMAN",humanVerified=false;
+ let proxy,context,page,binding,human,closeResult,mode="HUMAN",humanVerified=false,humanTenantDigest=null;
+ const recovery=createInitializationRecovery({origin:target.origin,reviewedRead:initializationRead,
+   approvedDocument:url=>!!dpBrowserSurfaces.reviewedLink(url.href,url.href,target.origin,target.origin)});
  // The native adapter supplies reviewed AI request contracts. The gate also records what it refused during an action.
  const reviewedScope=createReviewedBrowserScope(reviewedReads,target.origin,pin);
  const downloads=createReviewedDownload({contractFor:reviewedScope.downloadContract});
@@ -56,6 +60,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  function closeBrowser(){
    if(closeResult)return closeResult;
    mode="CLOSED";
+   recovery.clear();
+   humanTenantDigest=null;
    gate.close();
    downloads.close();
    uploads.close();
@@ -86,8 +92,14 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  try{
    requireActive();
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,
-     allowRequest:request=>mode==="AI"?gate.allow(request):!isDownloadMarker(request.nativeEffect)&&
-       !reviewedScope.effectTarget(request)&&allowRequest({...request,mode,humanVerified}),
+     allowRequest:request=>{
+       if(mode==="AI")return gate.allow(request);
+       const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&
+         (humanVerified&&["HUMAN_VERIFIED","VERIFYING"].includes(mode)&&reviewedScope.allowInitialization(request,humanTenantDigest)||
+          allowRequest({...request,mode,humanVerified})===true);
+       if(!allowed&&page&&!reviewedScope.effectTarget(request))recovery.denied(request,mode,page.url());
+       return allowed;
+     },
      acceptDownload:(request,response)=>mode==="AI"&&downloads.accept(request,response),
      observeUpload:(request,response)=>{if(mode==="AI"){uploads.observe(request,response);effects.observe(request,response);}}});
    requireActive();
@@ -98,16 +110,23 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});
    requireActive();
    note("browser_started");
-   const page=context.pages()[0]??await context.newPage();
+   page=context.pages()[0]??await context.newPage();
+   page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),onHumanAuthentication:(authenticated,verified)=>{
+     effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
+     recoverInitialization:async()=>recovery.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted),
+     onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
+         if(humanVerified&&!verified)recovery.documentChanged();
          humanVerified=verified===true;
-         mode=authenticated?(humanVerified?"HUMAN_VERIFIED":"HUMAN_AUTHENTICATED"):"HUMAN";
+         humanTenantDigest=humanVerified?tenantDigest:null;
+         if(authenticated===null){
+           if(mode!=="HUMAN")mode="HUMAN_AUTHENTICATED";
+         }else mode=authenticated?(humanVerified?"HUMAN_VERIFIED":"HUMAN_AUTHENTICATED"):"HUMAN";
        }
-     },onControlVerified:()=>{mode="AI";humanVerified=false;},
+     },onControlVerified:()=>{mode="AI";humanVerified=false;humanTenantDigest=null;},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
        mode="VERIFYING";

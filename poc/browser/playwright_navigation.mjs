@@ -33,7 +33,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -378,7 +378,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const confirmed=results.filter(result=>result.ready).length;
         const state=confirmed===results.length?"READY":
           results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
-        const data={...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length};
+        const recovery=initializationRecovery();
+        const data={...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length,
+          ...(["REFRESHED","FAILED","DOCUMENT_CHANGED"].includes(recovery)?{initialization_recovery:recovery}:{})};
         // A delayed data request can fail after the preceding action's lease.
         // Report it as recent session evidence, not proof of causality.
         if(state!=="READY"){

@@ -5,6 +5,10 @@ import {readdir,readFile} from "node:fs/promises";
 import {ownerMarker,processStart} from "./browser_runtime_cleanup.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+import {createHash} from "node:crypto";
+import {browserRead,buildDigest} from "./read_catalog.mjs";
+import {reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
+import {allowPlaywrightRequest,reviewedInitializationRead} from "./playwright_policy.mjs";
 
 test("direct Playwright opens one pinned private page for the trusted login channel",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
@@ -67,6 +71,98 @@ test("direct Playwright opens one pinned private page for the trusted login chan
    assert.equal(page.isClosed(),true);
    assert.deepEqual(await ours(),[]);
    assert.deepEqual(await binding.proof.status(),{authenticated:false,binding_invalid:true});
+ }finally{
+   await binding?.dispose();
+   server.closeAllConnections();
+   if(server.listening)await new Promise(resolve=>server.close(resolve));
+ }
+});
+
+test("G04 real Chromium binding recovers a denied initialization once before AI hand-back",{timeout:30000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const build="synthetic-init-recovery-build",digest=createHash("sha256").update(build).digest("hex");
+ let loggedIn=false,identityAvailable=false,logins=0,documents=0,reads=0,mutations=0,revoked=false;
+ const generic={scripts:0,reads:0,posts:0,unexpected:0};
+ const server=https.createServer({key,cert},(req,res)=>{
+   const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
+   if(req.url==="/")return res.writeHead(302,{location:"/login"}).end();
+   if(req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end('<main>Fixture sign in</main>');
+   if(req.url==="/local/login/callback"&&req.method==="POST"){logins++;loggedIn=true;return res.writeHead(204).end();}
+   if(req.url==="/auth/is_authenticated")return json({isAuthenticated:loggedIn});
+   if(req.url==="/auth/build_hash")return json({data:build});
+   if(req.url==="/auth/getcurrentuser"){
+     if(!loggedIn||!identityAvailable)return res.writeHead(403).end("{}");
+     return json({data:{name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"}});
+   }
+   if(req.url==="/api/auth/logout"&&req.method==="POST"){loggedIn=false;return json({});}
+   if(req.url==="/home"&&loggedIn){
+     documents++;
+     return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1 id="chart">Loading</h1></main>
+      <script>window.loadChart=async()=>{const r=await fetch("/api/dashboard/chart-data",{method:"POST",headers:{"Content-Type":"application/json"},body:'{"chart":"fixture"}'});if(r.ok)document.querySelector("#chart").textContent="Chart "+(await r.json()).value;return r.status;};${documents>1?'window.loadChart();':''}</script>`);
+   }
+   if(req.url==="/api/dashboard/chart-data"&&req.method==="POST"&&loggedIn){reads++;return json({value:42});}
+   if(req.url==="/api/unreviewed-effect"){mutations++;return json({});}
+   if(req.url==="/dynamic/module-r2.bin"){generic.scripts++;return res.writeHead(200,{"content-type":"application/javascript"}).end("window.genericLoaded=true;");}
+   if(req.url==="/generic/data?cust_id=tenant-fixture"){generic.reads++;return json({value:7});}
+   if(req.url==="/generic/query"&&req.method==="POST"){generic.posts++;return json({value:8});}
+   if(req.url?.startsWith("/generic/")){generic.unexpected++;return json({});}
+   return res.writeHead(403).end("{}");
+ });
+ let binding,page,human;
+ const events=[];
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   const origin="https://127.0.0.1:"+server.address().port;
+   const hash=value=>createHash("sha256").update(value).digest("hex");
+   const contracts=reviewedBrowserReads([{id:"ordinary-fixture",origin,pin:"sha256//"+pin,build_sha256:buildDigest,activation:"ordinary",
+     reads:[{method:"GET",path:"/home",destination:"document"},
+       {method:"GET",path:"/dynamic/module-r2.bin",destination:"script"},
+       {method:"GET",path:"/generic/data",destination:"empty",query:"native_cust_id"},
+       {method:"POST",path:"/generic/query",destination:"empty",content_type:"application/json",
+        body_sha256:hash('{"query":"fixture"}'),tenant_sha256:hash("tenant-fixture")}]}]);
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"fixture",loginTtlMs:15000,sessionTtlMs:15000,reviewedReads:contracts,
+     allowRequest:allowPlaywrightRequest,initializationRead:reviewedInitializationRead,onDiagnostic:e=>events.push(e),
+     attachHuman:async info=>{
+       human=info;page=info.page;
+       // Test-only synthetic build substitution, as in the service fixture.
+       const evaluate=page.evaluate.bind(page);
+       page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
+       return {revoke:async()=>{revoked=true;return true;},close:async()=>{}};
+     }});
+   assert.equal(await page.evaluate(()=>fetch("/local/login/callback",{method:"POST"}).then(r=>r.status)),204);
+   assert.equal(await human.ready(),false);
+   await page.goto(origin+"/home");
+   assert.equal(await page.evaluate(()=>window.loadChart()),403);
+   assert.equal(await page.locator("#chart").textContent(),"Loading");
+   assert.equal(await page.evaluate(()=>fetch("/api/unreviewed-effect",{method:"POST"}).then(r=>r.status)),403);
+   identityAvailable=true;
+   assert.equal(await human.ready(),true);
+   const genericReads=()=>page.evaluate(async()=>{
+     const data=await fetch("/generic/data?cust_id=tenant-fixture");
+     const foreign=await fetch("/generic/data?cust_id=foreign");
+     const post=body=>fetch("/generic/query",{method:"POST",headers:{"Content-Type":"application/json"},body});
+     const query=await post('{"query":"fixture"}');
+     const other=await post('{"query":"foreign"}');
+     const script=await new Promise(resolve=>{
+       const element=document.createElement("script");element.src="/dynamic/module-r2.bin";
+       element.onload=()=>resolve(window.genericLoaded===true);element.onerror=()=>resolve(false);
+       document.head.append(element);
+     });
+     return [data.status,foreign.status,query.status,other.status,script];
+   });
+   assert.deepEqual(await genericReads(),[200,403,200,403,true]);
+   assert.deepEqual(generic,{scripts:1,reads:1,posts:1,unexpected:0});
+   assert.equal(await human.returnControl(),true);
+   assert.equal(revoked,true);
+   await page.getByRole("heading",{name:"Chart 42"}).waitFor({timeout:5000});
+   const ready=await binding.ui.ready({target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Chart 42"}],wait_ms:1000});
+   assert.equal(ready.data.state,"READY");
+   assert.equal(ready.data.initialization_recovery,"REFRESHED");
+   assert.deepEqual(await genericReads(),[200,403,200,403,true]);
+   assert.deepEqual(generic,{scripts:2,reads:2,posts:2,unexpected:0});
+   assert.equal(await human.returnControl(),true);
+   assert.deepEqual([documents,logins,reads,mutations],[2,1,1,0]);
+   assert.ok(events.some(e=>e.kind==="browser_request"&&e.source==="policy"&&e.mode==="HUMAN_AUTHENTICATED"&&e.status===403));
  }finally{
    await binding?.dispose();
    server.closeAllConnections();

@@ -2,7 +2,7 @@
 // Deployment supplies its independently authenticated owner admission and
 // delivery channel. No client can select a DP, account, pin, or effect policy.
 import {isIP} from "node:net";
-import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
+import {allowPlaywrightRequest,reviewedInitializationRead} from "../browser/playwright_policy.mjs";
 import {classifyRequest} from "../browser/effect_gate.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
@@ -86,7 +86,8 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
      let detachReview=()=>{};
-     const binding=await open({reviewedReads,onDiagnostic,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
+     const binding=await open({reviewedReads,onDiagnostic,
+       initializationRead:reviewedInitializationRead,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
        captureAllowed:surface=>target.captureSurfaces.has(surface),

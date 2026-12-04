@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test surface_probe.test.mjs read_catalog.test.mjs logout_proof.test.mjs playwright_session.test.mjs playwright_navigation.test.mjs playwright_policy.test.mjs reviewed_browser_reads.test.mjs effect_gate.test.mjs custom_geo_body.test.mjs pinned_transport.test.mjs session_artifacts.test.mjs browser_runtime_cleanup.test.mjs post_install_audit.test.mjs ../cert-verify/verifier.test.mjs",
+    "test": "node --test surface_probe.test.mjs read_catalog.test.mjs logout_proof.test.mjs playwright_session.test.mjs initialization_recovery.test.mjs playwright_navigation.test.mjs playwright_policy.test.mjs reviewed_browser_reads.test.mjs effect_gate.test.mjs custom_geo_body.test.mjs pinned_transport.test.mjs session_artifacts.test.mjs browser_runtime_cleanup.test.mjs post_install_audit.test.mjs ../cert-verify/verifier.test.mjs",
     "test:fixture": "node --test fixture_session.test.mjs pinned_browser_proxy.test.mjs playwright_binding.test.mjs native_screencast.fixture.test.mjs browser_semantics.fixture.test.mjs browser_capture.fixture.test.mjs generic_browser.fixture.test.mjs native_login_view.fixture.test.mjs native_login_input.fixture.test.mjs owner_console.fixture.test.mjs product_login_flow.fixture.test.mjs service_multi_user.fixture.test.mjs ../mcp/playwright_gateway.fixture.test.mjs",
     "pretest:fixture:policy": "node --input-type=module -e 'import { chromium } from \"playwright\"; const browser = await chromium.launch({ chromiumSandbox: true }); await browser.close();'",
-    "test:fixture:policy": "ISOC_POLICY_FIXTURE_REQUIRED=1 node --test --test-concurrency=2 --test-name-pattern='G0[2-5]|D09 original PNGs|D09 post-install|D09 reviewed read bundle' generic_browser.fixture.test.mjs service_multi_user.fixture.test.mjs pinned_browser_proxy.test.mjs",
+    "test:fixture:policy": "ISOC_POLICY_FIXTURE_REQUIRED=1 node --test --test-concurrency=2 --test-name-pattern='G0[2-5]|D09 original PNGs|D09 post-install|D09 reviewed read bundle' generic_browser.fixture.test.mjs service_multi_user.fixture.test.mjs pinned_browser_proxy.test.mjs playwright_binding.test.mjs",
     "test:cli:fixture": "playwright test --project=fixture",
     "test:cli:dp": "playwright test --project=dp"
   },

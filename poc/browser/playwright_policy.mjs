@@ -42,6 +42,17 @@ function allowLoginSubmission(path,method,search){
  return !search&&(method==="POST"&&loginPosts.has(path)||method==="PUT"&&path==="/auth/mfa_failed");
 }
 
+// Recovery evidence is narrower than the admission policy: only existing
+// reviewed data reads, never login, document navigation, or effect grants.
+export function reviewedInitializationRead(request){
+ const {url,method,fetchDest,fetchSite,nativeEffect}=request;
+ if(fetchDest!=="empty"||fetchSite!=="same-origin"||nativeEffect!==undefined||
+    !url.pathname.startsWith("/api/")||url.pathname.startsWith("/api/auth/")||
+    !["GET","HEAD","POST"].includes(method)||
+    (method==="POST"&&!readPosts.has(url.pathname)))return false;
+ return allowPlaywrightRequest({...request,mode:"HUMAN_VERIFIED",humanVerified:true});
+}
+
 // The pinned relay admits native login rendering and navigation without registering paths. Only reviewed
 // submissions are admitted, including in the interval between the DP creating a session and native identity proof.
 export function allowPlaywrightRequest({url,method,mode,contentType,body,fetchDest,fetchSite,nativeEffect,humanVerified=false}){

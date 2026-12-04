@@ -21,17 +21,17 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
-     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures].every(fn=>typeof fn==="function")||
+     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures,recoverInitialization].every(fn=>typeof fn==="function")||
      !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let reviewGeneration=randomUUID();
-  let clientEpoch=0;
+  let clientEpoch=0,initializationRecovery="SKIPPED";
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
@@ -276,11 +276,15 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
       const result=await humanProof.identityBinding(account);
       // Native authentication alone is not proof of the approved account.
       const verified=verifiedIdentity(result)&&(humanFingerprint===null||humanFingerprint===result.binding);
-      if(phase==="HUMAN"&&typeof result?.authenticated==="boolean")try{onHumanAuthentication(result.authenticated,verified);}catch{}
+      if(phase==="HUMAN"&&typeof result?.authenticated==="boolean")try{onHumanAuthentication(result.authenticated,verified,verified?result.tenant_digest:null);}catch{}
       if(phase!=="HUMAN"||!verified)return false;
       humanFingerprint=result.binding;
       return true;
-    }catch{return false;}
+    }catch{
+      // A failed proof cannot preserve the previously verified initialization authority.
+      if(phase==="HUMAN")try{onHumanAuthentication(null,false,null);}catch{}
+      return false;
+    }
   }
   const bound=bindNativeIdentity({...raw,identityBinding:async(expected,previous)=>{
     if(fingerprint===null)return {authenticated:false};
@@ -468,7 +472,7 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
     finally{permit.close();}
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject,effectGate,requestFailures,product:dpBrowserSurfaces,
+    {captureAllowed,artifacts,readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:dpBrowserSurfaces,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
@@ -492,6 +496,14 @@ export function bindPlaywrightSession({page,origin,account,revokeHuman,closeBrow
         if(phase!=="VERIFYING"||!verifiedIdentity(result)||(humanFingerprint!==null&&humanFingerprint!==result.binding))return false;
         fingerprint=result.binding;
         humanFingerprint=null;
+        initializationRecovery=await recoverInitialization();
+        if(phase!=="VERIFYING")return false;
+        if(initializationRecovery!=="SKIPPED"){
+          // A refreshed document is not proof of authentication or data readiness.
+          const fresh=await raw.identityBinding(account);
+          if(phase!=="VERIFYING"||!verifiedIdentity(fresh)||fresh.binding!==fingerprint||
+             fresh.tenant_digest!==result.tenant_digest)return false;
+        }
         reviewedScope?.enableOrdinary(result.tenant_digest);
         onControlVerified();
         phase="AI";

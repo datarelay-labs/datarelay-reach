@@ -243,3 +243,65 @@ test("reviewed UI changes require exact one-use owner confirmation and request b
  effects.close();
  assert.throws(()=>reviewedBrowserReads([{...manual,effects:[{...contract,path:"/auth/logout"}]}]),/Invalid reviewed effect/);
 });
+
+test("ordinary initialization admits only reviewed data and rendering, not navigation or manual authority",()=>{
+ const tenant=createHash("sha256").update("tenant-fixture").digest("hex");
+ const contract={...ordinary,reads:[...ordinary.reads,
+  get("/dist/bundle-v2.js","script"),get("/theme/font-v2.woff2","font"),get("/media/splash.mp4","video"),
+  {...get("/equipment/{uuid}/summary","empty"),query:"native_cust_id"}]};
+ const scope=createReviewedBrowserScope(reviewedBrowserReads([contract,manual]),origin,pin);
+ const request=(path,destination,extra={})=>({url:new URL(path,origin),method:"GET",fetchSite:"same-origin",fetchDest:destination,...extra});
+ for(const [path,destination] of [["/dist/bundle-v2.js","script"],["/theme/font-v2.woff2","font"],["/media/splash.mp4","video"]]){
+   assert.equal(scope.allowInitialization(request(path,destination),tenant),true);
+   assert.equal(scope.allow(request(path,destination)),false);
+   assert.equal(scope.allowInitialization(request(path,"empty"),tenant),false);
+   assert.equal(scope.allowInitialization(request(path,destination,{nativeEffect:"marker"}),tenant),false);
+ }
+ assert.equal(scope.allowInitialization(request(document,"document"),tenant),false);
+ assert.equal(scope.allowInitialization(request("/specific-page","document"),tenant),false);
+ assert.equal(scope.allowInitialization(request(data+"?cust_id=tenant-fixture","empty"),tenant),true);
+ assert.equal(scope.allowInitialization(request(data+"?cust_id=tenant-fixture","empty"),null),false);
+ assert.equal(scope.allowInitialization(request(data+"?cust_id=foreign","empty"),tenant),false);
+ assert.equal(scope.allowInitialization(request("/media/unreviewed.mp4","video"),tenant),false);
+ assert.equal(scope.allowInitialization(request("/dist/bundle-v2.js","script",{fetchSite:"cross-site"}),tenant),false);
+ assert.equal(scope.document(document),false);
+ scope.enableOrdinary(tenant);
+ assert.equal(scope.document(document),true);
+ assert.equal(scope.allow(request("/dist/bundle-v2.js","script")),true);
+ scope.close();
+ assert.equal(scope.allowInitialization(request("/dist/bundle-v2.js","script"),tenant),false);
+});
+test("generic ordinary POST read is exact-body, build, origin, destination and tenant bound",()=>{
+ const hash=v=>createHash("sha256").update(v).digest("hex");
+ const tenant=hash("tenant-fixture"),body=Buffer.from('{"query":"fixture"}'),path="/data/search";
+ const post={method:"POST",path,destination:"empty",content_type:"application/json",body_sha256:hash(body),tenant_sha256:tenant};
+ const contracts=reviewedBrowserReads([{...ordinary,reads:[...ordinary.reads,post]},manual]);
+ const scope=createReviewedBrowserScope(contracts,origin,pin);
+ const request={url:new URL(path,origin),method:"POST",contentType:"application/json",body,fetchSite:"same-origin",fetchDest:"empty"};
+ assert.equal(scope.allow(request),false);
+ assert.equal(scope.allowInitialization(request,tenant),true);
+ assert.equal(scope.allowInitialization(request,null),false);
+ assert.equal(scope.allowInitialization(request,hash("foreign")),false);
+ for(const bad of [{method:"GET"},{body:Buffer.from('{"query":"foreign"}')},{body:Buffer.from("[]")},
+   {contentType:"text/plain"},{fetchSite:"cross-site"},{fetchDest:"image"},{nativeEffect:"fixture"},
+   {url:new URL(path+"?extra=1",origin)},{url:new URL(path,"https://other.invalid")}]){
+   assert.equal(scope.allowInitialization({...request,...bad},tenant),false);
+ }
+ scope.enableOrdinary(tenant);
+ assert.equal(scope.allow(request),true);
+ assert.equal(scope.allow({...request,body:Buffer.from("{}")}),false);
+ scope.close();
+ assert.equal(scope.allow(request),false);
+ assert.equal(scope.allowInitialization(request,tenant),false);
+ for(const bad of [{...post,tenant_sha256:"bad"},{...post,body_sha256:"bad"},{...post,path:"/auth/read"},
+   {...post,path:"/data/{uuid}"},{...post,destination:"document"},{...post,query:"native_cust_id"},
+   {...post,method:"PUT"}])
+   assert.throws(()=>reviewedBrowserReads([{...ordinary,reads:[...ordinary.reads,bad]}]),/Invalid reviewed browser request/);
+ assert.throws(()=>reviewedBrowserReads([{...manual,reads:[...manual.reads,post]}]),/Invalid reviewed browser request/);
+ const conflict={...manual,effects:[{id:"conflict",document:"/specific-page",path,method:"POST",
+   content_type:"application/json",body_sha256:hash(body),impact:"RESET",summary:"fixture change",control:"Reset"}]};
+ const conflicted=createReviewedBrowserScope(reviewedBrowserReads([{...ordinary,reads:[...ordinary.reads,post]},conflict]),origin,pin);
+ assert.equal(conflicted.allowInitialization(request,tenant),false);
+ conflicted.enableOrdinary(tenant);
+ assert.equal(conflicted.allow(request),false);
+});

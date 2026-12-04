@@ -9,7 +9,7 @@ import {browserLogout} from "./native_logout.mjs";
 const origin="https://fixture.invalid",fingerprint="a".repeat(64);
 function fixture(overrides={}){
  const page=new EventEmitter();
- const state={auth:true,identity:true,origin,closed:0,evaluations:[],notifications:new EventEmitter()};
+ const state={auth:true,identity:true,binding:fingerprint,origin,closed:0,evaluations:[],notifications:new EventEmitter()};
  page.url=()=>state.origin;
  page.evaluate=async(fn,args)=>{
    state.evaluations.push(fn===browserLogout?"logout":args.op.id);
@@ -19,7 +19,7 @@ function fixture(overrides={}){
    if(args.denial)return {denied:!state.auth};
    assert.equal(args.op.id,"user.current");
    return {authenticated:state.auth,current_user_read:state.auth,identity_match:state.identity,
-     ...(args.binding===null?{binding:fingerprint}:{})};
+     ...(args.binding===null?{binding:state.binding}:{})};
  };
  const binding=bindPlaywrightSession({page,origin,account:"fixture",
    revokeHuman:async()=>true,closeBrowser:async()=>{state.closed++;state.notifications.emit("cleanup");},
@@ -205,5 +205,39 @@ test("native authenticated flag alone cannot activate verified phase or AI contr
    assert.deepEqual(calls,[[true,false],[true,true]]);
    assert.equal(await binding.returnControl(),true);
    assert.deepEqual(calls,[[true,false],[true,true],"AI"]);
+ }finally{await binding.dispose();}
+});
+
+test("hand-back recovery occurs before AI authority; identity is independently rechecked",async()=>{
+ for(const changed of [false,true]){
+   let calls=0,activated=0,fixtureBinding;
+   const {binding,state}=fixture({recoverInitialization:async()=>{
+     calls++;
+     assert.deepEqual(await fixtureBinding.proof.status(),{authenticated:false});
+     if(changed)state.binding="b".repeat(64);
+     return "REFRESHED";
+   },onControlVerified:()=>{activated++;}});
+   fixtureBinding=binding;
+   try{
+     assert.equal(await binding.humanReady(),true);
+     assert.equal(await binding.returnControl(),!changed);
+     assert.equal(await binding.returnControl(),!changed);
+     assert.equal(calls,1);
+     assert.equal(activated,changed?0:1);
+   }finally{await binding.dispose();}
+ }
+});
+
+test("a failed native proof revokes the prior verified initialization state",async()=>{
+ const states=[];
+ const {binding,page}=fixture({onHumanAuthentication:(auth,verified,tenant)=>states.push([auth,verified,tenant])});
+ try{
+   assert.equal(await binding.humanReady(),true);
+   const evaluate=page.evaluate;
+   page.evaluate=async()=>{throw Error("fixture proof failure");};
+   assert.equal(await binding.humanReady(),false);
+   assert.deepEqual(states.map(([auth,verified])=>[auth,verified]),[[true,true],[null,false]]);
+   page.evaluate=evaluate;
+   assert.equal(await binding.humanReady(),true);
  }finally{await binding.dispose();}
 });
