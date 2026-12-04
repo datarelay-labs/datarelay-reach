@@ -1,5 +1,6 @@
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
+import {universalRefActions,upstreamDocumentHeader} from "./universal_policy.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
@@ -8,7 +9,7 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set(["click","check","choose","press","fill","select","wait","open","hover","scroll","download","request_upload","upload","request_effect","execute_effect"]);
+const genericRefActions=new Set([...universalRefActions,"download","request_upload","upload","request_effect","execute_effect"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
@@ -63,12 +64,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
-  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validAction,
+  const validProfileAction=input=>validAction(input)&&(!universal||universalRefActions.includes(input.kind));
+  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
     observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null,clientGeneration=0;
-  const semantics=createSemanticObserver(page,approvedFrame);
-  const protectedView=()=>protectedBrowserView(page,{approvedFrame});
+  const semantics=createSemanticObserver(page,approvedFrame,universal);
+  const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
   function clearClientState(){
     clientGeneration++;
     semantics.invalidate();
@@ -171,7 +173,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(result.status!=="OK")return result;
       if(!reservation||performance.now()<reservation.expires)
         await settleNetwork(budget(3000,reservation));
-      const failures=requestFailures().filter(item=>item.source==="upstream").slice(-8);
+      const documentFailure=result.data?.request_failures?.[0];
+      const failures=requestFailures().filter(item=>item.source==="upstream"&&
+        !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
+      if(documentFailure)failures.push(documentFailure);
       return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"recent_session"}}:result;
     }
     if(!effectGate)return operation();
@@ -259,7 +264,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{page.off?.("framenavigated",onNavigate);}
   }
   async function actRef(input,reservation=null){
-    if(!validAction(input))return invalid();
+    if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
       if(data.capture_only)return unsupportedAction();
@@ -394,19 +399,29 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const ready=counts.reduce((total,[,confirmed])=>total+confirmed,0);
           return {available:count===1,ready:count===1&&ready===1};
         }));
-        const until=performance.now()+budget(input.wait_ms,reservation);
-        let results=await measure();
-        while(input.wait_ms>0&&!navigated&&!results.every(result=>result.ready)&&performance.now()<until){
+        const busyRegions=()=>universal?page.locator('[aria-busy="true"]:visible').evaluateAll(nodes=>
+          nodes.slice(0,8).map(node=>({
+            role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
+            name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
+          }))):[];
+        const started=performance.now(),until=started+budget(input.wait_ms,reservation);
+        let results=await measure(), regions=await busyRegions();
+        while(input.wait_ms>0&&!navigated&&(regions.length||!results.every(result=>result.ready))&&performance.now()<until){
           await new Promise(resolve=>setTimeout(resolve,Math.min(50,until-performance.now())));
-          if(!navigated)results=await measure();
+          if(!navigated){
+            results=await measure();
+            regions=await busyRegions();
+          }
         }
         if(await protectedView())return {status:"FORBIDDEN"};
         if(navigated||!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
         const confirmed=results.filter(result=>result.ready).length;
-        const state=confirmed===results.length?"READY":
-          results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
+        const state=!regions.length&&confirmed===results.length?"READY":
+          !universal&&results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
         const recovery=initializationRecovery();
         const data={...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length,
+          ...(universal?{busy_regions:regions,elapsed_ms:Math.ceil(performance.now()-started),
+            witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)}:{}),
           ...(["REFRESHED","FAILED","DOCUMENT_CHANGED"].includes(recovery)?{initialization_recovery:recovery}:{})};
         // A delayed data request can fail after the preceding action's lease.
         // Report it as recent session evidence, not proof of causality.
@@ -567,6 +582,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const destination=new URL(path,origin);
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()&&
+         await response.headerValue(upstreamDocumentHeader)==="1"){
+        const shown=scope(),failure={source:"upstream",status:response.status(),category:"navigation"};
+        try{
+          const observed=await semantics.snapshot({view:"compact"},scope);
+          const fragments=observed.data?.items.map(item=>item.text||item.name).filter(Boolean);
+          const message=[...new Set(fragments)].join(" ").slice(0,512);
+          if(message)failure.message=message;
+        }catch{/* Preserve the committed target response if its visible text cannot be projected. */}
+        return {status:"OK",data:{...shown,request_failures:[failure]}};
+      }
       if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
       if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
       if(response?.ok()!==true||!targetIsCurrent(parameters)||(exactAddress&&page.url()!==destination.href))

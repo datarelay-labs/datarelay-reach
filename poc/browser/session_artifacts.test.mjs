@@ -72,3 +72,47 @@ test("clearing client artifacts discards a read that is still verifying and pres
    assert.deepEqual((await store.read(fresh.id)).data.bytes,png);
  }finally{store.close();}
 });
+
+test("capture capacity evicts the oldest fully read item and keeps unread or partly read items",async()=>{
+ const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true}),evictDelivered:true});
+ try{
+   const ids=Array.from({length:8},()=>store.store(png,"page",true).data.id);
+   const {acknowledge}=await store.read(ids[0],{deferDelivery:true});
+   acknowledge?.(0,10);
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   await store.read(ids[2]);
+   await store.read(ids[1]);
+   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal((await store.read(ids[1])).status,"NOT_OBSERVED");
+   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal((await store.read(ids[2])).status,"NOT_OBSERVED");
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   acknowledge?.(11,png.length-11);
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   acknowledge?.(10,1);
+   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal((await store.read(ids[0])).status,"NOT_OBSERVED");
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+ }finally{store.close();}
+});
+
+test("capture byte capacity reclaims delivered bytes and keeps accurate accounting",async()=>{
+ const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true}),evictDelivered:true});
+ try{
+   const large=Buffer.alloc(8*1024*1024);
+   png.copy(large);
+   const first=store.store(large,"page",true).data.id;
+   const second=store.store(large,"page",true).data.id;
+   assert.equal(store.store(large,"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   await store.read(first);
+   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal((await store.read(first)).status,"NOT_OBSERVED");
+   assert.equal(store.store(large,"page",true).status,"ARTIFACT_LIMIT");
+   await store.read(second);
+   assert.equal(store.store(large,"page",true).status,"OK");
+   assert.equal((await store.read(second)).status,"NOT_OBSERVED");
+   assert.equal(store.store(Buffer.concat([large.subarray(0,large.length-png.length)]),"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+ }finally{store.close();}
+});

@@ -32,7 +32,7 @@ function changes(previous,next){
  return {start,delete_count:before.length-start-end,items:next.slice(start,next.length-end)};
 }
 
-export function createSemanticObserver(page,approvedFrame=null){
+export function createSemanticObserver(page,approvedFrame=null,universal=false){
  let active=null,epoch=0;
  function invalidate(){epoch++;active=null;}
  // Framenavigated also fires for History API changes, including same-document
@@ -40,7 +40,7 @@ export function createSemanticObserver(page,approvedFrame=null){
  page.on?.("framenavigated",invalidate);
  page.on?.("frameattached",invalidate);
  page.on?.("framedetached",invalidate);
- const protectedView=()=>protectedBrowserView(page,{approvedFrame,semantic:true});
+ const protectedView=()=>protectedBrowserView(page,{approvedFrame,semantic:true,universal});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
  const refKey=(ref,frameRef)=>frameRef?frameRef+"/"+ref:ref;
  const refLocator=(ref,frameRef)=>(frameRef?page.locator("aria-ref="+frameRef).contentFrame():page).locator("aria-ref="+ref);

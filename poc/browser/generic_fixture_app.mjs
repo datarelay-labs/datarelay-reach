@@ -92,6 +92,22 @@ $("panel").textContent="Overview of the application";load();`;
   if(signIn)state.preferencePosts=(state.preferencePosts??0)+1;
   r.status(403).type("html").send('<h1>Only owners can save preferences</h1>');
  });
+ app.get(["/plain-frame","/credential-frame"],(req,res)=>{
+  const src=req.path==="/plain-frame"?"/frame-report":"/login";
+  res.type("html").send('<iframe title="Embedded report" src="'+src+'"></iframe>'+
+    `<button onclick="document.querySelector('h1').textContent='Report refreshed'">Refresh report</button><h1>Report</h1>`);
+ });
+ app.get("/frame-report",(_q,r)=>r.type("html").send("<h1>Embedded report</h1>"));
+ app.get("/document-links",(_q,r)=>r.type("html").send('<a href="/denied-403">Owner report</a>'));
+ for(const [path,status,message] of [
+  ["/denied-403",403,"Only owners can view this report"],
+  ["/denied-401",401,"Sign in to view this report"],
+  ["/missing-404",404,"This report does not exist"],
+  ["/failed-500",500,"The report could not be generated"]
+ ])app.get(path,(_q,r)=>r.status(status).type("html").send("<h1>"+message+"</h1>"));
+ app.get(["/stalled","/delayed"],(req,res)=>res.type("html").send(
+  '<h1>Report shell</h1><section aria-busy="true" aria-label="Report results"><h2>Report data</h2></section>'+
+  (req.path==="/delayed"?'<script>setTimeout(()=>document.querySelector("section").removeAttribute("aria-busy"),1500)</script>':"")));
  const list=[{id:"item-1",name:"Alpha",qty:3},{id:"item-2",name:"Beta",qty:0},{id:"item-3",name:"Gamma",qty:7}];
  app.get(cfg.base+"/items",(_q,r)=>{state.reads++;r.json(list);});
  app.post(cfg.base+"/search",express.json(),(_q,r)=>{state.postReads++;r.json(list);});

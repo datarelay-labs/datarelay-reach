@@ -372,3 +372,29 @@ test("generic logout reports an unknown outcome when cleanup is not acknowledged
   assert.deepEqual(JSON.parse(result.content[0].text),{status:"OUTCOME_UNKNOWN"});
  }finally{await client.close();await server.close();}
 });
+
+test("universal artifact delivery acknowledges only returned byte ranges",async()=>{
+ const id="12345678-aaaa-bbbb-cccc-1234567890aa",size=1024*1024+10;
+ const delivered=[],proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})};
+ const {server}=createReadMcpServer(proof,{policyProfile:"universal",readArtifact:async(requested,options)=>{
+   assert.equal(requested,id);
+   assert.deepEqual(options,{deferDelivery:true});
+   return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:size},bytes:Buffer.alloc(size)},
+     acknowledge:(start,length)=>delivered.push([start,length])};
+ }});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"universal-artifact-delivery-fixture",version:"1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const fetch=offset=>client.callTool({name:"artifact_fetch",arguments:{id,offset}});
+   assert.equal((await fetch(size)).isError,true);
+   assert.deepEqual(delivered,[]);
+   assert.equal((await fetch(size-1)).isError,false);
+   assert.equal((await fetch(0)).isError,false);
+   assert.deepEqual(delivered,[[size-1,1],[0,512*1024]]);
+   const whole=await client.readResource({uri:"isoc-artifact://capture/"+id});
+   assert.equal(Buffer.from(whole.contents[0].blob,"base64").length,size);
+   assert.deepEqual(delivered,[[size-1,1],[0,512*1024],[0,size]]);
+ }finally{await client.close();await server.close();}
+});

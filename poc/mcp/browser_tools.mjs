@@ -1,4 +1,5 @@
 // MCP schemas for the universal browser profile.
+import {universalRefActions} from "../browser/universal_policy.mjs";
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const choice=(...values)=>({type:"string",enum:values});
 const text={type:"string",maxLength:256};
@@ -12,7 +13,7 @@ const tools=[
    model({view:choice("compact","interactive"),since:opaque},["view"])],
  ["inspect_ref","Inspect a visible element using its reference from the current observation",model(reference)],
  ["act_ref","Operate a visible control using its current observation reference. Check the result with browser_observe or browser_ready.",
-   model({...reference,kind:choice("wait","open","select","fill","click","check","choose","press","hover","scroll"),text,
+   model({...reference,kind:choice(...universalRefActions),text,
      key:choice("Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"),
      checked:{type:"boolean"}},["revision","ref","kind"])],
  ["navigate","Open a path or absolute URL within the pinned origin",{...target,...addressRequired}],

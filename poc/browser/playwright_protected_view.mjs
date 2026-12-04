@@ -1,8 +1,17 @@
 const frames="iframe, frame, frameset";
 const credentials='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 
-export async function protectedBrowserView(page,{approvedFrame=null,semantic=false}={}){
+export async function protectedBrowserView(page,{approvedFrame=null,semantic=false,universal=false}={}){
  const fields=credentials+(semantic?", [data-secret]":"");
+ if(universal){
+   if(await page.locator(fields).count())return true;
+   try{
+     for(const frame of page.frames?.()??[]){
+       if(frame!==page.mainFrame()&&await frame.locator(fields).count())return true;
+     }
+   }catch{return true;}
+   return false;
+ }
  if(!await page.locator(frames+", "+fields).count())return false;
  if(!approvedFrame)return true;
  if(await page.locator("frameset, "+fields).count())return true;

@@ -17,7 +17,7 @@ function dimensions(bytes){
  return width>0&&height>0&&width<=maxDimension&&height<=maxDimension&&width*height<=maxPixels?{width,height}:null;
 }
 
-export function createSessionArtifacts({origin,verify}){
+export function createSessionArtifacts({origin,verify,evictDelivered=false}){
   const entries=new Map();
   let closed=false,total=0,reading=false,generation=0;
   function remove(id){
@@ -48,7 +48,18 @@ export function createSessionArtifacts({origin,verify}){
     return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
   }
   function save(bytes,kind,fields){
-    if(entries.size>=maxItems||total+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
+    if(entries.size>=maxItems||total+bytes.length>maxStoredBytes){
+      const evictions=[];
+      let remaining=total;
+      for(const [id,entry] of entries){
+        if(!entry.delivered)continue;
+        evictions.push(id);
+        remaining-=entry.data.length;
+        if(entries.size-evictions.length<maxItems&&remaining+bytes.length<=maxStoredBytes)break;
+      }
+      if(entries.size-evictions.length>=maxItems||remaining+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
+      for(const id of evictions)remove(id);
+    }
     const id=randomUUID(),capturedAt=Date.now();
     const data=Buffer.from(bytes);
     const metadata=Object.freeze({id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
@@ -56,11 +67,28 @@ export function createSessionArtifacts({origin,verify}){
       expires_at:new Date(capturedAt+artifactTtlMs).toISOString()});
     const timer=setTimeout(()=>remove(id),artifactTtlMs);
     timer.unref?.();
-    entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs});
+    entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs,delivered:false,ranges:[]});
     total+=data.length;
     return {status:"OK",data:metadata};
   }
-  async function read(id){
+  // Merge successful response ranges. Receiving the final chunk alone does
+  // not make a capture eligible for eviction.
+  function recordDelivery(entry,start,length){
+    let end=start+length;
+    if(entry.delivered||!Number.isSafeInteger(start)||!Number.isSafeInteger(length)||
+       start<0||length<1||end>entry.data.length)return;
+    const ranges=[];
+    for(const range of entry.ranges){
+      if(range[1]<start||range[0]>end)ranges.push(range);
+      else{
+        start=Math.min(start,range[0]);
+        end=Math.max(end,range[1]);
+      }
+    }
+    entry.delivered=start===0&&end===entry.data.length;
+    entry.ranges=entry.delivered?[]:[...ranges,[start,end]].sort(([left],[right])=>left-right);
+  }
+  async function read(id,{deferDelivery=false}={}){
     if(typeof id!=="string"||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))return {status:"INVALID_INPUT"};
     if(closed)return {status:"AUTH_REQUIRED"};
     if(reading)return {status:"BROWSER_BUSY"};
@@ -74,7 +102,15 @@ export function createSessionArtifacts({origin,verify}){
         remove(id);
         return {status:"NOT_OBSERVED"};
       }
-      return {status:"OK",data:{metadata:entry.metadata,bytes:Buffer.from(entry.data)}};
+      const result={status:"OK",data:{metadata:entry.metadata,bytes:Buffer.from(entry.data)}};
+      if(evictDelivered){
+        if(deferDelivery){
+          result.acknowledge=(start,length)=>{
+            if(entries.get(id)===entry)recordDelivery(entry,start,length);
+          };
+        }else recordDelivery(entry,0,entry.data.length);
+      }
+      return result;
     }catch{return {status:"AUTH_REQUIRED"};}
     finally{reading=false;}
   }

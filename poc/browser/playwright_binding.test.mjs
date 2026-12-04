@@ -5,7 +5,7 @@ import {readdir,readFile} from "node:fs/promises";
 import {ownerMarker,processStart} from "./browser_runtime_cleanup.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
-import {createHash} from "node:crypto";
+import {createHash,X509Certificate} from "node:crypto";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
 import {allowPlaywrightRequest,reviewedInitializationRead} from "./playwright_policy.mjs";
@@ -267,4 +267,55 @@ test("an unknown policy profile is refused",async()=>{
  const {pin}=await createRelayCertificate();
  await assert.rejects(()=>openPlaywrightBinding({origin:"https://127.0.0.1:1",pin:"sha256//"+pin,account:"a",loginTtlMs:1000,sessionTtlMs:1000,
    policyProfile:"allow-all",allowRequest:()=>false,attachHuman:async()=>({})}),/configuration required/);
+});
+
+test("D2 universal binding disposal after Chromium SIGKILL is clean and idempotent",{timeout:30000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const server=https.createServer({key,cert},(_req,res)=>res.end("fixture"));
+ let binding,main;
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   binding=await openPlaywrightBinding({origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,
+     connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",allowRequest:()=>false,
+     loginTtlMs:15000,sessionTtlMs:15000,attachHuman:async()=>({revoke:async()=>false,close:async()=>{}})});
+   const profiles=await readdir("/dev/shm");
+   const processes=await Promise.all((await readdir("/proc")).filter(name=>/^\d+$/u.test(name)).map(async pid=>{
+     try{
+       const args=(await readFile("/proc/"+pid+"/cmdline","utf8")).split("\0");
+       const profile=args.find(arg=>arg.startsWith("--user-data-dir=/dev/shm/isoc-playwright-"))?.split("=")[1];
+       if(!profile||!profiles.includes(profile.split("/").at(-1))||args.some(arg=>arg.startsWith("--type=")))return null;
+       const owner=await readFile(profile+"/"+ownerMarker,"utf8");
+       if(owner.split(" ")[0]!==String(process.pid))return null;
+       const option=prefix=>args.find(arg=>arg.startsWith(prefix))?.slice(prefix.length);
+       return {pid:Number(pid),profile,start:await processStart(pid),relay:option("--proxy-server="),
+         relayPin:option("--ignore-certificate-errors-spki-list=")};
+     }catch{return null;}
+   }));
+   const ours=processes.filter(Boolean);
+   assert.equal(ours.length,1);
+   [main]=ours;
+   assert.ok(main.start&&main.relay&&main.relayPin);
+   assert.equal(await processStart(main.pid),main.start);
+   process.kill(main.pid,"SIGKILL");
+   await binding.dispose();
+   await binding.dispose();
+   assert.notEqual(await processStart(main.pid),main.start);
+   const remaining=await readdir("/dev/shm");
+   assert.ok(!remaining.includes(main.profile.split("/").at(-1)));
+   for(const directory of remaining.filter(name=>name.startsWith("isoc-relay-"))){
+     // Other fixture workers can stage certificates in parallel.
+     const cert=await readFile("/dev/shm/"+directory+"/cert.pem").catch(error=>{
+       if(error?.code!=="ENOENT")throw error;
+       return null;
+     });
+     if(!cert)continue;
+     let parsed;
+     try{parsed=new X509Certificate(cert);}catch{continue;}
+     const spki=parsed.publicKey.export({type:"spki",format:"der"});
+     assert.notEqual(createHash("sha256").update(spki).digest("base64"),main.relayPin);
+   }
+   await assert.rejects(fetch(main.relay,{signal:AbortSignal.timeout(1000)}),error=>error?.cause?.code==="ECONNREFUSED");
+ }finally{
+   try{await binding?.dispose();}finally{await new Promise(resolve=>server.close(resolve));}
+ }
 });

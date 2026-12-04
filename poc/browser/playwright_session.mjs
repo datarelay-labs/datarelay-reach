@@ -118,7 +118,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(phase==="AI")browserClosed();
     return unavailable();
   }
-  const artifacts=createSessionArtifacts({origin,verify:verifyAI});
+  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal"});
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
     status:verifyAI,compareVisibleIdentifier:markActivity(expected=>expected==null?verifyAI():unavailable())});

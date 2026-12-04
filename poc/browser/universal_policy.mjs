@@ -6,3 +6,6 @@ export const POLICY_PROFILES = Object.freeze(["reviewed", "universal"]);
 export const isPolicyProfile = value => POLICY_PROFILES.includes(value);
 const LIVE_MODES = new Set(["HUMAN", "HUMAN_AUTHENTICATED", "HUMAN_VERIFIED", "VERIFYING", "AI", "CLEANUP"]);
 export const allowUniversalRequest = ({mode} = {}) => LIVE_MODES.has(mode);
+
+export const universalRefActions=Object.freeze(["wait","open","select","fill","click","check","choose","press","hover","scroll"]);
+export const upstreamDocumentHeader="x-isoc-upstream-document";

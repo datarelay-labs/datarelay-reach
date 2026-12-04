@@ -16,6 +16,10 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
 import {startApp} from "./generic_fixture_app.mjs";
+import {readdirSync,readFileSync} from "node:fs";
+import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
+import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
+import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
 
 async function startPartner(){
  const {key,cert}=await createRelayCertificate();let hits=0;
@@ -31,7 +35,7 @@ async function openSession(app,{policyProfile="reviewed"}={}){
  const blockedAtRelay=[];
  const failures=[];
  let phase="HUMAN";
- const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,requestMode:()=>phase,
+ const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,universal,requestMode:()=>phase,
   onRequestFailure:failure=>failures.push(failure),allowRequest:request=>{
    const ok=phase==="HUMAN"||gate.allow(request);
    if(!ok)blockedAtRelay.push(request.method+" "+request.url.pathname);
@@ -343,4 +347,126 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
    await app.close();
   }
  }
+});
+
+async function withUniversalBinding(app,callback){
+ let binding,viewer;
+ try{
+  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
+   attachHuman:async input=>{viewer=input;return {revoke:async()=>true,close:async()=>{}};}});
+  await callback(binding,viewer);
+ }finally{await binding?.dispose();}
+}
+
+test("UB01 top-document controls work beside a plain frame and credential frames stay protected",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   await viewer.page.goto(app.origin+"/plain-frame");
+   assert.equal(await viewer.returnControl(),true);
+   const target={surface:"page"};
+   const witness={role:"button",name:"Refresh report"};
+   assert.equal((await ui.ready({target,witnesses:[witness],wait_ms:0})).data?.state,"READY");
+   assert.equal((await act(ui,witness.role,witness.name,"click")).status,"OK");
+   assert.ok((await ui.snapshot()).data?.items.some(item=>item.name==="Report refreshed"));
+   assert.equal((await ui.capture({kind:"viewport"})).status,"OK");
+   assert.equal((await ui.navigate({surface:"page",path:"/credential-frame"})).status,"OK");
+   await viewer.page.frameLocator("iframe").locator("input[type=password]").waitFor();
+   assert.deepEqual(await ui.observe({view:"compact"}),{status:"FORBIDDEN"});
+   assert.deepEqual(await ui.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+  });
+ }finally{await app.close();}
+});
+
+test("UB02 universal navigation and link open preserve upstream documents and visible denial text",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   await viewer.page.goto(app.origin+"/document-links");
+   assert.equal(await viewer.returnControl(),true);
+   const verifyDenial=async(result,status,message)=>{
+    assert.equal(result.status,"OK",JSON.stringify(result));
+    assert.ok(result.data.request_failures.some(item=>item.source==="upstream"&&item.status===status&&item.message===message),JSON.stringify(result));
+    assert.ok((await ui.snapshot()).data?.items.some(item=>item.name===message));
+   };
+   await verifyDenial(await act(ui,"link","Owner report","open"),403,"Only owners can view this report");
+   for(const [path,status,message] of [
+    ["/denied-403",403,"Only owners can view this report"],
+    ["/denied-401",401,"Sign in to view this report"],
+    ["/missing-404",404,"This report does not exist"],
+    ["/failed-500",500,"The report could not be generated"]
+   ])await verifyDenial(await ui.navigate({surface:"page",path}),status,message);
+  });
+ }finally{await app.close();}
+});
+
+test("UB04 readiness after hand-back reports stalled content and waits for delayed content",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   await viewer.page.goto(app.origin+"/stalled");
+   assert.equal(await viewer.returnControl(),true);
+   const shell={role:"heading",name:"Report shell"},data={role:"heading",name:"Report data"};
+   for(const witnesses of [[shell],[shell,data]]){
+    const partial=await ui.ready({target:{surface:"page"},witnesses,wait_ms:150});
+    assert.equal(partial.status,"OK");
+    assert.equal(partial.data.state,"PARTIAL");
+    assert.deepEqual(partial.data.busy_regions,[{role:"region",name:"Report results"}]);
+    assert.deepEqual(partial.data.witnesses_matched,witnesses);
+    assert.ok(partial.data.elapsed_ms>=150);
+   }
+   assert.equal((await ui.navigate({surface:"page",path:"/delayed"})).status,"OK");
+   const ready=await ui.ready({target:{surface:"page"},witnesses:[shell,data],wait_ms:3500});
+   assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
+   assert.deepEqual(ready.data.busy_regions,[]);
+  });
+ }finally{await app.close();}
+});
+
+test("UB02 universal direct and batched actions reject download on a valid link reference",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui,proof,browserControlAvailable},viewer)=>{
+   await viewer.page.goto(app.origin+"/document-links");
+   assert.equal(await viewer.returnControl(),true);
+   const args={...await find(ui,"link","Owner report"),kind:"download"};
+   const {server}=createReadMcpServer(proof,{policyProfile:"universal",browserUi:ui,browserControlAvailable});
+   const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+   const client=new Client({name:"universal-action-fixture",version:"1"});
+   try{
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    for(const [name,input] of [["browser_act_ref",args],["browser_batch",{steps:[{op:"act_ref",args}]}]]){
+     const result=await client.callTool({name,arguments:input});
+     assert.equal(result.isError,true);
+     assert.deepEqual(JSON.parse(result.content[0].text),{status:"INVALID_INPUT"});
+    }
+   }finally{await client.close();await server.close();}
+  });
+ }finally{await app.close();}
+});
+
+test("D2 universal dispose after a Chromium crash during an operation resolves and cleans up",{timeout:60000},async()=>{
+ const app=await startApp("a");let page,binding;
+ try{
+  const before=new Set(readdirSync("/dev/shm"));
+  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
+   allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
+   attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
+  await page.locator("#list li").first().waitFor({timeout:20000});
+  assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
+  const profile=readdirSync("/dev/shm").find(name=>name.startsWith("isoc-playwright-")&&!before.has(name));
+  assert.ok(profile,"binding profile directory");
+  const main=readdirSync("/proc").filter(name=>/^\d+$/u.test(name)).find(pid=>{
+   try{const args=readFileSync("/proc/"+pid+"/cmdline","utf8");return args.includes("--user-data-dir=/dev/shm/"+profile)&&!args.includes("--type=");}catch{return false;}
+  });
+  assert.ok(main,"binding browser main process");
+  const running=binding.ui.observe({view:"compact"});
+  process.kill(Number(main),"SIGKILL");
+  await running;
+  assert.equal((await binding.ui.observe({view:"compact"})).status,"AUTH_REQUIRED","a crashed browser is a clear authentication-required result");
+  await binding.dispose();await binding.dispose();
+  assert.ok(!readdirSync("/dev/shm").includes(profile),"profile directory removed");
+ }finally{try{await binding?.dispose();}catch{}await app.close();}
 });

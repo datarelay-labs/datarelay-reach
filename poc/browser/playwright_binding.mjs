@@ -88,7 +88,9 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,g
      try{await human?.close?.();}
      finally{
        try{await context?.close();}
-       finally{
+       catch(error){
+         if(!universal||!/^browserContext\.close: Target page, context or browser has been closed(?:\r?\n|$)/u.test(error?.message))throw error;
+       }finally{
          try{await proxy?.close();}
          finally{await rm(profile,{recursive:true,force:true});}
        }
@@ -107,7 +109,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,g
  };
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,universal,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
        if(universal)return allowUniversalRequest({mode});

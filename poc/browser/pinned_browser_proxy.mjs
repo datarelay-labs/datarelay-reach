@@ -12,6 +12,7 @@ import {settings} from "./target_settings.mjs";
 import {isDownloadMarker} from "./download_format.mjs";
 import {createPinnedTransport} from "./pinned_transport.mjs";
 import {createRequestDiagnostics} from "./request_diagnostics.mjs";
+import {upstreamDocumentHeader} from "./universal_policy.mjs";
 
 const exec=promisify(execFile);
 const sizeLimit=32*1024*1024;
@@ -47,7 +48,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined,readPool=false}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined,readPool=false,universal=false}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -135,6 +136,12 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        if(typeof responseHeaders.location==="string"&&response.status>=300&&response.status<400){
          const redirect=new URL(responseHeaders.location,url);
          if(redirect.origin!==config.origin||redirect.username||redirect.password){note("relay","redirect",403,response.status);return res.writeHead(403).end();}
+       }
+       // Mark only upstream documents. Relay-generated errors never take this path.
+       if(universal){
+         delete responseHeaders[upstreamDocumentHeader];
+         if(request.fetchDest==="document"&&(response.status<200||response.status>=300))
+           responseHeaders[upstreamDocumentHeader]="1";
        }
        note("upstream","http",response.status);
        res.writeHead(response.status,responseHeaders).end(response.body);

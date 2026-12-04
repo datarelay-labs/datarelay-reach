@@ -145,7 +145,7 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  async function artifactRead(id,{previewLimit=null,offset,whole=false}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    let result;
-   try{result=await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
+   try{result=universal?await readArtifact(id,{deferDelivery:true}):await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
    const {metadata,bytes}=result?.data??{};
    try{
      const descriptor=artifactDescriptor(metadata);
@@ -162,9 +162,11 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      const partial=!whole&&(offset!==undefined||bytes.length>artifactChunkLimit);
      const start=partial?offset??0:0,body=partial?bytes.subarray(start,Math.min(bytes.length,start+artifactChunkLimit)):bytes;
      const next=start+body.length<bytes.length?start+body.length:null;
-     return {status:"OK",summary,
+     const read={status:"OK",summary,
        resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:descriptor.mimeType,blob:body.toString("base64")},
        chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
+     result.acknowledge?.(start,body.length);
+     return read;
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
  const artifactResource=async(uri,id)=>{const read=await artifactRead(id,{whole:true});return read.status==="OK"&&read.resource.uri===uri?read.resource:null;};

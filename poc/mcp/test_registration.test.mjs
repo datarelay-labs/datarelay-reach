@@ -35,3 +35,12 @@ test("the redirect, client-metadata and OAuth gateway tests run in the default m
  for(const name of ["redirect_policy.test.mjs","redirect_policy_defaults.test.mjs","client_metadata.test.mjs","client_metadata_gateway.test.mjs","browser_consent.test.mjs","test_registration.test.mjs"])
   assert.ok(script.includes(name),name);
 });
+
+test("browser policy fixture selection includes UB02 and the D09 default profile",()=>{
+ const scripts=JSON.parse(readFileSync(join(root,"poc/browser/package.json"),"utf8")).scripts;
+ const pattern=new RegExp(scripts["test:fixture:policy"].match(/--test-name-pattern='([^']+)'/u)[1],"u");
+ for(const name of [
+   "UB02 universal browser dispatches an unseen control and shows the native denial",
+   "D09 the default browser dispatches an unreviewed control after hand-back and shows the target denial"
+ ])assert.match(name,pattern);
+});

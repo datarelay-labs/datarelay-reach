@@ -345,3 +345,34 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
  ])assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
  assert.deepEqual(requests,[target.url]);
 });
+
+test("universal readiness reports a stalled region even when the shell witness matches",async()=>{
+ const found={count:async()=>1},origin="https://fixture.invalid";
+ let busy=true;
+ const page={url:()=>origin+"/",getByRole:()=>({filter:()=>({...found,and:()=>found})}),
+   locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
+     {evaluateAll:async()=>busy?[{role:"region",name:"Data"}]:[]}:{})})};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Shell"}],wait_ms:25};
+ const pending=await ui.ready(input);
+ assert.equal(pending.status,"OK");
+ assert.equal(pending.data.state,"PARTIAL");
+ assert.deepEqual(pending.data.busy_regions,[{role:"region",name:"Data"}]);
+ assert.deepEqual(pending.data.witnesses_matched,input.witnesses);
+ assert.ok(pending.data.elapsed_ms>=25);
+ busy=false;
+ assert.equal((await ui.ready(input)).data.state,"READY");
+});
+
+test("universal action validation rejects unlisted kinds before direct or batched dispatch",async()=>{
+ const origin="https://fixture.invalid";
+ const ui=createBrowserNavigation({url:()=>origin+"/"},origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ for(const kind of ["download","upload","request_upload","request_effect","execute_effect","unknown"]){
+  const args={kind,ref:"a".repeat(36),revision:"b".repeat(36),
+    ...(["request_effect","execute_effect"].includes(kind)?{effect_id:"fixture"}:{})};
+  assert.deepEqual(await ui.act_ref(args),{status:"INVALID_INPUT"},kind);
+  assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args}]}),{status:"INVALID_INPUT"},kind);
+ }
+});
