@@ -13,7 +13,7 @@ import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywri
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
 import {reviewedBrowserReads} from "../browser/reviewed_browser_reads.mjs";
 import {createMemberChannel} from "../mcp/member_channel.mjs";
-import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
+import {createDpTargetPolicy,parseGenericTargets} from "../mcp/dp_target.mjs";
 import {installGracefulShutdown} from "./graceful_shutdown.mjs";
 
 const MAX_TARGET_BYTES=4096,MAX_SECRET_BYTES=257,MAX_ROSTER_BYTES=65536;
@@ -64,12 +64,15 @@ export async function readRoster(path,options){
  try{raw=JSON.parse(await readBounded(path,MAX_ROSTER_BYTES,{privateFile:true,uid:options?.uid,privateCode:"ROSTER_FILE_NOT_PRIVATE"}));}
  catch(error){throw error?.code==="ROSTER_FILE_NOT_PRIVATE"?error:fail("INVALID_LAUNCHER_INPUT");}
  const dpKeys=["allowCidrs","allowHosts","approvedPins"];
- if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces","reviewedBrowserReads"].includes(key))||
+ if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces","reviewedBrowserReads","genericTargets"].includes(key))||
     !Array.isArray(raw.members)||!plain(raw.dp)||Object.keys(raw.dp).some(key=>!dpKeys.includes(key))||
     !Array.isArray(raw.captureSurfaces)||
     !raw.members.every(member=>plain(member)&&Object.keys(member).length===2&&typeof member.id==="string"&&typeof member.codeHash==="string"))
    throw fail("INVALID_LAUNCHER_INPUT");
- try{return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
+ try{
+  parseGenericTargets(raw.genericTargets);
+  return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
+  ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets}),
   reviewedBrowserReads:reviewedBrowserReads(raw.reviewedBrowserReads)}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
 }
 
@@ -168,9 +171,10 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");
  let ownerChannel;
  try{
-  const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{}});
+  const genericTargets=(process.env.ISOC_BROWSER_POLICY||"universal")==="universal"?roster.genericTargets??[]:[];
+  const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs,
-   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces});
+   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:genericTargets.length>0});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
  try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}

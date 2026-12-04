@@ -108,3 +108,23 @@ test("requests the browser policy refuses are reported by mode and fixed request
   {kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",category:"navigation"}]);
  assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor|devices|sso/);
 });
+
+test("universal controller admits an explicitly generic target without a DP account",async()=>{
+ const resource="https://fixture.invalid/mcp";
+ const target={origin:"https://app.example.com",pin:"sha256//"+Buffer.alloc(32).toString("base64"),
+  connectAddress:"93.184.216.34",owner:"alice",generic:true};
+ const opened=[];
+ const options={resource,loginTtlMs:5000,sessionTtlMs:30000,authorizeOwner:async()=>"alice",
+  publishLogin:async()=>true,ownerChannelReady:async()=>true,admit:async()=>target,
+  openBinding:async options=>{opened.push(options);return {dispose:async()=>{}};}};
+ const request={resource,signal:new AbortController().signal};
+ const universal=createPlaywrightController({...options,policyProfile:"universal"});
+ assert.equal(await universal.approve(request),true);
+ await universal.prepareNativeBinding(request,()=>{});
+ assert.equal(opened[0].generic,true);
+ assert.equal(opened[0].account,undefined);
+ await universal.close();
+ const reviewed=createPlaywrightController({...options,policyProfile:"reviewed"});
+ assert.equal(await reviewed.approve(request),false);
+ await reviewed.close();
+});

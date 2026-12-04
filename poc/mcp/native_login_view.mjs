@@ -35,6 +35,12 @@ export const loginHtml=`<!doctype html>
 <script src="view.js"></script>
 </html>`;
 
+export const genericLoginHtml=loginHtml
+  .replaceAll("Stellar Cyber sign-in","Web application sign-in")
+  .replace("This is the Web application sign-in page.","Only enter credentials for the approved web application.")
+  .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
+  .replace("Stellar Cyber browser","Web application browser");
+
 export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
 body { margin: 0; padding: 1rem; }
@@ -55,6 +61,7 @@ button, input { font: inherit; padding: .45rem .65rem; }
 const loginScriptSource=`
 "use strict";
 const CONTINUE = __CONTINUE__;
+const GENERIC = __GENERIC__;
 const streamSilenceMs = __VIEWER_HEARTBEAT__ * 3;
 const stage = document.getElementById("stage");
 let screen = document.getElementById("screen");
@@ -304,6 +311,11 @@ document.getElementById("input").addEventListener("submit",event=>{
 });
 function setReady(ready,loadIssue=false) {
   submit.disabled = !ready || returning || stopped;
+  if (GENERIC) {
+    readiness.textContent = ready ? "The approved page is loaded. Complete any sign-in before returning control." :
+      loadIssue ? "A web application resource returned a server error." : "Waiting for the approved page to load.";
+    return;
+  }
   readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." :
     loadIssue ? "A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect." :
     "Waiting for Stellar Cyber to confirm sign-in.";
@@ -325,7 +337,7 @@ submit.addEventListener("click",async()=>{
   submit.disabled = cancel.disabled = true;
   // What was typed just before the hand-back must reach the product first.
   for (let waited = 0; (pumping || queue.length) && waited < 5000; waited += 25) await pause(25);
-  status.textContent = "Verifying sign-in…";
+  status.textContent = GENERIC ? "Returning browser control…" : "Verifying sign-in…";
   let returned = false;
   try {
     const response = await fetch("return",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
@@ -340,11 +352,11 @@ submit.addEventListener("click",async()=>{
   stop("");
   if (returned) {
     status.textContent = "";
-    notice("Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.");
+    notice(GENERIC ? "Browser control returned" : "Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : GENERIC ? "You can return to your assistant and close this tab." : "You are signed in. Go back to your assistant: you can close this tab.");
     if (CONTINUE) location.assign(CONTINUE);
   } else {
     status.textContent = "";
-    notice("Sign-in could not be verified","Reconnect from your assistant to sign in again.");
+    notice(GENERIC ? "Browser control could not be returned" : "Sign-in could not be verified","Reconnect from your assistant to sign in again.");
     if (CONTINUE) setTimeout(() => location.assign(CONTINUE), 2500);
   }
 });
@@ -367,9 +379,10 @@ void checkReadiness();
 `;
 // `continueUrl` (a fixed same-origin path) sends this tab on to finish the OAuth connection after a hand-back.
 // Without it the viewer keeps its original messages.
-export const loginScriptFor=(continueUrl=null)=>{
+export const loginScriptFor=(continueUrl=null,generic=false)=>{
   if(continueUrl!==null&&!/^\/(?!\/)[A-Za-z0-9\/?=&._-]{1,64}$/u.test(continueUrl))throw Error("Invalid continuation path");
   return loginScriptSource.replace("__VIEWER_HEARTBEAT__",String(viewerHeartbeatMs))
-    .replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl));
+    .replace("__CONTINUE__",continueUrl===null?"null":JSON.stringify(continueUrl))
+    .replace("__GENERIC__",String(generic));
 };
 export const loginScript=loginScriptFor(null);

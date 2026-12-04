@@ -41,9 +41,9 @@ function parseRoster(members){
 }
 
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
-  consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
+  genericEnabled=false,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
-    !dpPolicy||typeof dpPolicy.validate!=="function"||
+    !dpPolicy||typeof dpPolicy.validate!=="function"||(genericEnabled&&typeof dpPolicy.validateGeneric!=="function")||
     ![loginTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>64||
     ![maxConsolesPerMember,maxPendingPerMember,maxFailures].every(value=>Number.isSafeInteger(value)&&value>0&&value<=64)||
@@ -104,11 +104,14 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
   const profile=mine.profile;
   if(profile&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
-  const target=profile?"<p>Your DP: <strong>"+esc(profile.address)+"</strong> as <strong>"+esc(profile.account)+"</strong> ("+
+  const target=profile?.generic?"<p>Your web application: <strong>"+esc(profile.origin)+"</strong></p>":
+   profile?"<p>Your DP: <strong>"+esc(profile.address)+"</strong> as <strong>"+esc(profile.account)+"</strong> ("+
    (profile.source==="ca"?"certificate verified":"operator-approved key")+")</p>":"<p>Enter your DP address and your DP account name.</p>";
   return page(res,(links||!profile?"":'<meta http-equiv="refresh" content="3">')+"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
    '<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+'<label>DP address <input name="address" required></label> '+
    '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
+   (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
+    '<label>Approved HTTPS origin <input name="genericOrigin" type="url" required></label> <button>Save web application</button></form>':"")+
    (res.locals.browserReviewAvailable===true?'<p><a href="'+browserReviewPath+'">Review browser reads</a></p>':"")+
    "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
@@ -145,15 +148,19 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const current=session(req);
   if(!current)return res.sendStatus(401);
   const body=req.body,mine=state.get(current.member);
-  if(!validBody(body,["address","account"])||
-     body.address.length>300||!ACCOUNT.test(body.account))return page(res,"<h1>DP target not accepted</h1><p>Check the address and account name.</p>",400);
+  const generic=genericEnabled&&validBody(body,["genericOrigin"]);
+  if(!generic&&(!validBody(body,["address","account"])||
+     body.address.length>300||!ACCOUNT.test(body.account)))return page(res,"<h1>DP target not accepted</h1><p>Check the address and account name.</p>",400);
   if(mine.validating)return res.sendStatus(429);
   mine.validating=true;
   try{
-   const result=await dpPolicy.validate(body.address);
+   const address=generic?body.genericOrigin:body.address;
+   const result=await (generic?dpPolicy.validateGeneric(address):dpPolicy.validate(address));
    if(closed)return res.sendStatus(503);
-   mine.profile=Object.freeze({address:body.address.trim(),account:body.account,origin:result.origin,pin:result.pin,source:result.source});
+   mine.profile=Object.freeze({address:address.trim(),...(generic?{generic:true}:{account:body.account}),
+    origin:result.origin,pin:result.pin,source:result.source});
   }catch{
+   if(generic)return page(res,"<h1>Web application not accepted</h1><p>Check the approved HTTPS origin and certificate.</p>",400);
    return page(res,"<h1>DP target not accepted</h1><p>This DP address cannot be used. Check the address, its HTTPS certificate and your operator's policy.</p>",400);
   }finally{mine.validating=false;}
   headers(res);
@@ -212,9 +219,9 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(member)===lease)leases.delete(member);}});
    leases.set(member,lease);                    // reserved before any await: pending counts as capacity
    try{
-    const fresh=await dpPolicy.validate(profile.address);
-    if(closed||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
-    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,owner:member,account:profile.account,
+    const fresh=await (profile.generic?dpPolicy.validateGeneric(profile.address):dpPolicy.validate(profile.address));
+    if(closed||state.get(member)!==mine||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
+    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
      captureSurfaces:[...captureSurfaces],release:lease.release};
    }catch{lease.release();return null;}
   },

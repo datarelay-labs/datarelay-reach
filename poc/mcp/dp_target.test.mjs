@@ -100,3 +100,17 @@ test("invalid policy configuration is refused",()=>{
  for(const options of [{allowCidrs:["nope"]},{allowCidrs:"10.0.0.0/8"},{allowHosts:[""]},{allowHosts:["a b"]},{approvedPins:{"x:443":"bad"}},{timeoutMs:0},{resolve:1},{probe:1}])
   assert.throws(()=>createDpTargetPolicy(options),/DP target policy/);
 });
+
+test("generic HTTPS admission requires the exact approved origin and enforces its configured pin",async()=>{
+ const origin="https://app.example.com";
+ const exact=createDpTargetPolicy({genericTargets:[{origin,pin:pinA}],resolve:fixed("93.184.216.34"),probe:caProbe});
+ assert.deepEqual(await exact.validateGeneric(origin),{origin,connectAddress:"93.184.216.34",pin:pinA,source:"operator"});
+ await assert.rejects(exact.validateGeneric(origin+":8443"),code("DP_ADDRESS_FORBIDDEN"));
+ const wrongPin="sha256//"+Buffer.alloc(32,2).toString("base64");
+ const mismatch=createDpTargetPolicy({genericTargets:[{origin,pin:wrongPin}],resolve:fixed("93.184.216.34"),probe:caProbe});
+ await assert.rejects(mismatch.validateGeneric(origin),code("DP_TLS_UNTRUSTED"));
+ const publicCa=createDpTargetPolicy({genericTargets:[{origin}],resolve:fixed("93.184.216.34"),probe:caProbe});
+ assert.equal((await publicCa.validateGeneric(origin)).pin,pinA);
+ const mixed=createDpTargetPolicy({genericTargets:[{origin}],resolve:fixed("93.184.216.34","169.254.169.254"),probe:caProbe});
+ await assert.rejects(mixed.validateGeneric(origin),code("DP_ADDRESS_FORBIDDEN"));
+});

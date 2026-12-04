@@ -308,3 +308,24 @@ test("universal listing is product-agnostic and the reviewed listing matches Rev
   }finally{await client.close();await server.close();}
  }
 });
+
+test("generic authenticate and auth_status report browser control without native authentication proof",async()=>{
+ let available=false;
+ const unexpected=()=>assert.fail("unexpected native proof call");
+ const {server}=createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+   policyProfile:"universal",browserControlAvailable:async()=>available});
+ const client=new Client({name:"generic-control-test",version:"1"});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   for(const ready of [false,true]){
+     available=ready;
+     for(const name of ["authenticate","auth_status"]){
+       const result=await client.callTool({name,arguments:{}});
+       assert.deepEqual(JSON.parse(result.content[0].text),{status:"OK",browser_control_available:ready,
+         action:ready?"NONE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"});
+     }
+   }
+ }finally{await client.close();await server.close();}
+});

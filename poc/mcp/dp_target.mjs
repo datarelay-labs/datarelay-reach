@@ -85,7 +85,21 @@ async function tlsProbe(ip,hostname,port,timeoutMs){
  });
 }
 
-export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins={},timeoutMs=5000,
+export function parseGenericTargets(entries=[]){
+ if(!Array.isArray(entries)||entries.length>256)throw config();
+ const targets=new Map();
+ for(const entry of entries){
+  if(!entry||Object.getPrototypeOf(entry)!==Object.prototype||
+     Object.keys(entry).some(key=>key!=="origin"&&key!=="pin")||
+     typeof entry.origin!=="string"||(Object.hasOwn(entry,"pin")&&(typeof entry.pin!=="string"||!PIN.test(entry.pin)))||
+     settings(entry.origin,entry.pin).origin!==entry.origin||targets.has(entry.origin))throw config();
+  parseAddress(entry.origin);
+  targets.set(entry.origin,entry.pin);
+ }
+ return targets;
+}
+
+export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins={},genericTargets=[],timeoutMs=5000,
   resolve=async hostname=>(await dns.lookup(hostname,{all:true,verbatim:true})).map(entry=>entry.address),probe=tlsProbe}={}){
  if(!Array.isArray(allowCidrs)||allowCidrs.length>64||typeof resolve!=="function"||typeof probe!=="function"||
     !Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000||
@@ -102,6 +116,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
  }
  const pins=new Map(Object.entries(approvedPins));
  const hosts=allowHosts===null?null:[...allowHosts];
+ const targets=parseGenericTargets(genericTargets);
 
  function permitted(raw){
   const ip=normalize(raw);
@@ -111,9 +126,10 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   return true;
  }
 
- async function validate(input){
+ async function validate(input,generic){
   const {hostname,port,ip}=parseAddress(input);
-  if(!hostAllowed(hostname,hosts))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
+  if(generic?!targets.has(input):!hostAllowed(hostname,hosts))
+   throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
   let addresses;
   if(ip)addresses=[hostname];
   else{
@@ -130,12 +146,14 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   if(!observed||typeof observed.pin!=="string"||!PIN.test(observed.pin))throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");
   const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
   const key=hostname+":"+port;
+  const configuredPin=targets.get(origin);
   let source;
-  if(observed.authorized===true&&observed.hostnameOk===true)source="ca";
-  else if(pins.get(key)===observed.pin)source="operator";
+  if(generic&&configuredPin===observed.pin)source="operator";
+  else if((!generic||configuredPin===undefined)&&observed.authorized===true&&observed.hostnameOk===true)source="ca";
+  else if(!generic&&pins.get(key)===observed.pin)source="operator";
   else throw refuse("DP_TLS_UNTRUSTED","DP certificate is not trusted");
   settings(origin,observed.pin);
   return Object.freeze({origin,connectAddress,pin:observed.pin,source});
  }
- return Object.freeze({validate});
+ return Object.freeze({validate:input=>validate(input,false),validateGeneric:input=>validate(input,true)});
 }

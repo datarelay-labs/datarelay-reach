@@ -66,14 +66,16 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      let freed=false;
      const release=()=>{if(freed)return;freed=true;outstanding.delete(release);try{target?.release?.();}catch{}};
      if(typeof target?.release==="function")outstanding.add(release);
+     const generic=target?.generic===true;
      if(closed||request.signal.aborted||typeof target?.owner!=="string"||!target.owner||
-        typeof target.account!=="string"||!target.account||target.account.length>256||
-        /[\s/\x00-\x1f\x7f]/u.test(target.account)){release();return false;}
+        (generic?(policyProfile!=="universal"||target.account!==undefined):
+         (typeof target.account!=="string"||!target.account||target.account.length>256||
+          /[\s/\x00-\x1f\x7f]/u.test(target.account)))){release();return false;}
      const {origin,pin,connectAddress,owner,account,captureSurfaces}=target;
-     if((identify!==undefined||connectAddress!==undefined)&&!isIP(connectAddress??"")){release();return false;}
+     if((generic||identify!==undefined||connectAddress!==undefined)&&!isIP(connectAddress??"")){release();return false;}
      try{if(!settings(origin,pin).pin){release();return false;}}catch{release();return false;}
      if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string"))){release();return false;}
-     const entry={origin,pin,connectAddress,owner,account,captureSurfaces:new Set(captureSurfaces),release,
+     const entry={origin,pin,connectAddress,owner,account,generic,captureSurfaces:new Set(captureSurfaces),release,
        profile:profileKey?.(owner)};
      approved.set(request,entry);
      request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
@@ -86,7 +88,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
      try{
      const open=openBinding??(await import("../browser/playwright_binding.mjs")).openPlaywrightBinding;
      let detachReview=()=>{};
-     const binding=await open({reviewedReads,onDiagnostic,policyProfile,
+     const binding=await open({reviewedReads,onDiagnostic,policyProfile,...(target.generic?{generic:true}:{}),
        initializationRead:reviewedInitializationRead,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow,
@@ -94,7 +96,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
        attachHuman:async({page,signal,ready:checkReady,loadIssue=null,cancelSignIn,returnControl})=>{
          if(closed||signal.aborted||typeof checkReady!=="function"||typeof cancelSignIn!=="function")
            throw Error("Native login admission unavailable");
-         const lease=human.attach({page,signal,owner:target.owner,ready:checkReady,loadIssue,cancelSignIn,returnControl});
+         const lease=human.attach({page,signal,owner:target.owner,ready:checkReady,loadIssue,cancelSignIn,returnControl,generic:target.generic});
          try{
            const ready=await publishLogin({owner:target.owner,request_id:request.request_id,
              url:url.origin+"/native-login/"+lease.id+"/",signal:lease.signal});
@@ -106,7 +108,7 @@ export function createPlaywrightController({resource,authorizeOwner,admit,publis
          }
        }
      });
-     if(identify&&reviewedReads.length)detachReview=review.attach(target.owner,target.origin,binding,
+     if(!target.generic&&identify&&reviewedReads.length)detachReview=review.attach(target.owner,target.origin,binding,
        ()=>!closed&&profileKey?.(target.owner)===target.profile);
      const afterCleanup=fn=>async(...args)=>{
        detachReview();

@@ -21,11 +21,12 @@ import {createInitializationRecovery} from "./initialization_recovery.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
-export async function openPlaywrightBinding({origin,pin,connectAddress,account,allowRequest,attachHuman,onClosed=()=>{},
+export async function openPlaywrightBinding({origin,pin,connectAddress,account,generic=false,allowRequest,attachHuman,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,reviewedReads=[],onDiagnostic=null,initializationRead=()=>false,policyProfile="reviewed"}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
-    typeof onClosed!=="function"||typeof initializationRead!=="function"||!isPolicyProfile(policyProfile)||(signal!==null&&!(signal instanceof AbortSignal)))
+    typeof onClosed!=="function"||typeof initializationRead!=="function"||!isPolicyProfile(policyProfile)||
+    (generic&&(policyProfile!=="universal"||account!==undefined))||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
  // "universal": destination-bound pass-through, no adapter. "reviewed": the previous product adapter policy.
  const universal=policyProfile==="universal";
@@ -130,8 +131,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,
-     captureAllowed:universal?()=>true:captureAllowed,createSessionAuth:createDpSessionAuth,
+   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,loginTtlMs,sessionTtlMs,idleTtlMs,
+     captureAllowed:universal?()=>true:captureAllowed,createSessionAuth:generic?undefined:createDpSessionAuth,
      createAdapter:universal?null:createDpAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
      recoverInitialization:async()=>recovery?.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted)??"SKIPPED",

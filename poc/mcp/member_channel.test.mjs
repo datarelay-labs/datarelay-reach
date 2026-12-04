@@ -317,3 +317,31 @@ test("review UI is available only for a current owner binding with a matching ma
   detach();
  }finally{review.close();await web.close();}
 });
+
+test("a member saves an approved generic origin without a DP account and admission rechecks the pin",async()=>{
+ const genericOrigin="https://app.example.test";
+ let pin=pinFor(1),connectAddress="93.184.216.34";
+ const {channel}=build({genericEnabled:true,dpPolicy:{
+  validate:async()=>assert.fail("generic selection must not invoke DP validation"),
+  validateGeneric:async address=>{
+   if(address!==genericOrigin)throw Error("unapproved origin");
+   return {origin:genericOrigin,pin,source:"ca",connectAddress};
+  }
+ }});
+ const web=await serve(channel.router);
+ try{
+  const cookie=cookieOf(await signIn(web,"alice",code("a")));
+  assert.equal((await setTarget(web,cookie,{genericOrigin:genericOrigin+":8443"})).status,400);
+  assert.equal((await setTarget(web,cookie,{genericOrigin})).status,303);
+  pin=pinFor(2);
+  assert.equal(await channel.admit({}, {member:"alice"}),null);
+  pin=pinFor(1);connectAddress="93.184.216.35";
+  const lease=await channel.admit({}, {member:"alice"});
+  assert.equal(lease.generic,true);
+  assert.equal(lease.account,undefined);
+  assert.equal(lease.connectAddress,connectAddress);
+  assert.equal(await channel.admit({}, {member:"alice"}),null);
+  assert.equal(await channel.admit({}, {member:"bob"}),null);
+  lease.release();
+ }finally{await web.close();await channel.close();}
+});

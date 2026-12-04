@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import https from "node:https";
 import {createHash} from "node:crypto";
 import {chromium} from "playwright";
+import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import express from "../mcp/node_modules/express/index.js";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
@@ -370,5 +371,49 @@ test("G05 native evidence on an adapter-free page: true PNG, hash, viewport rest
   for(const session of sessions)await session.close();
   for(const app of apps)await app.close();
   await partner.close();
+ }
+});
+
+test("G05 generic binding hands back a live browser without DP identity endpoints",{timeout:60000},async()=>{
+ const app=await startApp("a"),{key,cert,pin}=await createRelayCertificate();
+ const web=express(),viewServer=https.createServer({key,cert},web);
+ let binding,viewer,lease,viewBrowser,channel;
+ try{
+  await new Promise((resolve,reject)=>{viewServer.once("error",reject);viewServer.listen(0,"127.0.0.1",resolve);});
+  const origin="https://127.0.0.1:"+viewServer.address().port;
+  channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.headers.cookie==="owner=owner-a"?"owner-a":null});
+  web.use("/native-login",channel.router);
+  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
+   attachHuman:async options=>{
+    viewer=options;
+    lease=channel.attach({...options,owner:"owner-a",generic:true});
+    return lease;
+   }});
+  await viewer.page.goto(app.origin+"/login",{waitUntil:"domcontentloaded"});
+  assert.equal(binding.browserControlAvailable(),false);
+  assert.deepEqual(await binding.ui.snapshot(),{status:"AUTH_REQUIRED"});
+  viewBrowser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
+  const human=await viewBrowser.newContext({serviceWorkers:"block"});
+  await human.addCookies([{name:"owner",value:"owner-a",url:origin}]);
+  const view=await human.newPage(),url=origin+"/native-login/"+lease.id+"/";
+  await view.goto(url);
+  await view.getByRole("heading",{name:"Web application sign-in"}).waitFor();
+  await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
+  const returned=view.waitForResponse(response=>response.url()===url+"return");
+  await view.getByRole("button",{name:"Return control"}).click();
+  assert.equal((await returned).status(),204);
+  assert.equal((await view.reload()).status(),404);
+  assert.equal(binding.browserControlAvailable(),true);
+  assert.deepEqual(await binding.ui.observe({view:"compact"}),{status:"FORBIDDEN"});
+  assert.equal((await binding.ui.navigate({surface:"page",path:app.cfg.start})).status,"OK");
+  assert.equal((await binding.ui.snapshot()).status,"OK");
+ }finally{
+  try{await binding?.dispose();}finally{
+   await channel?.close();
+   await viewBrowser?.close();
+   await new Promise(resolve=>viewServer.close(resolve));
+   await app.close();
+  }
  }
 });

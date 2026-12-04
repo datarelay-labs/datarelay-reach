@@ -20,7 +20,7 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed"}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={}){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -30,6 +30,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  let transportClosed=false;
  const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
  const universal=policyProfile==="universal";
+ const generic=browserControlAvailable!==null;
+ if(generic&&(!universal||typeof browserControlAvailable!=="function"))throw Error("Trusted browser control check required");
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
  const instructions=browserFirst?[
    universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
@@ -63,7 +65,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  const promoted=!universal&&executeNativeOperation?publicNativeOperations:[];
  const promotedById=new Map(promoted.map(description=>[description.operation.operation_id,description]));
  const runtimeCatalog=[...executableCatalog,...promoted.map(description=>description.operation)];
- const runtimeTools=universal?[tools[0]]:promoted.length?tools.map(tool=>{
+ const runtimeTools=generic?[{...tools[0],description:"Check whether control of the web application browser is available"}]:
+ universal?[tools[0]]:promoted.length?tools.map(tool=>{
    if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations",
      inputSchema:{...searchSchema,properties:{...searchSchema.properties,area:{type:"string",
        enum:[...new Set([...searchSchema.properties.area.enum,...runtimeCatalog.map(operation=>operation.area)])]}}}};
@@ -76,7 +79,9 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      }))}};
    return tool;
  }):tools;
- const listed=lifecycle?[...runtimeTools,
+ const listed=generic?[...runtimeTools,
+  {name:"authenticate",description:"Check browser control. Sign in to the web application through the trusted viewer",inputSchema:empty}]:
+ lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
  if(readArtifact)listed.push({name:"artifact_fetch",description:(universal?"Fetch an original PNG from this browser session.":"Fetch original PNG evidence or an explicitly reviewed downloaded file from this authorized browser session.")+" Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
@@ -243,7 +248,16 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
        operation:promotedOperation?.operation.operation_id??null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
    }
-   if(executionBackend){
+   if(generic&&["authenticate","auth_status"].includes(params.name)){
+     if(!emptyArgs(args))body={status:"INVALID_INPUT"};
+     else{
+       let available=false;
+       try{available=!transportClosed&&await browserControlAvailable()===true&&!transportClosed;}catch{}
+       body={status:"OK",browser_control_available:available,action:available?"NONE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
+     }
+     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
+       operation:null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
+   }else if(executionBackend){
      try{body=transportClosed||!executionBackend.active()?{status:"AUTH_REQUIRED"}:await executionBackend.invoke(params.name,args);}
      catch{body={status:"UPSTREAM_ERROR"};}
      // Disconnected transport may not deliver a late native result.

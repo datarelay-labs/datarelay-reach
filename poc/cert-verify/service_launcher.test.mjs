@@ -213,3 +213,19 @@ test("an incomplete shutdown logs a fixed reason and aggregate cleanup counts on
   started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("private roster validates and freezes exact generic HTTPS entries",async()=>{
+ const origin="https://app.example.invalid:8443",pin="sha256//"+Buffer.alloc(32).toString("base64");
+ const genericTargets=[{origin,pin},{origin:"https://public.example.invalid"}];
+ const paths=await workspace(roster({genericTargets}));
+ try{
+  const loaded=await readRoster(paths.membersPath);
+  assert.deepEqual(loaded.genericTargets,genericTargets);
+  assert.ok(Object.isFrozen(loaded.genericTargets[0]));
+  for(const entries of [null,[{origin,extra:true}],[{origin,pin:""}],[{origin:origin+"/path"}],
+    [{origin:origin.replace("https:","http:")}],[{origin},{origin,pin}]]){
+   await writeFile(paths.membersPath,JSON.stringify(roster({genericTargets:entries})));
+   await assert.rejects(readRoster(paths.membersPath),{code:"INVALID_LAUNCHER_INPUT"});
+  }
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});

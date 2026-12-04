@@ -1,7 +1,7 @@
 // Same Gateway HTTP surface, independently authenticated by the trusted
 // deployment. Login frames and input are never attached to an MCP binding.
 import express from "express";
-import {loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} from "./native_login_view.mjs";
+import {genericLoginHtml,loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} from "./native_login_view.mjs";
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -17,6 +17,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  if(browserOrigin.protocol!=="https:"||browserOrigin.origin!==origin||typeof authorizeOwner!=="function")
    throw Error("Trusted human origin and authenticator required");
  const loginScript=loginScriptFor(continueUrl);
+ const genericLoginScript=loginScriptFor(continueUrl,true);
  const router=express.Router(),active=new Map();
  let closed=false;
  // Secret-free viewer lifecycle (names and counters only), so a stuck sign-in can be explained from the service log.
@@ -46,12 +47,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null}){
+ function attach({page,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,generic=false}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,loadIssue,cancelSignIn,
+   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,loadIssue,cancelSignIn,generic,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
@@ -159,13 +160,17 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    void started.catch(fail);
  }
  router.get("/:id/",async(req,res)=>{
-   if(!await admitted(req))return res.sendStatus(404);
+   const entry=await admitted(req);
+   if(!entry)return res.sendStatus(404);
    if(!req.path.endsWith("/"))return res.redirect(308,req.baseUrl+"/"+req.params.id+"/");
    res.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "+
      "connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'");
-   return res.type("html").send(loginHtml);
+   return res.type("html").send(entry.generic?genericLoginHtml:loginHtml);
  });
- router.get("/:id/view.js",async(req,res)=>await admitted(req)?res.type("js").send(loginScript):res.sendStatus(404));
+ router.get("/:id/view.js",async(req,res)=>{
+   const entry=await admitted(req);
+   return entry?res.type("js").send(entry.generic?genericLoginScript:loginScript):res.sendStatus(404);
+ });
  router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
  router.get("/:id/ready",async(req,res)=>{
    if(req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin")return res.sendStatus(403);

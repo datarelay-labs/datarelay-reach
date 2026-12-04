@@ -7,6 +7,7 @@ import {createDpAdapter} from "./dp_adapter.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {createReviewedBrowserScope,reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
 import {browserLogout} from "./native_logout.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 
 const origin="https://fixture.invalid",fingerprint="a".repeat(64);
 function fixture(overrides={}){
@@ -255,4 +256,34 @@ test("universal session exposes authentication proof without composing DP-native
   assert.equal(binding.ui.search_events,undefined);
   assert.equal(binding.ui.click,undefined);
  }finally{await binding.dispose();}
+});
+
+test("generic browser control waits for a loaded approved page and exclusive viewer revocation",async()=>{
+ for(const revoked of [false,true]){
+   let release;
+   const page=new EventEmitter();
+   let visibleOrigin="about:blank",loaded=false;
+   page.url=()=>visibleOrigin;
+   page.evaluate=async(_check,expectedOrigin)=>loaded&&new URL(visibleOrigin).origin===expectedOrigin;
+   const binding=bindPlaywrightSession({page,origin,generic:true,policyProfile:"universal",effectGate:createEffectGate(),
+     revokeHuman:()=>new Promise(resolve=>{release=resolve;}),closeBrowser:async()=>{},
+     loginTtlMs:30000,sessionTtlMs:30000});
+   try{
+     assert.equal(await binding.humanReady(),false);
+     visibleOrigin=origin;
+     assert.equal(await binding.humanReady(),false);
+     loaded=true;
+     assert.equal(await binding.humanReady(),true);
+     const returned=binding.returnControl();
+     await Promise.resolve();
+     assert.equal(await binding.browserControlAvailable(),false);
+     assert.deepEqual(await binding.ui.snapshot(),{status:"AUTH_REQUIRED"});
+     release(revoked);
+     assert.equal(await returned,revoked);
+     assert.equal(await binding.browserControlAvailable(),revoked);
+     assert.equal((await binding.proof.status()).current_user_read,undefined);
+     visibleOrigin="https://other.invalid";
+     assert.equal(await binding.browserControlAvailable(),false);
+   }finally{await binding.dispose();}
+ }
 });
