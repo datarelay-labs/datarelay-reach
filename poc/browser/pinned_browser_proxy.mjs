@@ -115,7 +115,8 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        }
        const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!hop.has(key)&&key!=="x-isoc-native-effect"));
        phase="upstream";
-       const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit});
+       const response=await upstream.request(url.href,{method:req.method,headers,body,signal:abort.signal,maxBytes:sizeLimit,
+         reuse:nativeEffect===undefined,allowDeferred:()=>!closed&&!abort.signal.aborted&&requestMode?.()===mode&&allowRequest(request)===true});
        phase="response";
        try{observeUpload?.({url,method:req.method,body,nativeEffect},response);}catch{}
        // A reviewed explicit download is captured in the private binding.
@@ -138,6 +139,11 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        note("upstream","http",response.status);
        res.writeHead(response.status,responseHeaders).end(response.body);
      }catch(error){
+       if(error?.code==="PINNED_POLICY_CHANGED"){
+         note("policy","denied",403);
+         if(!res.headersSent&&!res.destroyed)res.writeHead(403).end();
+         return;
+       }
        reportFailure(error,abort.signal,phase,started);
        note("relay","transport",502);
        if(!res.headersSent&&!res.destroyed)res.writeHead(502).end();

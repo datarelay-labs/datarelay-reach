@@ -18,20 +18,56 @@ export function createPinnedTransport(origin,pin,{connectAddress}={}){
   const hostname=target.hostname.replace(/^\[|\]$/g,"");
   if(connectAddress!==undefined&&!isIP(connectAddress))throw Error("Invalid pinned TLS destination");
   const verifier=createVerifier(config.origin,pin);
-  const agent=new https.Agent({keepAlive:false});
-  const sockets=new Set();
-  let closed=false;
+  // Only bodyless GET/HEAD use a binding-private pool. Effect submissions retain
+  // the original fresh-connection path; neither path retries requests.
+  const pool=new https.Agent({keepAlive:true,maxSockets:8,maxFreeSockets:4,maxTotalSockets:8});
+  const fresh=new https.Agent({keepAlive:false});
+  const sockets=new Set(),validUntil=new WeakMap(),waiting=[];
+  const maxActive=8,maxWaiting=64,idleMs=5000,maxAgeMs=60000;
+  let closed=false,active=0;
+  const keep=pool.keepSocketAlive.bind(pool),reuse=pool.reuseSocket.bind(pool);
+  pool.keepSocketAlive=socket=>{
+    const remaining=(validUntil.get(socket)??0)-Date.now();
+    if(closed||!(remaining>0)||!keep(socket))return false;
+    socket.setTimeout(Math.min(idleMs,remaining));
+    return true;
+  };
+  pool.reuseSocket=(socket,request)=>{
+    reuse(socket,request);
+    socket.setTimeout(0);
+    if(closed||!(Date.now()<(validUntil.get(socket)??0))){
+      request.destroy(Error("Pinned connection expired"));
+      socket.destroy();
+    }
+  };
+  const cancelled=()=>Object.assign(Error("Pinned request cancelled"),{name:"AbortError",code:"ABORT_ERR"});
   // Use Agent's asynchronous connection callback. Returning the TLSSocket
   // early would let Node enqueue credentials before the pin check completes.
-  agent.createConnection=(_options,callback)=>{
+  const connect=(_options,callback)=>{
+    const signal=_options.isocHandshakeSignal;
+    if(closed||signal?.aborted){callback(cancelled());return;}
     const socket=tls.connect({host:connectAddress??hostname,port:Number(target.port)||443,
       ...(isIP(hostname)?{}:{servername:hostname}),rejectUnauthorized:false,ALPNProtocols:["http/1.1"]});
     sockets.add(socket);
     socket.once("close",()=>sockets.delete(socket));
+    let settled=false;
+    const abort=()=>failure(cancelled());
+    const prematureClose=()=>failure(Error("Pinned TLS connection closed"));
+    const deadline=()=>failure(Error("Pinned TLS negotiation timed out"));
+    const detach=()=>{
+      signal?.removeEventListener("abort",abort);
+      socket.removeListener("error",failure);
+      socket.removeListener("close",prematureClose);
+      socket.removeListener("timeout",deadline);
+      socket.removeAllListeners("secureConnect");
+    };
     socket.once("error",failure);
-    socket.setTimeout(10000,()=>failure(Error("Pinned TLS negotiation timed out")));
+    socket.once("close",prematureClose);
+    signal?.addEventListener("abort",abort,{once:true});
+    socket.setTimeout(10000,deadline);
+    if(signal?.aborted){abort();return;}
     socket.once("secureConnect",()=>{
-      if(closed)return failure(Error("Pinned transport closed"));
+      if(closed||signal?.aborted)return failure(cancelled());
       const peer=socket.getPeerCertificate();
       const hostnameError=tls.checkServerIdentity(hostname,peer);
       const trust=socket.authorizationError;
@@ -40,25 +76,32 @@ export function createPinnedTransport(origin,pin,{connectAddress}={}){
       const certificate=peer.raw&&"-----BEGIN CERTIFICATE-----\n"+peer.raw.toString("base64")+"\n-----END CERTIFICATE-----";
       if(verifier.decision({hostname,errorCode,certificate:{data:certificate}})===-2)
         return failure(Error("Pinned TLS verification failed"));
+      settled=true;
+      validUntil.set(socket,Math.min(Date.now()+maxAgeMs,Date.parse(peer.valid_to)));
+      detach();
       socket.setTimeout(0);
-      socket.removeListener("error",failure);
       callback(null,socket);
     });
     function failure(error){
-      socket.removeAllListeners("secureConnect");
-      socket.removeListener("error",failure);
+      if(settled)return;
+      settled=true;
+      detach();
       socket.destroy();
       callback(error);
     }
   };
-  function request(url,{method,headers,body,signal,maxBytes}){
+  pool.createConnection=connect;
+  fresh.createConnection=connect;
+  function request(url,{method,headers,body,signal,maxBytes,reuse=true,allowDeferred=()=>true}){
     const destination=new URL(url);
     if(closed||destination.protocol!=="https:"||destination.hash||!verifier.allows(url)||
        !Number.isSafeInteger(maxBytes)||maxBytes<1||!(signal instanceof AbortSignal)||signal.aborted)
       return Promise.reject(Error("Pinned request rejected"));
     const forwarded=Object.fromEntries(Object.entries(headers??{}).filter(([name])=>!hopHeaders.has(name.toLowerCase())));
-    return new Promise((resolve,reject)=>{
-      const outgoing=https.request(destination,{agent,method,headers:forwarded,signal},incoming=>{
+    const pooled=reuse===true&&(method==="GET"||method==="HEAD")&&!(body?.length>0);
+    const send=()=>new Promise((resolve,reject)=>{
+      if(closed||signal.aborted){reject(cancelled());return;}
+      const outgoing=https.request(destination,{agent:pooled?pool:fresh,method,headers:forwarded,signal,isocHandshakeSignal:signal},incoming=>{
         const chunks=[];
         let size=0;
         incoming.on("error",reject);
@@ -75,11 +118,46 @@ export function createPinnedTransport(origin,pin,{connectAddress}={}){
       outgoing.on("error",reject);
       outgoing.end(body);
     });
+    if(!pooled)return send();
+    // Node's async createConnection does not count handshakes until completion.
+    // Own admission counts in-flight work before entering the Agent, including
+    // handshake time. A waiting request is cancellable and is never replayed.
+    return new Promise((resolve,reject)=>{
+      let deferred=false;
+      const item={start(){
+        signal.removeEventListener("abort",item.abort);
+        if(closed||signal.aborted){reject(cancelled());return;}
+        if(deferred){
+          let permitted=false;
+          try{permitted=allowDeferred()===true;}catch{}
+          if(!permitted){reject(Object.assign(Error("Deferred request policy changed"),{code:"PINNED_POLICY_CHANGED"}));return;}
+        }
+        active++;
+        send().then(resolve,reject).finally(()=>{active--;drain();});
+      },abort(){
+        const index=waiting.indexOf(item);
+        if(index>=0)waiting.splice(index,1);
+        signal.removeEventListener("abort",item.abort);
+        reject(cancelled());
+      }};
+      if(active<maxActive){item.start();return;}
+      if(waiting.length>=maxWaiting){reject(Error("Pinned request capacity"));return;}
+      deferred=true;
+      waiting.push(item);
+      signal.addEventListener("abort",item.abort,{once:true});
+      if(signal.aborted)item.abort();
+    });
+  }
+  function drain(){
+    while(!closed&&active<maxActive&&waiting.length)waiting.shift().start();
   }
   function close(){
+    if(closed)return;
     closed=true;
+    for(const item of [...waiting])item.abort();
     for(const socket of sockets)socket.destroy(Error("Pinned transport closed"));
-    agent.destroy();
+    pool.destroy();
+    fresh.destroy();
   }
   return Object.freeze({request,close});
 }
