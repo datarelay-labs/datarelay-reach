@@ -8,7 +8,6 @@ import https from "node:https";
 import express from "../mcp/node_modules/express/index.js";
 import {createHash} from "node:crypto";
 import {chromium} from "playwright";
-import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
@@ -20,6 +19,8 @@ import {readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
+
+const openBinding=async options=>(await import("./playwright_binding.mjs")).openPlaywrightBinding(options);
 
 async function startPartner(){
  const {key,cert}=await createRelayCertificate();let hits=0;
@@ -68,6 +69,31 @@ async function find(ui,role,name){
  return {revision:seen.data.revision,ref:item.ref};
 }
 const act=async(ui,role,name,kind,extra={})=>ui.act_ref({kind,...await find(ui,role,name),...extra});
+
+test("UB09 generic production binding observes, acts and captures without adapter modules",{timeout:60000},async()=>{
+ const {registerHooks}=await import("node:module");
+ const {adapterFile,withoutAdapter}=await import("./adapter_boundary_fixture.mjs");
+ const hook=registerHooks(withoutAdapter(adapterFile));
+ let app,binding;
+ try{
+  const {openPlaywrightBinding:openBinding}=await import("./playwright_binding.mjs");
+  app=await startApp("a");
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+   generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:30000,
+   attachHuman:async({page})=>{
+    await page.waitForLoadState("domcontentloaded");
+    return {revoke:async()=>true,close:async()=>{}};
+   }});
+  assert.equal(await binding.returnControl(),true);
+  const {ui}=binding;
+  assert.equal((await ui.navigate({surface:"page",path:"/preferences"})).status,"OK");
+  assert.equal((await act(ui,"button","Save preferences","click")).status,"OK");
+  assert.ok((await ui.snapshot()).data.items.some(item=>item.name==="Only owners can save preferences"));
+  assert.equal((await ui.capture({kind:"viewport"})).status,"OK");
+ }finally{
+  try{try{await binding?.dispose();}finally{await app?.close();}}finally{hook.deregister();}
+ }
+});
 
 test("UB02 universal browser dispatches an unseen control and shows the native denial",{timeout:60000},async()=>{
  const app=await startApp("a"),target={surface:"page",path:"/preferences"};
@@ -314,7 +340,7 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
   const origin="https://127.0.0.1:"+viewServer.address().port;
   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.headers.cookie==="owner=owner-a"?"owner-a":null});
   web.use("/native-login",channel.router);
-  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
    generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
    attachHuman:async options=>{
     viewer=options;
@@ -352,7 +378,7 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
 async function withUniversalBinding(app,callback){
  let binding,viewer;
  try{
-  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
    generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
    attachHuman:async input=>{viewer=input;return {revoke:async()=>true,close:async()=>{}};}});
   await callback(binding,viewer);
@@ -431,7 +457,7 @@ test("UB02 universal direct and batched actions reject download on a valid link 
    await viewer.page.goto(app.origin+"/document-links");
    assert.equal(await viewer.returnControl(),true);
    const args={...await find(ui,"link","Owner report"),kind:"download"};
-   const {server}=createReadMcpServer(proof,{policyProfile:"universal",browserUi:ui,browserControlAvailable});
+   const {server}=await createReadMcpServer(proof,{policyProfile:"universal",browserUi:ui,browserControlAvailable});
    const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
    const client=new Client({name:"universal-action-fixture",version:"1"});
    try{
@@ -451,7 +477,7 @@ test("D2 universal dispose after a Chromium crash during an operation resolves a
  const app=await startApp("a");let page,binding;
  try{
   const before=new Set(readdirSync("/dev/shm"));
-  binding=await openPlaywrightBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
    allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
    attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
   await page.locator("#list li").first().waitFor({timeout:20000});

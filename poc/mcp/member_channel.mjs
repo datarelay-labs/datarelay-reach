@@ -8,7 +8,7 @@
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
-import {browserReviewPath} from "./browser_review_channel.mjs";
+
 
 const COOKIE="__Host-isoc_member";
 const PREFIX="/native-login/member";
@@ -38,6 +38,10 @@ function parseRoster(members){
   roster.set(entry.id,Buffer.from(entry.codeHash,"hex"));seenHashes.add(entry.codeHash);
  }
  return roster;
+}
+
+function keyForProfile(profile){
+ return profile?JSON.stringify([profile.generic===true,profile.origin,profile.pin,profile.account]):null;
 }
 
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
@@ -112,7 +116,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
    (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
     '<label>Approved HTTPS origin <input name="genericOrigin" type="url" required></label> <button>Save web application</button></form>':"")+
-   (res.locals.browserReviewAvailable===true?'<p><a href="'+browserReviewPath+'">Review browser reads</a></p>':"")+
+   (typeof res.locals.browserReviewPath==="string"?'<p><a href="'+res.locals.browserReviewPath+'">Review browser reads</a></p>':"")+
    "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
  });
@@ -185,7 +189,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   loginLink:member=>{sweep();return [...pending.values()].filter(entry=>entry.member===member&&!entry.signal.aborted).at(-1)?.url??null;},
   memberIds:()=>[...roster.keys()].sort(),
   // Identity of the member's current DP target; a kept DP session is only taken over for the same target.
-  profileKey:member=>{const p=state.get(member)?.profile;return p?[p.origin,p.pin,p.account].join("|"):null;},
+  profileKey:member=>keyForProfile(state.get(member)?.profile),
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists
   // those members so the caller can end their running connections (gateway revokeMember).
@@ -222,7 +226,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     const fresh=await (profile.generic?dpPolicy.validateGeneric(profile.address):dpPolicy.validate(profile.address));
     if(closed||state.get(member)!==mine||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
     return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
-     captureSurfaces:[...captureSurfaces],release:lease.release};
+     captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(profile),release:lease.release};
    }catch{lease.release();return null;}
   },
   publishLogin:async({owner,url,signal})=>{

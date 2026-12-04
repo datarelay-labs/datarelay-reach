@@ -17,7 +17,7 @@ function dimensions(bytes){
  return width>0&&height>0&&width<=maxDimension&&height<=maxDimension&&width*height<=maxPixels?{width,height}:null;
 }
 
-export function createSessionArtifacts({origin,verify,evictDelivered=false}){
+export function createSessionArtifacts({origin,verify,evictDelivered=false,projectObject=()=>null}){
   const entries=new Map();
   let closed=false,total=0,reading=false,generation=0;
   function remove(id){
@@ -33,11 +33,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false}){
     const size=dimensions(png);
     if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean"||
        (expectedSize&&(size.width!==expectedSize.width||size.height!==expectedSize.height)))return {status:"INVALID_CAPTURE"};
-    const object=visibleObject===undefined?null:visibleObject?.kind==="case"&&typeof visibleObject.id==="string"?
-      {kind:"case",id:visibleObject.id}:visibleObject?.kind==="dashboard"&&typeof visibleObject.id==="string"&&
-      ["hub","classic"].includes(visibleObject.view)?{kind:"dashboard",id:visibleObject.id,view:visibleObject.view}:
-      visibleObject?.kind==="alert"&&typeof visibleObject.id==="string"&&
-      typeof visibleObject.index==="string"?{kind:"alert",id:visibleObject.id,index:visibleObject.index}:null;
+    const object=visibleObject===undefined?null:projectObject(visibleObject);
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     return save(png,"capture",{mime_type:"image/png",...size,
       scope:Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})}),masked});

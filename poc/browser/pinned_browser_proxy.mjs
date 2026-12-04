@@ -48,7 +48,7 @@ function listen(server){
  });
 }
 
-export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined,readPool=false,universal=false}){
+export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowRequest,acceptDownload=null,observeUpload=null,onDiagnostic=null,requestMode=null,onRequestFailure=null,labelPath=undefined,diagnosticLabels,readPool=false,universal=false}){
  const config=settings(origin,pin);
  if(typeof allowRequest!=="function")throw Error("Trusted browser effect policy required");
  const target=new URL(config.origin),authority=target.hostname+":"+(target.port||443);
@@ -62,7 +62,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
  const sockets=new Set(),admittedPorts=new Set();
  const reported=new Map();
  const reportRequest=createRequestDiagnostics(typeof requestMode==="function"?onDiagnostic:null,
-   {onFailure:typeof requestMode==="function"?onRequestFailure:null,labelPath});
+   {onFailure:typeof requestMode==="function"?onRequestFailure:null,labelPath,...diagnosticLabels});
  function reportFailure(error,signal,phase,started){
    const reason=signal.aborted?signal.reason==="deadline"?"deadline":"client_closed":
      error?.code==="ECONNRESET"?"connection_reset":

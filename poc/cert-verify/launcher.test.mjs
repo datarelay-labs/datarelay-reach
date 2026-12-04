@@ -174,7 +174,8 @@ test("browser policy denials log only the fixed mode and request category",()=>{
 test("per-binding request diagnostics separate relay policy from upstream HTTP and redact unknown paths",async()=>{
  const {createRequestDiagnostics}=await import("../browser/request_diagnostics.mjs");
  const lines=[],log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
- const emit=createRequestDiagnostics(log,{successLimit:1,errorLimit:3});
+ const {createRequestPathLabel,isRequestPathLabel}=await import("../browser/dp_request_labels.mjs");
+ const emit=createRequestDiagnostics(log,{successLimit:1,errorLimit:3,labelPath:createRequestPathLabel(),validPath:isRequestPathLabel});
  const request={url:new URL("https://private-fixture.invalid/api/software_version?token=private-value"),method:"GET",fetchDest:"empty",fetchSite:"same-origin",body:Buffer.from("private-body")};
  const record=(changes={})=>emit({request,mode:"HUMAN_VERIFIED",source:"policy",reason:"denied",status:403,ms:2,...changes});
  record();record();

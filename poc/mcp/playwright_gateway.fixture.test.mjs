@@ -172,7 +172,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    binding=await allocate();
    assert.equal(await fixturePage.evaluate(()=>fetch("/unreviewed",{method:"POST"}).then(response=>response.status)),403);
    assert.equal(unknownRequests,0,"the pre-proof human phase blocked an unreviewed submission with a native cookie");
-   const mcp=createReadMcpServer(binding.proof,{browserUi:binding.ui,readArtifact:binding.readArtifact,logoutCurrent:binding.logoutCurrent});
+   const mcp=await createReadMcpServer(binding.proof,{browserUi:binding.ui,readArtifact:binding.readArtifact,logoutCurrent:binding.logoutCurrent});
    serverMcp=mcp.server;
    const [ct,st]=InMemoryTransport.createLinkedPair();
    client=new Client({name:"playwright-fixture",version:"0.0.1"});

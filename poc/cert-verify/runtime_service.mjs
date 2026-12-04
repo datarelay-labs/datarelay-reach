@@ -38,7 +38,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    // independently checked before issuing a code and again before token.
    gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
      consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,
-     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,
+     consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,approvedProfileKey:controller.approvedProfileKey??null,
      approve:(request,context)=>controller.approve(request,context),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});

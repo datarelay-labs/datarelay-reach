@@ -6,6 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createHash,X509Certificate} from "node:crypto";
 import https from "node:https";
+import tls from "node:tls";
 import {createDpTargetPolicy} from "./dp_target.mjs";
 
 const pinA="sha256//"+Buffer.alloc(32,1).toString("base64");
@@ -89,6 +90,17 @@ test("real TLS: a self-signed DP is refused until the operator approves its exac
   await assert.rejects(createDpTargetPolicy(base).validate("dp.fixture.invalid:"+port),code("DP_TLS_UNTRUSTED"));
   const approved=createDpTargetPolicy({...base,approvedPins:{["dp.fixture.invalid:"+port]:pin}});
   assert.deepEqual(await approved.validate("dp.fixture.invalid:"+port),{origin:"https://dp.fixture.invalid:"+port,connectAddress:"127.0.0.1",pin,source:"operator"});
+  const trusted=tls.getCACertificates("default");
+  tls.setDefaultCACertificates([...trusted,cert.toString()]);
+  try{
+   const origin="https://dp.fixture.invalid:"+port;
+   assert.equal((await createDpTargetPolicy(base).validate(origin)).source,"ca");
+   const wrongPin=createDpTargetPolicy({...base,genericTargets:[{origin,pin:"sha256//"+Buffer.alloc(32,2).toString("base64")}]});
+   await assert.rejects(wrongPin.validateGeneric(origin),code("DP_TLS_UNTRUSTED"));
+   await assert.rejects(wrongPin.validate("DP.FIXTURE.INVALID.:"+port),code("DP_ADDRESS_FORBIDDEN"));
+   const correctPin=createDpTargetPolicy({...base,genericTargets:[{origin,pin}]});
+   assert.equal((await correctPin.validateGeneric(origin)).source,"operator");
+  }finally{tls.setDefaultCACertificates(trusted);}
   await assert.rejects(createDpTargetPolicy({...base,resolve:fixed("127.0.0.1")}).validate("dp.fixture.invalid:1"),code("DP_TLS_UNREACHABLE"));
  }finally{
   if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
@@ -113,4 +125,21 @@ test("generic HTTPS admission requires the exact approved origin and enforces it
  assert.equal((await publicCa.validateGeneric(origin)).pin,pinA);
  const mixed=createDpTargetPolicy({genericTargets:[{origin}],resolve:fixed("93.184.216.34","169.254.169.254"),probe:caProbe});
  await assert.rejects(mixed.validateGeneric(origin),code("DP_ADDRESS_FORBIDDEN"));
+});
+
+test("generic roster membership excludes DP aliases before probing the peer",async()=>{
+ const expected="sha256//"+Buffer.alloc(32,1).toString("base64");
+ const other="sha256//"+Buffer.alloc(32,2).toString("base64");
+ let probes=0;
+ const policy=createDpTargetPolicy({genericTargets:[{origin:"https://generic.example",pin:expected}],
+  resolve:async()=>["8.8.8.8"],probe:async()=>{
+   probes++;
+   return {authorized:true,hostnameOk:true,pin:other};
+  }});
+ for(const address of ["generic.example","GENERIC.EXAMPLE:443","https://generic.example:443","generic.example."])
+  await assert.rejects(policy.validate(address),{code:"DP_ADDRESS_FORBIDDEN"});
+ assert.equal(probes,0);
+ await assert.rejects(policy.validateGeneric("https://generic.example"),{code:"DP_TLS_UNTRUSTED"});
+ assert.equal((await policy.validate("dp.example")).source,"ca");
+ await assert.rejects(policy.validateGeneric("https://dp.example"),{code:"DP_ADDRESS_FORBIDDEN"});
 });

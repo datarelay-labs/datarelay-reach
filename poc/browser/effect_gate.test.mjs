@@ -1,3 +1,4 @@
+import {createRequestPathLabel} from "./dp_request_labels.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {classifyRequest,describeRequest,createEffectGate} from "./effect_gate.mjs";
@@ -86,7 +87,7 @@ test("a native relay permit requires the private marker, exact bytes and content
 });
 
 test("unknown path labels are stable only inside one binding and known public labels stay literal",()=>{
- const a=createEffectGate(),b=createEffectGate();
+ const a=createEffectGate({labelPath:createRequestPathLabel()}),b=createEffectGate();
  const request=req("GET","/fixture/sample-id/data?scope=private",{fetchSite:"cross-site"});
  a.allow(request);a.allow(req("GET","/fixture/sample-id/data?scope=other",{fetchSite:"cross-site"}));b.allow(request);
  const [first,second]=a.drainBlocked(),[foreign]=b.drainBlocked();

@@ -1,7 +1,7 @@
 // Bounded, per-binding relay evidence. Only fixed public route labels or
 // ephemeral keyed aliases leave the relay. No URL, query, body or identity.
 import {randomBytes} from "node:crypto";
-import {createRequestPathLabel,isRequestPathLabel,isRequestRouteShape,routeShape} from "./request_path_label.mjs";
+import {createRequestPathLabel,isRequestPathLabel} from "./request_path_label.mjs";
 import {classifyRequest} from "./effect_gate.mjs";
 
 const modes=new Set(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED","UNKNOWN"]);
@@ -13,19 +13,23 @@ const reasons=new Map([["policy",new Set(["denied"])],["upstream",new Set(["http
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{24}$/u.test(value);
 const status=value=>Number.isInteger(value)&&value>=100&&value<=599;
 
-export function sanitizeRequestDiagnostic(event){
+// Keep the validated copy private so forwarders cannot reintroduce unvalidated route text.
+const recorded=new WeakMap();
+export function sanitizeRequestDiagnostic(event,{validPath=isRequestPathLabel,validShape=()=>false}={}){
+ const validated=recorded.get(event);
+ if(validated)return {...validated};
  if(!hex(event?.binding)||!modes.has(event.mode)||!methods.has(event.method)||!destinations.has(event.destination)||
-    !categories.has(event.category)||!isRequestPathLabel(event.path)||!reasons.get(event.source)?.has(event.reason)||
+    !categories.has(event.category)||!validPath(event.path)||!reasons.get(event.source)?.has(event.reason)||
     !status(event.status)||!Number.isSafeInteger(event.ms)||event.ms<0||
     (event.upstream_status!==undefined&&!status(event.upstream_status))||
-    (event.shape!==undefined&&!isRequestRouteShape(event.shape)))return null;
+    (event.shape!==undefined&&!validShape(event.shape)))return null;
  return {event:"browser_request",binding:event.binding,mode:event.mode,method:event.method,path:event.path,
   category:event.category,destination:event.destination,source:event.source,reason:event.reason,status:event.status,ms:event.ms,
   ...(event.upstream_status===undefined?{}:{upstream_status:event.upstream_status}),
   ...(event.shape===undefined?{}:{shape:event.shape})};
 }
 
-export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null,labelPath=createRequestPathLabel()}={}){
+export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null,labelPath=createRequestPathLabel(),routeShape=()=>null,validPath=isRequestPathLabel,validShape=()=>false}={}){
  const binding=randomBytes(12).toString("hex"),seen=new Set();
  // Reserve a separate fixed budget for each phase: pre-login resources cannot
  // exhaust the evidence for authenticated initialization or hand-back.
@@ -34,12 +38,14 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
   if(typeof emit!=="function"&&typeof onFailure!=="function")return;
   try{
    const label=labelPath(request.url.pathname);
+   const shape=routeShape(request.url.pathname);
    const event={kind:"browser_request",binding,mode:modes.has(mode)?mode:"UNKNOWN",
     method:methods.has(request.method)?request.method:"OTHER",path:label,
     category:classifyRequest(request),destination:destinations.has(request.fetchDest)?request.fetchDest:"other",
     source,reason,status:code,ms:Math.max(0,Math.round(ms)),upstream_status,
-    ...(routeShape(request.url.pathname)===null?{}:{shape:routeShape(request.url.pathname)})};
-   if(!sanitizeRequestDiagnostic(event))return;
+    ...(shape===null?{}:{shape})};
+   const validated=sanitizeRequestDiagnostic(event,{validPath,validShape});
+   if(!validated)return;
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
    // of the journal's deduplication or exhausted logging quota.
@@ -52,6 +58,7 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
    seen.add(signature);
    if(failed)phase.errors++;else phase.successes++;
    counts.set(event.mode,phase);
+   recorded.set(event,validated);
    emit(event);
   }catch{}
  };

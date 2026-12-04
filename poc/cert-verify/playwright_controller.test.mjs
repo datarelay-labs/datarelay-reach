@@ -128,3 +128,25 @@ test("universal controller admits an explicitly generic target without a DP acco
  assert.equal(await reviewed.approve(request),false);
  await reviewed.close();
 });
+
+test("the approved profile key stays bound to the admitted target across a profile save",async()=>{
+ const resource="https://fixture.invalid/mcp";
+ const pin="sha256//"+Buffer.alloc(32).toString("base64");
+ let current="generic-profile";
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
+  authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
+  policyProfile:"universal",profileKey:()=>current,
+  admit:async()=>({generic:true,owner:"alice",origin:"https://app.example.com",pin,
+   connectAddress:"93.184.216.34",profileKey:"generic-profile"}),
+  openBinding:async options=>{assert.equal(options.origin,"https://app.example.com");return {dispose:async()=>{}};}});
+ try{
+  const request={resource,signal:new AbortController().signal};
+  assert.equal(await controller.approve(request),true);
+  current="dp-profile";
+  assert.equal(controller.consentAdoptionKey("alice"),"dp-profile");
+  assert.equal(controller.approvedProfileKey(request),"generic-profile");
+  const binding=await controller.prepareNativeBinding(request);
+  await binding.dispose();
+  assert.equal(controller.approvedProfileKey(request),undefined);
+ }finally{await controller.close();}
+});

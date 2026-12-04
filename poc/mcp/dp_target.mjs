@@ -39,7 +39,7 @@ function normalize(ip){
  return lower;
 }
 
-function parseAddress(input){
+function parseAddress(input,{stripTrailingDot=false}={}){
  const invalid=()=>refuse("DP_ADDRESS_INVALID","DP address is not acceptable");
  if(typeof input!=="string"||input.length<1||input.length>300||CONTROL.test(input))throw invalid();
  let host,port="443";
@@ -53,12 +53,14 @@ function parseAddress(input){
   if(!match)throw invalid();
   host=match[1].toLowerCase();if(match[2]!==undefined)port=match[2];
  }
- const bare=host.replace(/^\[|\]$/gu,"");
+ const bareHost=host.replace(/^\[|\]$/gu,"");
+ const trailingDot=stripTrailingDot&&bareHost.endsWith(".");
+ const bare=trailingDot?bareHost.slice(0,-1):bareHost;
  const ip=isIP(bare)!==0;
  if(!ip&&(bare.length>253||!HOST.test(bare)))throw invalid();
  const number=Number(port);
  if(!/^\d{1,5}$/u.test(port)||number<1||number>65535)throw invalid();
- return {hostname:bare,port:number,ip};
+ return {hostname:bare,port:number,ip,trailingDot};
 }
 
 function hostAllowed(hostname,allowHosts){
@@ -127,9 +129,11 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
  }
 
  async function validate(input,generic){
-  const {hostname,port,ip}=parseAddress(input);
-  if(generic?!targets.has(input):!hostAllowed(hostname,hosts))
+  const {hostname,port,ip,trailingDot}=parseAddress(input,{stripTrailingDot:!generic});
+  const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
+  if(generic?!targets.has(input):targets.has(origin)||!hostAllowed(hostname,hosts))
    throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
+  if(trailingDot)throw refuse("DP_ADDRESS_INVALID","DP address is not acceptable");
   let addresses;
   if(ip)addresses=[hostname];
   else{
@@ -144,7 +148,6 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   try{observed=await probe(connectAddress,hostname,port,timeoutMs);}
   catch{throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");}
   if(!observed||typeof observed.pin!=="string"||!PIN.test(observed.pin))throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");
-  const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
   const key=hostname+":"+port;
   const configuredPin=targets.get(origin);
   let source;

@@ -25,6 +25,8 @@ import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mj
 import {startServiceLauncher} from "../cert-verify/launcher.mjs";
 import {openConfiguredPlaywrightRuntime} from "../cert-verify/deployment_config.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
+import {createPlaywrightController} from "../cert-verify/playwright_controller.mjs";
+import {openNativeRuntime} from "../cert-verify/runtime_service.mjs";
 import {startApp} from "./generic_fixture_app.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
@@ -69,7 +71,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,profileChange=null}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -846,8 +848,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    }
    return res.writeHead(403,{"content-type":"application/json"}).end("{}");
   });
-  if(genericTarget)genericApp=await startApp("a",undefined,{signIn:true});
-  else{
+  if(genericTarget||profileChange)genericApp=await startApp("a",undefined,{signIn:true});
+  if(!genericTarget||profileChange){
    const dpServerA=synthetic(dpA,"A"),dpServerB=synthetic(dpB,"B");
    await listen(dpServerA,dpPortA);await listen(dpServerB,dpPortB);servers.push(dpServerA,dpServerB);
   }
@@ -923,20 +925,29 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   await writeFile(join(dir,"deployment.json"),JSON.stringify(config));
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
   let exited,exitCode,handle;
+  const captured=Promise.withResolvers(), releaseApproval=Promise.withResolvers();
   if(authenticate){
    const processHandle=handle=new EventEmitter();
    processHandle.exit=code=>{exitCode=code;};
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
-    processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
-     openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
-      ...(!genericTarget?{openBinding:options=>openPlaywrightBinding({...options,...(useDefaultPolicy?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
+    processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>{
+     const channel={...ownerChannel,...(!useDefaultPolicy&&!genericTarget&&!profileChange?{policyProfile:"reviewed"}:{}),...(!genericTarget||profileChange?{openBinding:options=>openPlaywrightBinding({...options,
+      ...(useDefaultPolicy||profileChange?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
-       // Chromium, native identity checks, hand-back, Rust and MCP remain real.
        const evaluate=info.page.evaluate.bind(info.page);
        info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
        return options.attachHuman(info);
-      }})}:{})
-     }})});
+      }})}:{})};
+     if(!profileChange)return openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:channel});
+     const controller=createPlaywrightController({...channel,resource:raw.resource,onDiagnostic});
+     let hold=true;
+     return openNativeRuntime({...raw,browserConsent:true,onDiagnostic,approvalTimeoutMs:300000,
+      nativeLoginWaitMs:Math.min(channel.loginTtlMs,270000),controller:{...controller,approve:async(...args)=>{
+      const approved=await controller.approve(...args);
+      if(approved&&hold){hold=false;captured.resolve();await releaseApproval.promise;}
+      return approved;
+     }}});
+    }});
   }else{
    child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],
     {stdio:["ignore","pipe","pipe"],env:{...process.env,ISOC_BROWSER_POLICY:"reviewed"}});
@@ -987,7 +998,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    await state.console.locator("input[name=code]").fill(invitation);
    await state.console.getByRole("button",{name:"Sign in"}).click();
    await state.console.getByRole("heading",{name:"Signed in as "+name}).waitFor({timeout:10000});
-   if(genericApp){
+   if(genericTarget){
     await state.console.locator("input[name=genericOrigin]").fill(genericApp.origin);
     await state.console.getByRole("button",{name:"Save web application"}).click();
     // With a pending OAuth resume the console continues straight to the approval page; otherwise it shows the saved origin.
@@ -995,7 +1006,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    }else{
     await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
     await state.console.locator("input[name=account]").fill(account);
-    await state.console.getByRole("button",{name:"Save"}).click();
+    await state.console.getByRole("button",{name:"Save",exact:true}).click();
    }
    if(resume){
     await state.console.getByRole("heading",{name:"Approve MCP connection"}).waitFor({timeout:15000});
@@ -1004,7 +1015,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     state.console=await context.newPage();
     await state.console.goto(origin+"/native-login/member/");
    }
-   if(!genericApp)await state.console.getByText(account,{exact:false}).first().waitFor({timeout:15000});
+   if(!genericTarget)await state.console.getByText(account,{exact:false}).first().waitFor({timeout:15000});
    return state;
   };
   // Wrong invitation never signs in.
@@ -1017,9 +1028,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   assert.equal(await intruderPage.getByRole("heading",{name:/Signed in as/}).count(),0);
   await intruder.close();
 
-  const members=await Promise.all((genericTarget?[alice]:[alice,bob]).map(member));
+  const members=await Promise.all((genericTarget||profileChange?[alice]:[alice,bob]).map(member));
   const [a,b]=members;
-  if(!genericTarget)for(const user of users.slice(2))members.push(await member(user));
+  if(!genericTarget&&!profileChange)for(const user of users.slice(2))members.push(await member(user));
   const baseline=saturate?memorySnapshot(pid):null;
 
   // Each member approves their own connection at the same time.
@@ -1043,12 +1054,32 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   };
   await Promise.all(members.slice(0,2).map(approve));
 
+  if(profileChange){
+   let timeout;
+   try{
+    await Promise.race([captured.promise,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error("Approval did not capture the target")),15000);})]);
+    const tab=await a.context.newPage();
+    await tab.goto(origin+"/native-login/member/");
+    if(genericTarget){
+     await tab.locator("input[name=address]").fill("127.0.0.1:"+dpPortA);
+     await tab.locator("input[name=account]").fill(a.account);
+     await tab.getByRole("button",{name:"Save",exact:true}).click();
+     await tab.getByText(a.account,{exact:false}).first().waitFor();
+    }else{
+     await tab.locator("input[name=genericOrigin]").fill(genericApp.origin);
+     await tab.getByRole("button",{name:"Save web application"}).click();
+     await tab.getByText(genericApp.origin,{exact:true}).waitFor();
+    }
+    await tab.close();
+   }finally{clearTimeout(timeout);releaseApproval.resolve();}
+  }
+
   const linkOf=async state=>{
    const link=state.console.getByRole("link",{name:"Open trusted login 1"});
    await link.waitFor({timeout:60000});
    return {link,href:await link.getAttribute("href")};
   };
-  if(!genericTarget){
+  if(!genericTarget&&!profileChange){
    const [aliceLink,bobLink]=await Promise.all([linkOf(a),linkOf(b)]);
    assert.notEqual(aliceLink.href,bobLink.href);
    // Each console lists only its own link.
@@ -1074,7 +1105,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    state.listing=state.console;state.console=state.consent;
   };
   await Promise.all(members.slice(0,2).map(view));
-  if(!genericTarget)assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
+  if(!genericTarget&&!profileChange)assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
 
   if(authenticate){
    const activate=async state=>{
@@ -1145,7 +1176,29 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.ok(body.result,JSON.stringify(body));
     return body.result;
    };
-   if(genericApp){
+   const viewerAtCapture=a.console.url();
+   const assertReplacement=async()=>{
+    const firstViewer=new URL(viewerAtCapture).pathname;
+    const firstProfiles=await owned(pid);
+    assert.equal(firstProfiles.length,1);
+    const before=genericTarget?hits.A:genericApp.state.signedOutStarts??0;
+    const revoked=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{client_id:clientId,token:a.refreshToken}});
+    assert.equal(revoked.status(),200);
+    a.console=a.listing;
+    await approve(a);
+    await view(a);
+    assert.notEqual(new URL(a.console.url()).pathname,firstViewer);
+    assert.doesNotMatch(out,/"event":"native_approval","reason":"native_adopted"/u);
+    assert.ok((genericTarget?hits.A:genericApp.state.signedOutStarts)>before,"the replacement origin received its browser's request");
+    const replacement=await owned(pid);
+    assert.equal(replacement.length,1);
+    assert.ok(!replacement.includes(firstProfiles[0]),"first browser profile disposed");
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.deepEqual(await owned(pid),[]);
+   };
+   if(profileChange&&!genericTarget){await activate(a);await assertReplacement();return;}
+   if(genericTarget){
     const parse=result=>JSON.parse(result.content[0].text);
     const waitForFrame=async color=>{
      await a.console.waitForFunction(expected=>{
@@ -1176,6 +1229,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const viewerUrl=a.console.url();
     await a.console.getByRole("button",{name:"Return control"}).click();
     await connectMcp(a);
+    if(profileChange){await assertReplacement();return;}
     for(const name of ["authenticate","auth_status"])
      assert.deepEqual(parse(await call(a,name,{})),{status:"OK",browser_control_available:true,action:"NONE"});
     const snapshot=parse(await call(a,"browser_snapshot",{}));
@@ -2269,3 +2323,7 @@ test("D09 removing a member and sending SIGHUP ends that member's running sessio
  {timeout:180000},t=>runService(t,{authenticate:true,revoke:true}));
 test("D09 idle real sessions are closed by the inactivity limit with DP logout and complete cleanup",
  {timeout:180000},t=>runService(t,{authenticate:true,idle:true}));
+
+for(const [direction,genericTarget] of [["DP to generic",false],["generic to DP",true]])
+ test("D09 profile changes while approval is pending: "+direction,{timeout:180000},
+  t=>runService(t,{authenticate:true,genericTarget,profileChange:direction}));

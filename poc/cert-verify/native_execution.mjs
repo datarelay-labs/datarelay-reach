@@ -5,7 +5,6 @@ import {spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {access,lstat} from "node:fs/promises";
 import {constants} from "node:fs";
-import {createProofCommands} from "./proof_commands.mjs";
 const binaries=new Map(["debug","release"].map(profile=>[
  profile,fileURLToPath(new URL(`../rust-core/target/${profile}/native_execution`,import.meta.url))
 ]));
@@ -25,6 +24,7 @@ export async function openRustExecution(binding,{initiallyAuthenticated=true,onI
  const binary=binaries.get(profile);
  if(!await checkRustExecution(profile))throw Error("Native execution unavailable");
  if(typeof initiallyAuthenticated!=="boolean"||typeof onInvalidated!=="function"||!Number.isSafeInteger(callTimeoutMs)||callTimeoutMs<1||callTimeoutMs>120000)throw Error("Invalid trusted execution configuration");
+ const {createProofCommands}=await import("./proof_commands.mjs");
  const commands=createProofCommands(binding);
  const child=spawn(binary,[initiallyAuthenticated?"--verified-binding":"--anonymous-fixture"],{stdio:["pipe","pipe","ignore"],env:{LANG:"C"}});
  let started=false,terminal=false,terminating=false,closing=false,notified=false,exited=false,pending=null,next=0,closePromise,startTimer;

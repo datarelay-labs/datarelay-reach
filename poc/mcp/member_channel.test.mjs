@@ -283,13 +283,13 @@ test("an invalid roster reload leaves the current roster untouched",async()=>{
 
 
 test("review UI is available only for a current owner binding with a matching manual contract",async()=>{
- const {createBrowserReviewChannel}=await import("./browser_review_channel.mjs");
+ const {browserReviewPath,createBrowserReviewChannel}=await import("./browser_review_channel.mjs");
  const {channel}=build();
  const review=createBrowserReviewChannel({origin,authorizeOwner:channel.authorizeOwner});
  const router=express.Router();
  router.use(review.router);
  router.use(async(req,res,next)=>{
-  res.locals.browserReviewAvailable=await review.available(req);
+  if(await review.available(req))res.locals.browserReviewPath=browserReviewPath;
   return channel.router(req,res,next);
  });
  const web=await serve(router);
@@ -343,5 +343,34 @@ test("a member saves an approved generic origin without a DP account and admissi
   assert.equal(await channel.admit({}, {member:"alice"}),null);
   assert.equal(await channel.admit({}, {member:"bob"}),null);
   lease.release();
+ }finally{await web.close();await channel.close();}
+});
+
+test("member target forms keep generic and DP origins exclusive through admission",async()=>{
+ const {createDpTargetPolicy}=await import("./dp_target.mjs");
+ const genericOrigin="https://app.example.test";
+ let peerPin=pinFor(2);
+ const dpPolicy=createDpTargetPolicy({genericTargets:[{origin:genericOrigin,pin:pinFor(1)}],
+   resolve:async()=>["93.184.216.34"],probe:async()=>({authorized:true,hostnameOk:true,pin:peerPin})});
+ const {channel}=build({genericEnabled:true,dpPolicy});
+ const web=await serve(channel.router);
+ try{
+  const cookie=cookieOf(await signIn(web,"alice",code("a")));
+  for(const address of ["app.example.test","APP.EXAMPLE.TEST:443","https://app.example.test:443","app.example.test."])
+   assert.equal((await setTarget(web,cookie,{address,account:"alice-dp"})).status,400,address);
+  assert.equal((await setTarget(web,cookie,{genericOrigin})).status,400);
+  assert.equal(await channel.admit({}, {member:"alice"}),null);
+  peerPin=pinFor(1);
+  assert.equal((await setTarget(web,cookie,{genericOrigin})).status,303);
+  const generic=await channel.admit({}, {member:"alice"});
+  assert.equal(generic.generic,true);
+  assert.equal(generic.profileKey,channel.profileKey("alice"));
+  generic.release();
+  assert.equal((await setTarget(web,cookie,{address:"dp.example.test",account:"alice-dp"})).status,303);
+  assert.equal((await setTarget(web,cookie,{genericOrigin:"https://dp.example.test"})).status,400);
+  const dp=await channel.admit({}, {member:"alice"});
+  assert.equal(dp.account,"alice-dp");
+  assert.notEqual(dp.profileKey,generic.profileKey);
+  dp.release();
  }finally{await web.close();await channel.close();}
 });

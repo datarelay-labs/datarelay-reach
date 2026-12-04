@@ -11,7 +11,6 @@ import {open,constants} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
-import {reviewedBrowserReads} from "../browser/reviewed_browser_reads.mjs";
 import {createMemberChannel} from "../mcp/member_channel.mjs";
 import {createDpTargetPolicy,parseGenericTargets} from "../mcp/dp_target.mjs";
 import {installGracefulShutdown} from "./graceful_shutdown.mjs";
@@ -71,9 +70,12 @@ export async function readRoster(path,options){
    throw fail("INVALID_LAUNCHER_INPUT");
  try{
   parseGenericTargets(raw.genericTargets);
+  const reviewed=raw.reviewedBrowserReads===undefined?[]:options?.deferReviewed?
+    raw.reviewedBrowserReads:(await import("../browser/reviewed_browser_reads.mjs")).reviewedBrowserReads(raw.reviewedBrowserReads);
+  if(!Array.isArray(reviewed))throw fail("INVALID_LAUNCHER_INPUT");
   return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
   ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets}),
-  reviewedBrowserReads:reviewedBrowserReads(raw.reviewedBrowserReads)}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
+  reviewedBrowserReads:reviewed}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
@@ -166,18 +168,19 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
  if(config.maxSessions>10)throw fail("SERVICE_CAPACITY_EXCEEDS_TEN");
- const roster=await readRoster(membersPath,{uid});
+ const reviewed=(process.env.ISOC_BROWSER_POLICY||"universal")==="reviewed";
+ const roster=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
  const ready=await preflight(config);
  if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");
  let ownerChannel;
  try{
-  const genericTargets=(process.env.ISOC_BROWSER_POLICY||"universal")==="universal"?roster.genericTargets??[]:[];
+  const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs,
-   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:genericTargets.length>0});
+   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:!reviewed&&genericTargets.length>0});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
- try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}
+ try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:reviewed?roster.reviewedBrowserReads:[],rawReviewedReads:reviewed?undefined:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
@@ -186,7 +189,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
   if(reloading)return;
   reloading=true;
   try{
-   const fresh=await readRoster(membersPath,{uid});
+   const fresh=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
    const {ended,...result}=ownerChannel.reload(fresh.members);
    // A removed or re-keyed member's running and pending connections end now, not at their own limits.
    let revoked=0;

@@ -1,3 +1,5 @@
+import {init,parse} from "es-module-lexer";
+import {adapterData,adapterFile,withoutAdapter} from "./adapter_boundary_fixture.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
@@ -29,23 +31,87 @@ test("an effect gate over the universal adapter blocks nothing and records no de
  assert.equal(gate.stats().blocked,0);
 });
 
-// UB09 ratchet: Core modules must not import product-adapter modules. Existing violations are listed explicitly and
-// may only shrink; a new Core-to-adapter import fails this test.
-test("Core modules do not import adapter modules (UB09 ratchet)",async()=>{
- const adapters=/^(?:dp_adapter|dp_session_auth|dp_browser_surfaces|dp_browser_tools|read_catalog|reviewed_[a-z_]+|public_native_operations|bound_identity|tenant_role_proof|native_chart_proof|[a-z_]+_permit|playwright_policy|post_install_audit)\.mjs$/;
- const core=["universal_policy.mjs","pinned_browser_proxy.mjs","pinned_transport.mjs","effect_gate.mjs","request_diagnostics.mjs",
-   "request_path_label.mjs","playwright_semantics.mjs","session_artifacts.mjs","playwright_session.mjs",
-   "playwright_navigation.mjs","download_format.mjs","playwright_capture.mjs","playwright_protected_view.mjs","../mcp/browser_tools.mjs"];
- const knownViolations=new Set();
- const found=new Set();
- for(const file of core){
-   const source=await readFile(new URL(file,import.meta.url),"utf8");
-   const imports=/^(?:import|export)\s+[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^import\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/gmu;
-   for(const [,staticImport,sideEffect,dynamicImport] of source.matchAll(imports)){
-     const imported=(staticImport??sideEffect??dynamicImport).split("/").at(-1);
-     if(adapters.test(imported))found.add(file+">"+imported);
+// Traverse the reusable modules below the conditional production wiring. The resolver test
+// also exercises the production wiring itself under the generic admissions profile.
+async function adapterDependencies(roots,read=url=>readFile(url,"utf8")){
+ await init;
+ const visited=new Set(),violations=[];
+ async function visit(url){
+   if(visited.has(url.href))return;
+   visited.add(url.href);
+   const source=await read(url);
+   const [imports]=parse(source,url.pathname);
+   for(const entry of imports){
+     if(entry.d===-2)continue; // import.meta
+     if(entry.n===undefined){
+       violations.push(url.pathname+": computed import "+source.slice(entry.ss,entry.se));
+       continue;
+     }
+     if(adapterFile(entry.n)){
+       violations.push(url.pathname+" > "+entry.n);
+       continue;
+     }
+     if(entry.n.startsWith(".")||entry.n.startsWith("file:")||entry.n.startsWith("/")){
+       const target=new URL(entry.n,url);
+       if(/\.[cm]?js$/u.test(target.pathname))await visit(target);
+     }
+   }
+   // Review literal file paths outside import declarations as well (for example, readFile(new URL(...))).
+   for(const match of source.matchAll(/(["'`])([^"'`\r\n]+\.json)\1/gu)){
+     if(adapterData.test(match[2])&&!imports.some(entry=>entry.ss<=match.index&&match.index<entry.se))
+       violations.push(url.pathname+" > "+match[2]);
    }
  }
- assert.deepEqual([...found].filter(item=>!knownViolations.has(item)),[],"new Core to adapter import");
- assert.deepEqual([...knownViolations].filter(item=>!found.has(item)),[],"remove resolved violation from the list");
+ for(const url of roots)await visit(url);
+ return violations;
+}
+
+test("Core modules do not import adapter modules (UB09 ratchet)",async()=>{
+ const roots=["./browser_binding.mjs","../cert-verify/browser_controller.mjs","../mcp/browser_gateway.mjs",
+   "../mcp/member_channel.mjs","../mcp/dp_target.mjs"];
+ assert.deepEqual(await adapterDependencies(roots.map(file=>new URL(file,import.meta.url))),[]);
+});
+
+test("UB09 production generic composition starts and lists tools without adapter files",async()=>{
+ const {registerHooks}=await import("node:module");
+ const hook=registerHooks(withoutAdapter(adapterFile));
+ try{
+   await import("../cert-verify/launcher.mjs");
+   const {createPlaywrightController}=await import("../cert-verify/playwright_controller.mjs");
+   const {openPlaywrightBinding}=await import("./playwright_binding.mjs");
+   const {createReadMcpServer}=await import("../mcp/native_read_batch.mjs");
+   const {Client}=await import("../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js");
+   const {InMemoryTransport}=await import("../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js");
+   const controller=createPlaywrightController({resource:"https://gateway.invalid/mcp",authorizeOwner:async()=>null,
+     admit:async()=>null,publishLogin:async()=>false,ownerChannelReady:async()=>true,loginTtlMs:1000,sessionTtlMs:1000,policyProfile:"universal"});
+   assert.equal(await controller.ready(),true);
+   assert.equal(typeof openPlaywrightBinding,"function");
+   const {server}=await createReadMcpServer(null,{policyProfile:"universal",browserControlAvailable:()=>true,
+     browserUi:{observe:async()=>{},act_ref:async()=>{},capture:async()=>{}}});
+   const client=new Client({name:"generic-test",version:"1"}),[ct,st]=InMemoryTransport.createLinkedPair();
+   try{
+     await server.connect(st);
+     await client.connect(ct);
+     assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name),
+       ["auth_status","authenticate","browser_observe","browser_act_ref","browser_capture"]);
+   }finally{await client.close();await server.close();await controller.close();}
+ }finally{hook.deregister();}
+});
+
+
+test("UB09 closure detects planted adapter dependency edges",async()=>{
+ const cases=[
+   ["  import './dp_adapter.mjs';",{}],
+   ["export {adapter} from './dp_adapter.mjs';",{}],
+   ["import('./dp_adapter.mjs');",{}],
+   ["import './helper.mjs';",{"helper.mjs":"import './dp_adapter.mjs';"}],
+   ['import(`./${name}.mjs`);',{}],
+   ["readFile(new URL('./dp_ui_api_vocabulary.json',import.meta.url));",{}]
+ ];
+ for(const [entry,files] of cases){
+   const sources={"entry.mjs":entry,...files};
+   const violations=await adapterDependencies([new URL("file:///fixture/entry.mjs")],
+     url=>sources[url.pathname.split("/").at(-1)]);
+   assert.equal(violations.length,1,entry);
+ }
 });

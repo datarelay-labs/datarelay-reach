@@ -30,7 +30,7 @@ test("read failure does not skip cleanup, logout is not replayed",async()=>{
 test("a promoted native operation times out without exposing late results or dispatching again",async()=>{
  let release,calls=0;
  const invalidations=[];
- const {server}=createReadMcpServer({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})},{
+ const {server}=await createReadMcpServer({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})},{
    readTimeoutMs:15,onInvalidated:reason=>invalidations.push(reason),executeNativeOperation:()=>{
      calls++;
      return new Promise(resolve=>{release=resolve;});
@@ -51,7 +51,7 @@ test("a promoted native operation times out without exposing late results or dis
 
 test("logout deadline is unknown, local binding closed, and duplicate call never replays",async()=>{
  let calls=0,release;
- const {server,gateway}=createReadMcpServer({status:async()=>({authenticated:true}),
+ const {server,gateway}=await createReadMcpServer({status:async()=>({authenticated:true}),
    compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},
    {logoutCurrent:()=>{calls++;return new Promise(r=>{release=r;});},logoutTimeoutMs:15});
  const [ct,st]=InMemoryTransport.createLinkedPair();
@@ -77,7 +77,7 @@ test("authenticated MCP resource delivery preserves original PNG bytes and does 
  let auth=true,calls=0;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
  const capture={status:"OK",data:{id,uri,mime_type:"image/png",bytes:png.length}};
- const {server}=createReadMcpServer(proof,{browserUi:{capture:async()=>capture},readArtifact:async requested=>{
+ const {server}=await createReadMcpServer(proof,{browserUi:{capture:async()=>capture},readArtifact:async requested=>{
    calls++;
    return requested===id&&auth?{status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length},bytes:Buffer.from(png)}}:
      {status:"NOT_OBSERVED"};
@@ -112,7 +112,7 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
    actions.push(input);
    return input.surface==="cases"?{status:"OK",data:{surface:"cases"}}:{status:"INVALID_INPUT"};
  },evaluate:async()=>{throw Error("must never be exposed");}};
- const {server}=createReadMcpServer(proof,{browserUi});
+ const {server}=await createReadMcpServer(proof,{browserUi});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"browser-fixture",version:"0.0.1"});
  const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
@@ -139,7 +139,7 @@ test("artifact_view returns a bounded image for model vision with the same owner
  let auth=true,calls=0;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
  const audit=[];
- const {server}=createReadMcpServer(proof,{onAudit:event=>audit.push(event),readArtifact:async requested=>{
+ const {server}=await createReadMcpServer(proof,{onAudit:event=>audit.push(event),readArtifact:async requested=>{
    calls++;
    if(!auth)return {status:"AUTH_REQUIRED"};
    if(requested===id)return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length,width:1,height:1,sha256:"a".repeat(64)},bytes:Buffer.from(png)}};
@@ -188,7 +188,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
  const wholeSha=createHash("sha256").update(original).digest("hex");
  let auth=true;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
- const {server}=createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
+ const {server}=await createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
    {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:size,sha256:wholeSha},bytes:Buffer.from(original)}}:{status:"NOT_OBSERVED"}});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"artifact-chunk-fixture",version:"0.0.1"});
@@ -251,7 +251,7 @@ test("approved download artifacts keep original text bytes and reject wrong scop
    sha256:createHash("sha256").update(original).digest("hex")};
  let auth=true,corrupt=false;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
- const {server}=createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
+ const {server}=await createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
    {status:"OK",data:{metadata,bytes:corrupt?Buffer.alloc(original.length,65):Buffer.from(original)}}:{status:"NOT_OBSERVED"}});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"download-fixture",version:"0.0.1"});
@@ -279,7 +279,7 @@ test("universal listing is product-agnostic and the reviewed listing matches Rev
    "wait","fill","search","keypress","scroll","capture","batch"];
  const browserUi=Object.fromEntries(operations.map(operation=>[operation,ok]));
  for(const policyProfile of ["universal","reviewed"]){
-  const {server}=createReadMcpServer(proof,{policyProfile,browserUi,executeNativeOperation:ok,readArtifact:ok,logoutCurrent:ok});
+  const {server}=await createReadMcpServer(proof,{policyProfile,browserUi,executeNativeOperation:ok,readArtifact:ok,logoutCurrent:ok});
   const [ct,st]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:"browser-listing-fixture",version:"0.0.1"});
   try{
@@ -312,7 +312,7 @@ test("universal listing is product-agnostic and the reviewed listing matches Rev
 test("generic authenticate and auth_status report browser control without native authentication proof",async()=>{
  let available=false;
  const unexpected=()=>assert.fail("unexpected native proof call");
- const {server}=createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+ const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
    policyProfile:"universal",browserControlAvailable:async()=>available});
  const client=new Client({name:"generic-control-test",version:"1"});
  const [ct,st]=InMemoryTransport.createLinkedPair();
@@ -336,7 +336,7 @@ for(const configured of [false,true]){
   const startedCleanup=new Promise(resolve=>{started=resolve;});
   const cleanup=new Promise(resolve=>{release=resolve;});
   const unexpected=()=>assert.fail("DP dispatch consulted");
-  const {server}=createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+  const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
    policyProfile:"universal",browserControlAvailable:()=>true,
    executionBackend:configured?{invoke:unexpected,active:()=>true}:null,
    logoutBrowser:()=>{calls++;started();return cleanup;}
@@ -360,7 +360,7 @@ for(const configured of [false,true]){
 }
 
 test("generic logout reports an unknown outcome when cleanup is not acknowledged",async()=>{
- const {server}=createReadMcpServer(null,{
+ const {server}=await createReadMcpServer(null,{
   policyProfile:"universal",browserControlAvailable:()=>true,logoutBrowser:async()=>false
  });
  const client=new Client({name:"generic-cleanup-test",version:"1"});
@@ -376,7 +376,7 @@ test("generic logout reports an unknown outcome when cleanup is not acknowledged
 test("universal artifact delivery acknowledges only returned byte ranges",async()=>{
  const id="12345678-aaaa-bbbb-cccc-1234567890aa",size=1024*1024+10;
  const delivered=[],proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})};
- const {server}=createReadMcpServer(proof,{policyProfile:"universal",readArtifact:async(requested,options)=>{
+ const {server}=await createReadMcpServer(proof,{policyProfile:"universal",readArtifact:async(requested,options)=>{
    assert.equal(requested,id);
    assert.deepEqual(options,{deferDelivery:true});
    return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:size},bytes:Buffer.alloc(size)},

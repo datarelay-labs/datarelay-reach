@@ -1,3 +1,4 @@
+import {projectReviewedObject} from "./reviewed_artifact_scope.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -8,7 +9,7 @@ const origin="https://fixture.invalid";
 
 test("artifact retrieval preserves PNG bytes and rechecks the current session",async()=>{
  let authenticated=true;
- const make=()=>createSessionArtifacts({origin,verify:async()=>({authenticated})});
+ const make=()=>createSessionArtifacts({origin,projectObject:projectReviewedObject,verify:async()=>({authenticated})});
  const first=make(),other=make();
  try{
    const result=first.store(png,"dashboard",true);

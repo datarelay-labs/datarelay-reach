@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createRequestPathLabel,isRequestPathLabel,isRequestRouteShape,routeShape} from "./request_path_label.mjs";
+import {createRequestPathLabel,isRequestPathLabel,isRequestRouteShape,routeShape} from "./dp_request_labels.mjs";
 import {sanitizeRequestDiagnostic,createRequestDiagnostics} from "./request_diagnostics.mjs";
 
 test("route shape reveals only fixed DP route vocabulary and masks every other segment",()=>{
@@ -22,7 +22,8 @@ test("route shape reveals only fixed DP route vocabulary and masks every other s
 
 test("diagnostics carry a route shape beside the keyed alias and refuse unsafe shapes",()=>{
  const events=[];
- const record=createRequestDiagnostics(event=>events.push(event));
+ const labels={labelPath:createRequestPathLabel(),validPath:isRequestPathLabel,validShape:isRequestRouteShape,routeShape};
+ const record=createRequestDiagnostics(event=>events.push(event),labels);
  record({request:{url:new URL("https://dp.invalid/api/custom_objects/chart/AbC123xyz?secret=1"),method:"GET",fetchDest:"empty",fetchSite:"same-origin"},
    mode:"HUMAN_VERIFIED",source:"policy",reason:"denied",status:403,ms:3});
  assert.equal(events.length,1);
@@ -31,8 +32,8 @@ test("diagnostics carry a route shape beside the keyed alias and refuse unsafe s
  assert.equal(JSON.stringify(events[0]).includes("AbC123xyz"),false);
  assert.equal(JSON.stringify(events[0]).includes("secret"),false);
  const base={event:"browser_request",binding:"a".repeat(24),mode:"AI",method:"GET",path:"route:"+"b".repeat(24),category:"read",destination:"empty",source:"policy",reason:"denied",status:403,ms:1};
- assert.equal(sanitizeRequestDiagnostic({...base,shape:"/api/cases/:x"})?.shape,"/api/cases/:x");
- assert.equal(sanitizeRequestDiagnostic({...base,shape:"/api/cases/real-id-1"}),null);
+ assert.equal(sanitizeRequestDiagnostic({...base,shape:"/api/cases/:x"},labels)?.shape,"/api/cases/:x");
+ assert.equal(sanitizeRequestDiagnostic({...base,shape:"/api/cases/real-id-1"},labels),null);
  assert.equal("shape" in sanitizeRequestDiagnostic(base),false);
  const label=createRequestPathLabel();
  assert.equal(isRequestPathLabel(label("/api/tenant_groups")),true);

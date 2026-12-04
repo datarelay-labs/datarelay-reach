@@ -10,7 +10,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,generic=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,createSessionAuth,createAdapter=null,policyProfile="reviewed"}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,policyProfile="reviewed"}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
@@ -118,7 +118,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(phase==="AI")browserClosed();
     return unavailable();
   }
-  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal"});
+  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal",projectObject});
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
     status:verifyAI,compareVisibleIdentifier:markActivity(expected=>expected==null?verifyAI():unavailable())});
@@ -148,7 +148,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
     const pending=uploads.request({...target,account:fingerprint});
     return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,filename:pending.filename,
-      review_path:"/native-login/browser-review/",expires_at:pending.expires_at}}:{status:"FILE_TRANSFER_UNAVAILABLE"};
+      review_path:reviewPath,expires_at:pending.expires_at}}:{status:"FILE_TRANSFER_UNAVAILABLE"};
   }
   async function executeBrowserUpload(target,element,stillCurrent,timeout){
     if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
@@ -229,7 +229,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
     const pending=effects.request({...target,account:fingerprint});
     return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,summary:pending.summary,
-      review_path:"/native-login/browser-review/",expires_at:pending.expires_at}}:{status:"EFFECT_NOT_REVIEWED"};
+      review_path:reviewPath,expires_at:pending.expires_at}}:{status:"EFFECT_NOT_REVIEWED"};
   }
   async function executeBrowserEffect(target,element,stillCurrent,timeout){
     if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
