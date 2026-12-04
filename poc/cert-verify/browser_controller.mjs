@@ -124,4 +124,3 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    }
  });
 }
-
