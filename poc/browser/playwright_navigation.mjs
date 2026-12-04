@@ -142,6 +142,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
   const togglable=new Set(["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]);
   // Run one interaction inside an effect lease and report what the request boundary refused during it.
+  // The status string stays EFFECT_BLOCKED for any gateway-refused request. This says what was refused: only reads
+  // (the action may have been delivered and a document may have loaded) or an effect. Counts only; no request detail.
+  function denialSummary(blocked){
+    const counts={effect:0,read:0,render:0,navigation:0};
+    for(const item of blocked)if(Object.hasOwn(counts,item.class))counts[item.class]++;
+    const kind=counts.effect===0?"READ_DENIED":counts.read+counts.render+counts.navigation===0?"EFFECT_BLOCKED":"MIXED";
+    return {kind,source:"GATEWAY_POLICY",counts};
+  }
   function blockedRequests(armedOnly=false){
     return (effectGate?.drainBlocked?.()??[]).filter(item=>!armedOnly||item.armed).slice(0,8)
       .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
@@ -162,8 +170,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     // denied. Keep the verified document available for observation/readiness.
     if(blocked.length){
       if(keepNavigation&&outcome?.status==="OK")
-        return {...outcome,data:{...outcome.data,diagnostic_status:"EFFECT_BLOCKED",blocked}};
-      return {status:"EFFECT_BLOCKED",data:{...describe,blocked}};
+        return {...outcome,data:{...outcome.data,diagnostic_status:"EFFECT_BLOCKED",denial:denialSummary(blocked),blocked}};
+      return {status:"EFFECT_BLOCKED",data:{...describe,denial:denialSummary(blocked),blocked}};
     }
     if(failure)throw failure;
     return outcome;
@@ -387,7 +395,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const blocked=blockedRequests();
           const failures=requestFailures();
           const diagnostic=failures.length?{request_failures:failures.slice(-8),diagnostic_scope:"recent_session"}:{};
-          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope:"recent_session",blocked}};
+          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope:"recent_session",denial:denialSummary(blocked),blocked}};
           if(failures.length)return {status:"OK",data:{...data,...diagnostic}};
 
         }

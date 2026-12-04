@@ -48,3 +48,16 @@ Unchanged: all effects, login submissions, native grants, tenant/owner scopes, o
 - Pre-existing, not changed: reviewed `readApis` routes accept arbitrary query strings; AI-mode native markers on
   reads are resolved by the adapter chain; AI-mode raw-API document navigation is governed by the navigation layer.
 - Closure requires one owner login on the deployed candidate; the new `shape` field attributes any remaining denial.
+
+## Cases click reported as EFFECT_BLOCKED (second commit)
+
+Root cause in `playwright_navigation.mjs`: an action arms the effect gate, dispatches the event, waits for network
+settle, then drains every request the gate refused during the window and reports `EFFECT_BLOCKED` for any of them,
+including *read-class* denials. On a Cases click the SPA navigates (the later capture reports surface `cases`) and
+re-issues the application-shell reads, which the policy denied; those two reads were reported as an effect block.
+Event delivery and the page load were therefore fine; the denied reads were the problem, and the status hid that.
+
+Change (additive, status contract unchanged): results that carry blocked requests now include
+`data.denial = {kind: READ_DENIED | EFFECT_BLOCKED | MIXED, source: GATEWAY_POLICY, counts}`; tool descriptions tell the
+caller to confirm completion with `ready`. Descriptors, statuses and masking are unchanged. A click is still not
+reported as complete on dispatch or URL change; `ready` with exact UI witnesses remains the completion check.

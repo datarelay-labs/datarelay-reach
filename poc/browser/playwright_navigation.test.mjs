@@ -193,6 +193,7 @@ test("explicit navigation reports denied document and resource requests without 
  const result=await ui.navigate({surface:"cases"});
  assert.equal(result.status,"EFFECT_BLOCKED");
  assert.equal(result.data.blocked.length,1);
+ assert.equal(result.data.denial.kind,"READ_DENIED");
  const {id,...descriptor}=result.data.blocked[0];
  assert.ok(id);
  assert.match(descriptor.path,/^route:[a-f0-9]{24}$/u);
@@ -206,6 +207,7 @@ test("explicit navigation reports denied document and resource requests without 
  assert.equal(partial.status,"OK");
  assert.equal(partial.data.surface,"cases");
  assert.equal(partial.data.diagnostic_status,"EFFECT_BLOCKED");
+ assert.equal(partial.data.denial.kind,"READ_DENIED");
  assert.equal(partial.data.blocked[0].path,descriptor.path);
  assert.equal(url,origin+"/cases","successful navigation is retained");
 });
@@ -284,4 +286,26 @@ test("partial readiness distinguishes recent upstream and policy failures withou
  ui.clearClientState();
  assert.equal((await ui.ready(input)).data.request_failures,undefined);
  assert.equal(navigations,0);
+});
+
+// A gateway-refused request is reported as EFFECT_BLOCKED for compatibility. The result also says whether only
+// reads were denied (the action itself may have been delivered and a page may have loaded) or an effect was blocked.
+test("blocked-request reports separate denied reads from blocked effects without changing the status contract",async()=>{
+ const origin="https://fixture.invalid";
+ const absent={count:async()=>0};
+ const page={url:()=>origin+"/home",locator:()=>absent,getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
+ const args={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const read={method:"GET",url:new URL("/api/data?cust_id=private",origin),fetchDest:"empty",fetchSite:"same-origin"};
+ const effect={method:"POST",url:new URL("/api/data",origin),fetchDest:"empty",fetchSite:"same-origin",body:Buffer.from('{"private":1}')};
+ for(const [requests,kind,counts] of [[[read],"READ_DENIED",{effect:0,read:1,render:0,navigation:0}],
+    [[effect],"EFFECT_BLOCKED",{effect:1,read:0,render:0,navigation:0}],
+    [[read,effect],"MIXED",{effect:1,read:1,render:0,navigation:0}]]){
+   const gate=createEffectGate();
+   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+   for(const request of requests)assert.equal(gate.allow(request),false);
+   const result=await ui.ready(args);
+   assert.equal(result.status,"EFFECT_BLOCKED",kind);
+   assert.deepEqual(result.data.denial,{kind,source:"GATEWAY_POLICY",counts},kind);
+   assert.equal(JSON.stringify(result).includes("private"),false,kind);
+ }
 });
