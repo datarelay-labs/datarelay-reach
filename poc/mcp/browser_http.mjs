@@ -91,11 +91,12 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      phase="body";
      try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);
-     if(clientGone)return reject(res,408,"client_disconnected");
+     if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
      if(entry){
        phase="authorize";
        try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
-       if(closing||entries.get(sid)!==entry)return reject(res,404);
+       if(closing||entries.get(sid)!==entry)return reject(res,404,"session_not_found",SESSION_GONE);
+       if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
        if(req.method==="POST"){
          let finish;
          const completed=new Promise(resolve=>{finish=resolve;});
@@ -119,7 +120,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
        if(previous){await previous.server.close().catch(()=>{});await previous.dispose().catch(()=>{});}
      }
-     if(clientGone)return reject(res,408,"client_disconnected");
+     if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
+     if(closing)return reject(res,503);
      if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409,"session_exists");
      if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429,"capacity");
      phase="allocation";

@@ -187,7 +187,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  // The new roster is applied at once. Revocations of removed or re-keyed members run concurrently, each bounded by
  // its own cleanup limit, and never hold up another member or a later reload; a signal that arrives while a
  // reload is still reading the file is coalesced into one follow-up reload, never dropped.
- let reloading=false,reloadAgain=false;
+ let reloading=false,reloadAgain=false,signalsStopped=false;
  const reloadFailed=error=>log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
  const onReload=async()=>{
   if(reloading){reloadAgain=true;return;}
@@ -197,22 +197,24 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
     reloadAgain=false;
     try{
      const fresh=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
+     if(signalsStopped)return;
      const {ended,...result}=ownerChannel.reload(fresh.members);
      const members=ownerChannel.memberIds().length;
      void Promise.all(ended.map(id=>Promise.resolve().then(()=>runtime.revokeMember?.(id)).then(count=>count??0)))
       .then(counts=>log(JSON.stringify({event:"roster_reloaded",members,...result,revoked:counts.reduce((sum,count)=>sum+count,0)})),reloadFailed);
-    }catch(error){reloadFailed(error);}
-   }while(reloadAgain);
+    }catch(error){if(!signalsStopped)reloadFailed(error);}
+   }while(reloadAgain&&!signalsStopped);
   }finally{reloading=false;}
  };
  const onOccupancy=()=>log(JSON.stringify({event:"occupancy",...occupancy(runtime)}));
  const stopSignals=()=>{
+  signalsStopped=true;
   processHandle.removeListener("SIGHUP",onReload);
   processHandle.removeListener("SIGUSR2",onOccupancy);
  };
  processHandle.on("SIGHUP",onReload);
  processHandle.on("SIGUSR2",onOccupancy);
- const installed=installGracefulShutdown(runtime,{process:processHandle,
+ const installed=installGracefulShutdown({close:()=>{stopSignals();return runtime.close();}},{process:processHandle,
    onResult:result=>{stopSignals();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code,...(result.reason?{reason:result.reason,cleanup:cleanupCounts(runtime)}:{})}));}});
  const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopSignals();return installed.dispose(...args);}});
  log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions,

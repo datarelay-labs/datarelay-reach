@@ -76,7 +76,7 @@ const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 let pointerTimer, recentPoint, pointerEpoch = 0;
 // Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
-let failedInputs = 0;
+let failedInputs = 0, acknowledgedFailures = 0;
 const flushLimitMs = 30000;
 let nextFrame, rendering = false;
 const queue = [];
@@ -242,11 +242,15 @@ async function pump() {
 }
 function enqueue(action) {
   if (stopped || returning) return;
+  if (action.kind !== "move") submit.textContent = "Return control";
   const last = queue[queue.length - 1];
   if (action.kind === "text" && last?.kind === "text" && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
   else if (queue.length < 500) queue.push(action);
-  else if (action.kind !== "move") status.textContent = "Input is backed up. Wait a moment, then try again.";
+  else if (action.kind !== "move") {
+    failedInputs++;
+    status.textContent = "Input is backed up. Wait a moment, then try again.";
+  }
   void pump();
 }
 // The product accepts printable text only: line breaks, tabs and other control characters are dropped here
@@ -308,7 +312,7 @@ stage.addEventListener("wheel",event=>{
 },{passive:false});
 document.getElementById("input").addEventListener("submit",event=>{
   event.preventDefault();
-  if (stopped || !input.value) return;
+  if (stopped || returning || !input.value) return;
   const text = input.value;
   input.value = "";
   sendText(text);
@@ -337,22 +341,33 @@ async function checkReadiness() {
 }
 submit.addEventListener("click",async()=>{
   if (stopped || returning) return;
+  if (composing) {
+    status.textContent = "Finish entering text before returning control.";
+    return;
+  }
+  flushCapture();
   returning = true;
   submit.disabled = cancel.disabled = true;
   // What was typed just before the hand-back must reach the product first.
   // The wait ends when the queue is flushed and acknowledged, bounded by this viewer's own limit. If input is
   // still unacknowledged then, or one was refused meanwhile, control stays here and says why.
-  const failedBefore = failedInputs;
   let flushed = true;
   for (let waited = 0; pumping || queue.length; waited += 25) {
     if (waited >= flushLimitMs) { flushed = false; break; }
     await pause(25);
   }
-  if (!flushed || failedInputs !== failedBefore) {
+  if (stopped) return;
+  if (!flushed || failedInputs !== acknowledgedFailures) {
     returning = false;
     cancel.disabled = false;
     submit.disabled = false;
-    status.textContent = "Your last input has not reached the page yet. Wait a moment, then choose Return control again.";
+    if (!flushed) {
+      status.textContent = "Input is still being sent. Wait a moment, then choose Return control again.";
+    } else {
+      acknowledgedFailures = failedInputs;
+      submit.textContent = "Return control without that input";
+      status.textContent = "Some input has not reached the page. Re-enter it if needed before returning control.";
+    }
     return;
   }
   status.textContent = GENERIC ? "Returning browser control…" : "Verifying sign-in…";

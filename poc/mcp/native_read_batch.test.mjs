@@ -418,6 +418,10 @@ test("C06 a browser operation that never answers returns a typed timeout, invali
    assert.equal(timedOut.isError,true);
    assert.deepEqual(JSON.parse(timedOut.content[0].text),{status:"OPERATION_TIMEOUT"});
    assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+   for(const name of ["auth_status","authenticate"]){
+     const status=await client.callTool({name,arguments:{}});
+     assert.deepEqual(JSON.parse(status.content[0].text),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"});
+   }
    release({status:"OK",data:{late:"must not be exposed"}});
    const again=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
    assert.deepEqual(JSON.parse(again.content[0].text),{status:"AUTH_REQUIRED"});
@@ -488,4 +492,28 @@ test("A6 whole-resource artifact reads on one binding are bounded; excess reader
    const solo=client.readResource({uri});await settle();gates.splice(0).forEach(release=>release());
    assert.equal((await solo).contents[0].mimeType,"image/png");
  }finally{for(const release of gates.splice(0))release();await client.close();await server.close();}
+});
+
+test("a stalled artifact proof cannot hold whole-read slots and requests indefinitely",async()=>{
+ const uri="isoc-artifact://capture/12345678-aaaa-bbbb-cccc-123456789000";
+ const invalidations=[],gates=[];
+ const {server}=await createReadMcpServer(null,{
+   policyProfile:"universal",browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
+   readArtifact:()=>new Promise(resolve=>gates.push(resolve)),
+   onInvalidated:reason=>invalidations.push(reason)
+ });
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-timeout",version:"1"});
+ try{
+   await server.connect(st);await client.connect(ct);
+   const reads=[1,2].map(()=>client.readResource({uri},{timeout:500}));
+   const results=await Promise.allSettled(reads);
+   for(const result of results){
+     assert.equal(result.status,"rejected");
+     assert.match(result.reason.message,/Artifact unavailable/);
+   }
+   assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+   await assert.rejects(client.readResource({uri}),/Artifact unavailable/);
+   assert.equal(gates.length,2);
+ }finally{gates.forEach(resolve=>resolve({status:"ARTIFACT_UNAVAILABLE"}));await client.close();await server.close();}
 });

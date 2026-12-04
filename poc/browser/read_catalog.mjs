@@ -1443,7 +1443,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         leaseUpdate={expected:p.expected,value:p.value};
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
-      const read=async(path,max,body=null)=>{
+      const read=async(path,max,body=null,probe=false)=>{
         const manualRun=athManual!==null&&body!==null&&
           path==="/api/alert_watchers/run_playbook/"+encodeURIComponent(athManual.id);
         const draftPreview=parserDraft!==null&&body!==null&&path==="/api/connector-dl/api/v1/parsers/dryrun";
@@ -1460,7 +1460,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const controller=new AbortController();
         const timer=setTimeout(()=>controller.abort(),manualRun||draftPreview?65000:8000);
         try {
-          const r=await fetch(path,{method:body===null?"GET":parserBulk||draftFinalize||customActivation?"PUT":"POST",credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json",...(nativeEffect&&((dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||
+          const r=await fetch(path,{method:body===null?"GET":parserBulk||draftFinalize||customActivation?"PUT":"POST",credentials:"same-origin",redirect:probe?"manual":"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json",...(nativeEffect&&((dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||
             (chartCreate!==null&&path==="/api/custom_objects/chart")||
             (caseComment!==null&&caseComment.comment_id===undefined&&path==="/api/cases/"+encodeURIComponent(caseComment.id)+"/comments")||
             (watchlist!==null&&path==="/api/lookups")||
@@ -1474,15 +1474,22 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
-            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})}).catch(()=>{throw new Error("Native upstream unavailable");});
-          if(r.status!==200&&!(createObject&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
+            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})}).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
+          if(r.status!==200&&!(createObject&&r.status===201)){
+            // Once a status is known, a broken response body cannot change that verdict.
+            try{await r.body?.cancel();}catch(error){if(!probe)throw error;}
+            return {status:r.status};
+          }
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
           const reader=r.body.getReader();
           const decoder=new TextDecoder("utf-8",{fatal:true});
           let length=0,text="";
           try {
             for(;;){
-              const {done,value}=await reader.read();
+              const {done,value}=await reader.read().catch(error=>{
+                if(probe&&error?.name==="TypeError")throw new Error("Native upstream unavailable");
+                throw error;
+              });
               if(done) break;
               length+=value.length;
               if(length>max){await reader.cancel();throw new Error("Response too large");}
@@ -1492,18 +1499,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             return {status:r.status,body:JSON.parse(text)};
           }finally{reader.releaseLock();}
         }catch(error){
-          if(error?.name==="AbortError")throw new Error("Native upstream unavailable");
+          if(probe&&error?.name==="AbortError")throw new Error("Native upstream unavailable");
           throw error;
         }finally{clearTimeout(timer);}
       };
-      const build=await read("/auth/build_hash",65536);
+      const identityProbe=["auth.status","user.current"].includes(op.id);
+      const build=await read("/auth/build_hash",65536,null,identityProbe);
       const value=build.body?.data;
       if(build.status>=500) throw new Error("Native upstream unavailable");
       if(build.status!==200||typeof value!=="string"||!value||value.length>4096) throw new Error("Build unavailable");
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))))
         .map(x=>x.toString(16).padStart(2,"0")).join("");
       if(hash!==buildDigest) throw new Error("Unsupported product build");
-      const auth=await read("/auth/is_authenticated",65536);
+      const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
@@ -5034,7 +5042,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           language_match:recognized&&locale.language===expected};
       }
       if(!authenticated) return {authenticated:false,identity_match:false};
-      const r=await read(path,262144);
+      const r=await read(path,262144,null,true);
       if(r.status>=500) throw new Error("Native upstream unavailable");
       const data=r.body?.data;
       const recognized=!!data&&typeof data==="object"&&["name","email","user_id"].some(k=>typeof data[k]==="string"&&data[k].length>0);

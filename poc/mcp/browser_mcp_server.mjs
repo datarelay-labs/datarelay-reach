@@ -113,6 +113,21 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
  const canUseBinding=()=>!transportClosed&&!operationTimedOut&&(generic?!logoutResult:
    executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
+ const operationExpired=Symbol("operation expired");
+ function invalidateOperation(){
+   if(operationTimedOut)return;
+   operationTimedOut=true;
+   gateway.close();
+   try{onInvalidated("OPERATION_TIMEOUT");}catch{}
+ }
+ async function withOperationDeadline(operation){
+   let timer;
+   try{
+     return await Promise.race([operation,new Promise(resolve=>{
+       timer=setTimeout(()=>resolve(operationExpired),browserOperationTimeoutMs);
+     })]);
+   }finally{clearTimeout(timer);}
+ }
  const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
  const artifactScheme="isoc-artifact://capture/",downloadScheme="isoc-artifact://download/";
@@ -139,7 +154,12 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    if(wholeReads>=maxWholeReads)return {status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"};
    wholeReads++;
-   try{return await artifactReadUnbounded(id,options);}finally{wholeReads--;}
+   try{
+     const read=await withOperationDeadline(artifactReadUnbounded(id,options));
+     if(read!==operationExpired)return read;
+     invalidateOperation();
+     return {status:"ARTIFACT_UNAVAILABLE"};
+   }finally{wholeReads--;}
  }
  async function artifactReadUnbounded(id,{previewLimit=null,offset,whole=false}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
@@ -202,26 +222,22 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(browserTool){
      let result={status:"AUTH_REQUIRED"};
      if(canUseBinding()){
-       let timer;
        try{
          // A renderer that stays alive but stops answering must not hold the operation, and the member's HTTP
          // request, until browser expiry: the operation has its own deadline. Its late result is discarded, and the
          // binding is invalidated so the bearer is revoked and the slot is freed by the normal terminal cleanup.
          const operation=Promise.resolve().then(()=>browserTool.operation==="snapshot"&&emptyArgs(args)?
            browserUi.snapshot():browserUi[browserTool.operation](args));
-         const expired=Symbol("expired");
-         result=await Promise.race([operation,new Promise(resolve=>{timer=setTimeout(()=>resolve(expired),browserOperationTimeoutMs);})]);
-         if(result===expired){
-           operationTimedOut=true;
+         result=await withOperationDeadline(operation);
+         if(result===operationExpired){
+           invalidateOperation();
            result={status:"OPERATION_TIMEOUT"};
            operation.then(late=>{if(Buffer.isBuffer(late?.image))late.image.fill(0);},()=>{});
-           try{onInvalidated("OPERATION_TIMEOUT");}catch{}
          }else if(!canUseBinding()){
            if(Buffer.isBuffer(result.image))result.image.fill(0);
            result={status:"AUTH_REQUIRED"};
          }
        }catch{result={status:"BROWSER_UNAVAILABLE"};}
-       finally{clearTimeout(timer);}
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:browserTool.name,operation:null,
        status:result.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}

@@ -265,3 +265,38 @@ test("C03 SIGHUP applies the roster at once, revokes every removed member concur
   started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("disposing launcher signal handlers cancels an in-flight roster reload",async()=>{
+ const paths=await workspace(),f=fakes();
+ let started;
+ try{
+  started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+  await addMember(paths.membersPath,"carol");
+  f.proc.emit("SIGHUP");
+  f.proc.emit("SIGHUP");
+  started.shutdown.dispose();
+  // Wait for the in-flight filesystem work to complete.
+  await new Promise(resolve=>setTimeout(resolve,100));
+  assert.deepEqual(f.state.channel.memberIds(),["alice","bob"]);
+  assert.equal(f.lines.filter(line=>line.includes("roster_reload")).length,0);
+ }finally{started?.shutdown.dispose();await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("roster reload is disabled while runtime shutdown is still draining",async()=>{
+ const paths=await workspace(),f=fakes();
+ let started,release,closing;
+ const entered=new Promise(resolve=>{closing=resolve;});
+ try{
+  started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,
+   openRuntime:async(...args)=>({...await f.openRuntime(...args),close:async()=>{
+    closing();
+    await new Promise(resolve=>{release=resolve;});
+   }})});
+  await addMember(paths.membersPath,"carol");
+  const shutdown=started.shutdown.stop();
+  await entered;
+  assert.equal(f.proc.emit("SIGHUP"),false);
+  release();
+  await shutdown;
+ }finally{release?.();await started?.shutdown.stop();await rm(paths.dir,{recursive:true,force:true});}
+});

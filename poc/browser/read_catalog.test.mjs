@@ -4,6 +4,12 @@ import {createHash} from "node:crypto";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {operation,createReadProof,buildDigest,browserRead} from "./read_catalog.mjs";
+// The same auth endpoints are used by standalone proof reads and by in-operation checks.
+function assertFixtureRedirect(url,options){
+ if(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"].includes(url))
+   assert.ok(["manual","error"].includes(options.redirect));
+ else assert.equal(options.redirect,"error");
+}
 test("catalog is fixed to two read-only operations",()=>{
   assert.deepEqual(operation("auth.status"),{id:"auth.status",path:"/auth/is_authenticated",method:"GET",requiresAuth:false});
   assert.equal(operation("user.current").requiresAuth,true);
@@ -1696,7 +1702,7 @@ test("connector activation checks identity, tenant, unique native target and sav
  const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
@@ -1766,7 +1772,7 @@ test("report schedule uses an approved tenant destination and verifies saved del
  const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
@@ -1844,7 +1850,7 @@ test("IDS network update uses native presets and preserves the rest of the senso
  const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
@@ -1924,7 +1930,7 @@ test("log filter creation resolves the tenant and source, then verifies unassign
  const oldLocation=globalThis.location,oldFetch=globalThis.fetch;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
@@ -2002,7 +2008,7 @@ test("Cluster Health rule creation verifies the organization rule and configured
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
@@ -2069,7 +2075,7 @@ test("Auto Triage rename preserves scope, credentials and operational configurat
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2140,7 +2146,7 @@ test("detection profile writes verify settings and preserve tenant assignments",
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2252,7 +2258,7 @@ test("saved query test uses native execution and returns scoped match evidence o
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2318,7 +2324,7 @@ test("syslog verification checks the parser and normalized sample without releas
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2397,7 +2403,7 @@ test("adding log source addresses preserves routing and verifies the full saved 
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2472,7 +2478,7 @@ test("built-in parser activation checks native success and stable identity witho
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -2548,7 +2554,7 @@ test("custom traffic application creation verifies native criteria and no assign
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
@@ -2619,7 +2625,7 @@ test("traffic group creation and updates verify tenant-visible applications and 
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   assert.equal(options.redirect,"error");
+   assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
    if(url==="/auth/build_hash")return response({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
@@ -5985,12 +5991,13 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let build,auth,user;
  globalThis.location={origin};
- globalThis.fetch=async url=>{
+ const fetchFixture=async url=>{
    const answer=url==="/auth/build_hash"?build:url==="/auth/is_authenticated"?auth:user;
    if(answer instanceof Error)throw answer;
    return answer();
  };
- const reset=()=>{build=()=>response({data:"fixture-build"});auth=()=>response({isAuthenticated:true});user=()=>response({data:identity});};
+ globalThis.fetch=fetchFixture;
+ const reset=()=>{globalThis.fetch=fetchFixture;build=()=>response({data:"fixture-build"});auth=()=>response({isAuthenticated:true});user=()=>response({data:identity});};
  const abort=Object.assign(new Error("This operation was aborted"),{name:"AbortError"});
  try{
   reset();
@@ -6009,6 +6016,24 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
   await assert.rejects(browserRead(identityArgs),/Native upstream unavailable/,"503 on the identity read");
   reset();user=new TypeError("Failed to fetch");
   await assert.rejects(browserRead(identityArgs),/Native upstream unavailable/,"network error on the identity read");
+  const interrupted=status=>new Response(new ReadableStream({
+    start(controller){controller.error(status===401?abort:new TypeError("Connection reset"));}
+  }),{status,headers:{"content-type":"application/json"}});
+  reset();auth=()=>interrupted(200);
+  await assert.rejects(browserRead(statusArgs),/Native upstream unavailable/);
+  reset();auth=()=>interrupted(401);
+  await assert.rejects(browserRead(statusArgs),/Invalid native auth state/);
+  reset();auth=()=>new Response(Uint8Array.of(255),{headers:{"content-type":"application/json"}});
+  await assert.rejects(browserRead(statusArgs),error=>error instanceof TypeError);
+  // Browsers expose manual redirects as opaque redirect responses. Redirects to sign-in
+  // must not be mistaken for the fetch rejection produced by redirect:"error".
+  reset();
+  globalThis.fetch=async(url,options)=>{
+    if(url==="/auth/build_hash")return build();
+    if(options.redirect==="error")throw new TypeError("Failed to fetch");
+    return {type:"opaqueredirect",status:0,body:null};
+  };
+  await assert.rejects(browserRead(statusArgs),/Invalid native auth state/);
   // Explicit denials keep their existing terminal outcomes.
   for(const code of [401,403]){
     reset();auth=()=>response({},code);
