@@ -329,3 +329,46 @@ test("generic authenticate and auth_status report browser control without native
    }
  }finally{await client.close();await server.close();}
 });
+
+for(const configured of [false,true]){
+ test("generic logout acknowledges cleanup through "+(configured?"configured dispatch":"JS fallback"),async()=>{
+  let calls=0,release,started;
+  const startedCleanup=new Promise(resolve=>{started=resolve;});
+  const cleanup=new Promise(resolve=>{release=resolve;});
+  const unexpected=()=>assert.fail("DP dispatch consulted");
+  const {server}=createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+   policyProfile:"universal",browserControlAvailable:()=>true,
+   executionBackend:configured?{invoke:unexpected,active:()=>true}:null,
+   logoutBrowser:()=>{calls++;started();return cleanup;}
+  });
+  const client=new Client({name:"generic-logout-test",version:"1"});
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  try{
+   await server.connect(st);await client.connect(ct);
+   assert.ok((await client.listTools()).tools.some(tool=>tool.name==="logout"));
+   const call=async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+   assert.deepEqual(await call("logout",{extra:true}),{status:"INVALID_INPUT"});
+   const result=call("logout");
+   await startedCleanup;
+   assert.deepEqual(await call("auth_status"),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"});
+   release(true);
+   assert.deepEqual(await result,{status:"OK",browser_cleanup_complete:true});
+   assert.deepEqual(await call("logout"),{status:"OK",browser_cleanup_complete:true});
+   assert.equal(calls,1);
+  }finally{release(false);await client.close();await server.close();}
+ });
+}
+
+test("generic logout reports an unknown outcome when cleanup is not acknowledged",async()=>{
+ const {server}=createReadMcpServer(null,{
+  policyProfile:"universal",browserControlAvailable:()=>true,logoutBrowser:async()=>false
+ });
+ const client=new Client({name:"generic-cleanup-test",version:"1"});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ try{
+  await server.connect(st);await client.connect(ct);
+  const result=await client.callTool({name:"logout",arguments:{}});
+  assert.equal(result.isError,true);
+  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OUTCOME_UNKNOWN"});
+ }finally{await client.close();await server.close();}
+});

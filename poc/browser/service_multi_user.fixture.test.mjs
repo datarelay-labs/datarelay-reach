@@ -25,6 +25,7 @@ import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mj
 import {startServiceLauncher} from "../cert-verify/launcher.mjs";
 import {openConfiguredPlaywrightRuntime} from "../cert-verify/deployment_config.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
+import {startApp} from "./generic_fixture_app.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
@@ -68,7 +69,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -79,7 +80,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   return t.skip("native runtime prerequisites are not installed here");
  }
  const dir=await mkdtemp(join(tmpdir(),"isoc-service-"));
- let child,browser,service,out="",err="";
+ let child,browser,service,genericApp,out="",err="";
  const servers=[];
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
  const viewerStreams=new Set();
@@ -845,8 +846,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    }
    return res.writeHead(403,{"content-type":"application/json"}).end("{}");
   });
-  const dpServerA=synthetic(dpA,"A"),dpServerB=synthetic(dpB,"B");
-  await listen(dpServerA,dpPortA);await listen(dpServerB,dpPortB);servers.push(dpServerA,dpServerB);
+  if(genericTarget)genericApp=await startApp("a",undefined,{signIn:true});
+  else{
+   const dpServerA=synthetic(dpA,"A"),dpServerB=synthetic(dpB,"B");
+   await listen(dpServerA,dpPortA);await listen(dpServerB,dpPortB);servers.push(dpServerA,dpServerB);
+  }
   const frontServer=https.createServer({key:front.key,cert:front.cert},(req,res)=>{
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
@@ -888,6 +892,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const [alice,bob]=users;
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
+  if(genericApp)roster.genericTargets=[{origin:genericApp.origin,pin:genericApp.pin}];
   roster.captureSurfaces=reuse||readBundle?["dashboard","page"]:["dashboard"];
   if(reuse||readBundle){
    const reviewed=(id,path,build=buildDigest)=>({id,origin:"https://127.0.0.1:"+dpPortA,
@@ -924,13 +929,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
     processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
      openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
-      openBinding:options=>openPlaywrightBinding({...options,...(useDefaultPolicy?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
+      ...(!genericTarget?{openBinding:options=>openPlaywrightBinding({...options,...(useDefaultPolicy?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
        // Chromium, native identity checks, hand-back, Rust and MCP remain real.
        const evaluate=info.page.evaluate.bind(info.page);
        info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
        return options.attachHuman(info);
-      }})
+      }})}:{})
      }})});
   }else{
    child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],
@@ -982,9 +987,16 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    await state.console.locator("input[name=code]").fill(invitation);
    await state.console.getByRole("button",{name:"Sign in"}).click();
    await state.console.getByRole("heading",{name:"Signed in as "+name}).waitFor({timeout:10000});
-   await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
-   await state.console.locator("input[name=account]").fill(account);
-   await state.console.getByRole("button",{name:"Save"}).click();
+   if(genericApp){
+    await state.console.locator("input[name=genericOrigin]").fill(genericApp.origin);
+    await state.console.getByRole("button",{name:"Save web application"}).click();
+    // With a pending OAuth resume the console continues straight to the approval page; otherwise it shows the saved origin.
+    if(!resume)await state.console.getByText(genericApp.origin,{exact:true}).waitFor({timeout:15000});
+   }else{
+    await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
+    await state.console.locator("input[name=account]").fill(account);
+    await state.console.getByRole("button",{name:"Save"}).click();
+   }
    if(resume){
     await state.console.getByRole("heading",{name:"Approve MCP connection"}).waitFor({timeout:15000});
     assert.doesNotMatch(await state.console.content(),new RegExp(invitation+"|"+account));
@@ -992,7 +1004,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     state.console=await context.newPage();
     await state.console.goto(origin+"/native-login/member/");
    }
-   await state.console.getByText(account,{exact:false}).first().waitFor({timeout:15000});
+   if(!genericApp)await state.console.getByText(account,{exact:false}).first().waitFor({timeout:15000});
    return state;
   };
   // Wrong invitation never signs in.
@@ -1005,9 +1017,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   assert.equal(await intruderPage.getByRole("heading",{name:/Signed in as/}).count(),0);
   await intruder.close();
 
-  const [a,b]=await Promise.all([member(alice),member(bob)]);
-  const members=[a,b];
-  for(const user of users.slice(2))members.push(await member(user));
+  const members=await Promise.all((genericTarget?[alice]:[alice,bob]).map(member));
+  const [a,b]=members;
+  if(!genericTarget)for(const user of users.slice(2))members.push(await member(user));
   const baseline=saturate?memorySnapshot(pid):null;
 
   // Each member approves their own connection at the same time.
@@ -1029,27 +1041,29 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    await page.locator("button[value=approve]").click({noWaitAfter:true});
    state.consent=page;
   };
-  await Promise.all([approve(a),approve(b)]);
+  await Promise.all(members.slice(0,2).map(approve));
 
   const linkOf=async state=>{
    const link=state.console.getByRole("link",{name:"Open trusted login 1"});
    await link.waitFor({timeout:60000});
    return {link,href:await link.getAttribute("href")};
   };
-  const [aliceLink,bobLink]=await Promise.all([linkOf(a),linkOf(b)]);
-  assert.notEqual(aliceLink.href,bobLink.href);
-  // Each console lists only its own link.
-  assert.equal(await a.console.getByRole("link",{name:/Open trusted login/}).count(),1);
-  assert.equal(await b.console.getByRole("link",{name:/Open trusted login/}).count(),1);
-  assert.ok(!(await a.console.content()).includes(bobLink.href.split("/").filter(Boolean).at(-1)));
-  assert.equal((await owned(pid)).length,2,"one private browser per member");
+  if(!genericTarget){
+   const [aliceLink,bobLink]=await Promise.all([linkOf(a),linkOf(b)]);
+   assert.notEqual(aliceLink.href,bobLink.href);
+   // Each console lists only its own link.
+   assert.equal(await a.console.getByRole("link",{name:/Open trusted login/}).count(),1);
+   assert.equal(await b.console.getByRole("link",{name:/Open trusted login/}).count(),1);
+   assert.ok(!(await a.console.content()).includes(bobLink.href.split("/").filter(Boolean).at(-1)));
+   assert.equal((await owned(pid)).length,2,"one private browser per member");
 
-  // A member cannot open another member's login viewer.
-  const foreign=await b.context.newPage();
-  const denied=await foreign.goto(aliceLink.href);
-  assert.ok(denied.status()>=400,"foreign viewer must be refused, got "+denied.status());
-  assert.equal(await foreign.locator("#screen").count(),0);
-  await foreign.close();
+   // A member cannot open another member's login viewer.
+   const foreign=await b.context.newPage();
+   const denied=await foreign.goto(aliceLink.href);
+   assert.ok(denied.status()>=400,"foreign viewer must be refused, got "+denied.status());
+   assert.equal(await foreign.locator("#screen").count(),0);
+   await foreign.close();
+  }
 
   // Each member reaches their own DP through their own viewer.
   // "Continue" moves the SAME tab to the member's own trusted sign-in; nobody hunts for a link.
@@ -1059,8 +1073,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    if(saturate)state.firstFrameMs=await state.consent.evaluate(()=>performance.getEntriesByName("fixture-first-viewer-frame")[0]?.startTime);
    state.listing=state.console;state.console=state.consent;
   };
-  await Promise.all([view(a),view(b)]);
-  assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
+  await Promise.all(members.slice(0,2).map(view));
+  if(!genericTarget)assert.ok(hits.A>0&&hits.B>0,"each member's browser reached their own DP");
 
   if(authenticate){
    const activate=async state=>{
@@ -1094,7 +1108,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const callback=new URL(state.callbackUrl);
     assert.equal(callback.searchParams.get("state"),state.name);
     const code=callback.searchParams.get("code");
-    assert.ok(code,"synthetic identity passed native verification");
+    assert.ok(code,genericTarget?"browser control passed grant validation":"synthetic identity passed native verification");
 
     const response=await state.context.request.post(origin+"/token",{ignoreHTTPSErrors:true,form:{
      grant_type:"authorization_code",client_id:clientId,code,code_verifier:state.verifier,
@@ -1131,6 +1145,92 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.ok(body.result,JSON.stringify(body));
     return body.result;
    };
+   if(genericApp){
+    const parse=result=>JSON.parse(result.content[0].text);
+    const waitForFrame=async color=>{
+     await a.console.waitForFunction(expected=>{
+      const screen=document.getElementById("screen");
+      if(!screen?.naturalWidth)return false;
+      const canvas=new OffscreenCanvas(1,1),ctx=canvas.getContext("2d");
+      ctx.drawImage(screen,screen.naturalWidth-4,screen.naturalHeight-4,1,1,0,0,1,1);
+      return expected.every((value,i)=>Math.abs(value-ctx.getImageData(0,0,1,1).data[i])<12);
+     },color,{timeout:15000});
+    };
+    const submit=async value=>{
+     const screen=a.console.locator("#screen");
+     const {width,height}=await screen.evaluate(img=>({width:img.clientWidth,height:img.clientHeight}));
+     // The frame is a downscaled capture of a 1280x720 page, so aim by page position: the fixture input centre is at (106,90).
+     await screen.click({position:{x:106*width/1280,y:90*height/720}});
+     await a.console.keyboard.insertText(value);
+     await a.console.keyboard.press("Enter");
+    };
+    stage="generic password and MFA";
+    await waitForFrame([64,96,128]);
+    assert.equal(genericApp.state.signedOutStarts,1);
+    await submit("fixture-password");
+    await waitForFrame([128,64,96]);
+    await submit("314159");
+    await waitForFrame([255,255,255]);
+    assert.equal(genericApp.state.completedSignIns,1);
+    assert.equal(genericApp.state.signedInLoads,1);
+    const viewerUrl=a.console.url();
+    await a.console.getByRole("button",{name:"Return control"}).click();
+    await connectMcp(a);
+    for(const name of ["authenticate","auth_status"])
+     assert.deepEqual(parse(await call(a,name,{})),{status:"OK",browser_control_available:true,action:"NONE"});
+    const snapshot=parse(await call(a,"browser_snapshot",{}));
+    assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+    assert.ok(snapshot.data.items.some(item=>item.name==="Inventory"),JSON.stringify(snapshot));
+
+    const profiles=await owned(pid);
+    assert.equal(profiles.length,1);
+    const priorGrant={...a};
+    const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{client_id:clientId,token:a.refreshToken}});
+    assert.equal(revoke.status(),200);
+    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
+    await approve(a);
+    await connectMcp(a);
+    assert.match(out,/"event":"native_approval","reason":"native_adopted"/u);
+    assert.deepEqual(await owned(pid),profiles);
+    assert.equal(genericApp.state.completedSignIns,1);
+
+    const target={surface:"page",path:"/preferences"};
+    assert.equal(parse(await call(a,"browser_navigate",target)).status,"OK");
+    const observation=parse(await call(a,"browser_observe",{view:"interactive"}));
+    assert.equal(observation.status,"OK",JSON.stringify(observation));
+    const button=observation.data.items.find(item=>item.name==="Save preferences");
+    assert.ok(button,JSON.stringify(observation));
+    const action=parse(await call(a,"browser_act_ref",{kind:"click",revision:observation.data.revision,ref:button.ref}));
+    assert.equal(action.status,"OK",JSON.stringify(action));
+    assert.equal(action.data.outcome,"DISPATCHED");
+    assert.equal(genericApp.state.preferencePosts,1);
+    assert.ok(action.data.request_failures.some(item=>item.source==="upstream"&&item.status===403),JSON.stringify(action));
+    const denied=parse(await call(a,"browser_snapshot",{}));
+    assert.equal(denied.status,"OK",JSON.stringify(denied));
+    assert.ok(denied.data.items.some(item=>item.name==="Only owners can save preferences"),JSON.stringify(denied));
+
+    assert.deepEqual(parse(await call(a,"logout",{})),{status:"OK",browser_cleanup_complete:true});
+    assert.deepEqual(await owned(pid),[]);
+    assert.equal((await rpc(a,"tools/list",{})).status(),401);
+    const refresh=await a.context.request.post(origin+"/token",{ignoreHTTPSErrors:true,form:{
+     grant_type:"refresh_token",client_id:clientId,refresh_token:a.refreshToken,resource:config.resource}});
+    assert.equal(refresh.status(),400);
+    assert.equal((await refresh.json()).error,"invalid_grant");
+    const retired=await a.context.request.get(viewerUrl,{ignoreHTTPSErrors:true,maxRedirects:0});
+    assert.ok(retired.status()>=400);
+    const signedOutStarts=genericApp.state.signedOutStarts;
+    a.console=a.listing;
+    await approve(a);
+    await view(a);
+    await waitForFrame([64,96,128]);
+    assert.ok(genericApp.state.signedOutStarts>signedOutStarts);
+    assert.equal(genericApp.state.completedSignIns,1);
+    assert.equal(service.runtime.stats().runtimeStarts,0);
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.deepEqual(await owned(pid),[]);
+    return;
+   }
    const measureAi=async(group,batched)=>{
     const target={surface:"dashboard"};
     const steps=[
@@ -2146,6 +2246,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   service?.shutdown.dispose();
   await service?.runtime.close();
   await browser?.close();
+  await genericApp?.close();
   for(const server of servers)await new Promise(resolve=>{server.closeAllConnections?.();server.close(resolve);});
   await rm(dir,{recursive:true,force:true});
  }
@@ -2154,6 +2255,8 @@ test("two members connect at once to different DPs, stay isolated, and each refu
  {timeout:180000},t=>runService(t));
 test("D09 the default browser dispatches an unreviewed control after hand-back and shows the target denial",
  {timeout:180000},t=>runService(t,{authenticate:true,useDefaultPolicy:true}));
+test("D09 generic target uses the viewer, adopts browser control, and cleans up on logout",
+ {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true}));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
 test("D09 reviewed read bundle authorizes dynamic navigation once per member connection",

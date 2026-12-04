@@ -20,7 +20,7 @@ const tools=[
    type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={}){
+export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={}){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -28,10 +28,11 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
  // A transport reconnect must not close the owner-bound Rust runtime.
  // Only the trusted enrollment owner can dispose that runtime.
  let transportClosed=false;
- const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
  const universal=policyProfile==="universal";
  const generic=browserControlAvailable!==null;
+ const gateway=generic||executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
  if(generic&&(!universal||typeof browserControlAvailable!=="function"))throw Error("Trusted browser control check required");
+ if(logoutBrowser!==null&&(!generic||typeof logoutBrowser!=="function"))throw Error("Trusted browser cleanup required");
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
  const instructions=browserFirst?[
    universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
@@ -80,7 +81,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    return tool;
  }):tools;
  const listed=generic?[...runtimeTools,
-  {name:"authenticate",description:"Check browser control. Sign in to the web application through the trusted viewer",inputSchema:empty}]:
+  {name:"authenticate",description:"Check browser control. Sign in to the web application through the trusted viewer",inputSchema:empty},
+  ...(logoutBrowser?[{name:"logout",description:"Revoke this connection and remove its isolated browser profile",inputSchema:empty}]:[])]:
  lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
@@ -100,14 +102,17 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
      return {status:"OK",authenticated:r.authenticated,action:r.authenticated?"NONE":"SIGN_IN_VIA_TRUSTED_WEB"};
    }
    if(!logoutResult){
-     gateway.close();
-     try{onInvalidated("LOGOUT");}catch{}
+     if(!generic){
+       gateway.close();
+       try{onInvalidated("LOGOUT");}catch{}
+     }
      logoutResult=(async()=>{
        let timer;
        try{
-         const r=await Promise.race([Promise.resolve().then(logoutCurrent),new Promise(resolve=>{
+         const r=await Promise.race([Promise.resolve().then(generic?logoutBrowser:logoutCurrent),new Promise(resolve=>{
            timer=setTimeout(()=>resolve(null),logoutTimeoutMs);
          })]);
+         if(generic)return r===true?{status:"OK",browser_cleanup_complete:true}:{status:"OUTCOME_UNKNOWN"};
          return r?.native_logout_verified===true&&r?.post_logout_read_denied===true?
            {status:"OK",native_logout_verified:true,post_logout_read_denied:true}:
            {status:"OUTCOME_UNKNOWN"};
@@ -118,8 +123,8 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
    return logoutResult;
  }
  const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
- const canUseBinding=()=>!transportClosed&&
-   (executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
+ const canUseBinding=()=>!transportClosed&&(generic?!logoutResult:
+   executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
  const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
  const artifactScheme="isoc-artifact://capture/",downloadScheme="isoc-artifact://download/";
@@ -248,12 +253,14 @@ export function createReadMcpServer(proof,{name="isoc-native-session-poc",logout
        operation:promotedOperation?.operation.operation_id??null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
    }
-   if(generic&&["authenticate","auth_status"].includes(params.name)){
+   if(generic&&["authenticate","auth_status","logout"].includes(params.name)){
      if(!emptyArgs(args))body={status:"INVALID_INPUT"};
+     else if(params.name==="logout")body=await lifecycleCall(params.name,args);
      else{
        let available=false;
-       try{available=!transportClosed&&await browserControlAvailable()===true&&!transportClosed;}catch{}
-       body={status:"OK",browser_control_available:available,action:available?"NONE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
+       try{available=!transportClosed&&!logoutResult&&await browserControlAvailable()===true;}catch{}
+       body=transportClosed||logoutResult?{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"}:
+         {status:"OK",browser_control_available:available,action:available?"NONE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
        operation:null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}

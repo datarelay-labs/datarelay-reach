@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {waitNativeReady} from "./native_login_ready.mjs";
+import {bindingReadiness,waitBindingReady,waitNativeReady} from "./native_login_ready.mjs";
 // The deadline is generous so that a contended CI runner cannot expire the polling window before the probe is read; deadline behaviour is covered separately with an explicit tiny timeout.
 const settings=signal=>({signal,timeoutMs:10000,pollMs:1});
 test("waits for native proof, not just a login indicator",async()=>{
@@ -25,4 +25,13 @@ test("native readiness accepts a five-minute login window and no more",async()=>
  const signal=new AbortController().signal,probe=async()=>({authenticated:true,current_user_read:true});
  assert.equal(await waitNativeReady(probe,{signal,timeoutMs:300000,pollMs:1}),true);
  await assert.rejects(waitNativeReady(probe,{signal,timeoutMs:300001,pollMs:1}),/Invalid trusted readiness configuration/);
+});
+
+test("generic binding readiness polls for browser control without consulting native identity",async()=>{
+ let probes=0;
+ const binding={browserControlAvailable:async()=>++probes===3,proof:{status:()=>assert.fail("DP proof consulted")}};
+ assert.equal(await waitBindingReady(()=>bindingReadiness(binding),settings(new AbortController().signal)),true);
+ assert.equal(probes,3);
+ assert.equal(await bindingReadiness({browserControlAvailable:()=>1}),null);
+ assert.equal(await bindingReadiness({proof:{status:async()=>({authenticated:true,current_user_read:false})}}),null);
 });

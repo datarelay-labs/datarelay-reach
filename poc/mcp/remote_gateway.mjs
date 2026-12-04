@@ -4,7 +4,7 @@ import express from "express";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openPrivateHttp} from "./private_http.mjs";
-import {waitNativeReady} from "./native_login_ready.mjs";
+import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
 export async function openRemoteGateway({resource,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
@@ -69,8 +69,7 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
  }
  async function checkSignedIn(entry){
    const binding=await entry.binding;
-   const status=await binding.proof.status();
-   if(status?.binding_invalid===true||status?.authenticated!==true||status.current_user_read!==true)return false;
+   if(await bindingReadiness(binding)!==true)return false;
    // A fresh grant can reuse native sign-in and its open page. References and
    // original artifacts belong to the previous OAuth connection.
    return typeof binding.clearClientState!=="function"||binding.clearClientState()===true;
@@ -110,11 +109,11 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
      const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted;
      if(!current())return false;
      if(waitForLogin&&signal&&nativeLoginWaitMs>0){
-       const ready=await waitNativeReady(()=>current()?binding.proof.status():null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
+       const ready=await waitBindingReady(()=>current()?bindingReadiness(binding):null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
        return ready&&current();
      }
-     const status=await binding.proof.status();
-     const ok=current()&&status?.binding_invalid!==true&&status?.authenticated===true&&status.current_user_read===true;
+     const ready=await bindingReadiness(binding);
+     const ok=current()&&ready===true;
      if(ok)entry.adopted=false;
      return ok;
    }catch{note("binding_failed");return false;}
@@ -219,14 +218,30 @@ export async function openRemoteGateway({resource,redirects=[],clientMetadata={}
          void disposeNative(owner).catch(()=>{});
        }
      };
+     const generic=typeof b.browserControlAvailable==="function";
+     // The Rust proof runtime is for bindings that supply native DP witnesses.
      let executionBackend=null;
-     if(createExecutionBackend){
+     if(createExecutionBackend&&!generic){
        if(!entry.backend)entry.backend=Promise.resolve().then(()=>{if(closed||entry.disposal||invalidOwners.has(owner))throw Error("Native execution closed");return createExecutionBackend(b,{onInvalidated:invalidate});});
        executionBackend=await entry.backend;
        if(typeof executionBackend?.close!=="function"||typeof executionBackend?.active!=="function"||typeof executionBackend?.invoke!=="function")throw Error("Trusted execution backend unavailable");
        if(closed||entry.disposal||invalidOwners.has(owner)||!executionBackend.active())throw Error("Native execution closed");
      }
      return {proof:b.proof,executionBackend,readArtifact:b.readArtifact??null,browserUi:b.ui??null,policyProfile:b.policyProfile,browserControlAvailable:b.browserControlAvailable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+       logoutBrowser:generic?()=>{
+         if(!entry.browserLogout){
+           const owner=entry.owner??ownerAtAcquire;
+           if(native.get(owner)!==entry||entry.disposal||invalidOwners.has(owner))return false;
+           terminalOwners.add(owner);
+           invalidate("LOGOUT_START");
+           entry.browserLogout=disposeNative(owner).then(()=>{
+             // Drain the terminal response even when cleanup could not be confirmed.
+             void enrollment.revokeConnection(owner).catch(()=>{});
+             return native.get(owner)!==entry;
+           });
+         }
+         return entry.browserLogout;
+       }:undefined,
        logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
          try{return await b.logoutCurrent();}finally{invalidate("DISPOSED");}
        }:undefined,dispose:async()=>{}};

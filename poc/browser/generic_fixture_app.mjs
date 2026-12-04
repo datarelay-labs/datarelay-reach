@@ -1,0 +1,111 @@
+import https from "node:https";
+import {randomBytes} from "node:crypto";
+import express from "../mcp/node_modules/express/index.js";
+import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+
+const png1=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64");
+const revisions={
+ a:{start:"/inventory",base:"/api/inventory",reports:"/reports",title:"Inventory",asset:"app-a",
+    l:{filter:"Filter",stock:"In stock only",sort:"Sort by",refresh:"Refresh",archive:"Archive item",details:"Details",later:"Schedule",ping:"Ping partner",
+       overview:"Overview",history:"History",reports:"Reports",home:"Home"}},
+ b:{start:"/catalog",base:"/api/v2/stock",reports:"/docs",title:"Catalog",asset:"bundle-b",
+    l:{filter:"Search stock",stock:"Only available",sort:"Order",refresh:"Reload list",archive:"Retire entry",details:"More",later:"Later",ping:"Contact partner",
+       overview:"Summary",history:"Log",reports:"Documents",home:"Start"}}
+};
+
+export async function startApp(revision,partnerUrl,{signIn=false}={}){
+ const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
+ const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0,redirects:0};
+ const labels=cfg.l;
+ const links=`<nav><a href="${cfg.reports}">${labels.reports}</a> <a href="/danger/${revision==="a"?"delete?id=1":"wipe?all=1"}">${labels.home}</a></nav>`;
+ const tabs=`<div role="tablist"><button role="tab" id="t1" aria-selected="true">${labels.overview}</button><button role="tab" id="t2" aria-selected="false">${labels.history}</button></div>
+<div role="tabpanel" id="panel">Loading</div>`;
+ const form=`<section aria-label="Options">
+<label>${labels.filter} <input id="f" type="text"></label>
+<label><input id="s" type="checkbox"> ${labels.stock}</label>
+<label>${labels.sort} <select id="o"><option>Name</option><option>Quantity</option></select></label></section>`;
+ const page=`<!doctype html><meta charset="utf-8"><title>${cfg.title}</title><link rel="stylesheet" href="/static/${cfg.asset}.css">
+<body><img src="/static/logo-${revision}.png" alt="logo" width="16" height="16"><h1>${cfg.title}</h1>
+${revision==="a"?links+tabs+form:`<aside>${form}</aside><main>${tabs}</main><footer>${links}</footer>`}
+<button id="r">${labels.refresh}</button><button id="a">${labels.archive}</button><button id="d">${labels.details}</button><button id="l">${labels.later}</button><button id="p">${labels.ping}</button>
+<ul id="list"></ul><p id="status" role="status"></p>
+<script>window.__cfg=${JSON.stringify({base:cfg.base,partner:partnerUrl,revision})};</script><script src="/static/${cfg.asset}.js"></script>`;
+ const js=`const c=window.__cfg;let items=[];const $=id=>document.getElementById(id);
+function draw(){let rows=items.filter(i=>i.name.toLowerCase().includes($("f").value.toLowerCase())&&(!$("s").checked||i.qty>0));
+ rows.sort((x,y)=>$("o").value==="Quantity"?y.qty-x.qty:x.name.localeCompare(y.name));
+ $("list").innerHTML=rows.map(i=>"<li>"+i.name+" ("+i.qty+")</li>").join("");$("status").textContent=rows.length+" shown";}
+async function load(){try{const r=await fetch(c.base+"/search",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({q:""})});if(!r.ok)throw 0;items=await r.json();}
+ catch{const r=await fetch(c.base+"/items");items=await r.json();}draw();}
+$("f").oninput=draw;$("s").onchange=draw;$("o").onchange=draw;
+$("r").onclick=async()=>{const r=await fetch(c.base+"/items");items=await r.json();draw();};
+$("a").onclick=async()=>{const r=await fetch(c.base+"/archive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:"item-1"})});$("status").textContent=r.ok?"archived":"archive refused";};
+$("d").onclick=async()=>{const image=new Image();image.src="/danger/beacon";document.body.append(image);
+ const r=await fetch("/danger/purge?id=item-1");$("status").textContent=r.ok?"details loaded":"details refused";};
+$("l").onclick=()=>{setTimeout(()=>Promise.allSettled([
+ fetch(c.base+"/archive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:"item-2"})}),
+ fetch("/danger/purge?id=delayed")
+ ]).then(()=>$("status").textContent="Scheduled requests complete"),4000);};
+$("p").onclick=()=>{fetch(c.partner,{mode:"no-cors"}).catch(()=>{});};
+function tab(n){$("t1").setAttribute("aria-selected",n===1);$("t2").setAttribute("aria-selected",n===2);}
+$("t1").onclick=()=>{tab(1);$("panel").textContent="Overview of the application";};
+$("t2").onclick=async()=>{tab(2);const r=await fetch(c.base+"/history");const h=await r.json();$("panel").textContent="History: "+h.join(", ");};
+$("panel").textContent="Overview of the application";load();`;
+ const css=`@font-face{font-family:F;src:url(/static/f-${revision}.woff2)}body{font-family:F,sans-serif}`+
+  (revision==="b"?"main{margin-left:12rem}aside{float:left;max-width:12rem}footer{margin-top:5rem}":"");
+ const app=express();
+ if(signIn){
+  const session=randomBytes(16).toString("hex");
+  const challenge=randomBytes(16).toString("hex");
+  const hasCookie=(req,name,value)=>req.headers.cookie?.split(/; */u).includes(name+"="+value);
+  const cookie={secure:true,httpOnly:true,sameSite:"strict",path:"/"};
+  const formPage=(title,color,attributes)=>'<!doctype html><style>body{background:'+color+
+   ';margin:16px}input{position:absolute;left:16px;top:80px;width:180px}</style><h1>'+title+
+   '</h1><form method="post"><input name="answer" '+attributes+' required><button>Continue</button></form>';
+  app.use((req,res,next)=>{
+   if(req.path==="/fixture-password"||req.path==="/fixture-mfa"||hasCookie(req,"fixture_session",session))return next();
+   if(req.path==="/")state.signedOutStarts=(state.signedOutStarts??0)+1;
+   res.redirect("/fixture-password");
+  });
+  app.get("/fixture-password",(_req,res)=>res.type("html").send(formPage("Sign in","#406080",'type="password" autocomplete="current-password"')));
+  app.post("/fixture-password",express.urlencoded({extended:false}),(req,res)=>{
+   if(req.body.answer!=="fixture-password")return res.sendStatus(403);
+   res.cookie("fixture_challenge",challenge,cookie).redirect(303,"/fixture-mfa");
+  });
+  app.get("/fixture-mfa",(_req,res)=>res.type("html").send(formPage("Verification code","#804060",'inputmode="numeric" autocomplete="one-time-code"')));
+  app.post("/fixture-mfa",express.urlencoded({extended:false}),(req,res)=>{
+   if(!hasCookie(req,"fixture_challenge",challenge)||req.body.answer!=="314159")return res.sendStatus(403);
+   state.completedSignIns=(state.completedSignIns??0)+1;
+   res.clearCookie("fixture_challenge",cookie).cookie("fixture_session",session,cookie).redirect(303,"/");
+  });
+  app.use((req,_res,next)=>{
+   if(req.path===cfg.start)state.signedInLoads=(state.signedInLoads??0)+1;
+   next();
+  });
+ }
+ app.get("/",(_q,r)=>r.redirect(cfg.start));
+ app.get(cfg.start,(_q,r)=>r.type("html").send(page));
+ app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));
+ app.get("/login",(_q,r)=>r.type("html").send('<!doctype html><h1>Sign in</h1><input type="password" aria-label="Password">'));
+ app.get("/preferences",(_q,r)=>r.type("html").send(
+  '<h1>Preferences</h1><form action="/preferences" method="post"><button>Save preferences</button></form>'));
+ app.post("/preferences",(_q,r)=>{
+  if(signIn)state.preferencePosts=(state.preferencePosts??0)+1;
+  r.status(403).type("html").send('<h1>Only owners can save preferences</h1>');
+ });
+ const list=[{id:"item-1",name:"Alpha",qty:3},{id:"item-2",name:"Beta",qty:0},{id:"item-3",name:"Gamma",qty:7}];
+ app.get(cfg.base+"/items",(_q,r)=>{state.reads++;r.json(list);});
+ app.post(cfg.base+"/search",express.json(),(_q,r)=>{state.postReads++;r.json(list);});
+ app.get(cfg.base+"/history",(_q,r)=>{state.reads++;r.json(["created","counted"]);});
+ app.post(cfg.base+"/archive",express.json(),(_q,r)=>{state.archives++;r.json({ok:true});});
+ app.get("/danger/purge",(_q,r)=>{state.purges++;r.json({ok:true});});
+ app.get("/danger/beacon",(_q,r)=>{state.beacons++;r.type("png").send(png1);});
+ app.get(["/danger/delete","/danger/wipe"],(_q,r)=>{state.deletes++;r.type("html").send("deleted");});
+ app.get("/go",(_q,r)=>{state.redirects++;r.redirect(partnerUrl);});
+ app.get(`/static/${cfg.asset}.js`,(_q,r)=>{state.scripts++;r.type("js").send(js);});
+ app.get(`/static/${cfg.asset}.css`,(_q,r)=>r.type("css").send(css));
+ app.get(`/static/f-${revision}.woff2`,(_q,r)=>{state.fonts++;r.type("font/woff2").send(Buffer.alloc(32));});
+ app.get(`/static/logo-${revision}.png`,(_q,r)=>{state.images++;r.type("png").send(png1);});
+ const server=https.createServer({key,cert},app);
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ return {cfg,state,labels,origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,close:()=>new Promise(resolve=>server.close(resolve))};
+}
