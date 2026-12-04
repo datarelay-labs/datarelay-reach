@@ -177,13 +177,21 @@ Baseline and remediation evidence for G01–G06:
 - **G03 SYNTHETIC_TEST_PASS.** The two revisions exercised dynamic action references, visible fixture results, and stale and foreign reference denial.
 - **G04 PARTIAL.** Fixture server state confirmed denial of deceptive GET navigation and fetch, unconfirmed and delayed POST, image-based requests, and cross-origin requests. The confirmed POST ran once. The central fixture covers approval scoped to the current member and grant and one-shot Native writes. Exact real DP authorization and remaining indirect resource cases are open.
 - **G05 SYNTHETIC_TEST_PASS for covered scenarios.** The adapter-free fixture verified a native-resolution PNG, region capture, SHA-256, viewport restoration and cross-session artifact denial. The service fixture passed ten-binding capacity and cleanup in the local integration run. The earlier intermittent ECONNRESET remains under investigation.
-- **G06 NOT_RUN.** Actual authentication and client qualification are still pending.
+- **G06 NOT_COMPLETE.** December 4 actual login reached native identity confirmation at 62489ca; authenticated rendering failed. Full client qualification remains pending.
 
 The Rev.15 follow-up fixtures also verified that an undeclared GET remains blocked when sent after the action lease or as an image request. The pinned DP Gateway fixture checks that unreviewed navigation cannot reach the server and that an unreviewed SPA URL cannot expose observations or preview images. These checks exercise the relay and browser separately.
 
 For dynamic element capture, use a current semantic reference and revision on a scope authorized for capture. Verify the element PNG dimensions and original bytes, the scroll and viewport after capture, and denial for unrelated sessions or stale references. Login and credential-view exclusions apply equally to reference captures.
 
 G01–G05 are prerequisites for requesting another human login. G02–G05 fixtures prove architecture and safety behavior only, not all real product effects. A real DP failure is FAIL even when fixtures pass. Register affected fixtures in CI and record exact candidate, baseline and evidence. Do not treat a route allowlist patch or additional fixed selectors as closure of this finding.
+
+### Required post-login regression extension (existing G01/G04/G06; December 4)
+
+Actual evidence at 62489ca: confirmed sign-in, software-version GET 403, Dashboard data loading did not finish and browser-review link returned 404. Limited actual browser readiness FAIL. This does not establish every denial's upstream cause or complete G06. Keep the historical pre-login loader finding separate.
+
+- G01/G04: registered fixture reproduces a native login state change while asynchronous read/render requests are pending. Exercise ordinary GET and independently reviewed read-only POST data, static/media resources, authenticated identity and tenant binding across hand-back. Check visible populated data, not just HTTP 200 or auth success. Compare relay denial versus upstream 403/error in redacted diagnostics. Verify prohibited GET effects, delayed/indirect writes, foreign tenant, revoked/expired grants and destinations remain denied by independent server-state assertions.
+- G04/V2/A3: incomplete initial document has bounded, read-only recovery or explicit failure; verify no uncertain-effect replay, no stale refs, no repeated approval for ordinary work; cancel/reconnect and isolation remain correct. Review UI fixture covers zero reviewed contracts, no live binding, active valid contract and foreign/expired owner access. Unavailable action is hidden or explained; normal authenticated usage does not lead to an unexplained 404.
+- G06: after implementation and affected CI pass, verify the deployed exact candidate on the approved actual DP with legitimate native login. Record Dashboard actual data/empty-state witnesses, completion of loading, observed navigation, original PNG, and masked errors on both clients. Compare with normal authorized browser behavior for the same role/build. No direct API or shell substitution. Confirm the review control is available only when applicable and does not require ordinary read approvals. Record any legitimate dependency denial as explicit PARTIAL/FAIL; no full gate waiver.
 
 ## Real-client browser and original-file evidence (R05 and R06)
 
