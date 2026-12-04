@@ -88,6 +88,9 @@ $("panel").textContent="Overview of the application";load();`;
  app.get("/login",(_q,r)=>r.type("html").send('<!doctype html><h1>Sign in</h1><input type="password" aria-label="Password">'));
  app.get("/preferences",(_q,r)=>r.type("html").send(
   '<h1>Preferences</h1><form action="/preferences" method="post"><button>Save preferences</button></form>'));
+ // A page of incompressible pixels: its screenshot is far above the 512 KiB chunk size.
+ app.get("/noise",(_q,r)=>r.type("html").send('<!doctype html><meta charset="utf-8"><title>Noise</title><body style="margin:0"><canvas id="c" width="1280" height="720"></canvas>'+
+  '<script>const x=document.getElementById("c").getContext("2d"),d=x.createImageData(1280,720);for(let o=0;o<d.data.length;o+=65536)crypto.getRandomValues(d.data.subarray(o,Math.min(o+65536,d.data.length)));for(let i=3;i<d.data.length;i+=4)d.data[i]=255;x.putImageData(d,0,0);</script>'));
  app.post("/preferences",(_q,r)=>{
   if(signIn)state.preferencePosts=(state.preferencePosts??0)+1;
   r.status(403).type("html").send('<h1>Only owners can save preferences</h1>');

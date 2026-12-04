@@ -1266,6 +1266,31 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(denied.status,"OK",JSON.stringify(denied));
     assert.ok(denied.data.items.some(item=>item.name==="Only owners can save preferences"),JSON.stringify(denied));
 
+    {
+     // UB05: an original far above the chunk size is delivered through the default service in ordered, verified chunks.
+     assert.equal(parse(await call(a,"browser_navigate",{surface:"page",path:"/noise"})).status,"OK");
+     const big=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));
+     assert.equal(big.status,"OK",JSON.stringify(big));
+     assert.ok(big.data.bytes>2*512*1024,"the capture is large enough to need chunks: "+big.data.bytes);
+     const parts=[];
+     for(let offset,guard=0;;){
+      const result=await call(a,"artifact_fetch",offset===undefined?{id:big.data.id}:{id:big.data.id,offset});
+      assert.equal(result.isError,false,JSON.stringify(result.content[1]??result.content[0]).slice(0,200));
+      const bytes=Buffer.from(result.content[0].resource.blob,"base64"),info=JSON.parse(result.content[1].text);
+      assert.ok(bytes.length<=512*1024);
+      assert.deepEqual([info.status,info.bytes,info.sha256,info.offset,info.length],["OK",big.data.bytes,big.data.sha256,offset??0,bytes.length]);
+      assert.equal(info.chunk_sha256,createHash("sha256").update(bytes).digest("hex"));
+      parts.push(bytes);
+      if(info.complete){assert.equal(info.next_offset,null);break;}
+      assert.equal(info.next_offset,info.offset+info.length);
+      offset=info.next_offset;
+      assert.ok(++guard<40);
+     }
+     assert.ok(parts.length>=3);
+     const whole=Buffer.concat(parts);
+     assert.equal(whole.length,big.data.bytes);
+     assert.equal(createHash("sha256").update(whole).digest("hex"),big.data.sha256);
+    }
     assert.deepEqual(parse(await call(a,"logout",{})),{status:"OK",browser_cleanup_complete:true});
     assert.deepEqual(await owned(pid),[]);
     assert.equal((await rpc(a,"tools/list",{})).status(),401);
