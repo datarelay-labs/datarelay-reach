@@ -153,10 +153,13 @@ test("transport diagnostics retain only fixed phase, failure category and durati
  log({kind:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45,...secrets});
  log({kind:"mcp_transport",phase:"socket",reason:"connection_reset",...secrets});
  log({kind:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30,...secrets});
+ log({kind:"browser_relay",phase:"proxy",reason:"destination_denied",ms:1,...secrets});
+ log({kind:"browser_relay",phase:"proxy",reason:"fixture-private",ms:1,...secrets});
  log({kind:"mcp_transport",phase:"fixture-private",reason:"response_incomplete",ms:45});
  assert.deepEqual(lines,[{event:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45},
    {event:"mcp_transport",phase:"socket",reason:"connection_reset"},
-   {event:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30}]);
+   {event:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30},
+   {event:"browser_relay",phase:"proxy",reason:"destination_denied",ms:1}]);
 });
 
 test("browser policy denials log only the fixed mode and request category",()=>{

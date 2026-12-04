@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
+import http from "node:http";
 import {createHash} from "node:crypto";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
@@ -80,8 +81,9 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
      }
    }finally{artifacts.close();}
    assert.equal((await page.goto(origin+"/fixture-reset")).status(),502);
-   assert.equal(diagnostics.length,1);
-   const [{ms,...fault}]=diagnostics;
+   const upstreamFaults=diagnostics.filter(event=>event.phase==="upstream");
+   assert.equal(upstreamFaults.length,1);
+   const [{ms,...fault}]=upstreamFaults;
    assert.deepEqual(fault,{kind:"browser_relay",phase:"upstream",reason:"connection_reset"});
    assert.ok(Number.isInteger(ms)&&ms>=0);
    assert.deepEqual(paths,["GET /","GET /home","GET /external","GET /unexpected","GET /home","POST /search","GET /native-denied","GET /fixture-attachment","GET /fixture-reset"]);
@@ -133,5 +135,34 @@ test("G04 Chromium async dashboard reads survive verified hand-back without forw
      await relay?.close();
      if(server.listening)await new Promise(resolve=>server.close(resolve));
    }
+ }
+});
+
+test("G04 proxy destination denial is bounded and does not disclose foreign origins", {timeout:10000}, async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ let hits=0,relay;
+ const upstream=https.createServer({key,cert},(_q,r)=>{hits++;r.end("fixture");});
+ const diagnostics=[];
+ try{
+  await new Promise(resolve=>upstream.listen(0,"127.0.0.1",resolve));
+  const origin="https://127.0.0.1:"+upstream.address().port;
+  relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,allowRequest:()=>true,onDiagnostic:e=>diagnostics.push(e)});
+  const proxy=new URL(relay.proxy.server);
+  const request=(method,path)=>new Promise((resolve,reject)=>{
+   const q=http.request({hostname:proxy.hostname,port:proxy.port,method,path},r=>{r.resume();resolve(r.statusCode);});
+   q.on("connect",(r,socket)=>{socket.destroy();resolve(r.statusCode);});
+   q.on("error",reject);q.end();
+  });
+  for(let i=0;i<5;i++)assert.equal(await request("CONNECT","private-fixture-"+i+".invalid:443"),403);
+  assert.equal(await request("GET","http://private-fixture.invalid/secret"),403);
+  assert.equal(hits,0);
+  assert.deepEqual(diagnostics.map(({ms,...e})=>e),[
+   {kind:"browser_relay",phase:"proxy",reason:"destination_denied"},
+   {kind:"browser_relay",phase:"proxy",reason:"protocol_denied"}]);
+  assert.doesNotMatch(JSON.stringify(diagnostics),/private-fixture|secret/);
+ }finally{
+  await relay?.close();
+  upstream.closeAllConnections();
+  if(upstream.listening)await new Promise(resolve=>upstream.close(resolve));
  }
 });

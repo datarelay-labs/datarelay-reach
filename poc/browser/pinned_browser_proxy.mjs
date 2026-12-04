@@ -67,6 +67,9 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
      error?.code==="ECONNRESET"?"connection_reset":
      error?.message==="Pinned TLS verification failed"?"tls_verification":
      error?.message==="Pinned TLS negotiation timed out"?"tls_timeout":"request_failed";
+   reportCategory(phase,reason,started);
+ }
+ function reportCategory(phase,reason,started){
    const key=phase+" "+reason;
    const now=performance.now();
    if(closed||now-(reported.get(key)??-Infinity)<1000)return;
@@ -144,10 +147,22 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
    relay.on("connection",track);
    relay.on("upgrade",(_req,socket)=>socket.destroy());
    relayPort=await listen(relay);
-   proxy=http.createServer((_req,res)=>res.writeHead(403).end());
+   proxy=http.createServer((_req,res)=>{
+     reportCategory("proxy","protocol_denied",performance.now());
+     res.writeHead(403).end();
+   });
    proxy.on("connection",track);
    proxy.on("connect",(req,socket,head)=>{
-     if(closed||req.url!==authority||head.length)return acknowledge(socket,"403 Forbidden");
+     const started=performance.now();
+     if(closed)return acknowledge(socket,"403 Forbidden");
+     if(req.url!==authority){
+       reportCategory("proxy","destination_denied",started);
+       return acknowledge(socket,"403 Forbidden");
+     }
+     if(head.length){
+       reportCategory("proxy","protocol_denied",started);
+       return acknowledge(socket,"403 Forbidden");
+     }
      const actual=Buffer.from(req.headers["proxy-authorization"]??"");
      if(actual.length!==expected.length||!timingSafeEqual(actual,expected))
        return acknowledge(socket,"407 Proxy Authentication Required",'Proxy-Authenticate: Basic realm="ISOC"\r\n');
