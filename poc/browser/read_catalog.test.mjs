@@ -5973,3 +5973,52 @@ test("custom traffic application update verifies native criteria without alterin
    else globalThis.location=oldLocation;
  }
 });
+
+test("C02 the DP status and identity probes tell a transient upstream failure from an explicit denial",async()=>{
+ const origin="https://fixture.invalid";
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
+ const base={origin,field:null,expected:null,denial:false,buildDigest:sha("fixture-build")};
+ const statusArgs={...base,op:operation("auth.status")};
+ const identityArgs={...base,op:operation("user.current"),field:"trusted_binding",expected:identity.name,binding:null};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let build,auth,user;
+ globalThis.location={origin};
+ globalThis.fetch=async url=>{
+   const answer=url==="/auth/build_hash"?build:url==="/auth/is_authenticated"?auth:user;
+   if(answer instanceof Error)throw answer;
+   return answer();
+ };
+ const reset=()=>{build=()=>response({data:"fixture-build"});auth=()=>response({isAuthenticated:true});user=()=>response({data:identity});};
+ const abort=Object.assign(new Error("This operation was aborted"),{name:"AbortError"});
+ try{
+  reset();
+  assert.deepEqual(await browserRead(statusArgs),{authenticated:true});
+  // Network failure, timeout, 502/503 on any of the three reads: retryable, never an authentication verdict.
+  for(const [label,set] of [
+    ["network error on build",()=>{build=new TypeError("Failed to fetch");}],
+    ["timeout on authentication",()=>{auth=abort;}],
+    ["503 on build",()=>{build=()=>response({},503);}],
+    ["502 on authentication",()=>{auth=()=>response({},502);}],
+  ]){
+    reset();set();
+    await assert.rejects(browserRead(statusArgs),/Native upstream unavailable/,label);
+  }
+  reset();user=()=>response({},503);
+  await assert.rejects(browserRead(identityArgs),/Native upstream unavailable/,"503 on the identity read");
+  reset();user=new TypeError("Failed to fetch");
+  await assert.rejects(browserRead(identityArgs),/Native upstream unavailable/,"network error on the identity read");
+  // Explicit denials keep their existing terminal outcomes.
+  for(const code of [401,403]){
+    reset();auth=()=>response({},code);
+    await assert.rejects(browserRead(statusArgs),/Invalid native auth state/,"authentication "+code);
+  }
+  reset();auth=()=>response({isAuthenticated:false});
+  assert.deepEqual(await browserRead(statusArgs),{authenticated:false});
+  reset();user=()=>response({},401);
+  assert.deepEqual(await browserRead(identityArgs),{authenticated:true,current_user_read:false});
+  reset();user=()=>response({data:{...identity,name:"someone else"}});
+  assert.deepEqual(await browserRead(identityArgs),{authenticated:true,identity_match:false});
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

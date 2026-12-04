@@ -184,19 +184,25 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
- let reloading=false;
+ // The new roster is applied at once. Revocations of removed or re-keyed members run concurrently, each bounded by
+ // its own cleanup limit, and never hold up another member or a later reload; a signal that arrives while a
+ // reload is still reading the file is coalesced into one follow-up reload, never dropped.
+ let reloading=false,reloadAgain=false;
+ const reloadFailed=error=>log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
  const onReload=async()=>{
-  if(reloading)return;
+  if(reloading){reloadAgain=true;return;}
   reloading=true;
   try{
-   const fresh=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
-   const {ended,...result}=ownerChannel.reload(fresh.members);
-   // A removed or re-keyed member's running and pending connections end now, not at their own limits.
-   let revoked=0;
-   for(const id of ended)revoked+=await runtime.revokeMember?.(id)??0;
-   log(JSON.stringify({event:"roster_reloaded",members:ownerChannel.memberIds().length,...result,revoked}));
-  }catch(error){
-   log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
+   do{
+    reloadAgain=false;
+    try{
+     const fresh=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
+     const {ended,...result}=ownerChannel.reload(fresh.members);
+     const members=ownerChannel.memberIds().length;
+     void Promise.all(ended.map(id=>Promise.resolve().then(()=>runtime.revokeMember?.(id)).then(count=>count??0)))
+      .then(counts=>log(JSON.stringify({event:"roster_reloaded",members,...result,revoked:counts.reduce((sum,count)=>sum+count,0)})),reloadFailed);
+    }catch(error){reloadFailed(error);}
+   }while(reloadAgain);
   }finally{reloading=false;}
  };
  const onOccupancy=()=>log(JSON.stringify({event:"occupancy",...occupancy(runtime)}));

@@ -253,3 +253,30 @@ test("a kept DP session is taken over only by its own member and only for the sa
   assert.equal(h.state.allocations,3);assert.equal(h.state.disposed,1);
  }finally{await h.gateway.close();}
 });
+
+test("C01 a refused session request answers with a JSON-RPC error that tells the client what to do, and statuses stay unchanged",{timeout:30000},async()=>{
+ const events=[];
+ const h=await harness({onDiagnostic:event=>events.push(event)});
+ try{
+  const tokens=await h.authorize("alice");
+  const rpc=async response=>{const status=response.status,body=JSON.parse(await response.text());return {status,body};};
+  const missing=await rpc(await h.mcp(tokens.access_token,{jsonrpc:"2.0",id:5,method:"tools/call",params:{name:"anything"}}));
+  assert.equal(missing.status,400);
+  assert.deepEqual(Object.keys(missing.body).sort(),["error","id","jsonrpc"]);
+  assert.equal(missing.body.jsonrpc,"2.0");assert.equal(missing.body.id,null);
+  assert.equal(typeof missing.body.error.code,"number");
+  assert.match(missing.body.error.message,/Mcp-Session-Id header required/);
+  const get=await rpc(await fetch(h.gateway.url,{headers:{Authorization:"Bearer "+tokens.access_token,Accept:"text/event-stream"}}));
+  assert.equal(get.status,400);assert.match(get.body.error.message,/Mcp-Session-Id header required/);
+  const unknown=await rpc(await h.mcp(tokens.access_token,{jsonrpc:"2.0",id:6,method:"tools/list"},"00000000-0000-4000-8000-000000000000"));
+  assert.equal(unknown.status,404);assert.equal(unknown.body.id,null);
+  assert.match(unknown.body.error.message,/Session not found; send a new initialize request without the old session id/);
+  // Authentication failures keep their existing generic body and status.
+  const anonymous=await rpc(await h.mcp("not-a-token",{jsonrpc:"2.0",id:7,method:"tools/list"}));
+  assert.equal(anonymous.status,401);assert.deepEqual(anonymous.body,{error:"authentication_required"});
+  // Server diagnostics keep their fixed vocabulary.
+  const reasons=events.filter(event=>event.reason).map(event=>event.reason);
+  assert.ok(reasons.includes("session_required_post_tools_call"),String(reasons));
+  assert.ok(reasons.includes("session_not_found"),String(reasons));
+ }finally{await h.gateway.close();}
+});

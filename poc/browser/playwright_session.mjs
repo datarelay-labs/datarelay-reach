@@ -114,7 +114,13 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     try{
       const value=await (adapter?.status??auth.status)();
       if(phase==="AI"&&value.authenticated===true)return value;
-    }catch{}
+    }catch(error){
+      // A probe that could not reach the DP (network failure, timeout, 502/5xx) says nothing about the login: the browser
+      // and its authority are kept and the caller gets a retryable failure. Explicit 401/403, a different identity and
+      // any other proof failure stay terminal below.
+      if(phase==="AI"&&/Native upstream unavailable/u.test(String(error?.message)))
+        throw Object.assign(Error("Upstream unavailable"),{code:"UPSTREAM_UNAVAILABLE"});
+    }
     if(phase==="AI")browserClosed();
     return unavailable();
   }

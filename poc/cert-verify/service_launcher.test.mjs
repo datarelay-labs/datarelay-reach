@@ -229,3 +229,39 @@ test("private roster validates and freezes exact generic HTTPS entries",async()=
   }
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("C03 SIGHUP applies the roster at once, revokes every removed member concurrently and never drops a later signal",async()=>{
+ const paths=await workspace(),f=fakes();
+ const calls=[],gates=new Map();
+ const openRuntime=async(_raw,{ownerChannel})=>{
+  f.state.channel=ownerChannel;
+  return {url:"https://gateway.example.invalid/mcp",close:async()=>{},
+   revokeMember:id=>{calls.push(id);return new Promise(resolve=>gates.set(id,()=>resolve(1)));}};
+ };
+ const waitFor=async(predicate,why)=>{for(let attempt=0;attempt<100&&!predicate();attempt++)await new Promise(resolve=>setTimeout(resolve,20));assert.ok(predicate(),why+"\n"+f.lines.join("\n"));};
+ try{
+  await addMember(paths.membersPath,"carol");
+  const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime});
+  const channel=f.state.channel;
+  assert.deepEqual(channel.memberIds(),["alice","bob","carol"]);
+  assert.equal(await removeMember(paths.membersPath,"alice"),true);
+  assert.equal(await removeMember(paths.membersPath,"bob"),true);
+  f.proc.emit("SIGHUP");
+  // Both removed members are revoked without waiting for each other's cleanup.
+  await waitFor(()=>calls.length===2,"every removed member must be revoked concurrently");
+  assert.deepEqual([...calls].sort(),["alice","bob"]);
+  assert.deepEqual(channel.memberIds(),["carol"]);
+  // A second signal during the stalled cleanup is applied, not dropped.
+  await addMember(paths.membersPath,"dave");
+  f.proc.emit("SIGHUP");
+  await waitFor(()=>channel.memberIds().includes("dave"),"a signal that arrives during a stalled cleanup must still reload the roster");
+  assert.deepEqual(channel.memberIds(),["carol","dave"]);
+  gates.get("alice")();gates.get("bob")();
+  await waitFor(()=>f.lines.filter(line=>line.includes("roster_reloaded")).length===2,"both reloads are logged once their cleanups settle");
+  const events=f.lines.filter(line=>line.includes("roster_reloaded")).map(line=>JSON.parse(line));
+  assert.equal(events.reduce((sum,event)=>sum+event.revoked,0),2);
+  assert.equal(events.reduce((sum,event)=>sum+event.added,0),1);
+  f.proc.emit("SIGTERM");await settle();
+  started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});

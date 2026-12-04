@@ -1474,7 +1474,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
-            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})});
+            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})}).catch(()=>{throw new Error("Native upstream unavailable");});
           if(r.status!==200&&!(createObject&&r.status===201)) {await r.body?.cancel();return {status:r.status};}
           if(!r.headers.get("content-type")?.toLowerCase().includes("application/json")) throw new Error("Invalid response type");
           const reader=r.body.getReader();
@@ -1491,15 +1491,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             text+=decoder.decode();
             return {status:r.status,body:JSON.parse(text)};
           }finally{reader.releaseLock();}
+        }catch(error){
+          if(error?.name==="AbortError")throw new Error("Native upstream unavailable");
+          throw error;
         }finally{clearTimeout(timer);}
       };
       const build=await read("/auth/build_hash",65536);
       const value=build.body?.data;
+      if(build.status>=500) throw new Error("Native upstream unavailable");
       if(build.status!==200||typeof value!=="string"||!value||value.length>4096) throw new Error("Build unavailable");
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))))
         .map(x=>x.toString(16).padStart(2,"0")).join("");
       if(hash!==buildDigest) throw new Error("Unsupported product build");
       const auth=await read("/auth/is_authenticated",65536);
+      if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
       if(["system.version","system.info","tenant.list","tenant.rbac.inventory","organization.ai_setting.update","system.timezone.update","asset.tags.read","asset.tags.update","tip.feed.enable","tip.feed.status","recipient.email.create","recipient.email.timezone.update","log_filter.create","log_filter.rename","traffic.application.create","traffic.application.update","traffic.group.create","traffic.group.update","traffic.application.list","traffic.group.list","detection.profile.create","detection.profile.assign_tenants","detection.alert_suppression.update","detection.profile.rename","detection.preference.update","auto_triage.rename","system_action.cluster_health.create","system_action.rule.description.update","connector.list","connector.activate","connector.ad.test","connector.filters.update","connector.ad.interval.update","receiver.list","receiver.detail","receiver.create","receiver.endpoint.update","parser.list","parser.builtin.activate","parser.modular.draft.create","parser.modular.draft.finalize","parser.modular.activate","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","log_source.create","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.list","dashboard.custom.list","dashboard.custom.rename","dashboard.custom.move_chart","chart.text.create","chart.counter.create","dashboard.counter.render","alert.watcher.list","alert.watcher.detail","ath.run.history","ath.run.manual","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","case.detail","case.rename","case.status.update","case.comment.create","case.comment.update","case.create","report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.ids.networks.update","sensor.ids.networks.read","watchlist.create","watchlist.rename","watchlist.values.update","watchlist.list","watchlist.detail","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
@@ -5030,6 +5035,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }
       if(!authenticated) return {authenticated:false,identity_match:false};
       const r=await read(path,262144);
+      if(r.status>=500) throw new Error("Native upstream unavailable");
       const data=r.body?.data;
       const recognized=!!data&&typeof data==="object"&&["name","email","user_id"].some(k=>typeof data[k]==="string"&&data[k].length>0);
       if(field==="trusted_binding"){

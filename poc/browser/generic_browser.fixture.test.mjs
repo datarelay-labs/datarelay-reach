@@ -496,3 +496,41 @@ test("D2 universal dispose after a Chromium crash during an operation resolves a
   assert.ok(!readdirSync("/dev/shm").includes(profile),"profile directory removed");
  }finally{try{await binding?.dispose();}catch{}await app.close();}
 });
+
+test("C06 universal browser operation on a wedged renderer returns OPERATION_TIMEOUT, then the binding is disposed cleanly",{timeout:90000},async()=>{
+ const app=await startApp("a");let page,binding,client,server;
+ try{
+  const before=new Set(readdirSync("/dev/shm"));
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
+   allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
+   attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
+  await page.locator("#list li").first().waitFor({timeout:20000});
+  assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
+  const profile=readdirSync("/dev/shm").find(name=>name.startsWith("isoc-playwright-")&&!before.has(name));
+  assert.ok(profile,"binding profile directory");
+  const invalidations=[];
+  const unexpected=()=>assert.fail("native proof consulted");
+  ({server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{policyProfile:"universal",
+   browserControlAvailable:async()=>true,browserUi:binding.ui,browserOperationTimeoutMs:1500,onInvalidated:reason=>invalidations.push(reason)}));
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  client=new Client({name:"c06",version:"1"});
+  await server.connect(st);await client.connect(ct);
+  assert.equal(JSON.parse((await client.callTool({name:"browser_observe",arguments:{view:"compact"}})).content[0].text).status,"OK");
+  // The renderer stays alive but stops answering (busy loop in the page).
+  void page.evaluate(()=>{for(;;);}).catch(()=>{});
+  await new Promise(resolve=>setTimeout(resolve,300));
+  const started=Date.now();
+  const result=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
+  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OPERATION_TIMEOUT"});
+  assert.ok(Date.now()-started<10000,"typed result well before any idle expiry");
+  assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+  const disposal=Date.now();
+  await binding.dispose();await binding.dispose();
+  assert.ok(Date.now()-disposal<30000,"disposal of a wedged renderer is bounded");
+  assert.ok(!readdirSync("/dev/shm").includes(profile),"profile directory removed");
+  const left=readdirSync("/proc").filter(name=>/^\d+$/u.test(name)).filter(pid=>{
+   try{return readFileSync("/proc/"+pid+"/cmdline","utf8").includes("--user-data-dir=/dev/shm/"+profile);}catch{return false;}
+  });
+  assert.deepEqual(left,[],"no Chromium process of the binding remains");
+ }finally{try{await client?.close();await server?.close();}catch{}try{await binding?.dispose();}catch{}await app.close();}
+});

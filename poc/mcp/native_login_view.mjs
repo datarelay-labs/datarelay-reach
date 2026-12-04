@@ -75,6 +75,9 @@ const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 let pointerTimer, recentPoint, pointerEpoch = 0;
+// Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
+let failedInputs = 0;
+const flushLimitMs = 30000;
 let nextFrame, rendering = false;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
@@ -227,6 +230,7 @@ async function post(action) {
     } catch { break; }
     await pause(150);
   }
+  if (action.kind !== "move") failedInputs++;
   if (!stopped && action.kind !== "move") status.textContent = "Input was not accepted. Try again.";
   return false;
 }
@@ -336,7 +340,21 @@ submit.addEventListener("click",async()=>{
   returning = true;
   submit.disabled = cancel.disabled = true;
   // What was typed just before the hand-back must reach the product first.
-  for (let waited = 0; (pumping || queue.length) && waited < 5000; waited += 25) await pause(25);
+  // The wait ends when the queue is flushed and acknowledged, bounded by this viewer's own limit. If input is
+  // still unacknowledged then, or one was refused meanwhile, control stays here and says why.
+  const failedBefore = failedInputs;
+  let flushed = true;
+  for (let waited = 0; pumping || queue.length; waited += 25) {
+    if (waited >= flushLimitMs) { flushed = false; break; }
+    await pause(25);
+  }
+  if (!flushed || failedInputs !== failedBefore) {
+    returning = false;
+    cancel.disabled = false;
+    submit.disabled = false;
+    status.textContent = "Your last input has not reached the page yet. Wait a moment, then choose Return control again.";
+    return;
+  }
   status.textContent = GENERIC ? "Returning browser control…" : "Verifying sign-in…";
   let returned = false;
   try {

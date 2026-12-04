@@ -34,11 +34,14 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
    recentFaults.set(key,now);
    try{onReject({kind:"mcp_transport",phase,reason,...(started===undefined?{}:{ms:Math.round(now-started)})});}catch{}
  }
- const reject=(res,status,reason="request_rejected")=>{
+ const reject=(res,status,reason="request_rejected",message=null)=>{
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
      ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'", scope="mcp:tools"'}:{})});
-   res.end(JSON.stringify({error:status===401?"authentication_required":"MCP request rejected"}));};
+   res.end(JSON.stringify(message!==null?{jsonrpc:"2.0",error:{code:-32000,message},id:null}:{error:status===401?"authentication_required":"MCP request rejected"}));};
+ // Fixed, client-actionable guidance for a refused session request (no request material).
+ const SESSION_REQUIRED="Bad Request: Mcp-Session-Id header required; send an initialize request first";
+ const SESSION_GONE="Session not found; send a new initialize request without the old session id";
  const tokenPattern=/^Bearer [A-Za-z0-9._~+\/-]+=*$/;
  const identity=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
  async function body(req){
@@ -54,6 +57,10 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
  const listener=http.createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
    let fresh=null,binding=null,detached=false,phase="authorize";
    const started=performance.now();
+   // Track a vanished client from the first moment: a disconnect during authorization, body parsing or
+   // replacement of a previous session must never cause a (unreachable) replacement allocation.
+   let clientGone=false,onClientGone=null;
+   res.once("close",()=>{if(!res.writableFinished){clientGone=true;onClientGone?.();}});
    if(req.url==="/mcp")res.once("close",()=>{
      if(!res.writableFinished)transportFault(phase,closing?"shutdown":"response_incomplete",started);
    });
@@ -79,11 +86,12 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      if(closing)return reject(res,503);
      const sid=req.headers["mcp-session-id"];
      let entry=sid?entries.get(sid):undefined;
-     if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found");
+     if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found",SESSION_GONE);
      let parsed;
      phase="body";
      try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);
+     if(clientGone)return reject(res,408,"client_disconnected");
      if(entry){
        phase="authorize";
        try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
@@ -102,7 +110,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        // Fixed vocabulary only: the HTTP method and, for POST, a known JSON-RPC method name.
        const known=["tools/call","tools/list","notifications/initialized","ping","resources/list","prompts/list"];
        const rpc=typeof parsed?.method==="string"&&known.includes(parsed.method)?parsed.method.replace(/[^a-z]+/gu,"_"):"other";
-       return reject(res,400,"session_required_"+(["POST","GET","DELETE"].includes(req.method)?req.method.toLowerCase():"other")+(req.method==="POST"?"_"+rpc:""));
+       return reject(res,400,"session_required_"+(["POST","GET","DELETE"].includes(req.method)?req.method.toLowerCase():"other")+(req.method==="POST"?"_"+rpc:""),SESSION_REQUIRED);
      }
      // A client that reconnects (a new conversation or tab) without ending its old MCP session is the same
      // authenticated connection: the new session supersedes the old one rather than locking it out. The
@@ -111,6 +119,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
        if(previous){await previous.server.close().catch(()=>{});await previous.dispose().catch(()=>{});}
      }
+     if(clientGone)return reject(res,408,"client_disconnected");
      if(owners.has(owner)||pending.has(owner)||quarantined.has(owner))return reject(res,409,"session_exists");
      if(new Set([...owners,...pending,...quarantined]).size>=maxSessions)return reject(res,429,"capacity");
      phase="allocation";
@@ -124,8 +133,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      allocations.set(owner,flight);
      const settled=Promise.resolve().then(()=>createBinding(owner,{signal:controller.signal}))
        .then(binding=>({binding}),()=>({error:true}));
-     const cancelOnDisconnect=()=>{if(!res.writableFinished)flight.cancel("disconnected");};
-     res.once("close",cancelOnDisconnect);
+     onClientGone=()=>flight.cancel("disconnected");
      const deadline=setTimeout(()=>flight.cancel("deadline"),allocationTimeoutMs);
      const cancelled=()=>controller.signal.aborted||closing;
      const rejectCancelled=()=>reject(res,closing||flight.reason==="shutdown"?503:flight.reason==="revoked"?401:504,"allocation_"+flight.reason);
@@ -174,7 +182,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        phase="rpc";
        await transport.handleRequest(req,res,parsed);
      }finally{
-       clearTimeout(deadline);res.off("close",cancelOnDisconnect);
+       clearTimeout(deadline);onClientGone=null;
        try{
          if(fresh&&(cancelled()||entries.get(fresh.transport.sessionId)!==fresh)){await fresh.server.close().catch(()=>{});await fresh.dispose();}
          else if(!fresh&&binding){await disposeBinding(owner,binding);}

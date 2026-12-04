@@ -398,3 +398,94 @@ test("universal artifact delivery acknowledges only returned byte ranges",async(
    assert.deepEqual(delivered,[[size-1,1],[0,512*1024],[0,size]]);
  }finally{await client.close();await server.close();}
 });
+
+test("C06 a browser operation that never answers returns a typed timeout, invalidates the binding and is never dispatched again",async()=>{
+ let release,calls=0;
+ const invalidations=[];
+ const unexpected=()=>assert.fail("native proof consulted");
+ const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+   policyProfile:"universal",browserControlAvailable:async()=>true,browserOperationTimeoutMs:40,
+   onInvalidated:reason=>invalidations.push(reason),
+   browserUi:{snapshot:async()=>({status:"OK",data:{items:[]}}),
+     observe:()=>{calls++;return new Promise(resolve=>{release=resolve;});}}});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);await client.connect(ct);
+   const started=Date.now();
+   const timedOut=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
+   assert.ok(Date.now()-started<2000,"the operation deadline is bounded");
+   assert.equal(timedOut.isError,true);
+   assert.deepEqual(JSON.parse(timedOut.content[0].text),{status:"OPERATION_TIMEOUT"});
+   assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+   release({status:"OK",data:{late:"must not be exposed"}});
+   const again=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
+   assert.deepEqual(JSON.parse(again.content[0].text),{status:"AUTH_REQUIRED"});
+   assert.equal(calls,1);
+   assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+ }finally{release?.({status:"OK"});await client.close();await server.close();}
+});
+
+test("C06 a browser operation that finishes inside its deadline is unaffected",async()=>{
+ const invalidations=[];
+ const unexpected=()=>assert.fail("native proof consulted");
+ const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
+   policyProfile:"universal",browserControlAvailable:async()=>true,browserOperationTimeoutMs:2000,
+   onInvalidated:reason=>invalidations.push(reason),
+   browserUi:{snapshot:async()=>({status:"OK",data:{items:[]}}),observe:async()=>({status:"OK",data:{items:[]}})}});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);await client.connect(ct);
+   for(let i=0;i<3;i++)assert.equal(JSON.parse((await client.callTool({name:"browser_observe",arguments:{view:"compact"}})).content[0].text).status,"OK");
+   assert.deepEqual(invalidations,[]);
+ }finally{await client.close();await server.close();}
+});
+
+test("A6 whole-resource artifact reads on one binding are bounded; excess readers get a typed busy result and slots are released",async()=>{
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const id="12345678-aaaa-bbbb-cccc-123456789000",uri="isoc-artifact://capture/"+id;
+ const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})};
+ let inFlight=0,peak=0,started=0,failNext=false;const gates=[];
+ const {server}=await createReadMcpServer(proof,{browserUi:{capture:async()=>({status:"OK",data:{}})},readArtifact:async()=>{
+   started++;inFlight++;peak=Math.max(peak,inFlight);
+   try{
+     if(failNext){failNext=false;throw Error("fixture read failure");}
+     await new Promise(resolve=>{gates.push(resolve);});
+     return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length},bytes:Buffer.from(png)}};
+   }finally{inFlight--;}
+ }});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"a6-fixture",version:"0.0.1"});
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,40));
+ try{
+   await server.connect(st);await client.connect(ct);
+   const readers=Array.from({length:6},()=>client.readResource({uri}).then(value=>({value}),error=>({error})));
+   await settle();
+   assert.ok(peak<=2,"at most two whole reads are in flight, saw "+peak);
+   assert.equal(started,2);
+   // The excess readers were answered at once with a typed busy result that points at the chunked path.
+   const early=readers.slice(2);
+   const answered=await Promise.all(early);
+   for(const {error,value} of answered){
+     assert.equal(value,undefined);
+     assert.match(error.message,/busy/i);assert.match(error.message,/artifact_fetch/);
+     assert.deepEqual({status:error.data?.status,use:error.data?.use},{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
+   }
+   // Completion releases the slots.
+   for(const release of gates.splice(0))release();
+   const first=await Promise.all(readers.slice(0,2));
+   for(const {value,error} of first){assert.equal(error,undefined);assert.equal(value.contents[0].blob,png.toString("base64"));}
+   // An error also releases its slot.
+   failNext=true;
+   await assert.rejects(client.readResource({uri}),/Artifact unavailable/);
+   const again=[client.readResource({uri}),client.readResource({uri})];
+   await settle();assert.equal(inFlight,2);
+   for(const release of gates.splice(0))release();
+   await Promise.all(again);
+   assert.ok(peak<=2);
+   // A single reader is unaffected, and the chunked tool path is not part of the bound.
+   const solo=client.readResource({uri});await settle();gates.splice(0).forEach(release=>release());
+   assert.equal((await solo).contents[0].mimeType,"image/png");
+ }finally{for(const release of gates.splice(0))release();await client.close();await server.close();}
+});

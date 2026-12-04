@@ -5,10 +5,11 @@ import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequ
 import {browserTools} from "./browser_tools.mjs";
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
+ if(!Number.isSafeInteger(browserOperationTimeoutMs)||browserOperationTimeoutMs<1||browserOperationTimeoutMs>600000)throw Error("Invalid trusted browser operation deadline");
  if(executionBackend!==null&&(typeof executionBackend?.invoke!=="function"||typeof executionBackend?.active!=="function"))throw Error("Trusted execution backend required");
  // A transport reconnect must not close the owner-bound Rust runtime.
  // Only the trusted enrollment owner can dispose that runtime.
@@ -30,7 +31,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})},instructions});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
- let promotedBusy=false,promotedTimedOut=false;
+ let promotedBusy=false,promotedTimedOut=false,operationTimedOut=false;
  async function dispatchPromoted(id,parameters){
    if(promotedTimedOut||!canUseBinding())return {status:"AUTH_REQUIRED"};
    if(promotedBusy)return {status:"LIMIT_EXCEEDED"};
@@ -110,7 +111,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    return logoutResult;
  }
  const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
- const canUseBinding=()=>!transportClosed&&(generic?!logoutResult:
+ const canUseBinding=()=>!transportClosed&&!operationTimedOut&&(generic?!logoutResult:
    executionBackend?executionBackend.active():!["CLOSED","EXPIRED"].includes(gateway.state()));
  const canReadArtifact=()=>readArtifact&&canUseBinding();
  const artifactId=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -129,7 +130,18 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const artifactPreviewLimit=3*1024*1024;
  // Original files above this size are delivered in ordered chunks; resources/read stays whole-file.
  const artifactChunkLimit=512*1024;
- async function artifactRead(id,{previewLimit=null,offset,whole=false}={}){
+ // Whole-file reads (resources/read and artifact_view) copy and encode up to 8 MiB each. Their number per binding is
+ // bounded, so parallel readers cannot retain several large responses at once; excess readers get a typed busy
+ // result that points at the chunked artifact_fetch path. Slots are released on completion and on error.
+ const maxWholeReads=2;let wholeReads=0;
+ async function artifactRead(id,options={}){
+   if(options.whole!==true)return artifactReadUnbounded(id,options);
+   if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
+   if(wholeReads>=maxWholeReads)return {status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"};
+   wholeReads++;
+   try{return await artifactReadUnbounded(id,options);}finally{wholeReads--;}
+ }
+ async function artifactReadUnbounded(id,{previewLimit=null,offset,whole=false}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
    let result;
    try{result=universal?await readArtifact(id,{deferDelivery:true}):await readArtifact(id);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
@@ -156,12 +168,13 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      return read;
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
- const artifactResource=async(uri,id)=>{const read=await artifactRead(id,{whole:true});return read.status==="OK"&&read.resource.uri===uri?read.resource:null;};
+ const artifactResource=async(uri,id)=>{const read=await artifactRead(id,{whole:true});if(read.status==="ARTIFACT_READ_BUSY")return read;return read.status==="OK"&&read.resource.uri===uri?read.resource:null;};
  if(readArtifact){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
      const scheme=[artifactScheme,downloadScheme].find(s=>params.uri.startsWith(s));
      const resource=scheme?await artifactResource(params.uri,params.uri.slice(scheme.length)):null;
+     if(resource?.status==="ARTIFACT_READ_BUSY")throw new McpError(ErrorCode.InternalError,"Artifact read busy; fetch large artifacts in chunks with artifact_fetch",{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
      if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      return {contents:[resource]};
    });
@@ -179,7 +192,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        {status:"ARTIFACT_UNAVAILABLE"};
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status})}]};
+     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status,...(read.use?{use:read.use}:{})})}]};
      return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:"image/png"},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
        {isError:false,content:[{type:"resource",resource:read.resource},
@@ -189,14 +202,26 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(browserTool){
      let result={status:"AUTH_REQUIRED"};
      if(canUseBinding()){
+       let timer;
        try{
-         result=browserTool.operation==="snapshot"&&emptyArgs(args)?
-           await browserUi.snapshot():await browserUi[browserTool.operation](args);
-         if(!canUseBinding()){
+         // A renderer that stays alive but stops answering must not hold the operation, and the member's HTTP
+         // request, until browser expiry: the operation has its own deadline. Its late result is discarded, and the
+         // binding is invalidated so the bearer is revoked and the slot is freed by the normal terminal cleanup.
+         const operation=Promise.resolve().then(()=>browserTool.operation==="snapshot"&&emptyArgs(args)?
+           browserUi.snapshot():browserUi[browserTool.operation](args));
+         const expired=Symbol("expired");
+         result=await Promise.race([operation,new Promise(resolve=>{timer=setTimeout(()=>resolve(expired),browserOperationTimeoutMs);})]);
+         if(result===expired){
+           operationTimedOut=true;
+           result={status:"OPERATION_TIMEOUT"};
+           operation.then(late=>{if(Buffer.isBuffer(late?.image))late.image.fill(0);},()=>{});
+           try{onInvalidated("OPERATION_TIMEOUT");}catch{}
+         }else if(!canUseBinding()){
            if(Buffer.isBuffer(result.image))result.image.fill(0);
            result={status:"AUTH_REQUIRED"};
          }
        }catch{result={status:"BROWSER_UNAVAILABLE"};}
+       finally{clearTimeout(timer);}
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:browserTool.name,operation:null,
        status:result.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}

@@ -287,3 +287,38 @@ test("generic browser control waits for a loaded approved page and exclusive vie
    }finally{await binding.dispose();}
  }
 });
+
+test("C02 a transient DP probe failure keeps the browser and its authority; an explicit denial or another identity still ends it",async()=>{
+ // Transient: the probe cannot reach the DP (network error, timeout, 502/503). Nothing is concluded about the login.
+ {
+  const {binding,page,state}=fixture();
+  try{
+   assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
+   assert.deepEqual(await binding.proof.status(),{authenticated:true,current_user_read:true});
+   const evaluate=page.evaluate;
+   page.evaluate=async()=>{throw Error("page.evaluate: Error: Native upstream unavailable");};
+   await assert.rejects(binding.proof.status(),error=>error?.code==="UPSTREAM_UNAVAILABLE");
+   await assert.rejects(binding.proof.status(),error=>error?.code==="UPSTREAM_UNAVAILABLE");
+   await sleep(30);
+   assert.equal(state.closed,0,"the browser is kept");
+   page.evaluate=evaluate;
+   assert.deepEqual(await binding.proof.status(),{authenticated:true,current_user_read:true},"the same binding recovers");
+   assert.equal(state.closed,0);
+  }finally{await binding.dispose();}
+ }
+ // Terminal, exactly as before: explicit unauthenticated, a different identity, or an unclassified proof failure.
+ for(const [label,arrange] of [
+   ["explicit denial",({state})=>{state.auth=false;}],
+   ["different identity",({state})=>{state.identity=false;}],
+   ["unclassified failure",({page})=>{page.evaluate=async()=>{throw Error("Execution context was destroyed");};}],
+ ]){
+  const f=fixture();
+  try{
+   assert.equal(await f.binding.humanReady(),true);assert.equal(await f.binding.returnControl(),true);
+   arrange(f);
+   assert.equal((await f.binding.proof.status().catch(()=>({authenticated:false}))).authenticated,false,label);
+   await sleep(30);
+   assert.equal(f.state.closed,1,label+" ends the browser");
+  }finally{await f.binding.dispose();}
+ }
+});

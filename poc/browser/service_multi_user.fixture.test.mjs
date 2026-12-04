@@ -85,6 +85,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  let child,browser,service,genericApp,out="",err="";
  const servers=[];
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
+ let probeFault=0,loginPosts=0;
  const viewerStreams=new Set();
  const upstreamFailures=new Map();
  const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
@@ -152,6 +153,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
    const name=req.headers.cookie?.match(/(?:^|; )fixture_login=([a-z0-9-]+)(?:;|$)/u)?.[1];
    const hasSession=byDp(label).some(user=>user.account===name)&&loggedIn.has(name);
+   if(req.url==="/auth/is_authenticated"&&probeFault>0){probeFault--;return res.writeHead(503).end("{}");}
    if(req.url==="/auth/is_authenticated")return json({isAuthenticated:!!hasSession});
    if(authenticate){
     if(req.url==="/auth/build_hash")return json({data:build});
@@ -163,7 +165,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      let account="";
      for await(const chunk of req)account+=chunk;
      if(!byDp(label).some(user=>user.account===account))return res.writeHead(403).end();
-     loggedIn.add(account);
+     loggedIn.add(account);loginPosts++;
      return res.writeHead(204,{"set-cookie":"fixture_login="+account+"; HttpOnly; Secure; Path=/"}).end();
     }
     if(req.url==="/api/auth/logout"&&req.method==="POST"&&hasSession){
@@ -1899,6 +1901,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.deepEqual(parse(await call(a,"execute_operation",receiver)),{status:"OK",data:{id:"test-receiver",name:"Fixture receiver",type:"json"}});
     assert.deepEqual(parse(await call(a,"execute_operation",{...receiver,parameters:{...receiver.parameters,cust_id:"foreign"}})),{status:"INVALID_INPUT"});
     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+    {
+     // C02: a brief 503 from the DP's authentication endpoint says nothing about the login. The call is retryable, and
+     // the same bearer, browser profile and native login keep working afterwards.
+     const logins=loginPosts,loggedOut=logouts.length,profilesBefore=await owned(pid);
+     probeFault=1;
+     const brief=parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}}));
+     assert.notEqual(brief.status,"OK");
+     assert.notEqual(brief.status,"AUTH_REQUIRED","a transient upstream failure is not an authentication verdict: "+JSON.stringify(brief));
+     assert.deepEqual(parse(await call(a,"execute_operation",{operation_id:"system.version",parameters:{}})),{status:"OK",data:{software_version:"7.0.0"}});
+     assert.equal(loginPosts,logins,"no new native login");assert.equal(logouts.length,loggedOut,"no DP logout");
+     assert.deepEqual(await owned(pid),profilesBefore,"the same browser profile");
+    }
     const lease={operation_id:"system.dhcp_lease_period",parameters:{}};
     assert.deepEqual(parse(await call(a,"execute_operation",lease)),{status:"OK",data:{val_num:73}});
     assert.deepEqual(parse(await call(b,"execute_operation",lease)),{status:"FORBIDDEN"});
