@@ -195,7 +195,8 @@ test("explicit navigation reports denied document and resource requests without 
  assert.equal(result.data.blocked.length,1);
  const {id,...descriptor}=result.data.blocked[0];
  assert.ok(id);
- assert.deepEqual(descriptor,{method:"GET",path:"/api/report",class:"read",destination:"empty"});
+ assert.match(descriptor.path,/^route:[a-f0-9]{24}$/u);
+ assert.deepEqual({...descriptor,path:undefined},{method:"GET",path:undefined,class:"read",destination:"empty"});
  assert.equal(JSON.stringify(result).includes("hidden"),false);
  assert.equal(url,origin+"/home");
  assert.equal(attempts,1);
@@ -205,7 +206,7 @@ test("explicit navigation reports denied document and resource requests without 
  assert.equal(partial.status,"OK");
  assert.equal(partial.data.surface,"cases");
  assert.equal(partial.data.diagnostic_status,"EFFECT_BLOCKED");
- assert.equal(partial.data.blocked[0].path,"/api/report");
+ assert.equal(partial.data.blocked[0].path,descriptor.path);
  assert.equal(url,origin+"/cases","successful navigation is retained");
 });
 
@@ -223,7 +224,7 @@ test("incomplete readiness reports recent background denials and does not claim 
  assert.equal(result.status,"EFFECT_BLOCKED");
  assert.equal(result.data.state,"PARTIAL");
  assert.equal(result.data.diagnostic_scope,"recent_session");
- assert.equal(result.data.blocked[0].path,"/api/data");
+ assert.match(result.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
  assert.equal(JSON.stringify(result).includes("private"),false);
  assert.equal((await ui.ready(args)).data.state,"PARTIAL");
  assert.equal(gate.allow(request),false);

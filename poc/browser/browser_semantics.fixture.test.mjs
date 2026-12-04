@@ -135,7 +135,9 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal(await page.getByRole("tab",{name:"Unknown"}).getAttribute("aria-selected"),"true");
    const blocked=await ui.act_ref(get("Update cases","click"));
    assert.equal(blocked.status,"EFFECT_BLOCKED");
-   assert.deepEqual(blocked.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:"/fixture-effect"}]);
+   assert.equal(blocked.data.blocked.length,1);
+   assert.equal(blocked.data.blocked[0].method,"POST");
+   assert.match(blocked.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
    assert.equal(effects,0);
    const button=page.getByRole("tab",{name:"Timeline",exact:true});
    await button.evaluate(element=>{element.disabled=true;});
@@ -178,7 +180,7 @@ test("reference actions use the exact observed element and verify a native UI ou
    await page.goto(origin+"/home");
    const shortcut=await ui.click({control:"search"});
    assert.equal(shortcut.status,"EFFECT_BLOCKED");
-   assert.deepEqual(shortcut.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:"/fixture-effect"}]);
+   assert.deepEqual(shortcut.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:blocked.data.blocked[0].path}]);
    assert.equal(effects,0);
  }finally{await browser.close();}
 });

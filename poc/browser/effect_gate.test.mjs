@@ -16,7 +16,8 @@ test("classification uses method and browser fetch metadata, never a path", () =
 
 test("descriptors never carry query values, bodies or identifiers", () => {
  const item=describeRequest(req("POST","/api/orders/8f14e45f-ceea-467f-a0e2-5f3e5c6d7a11/delete?token=secret",{body:Buffer.from("password=x")}),true);
- assert.deepEqual([item.method,item.path,item.armed,item.body_bytes],["POST","/api/orders/?/delete",true,10]);
+ assert.deepEqual([item.method,item.armed,item.body_bytes],["POST",true,10]);
+ assert.match(item.path,/^route:[a-f0-9]{24}$/u);
  assert.ok(!JSON.stringify(item).includes("secret")&&!JSON.stringify(item).includes("password"));
 });
 
@@ -82,4 +83,18 @@ test("a native relay permit requires the private marker, exact bytes and content
  assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,nativeEffect,contentType:"application/json"})),true);
  assert.equal(gate.allow(req("PUT","/api/cases/case-1",{body,nativeEffect,contentType:"application/json"})),false);
  revoke();
+});
+
+test("unknown path labels are stable only inside one binding and known public labels stay literal",()=>{
+ const a=createEffectGate(),b=createEffectGate();
+ const request=req("GET","/fixture/sample-id/data?scope=private",{fetchSite:"cross-site"});
+ a.allow(request);a.allow(req("GET","/fixture/sample-id/data?scope=other",{fetchSite:"cross-site"}));b.allow(request);
+ const [first,second]=a.drainBlocked(),[foreign]=b.drainBlocked();
+ assert.equal(first.path,second.path);
+ assert.notEqual(first.path,foreign.path);
+ assert.match(first.path,/^route:[a-f0-9]{24}$/u);
+ assert.equal(first.class,"effect");
+ assert.doesNotMatch(JSON.stringify(first),/sample-id|private/);
+ a.allow(req("GET","/api/software_version?scope=private"));
+ assert.equal(a.drainBlocked()[0].path,"/api/software_version");
 });

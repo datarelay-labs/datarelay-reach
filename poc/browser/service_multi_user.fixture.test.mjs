@@ -1198,8 +1198,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal((await equipmentAction("click","Show preferences")).status,"EFFECT_BLOCKED");
     const otherTenant=await equipmentAction("click","Show another tenant");
     assert.equal(otherTenant.status,"EFFECT_BLOCKED");
-    assert.deepEqual(otherTenant.data.blocked.map(({method,path,class:kind,destination})=>[method,path,kind,destination]),
-     [["GET","/fixture-equipment/?/summary","read","empty"]]);
+    assert.deepEqual(otherTenant.data.blocked.map(({method,class:kind,destination})=>[method,kind,destination]),
+     [["GET","read","empty"]]);
+    assert.match(otherTenant.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
     assert.equal((await equipmentAction("click","Show mixed tenants")).status,"EFFECT_BLOCKED");
     assert.equal((await equipmentAction("click","Save equipment")).status,"EFFECT_BLOCKED");
     assert.deepEqual([unverifiedGets,foreignOrdinaryQueries,unreviewedEffectHits],[0,0,0]);

@@ -9,6 +9,7 @@ import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {createReviewedUpload} from "./reviewed_upload.mjs";
 import {createReviewedDownload,isDownloadMarker} from "./reviewed_download.mjs";
@@ -40,7 +41,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  const downloads=createReviewedDownload({contractFor:reviewedScope.downloadContract});
  const uploads=createReviewedUpload({origin:target.origin,contractFor:reviewedScope.uploadContract});
  const effects=createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
- const gate=createEffectGate({adapter:request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
+ const labelPath=createRequestPathLabel();
+ const gate=createEffectGate({labelPath,adapter:request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
    reviewedScope.effectTarget(request)?effects.allow(request):
    request.method==="POST"&&reviewedScope.uploadTarget(request.url.href)?uploads.allow(request):
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
@@ -91,7 +93,7 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
  };
  try{
    requireActive();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,
+   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
        const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&

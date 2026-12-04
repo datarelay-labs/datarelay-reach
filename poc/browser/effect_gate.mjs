@@ -2,6 +2,7 @@
 // browser-set fetch metadata and the HTTP method, never from a page path or label. A product adapter may
 // declare additional reviewed requests; this module never contains product routes.
 import {createHash,randomUUID} from "node:crypto";
+import {createRequestPathLabel} from "./request_path_label.mjs";
 
 // Browser-native rendering resources. Fetch metadata describes the request, not its server-side effect.
 const renderDestinations=new Set(["script","style","font","image","audio","video","track","manifest"]);
@@ -18,18 +19,17 @@ export function classifyRequest({method,fetchDest,fetchSite}){
 }
 
 // Descriptor shown to callers and logs: no query values, body, identifiers or credentials.
-const mask=segment=>/^[A-Za-z0-9_.-]{1,32}$/u.test(segment)&&!/^[0-9a-f-]{24,}$/iu.test(segment)&&!/^\d{5,}$/u.test(segment)?segment:"?";
-export function describeRequest({url,method,contentType,body,fetchDest},armed){
- const path="/"+url.pathname.split("/").filter(Boolean).slice(0,6).map(mask).join("/");
- return {method:String(method).slice(0,8),path:path.slice(0,96),class:classifyRequest({method,fetchDest,fetchSite:"same-origin"}),
+export function describeRequest({url,method,body,fetchDest,fetchSite},armed,labelPath=createRequestPathLabel()){
+ const path=labelPath(url.pathname);
+ return {method:String(method).slice(0,8),path,class:classifyRequest({method,fetchDest,fetchSite}),
    destination:typeof fetchDest==="string"?fetchDest.slice(0,16):"",armed:armed===true,
-   body_bytes:body?.length??0,...(typeof contentType==="string"?{content_type:contentType.split(";")[0].slice(0,48)}:{})};
+   body_bytes:body?.length??0};
 }
 
 const bodyHash=body=>createHash("sha256").update(body??Buffer.alloc(0)).digest("hex");
 
 // A request needs the same evidence during background rendering and during an action lease.
-export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()=>Date.now()}={}){
+export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()=>Date.now(),labelPath=createRequestPathLabel()}={}){
  if(adapter!==null&&typeof adapter!=="function")throw Error("Invalid product adapter");
  if(!Number.isSafeInteger(graceMs)||graceMs<0||graceMs>10000)throw Error("Invalid effect gate");
  let leases=0,graceUntil=0;
@@ -52,7 +52,7 @@ export function createEffectGate({adapter=null,graceMs=1500,maxBlocked=32,now=()
      return true;
    }
    if(cls!=="effect"&&!(request.body?.length>0)&&inScope(request.url.pathname))return true;
-   record(describeRequest(request,armed()));
+   record(describeRequest(request,armed(),labelPath));
    return false;
  }
  return Object.freeze({

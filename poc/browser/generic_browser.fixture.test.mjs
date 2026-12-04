@@ -254,7 +254,7 @@ test("G04 browser navigation retains an authorized document while reporting bloc
   const opened=await session.ui.navigate({surface:"page",path:app.cfg.start});
   assert.equal(opened.status,"OK",JSON.stringify(opened));
   assert.equal(opened.data.diagnostic_status,"EFFECT_BLOCKED");
-  assert.ok(opened.data.blocked.some(request=>request.method==="POST"&&request.path===app.cfg.base+"/search"));
+  assert.ok(opened.data.blocked.some(request=>request.method==="POST"&&/^route:[a-f0-9]{24}$/u.test(request.path)));
   assert.equal(session.page.url(),app.origin+app.cfg.start);
   await session.page.locator("#list li").first().waitFor();
   assert.equal(app.state.postReads,0,"unapproved request never reached the server");
@@ -263,7 +263,7 @@ test("G04 browser navigation retains an authorized document while reporting bloc
   assert.ok(app.state.reads>0,"authorized fallback data rendered");
   const denied=await session.ui.navigate({surface:"page",path:"/danger/delete?id=private-fixture"});
   assert.equal(denied.status,"EFFECT_BLOCKED",JSON.stringify(denied));
-  assert.equal(denied.data.blocked[0].path,"/danger/delete");
+  assert.match(denied.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
   assert.ok(!JSON.stringify(denied).includes("private-fixture"));
   assert.equal(app.state.deletes,0,"denied document never reached the server");
   assert.equal(session.page.url(),app.origin+app.cfg.start,"failed navigation restores the known document");

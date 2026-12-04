@@ -169,6 +169,9 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
      const incomplete=await binding.ui.ready(pending);
      assert.notEqual(incomplete.data.state,"READY");
      assert.ok(incomplete.data.request_failures?.some(e=>e.mode==="AI"&&e.source==="policy"&&e.status===403));
+     const denied=incomplete.data.blocked.find(e=>e.method==="POST");
+     assert.ok(denied);
+     assert.ok(events.some(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.path===denied.path));
    }
    assert.equal(events.filter(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.category==="effect"&&e.status===403&&e.path.startsWith("route:")).length,2);
    assert.equal(await human.returnControl(),true);
