@@ -4,6 +4,8 @@ This tracker links the active findings to implemented behavior and the evidence 
 
 **Priority (2026-12-03 owner directive):** browser findings R01, R02, R05, R06 and R07 come first and are verified on the real DP and both clients. Further API candidate promotion (R03/R04) is paused until then. R08 to R11 continue where they do not delay the browser work.
 
+> **Rev18 (Rev18, 2026-12-04):** R02 (trusted effect review) and the allowlist/reviewed-read hardening records, R03/R04 promotion and R08 to R11 hardening items are Historical; they describe the previous per-product approach and are not roadmap work. R01, R05, R06 and R07 remain valid browser findings and are carried into P1, P4 and P2. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 | Finding | Current evidence | Open |
 |---|---|---|
 | R01 Generic DP browser operation | IMPLEMENTED / SYNTHETIC_TEST_PASS. The central composition uses document-bound references and generic actions on authorized surfaces. Observed controls require no separate registration. Explicit form labels are verified in the browser, and values remain private. The central fixture also renders an ordinary reviewed document family, script and asynchronous GET data without per-object entries. | Authenticated real DP workflow through an additional page remains NOT_RUN. Network and document scope remain subject to native effect evidence. |

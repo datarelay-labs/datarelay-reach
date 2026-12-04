@@ -7,6 +7,8 @@
 ## Current direction — D07/D08/D09 + P1-V/P1-A (2026-12-02)
 Browser First, API Optimized: provide authenticated DP Web UI navigation and native evidence capture alongside existing Internal API operations. Prefer structured API search/aggregation for large data; use browser for actual UI and otherwise supported product workflows. ChatGPT/Claude investigate, select evidence and compose reports using user-provided templates; the Gateway is not a document generator. Stellar Cyber only for this release; Generic Browser Core must be reusable without product-specific page/resource/control registration, optional DP adapter for optimized API/business/identity/effect contracts; no separate product. See ROADMAP for execution order, DESIGN for tool boundaries and TEST_PLAN for actual two-client PNG-to-document acceptance.
 
+**Rev18 direction (2026-12-04):** ISOC is a Universal Browser MCP (Browser First, Product Agnostic, API Optimized, Native Authorization). Stellar Cyber is the first verification target. See [docs/UNIVERSAL_BROWSER.md](docs/UNIVERSAL_BROWSER.md).
+
 **Service-first (D09):** SE and approved partners only; users enter their own authorized DP address and authenticate using DP native login (no separate service account). Up to 10 concurrent users on the same or different DPs; isolated sessions, 30-minute idle expiry, native RBAC. See DECISIONS D09.
 
 **Selected runtime:** one ISOC MCP Gateway, direct Playwright library integration, existing Rust Core and one per-member native session manager. Steel is a login/hand-back reference only, not a deployed dependency. Real DP reference login/MFA, authenticated UI control and PNG capture passed; actual client binary delivery failed. Prioritize P1-G generic-core correction and real DP pre-login regression before another user login; P1-V responsive trusted login and P1-A semantic AI control, verified readiness, hybrid API/DOM/vision and native high-resolution capture, with P2 actual client file delivery in parallel. Existing verified API functionality and security remain. Full product acceptance remains outstanding. See [D08](docs/DECISIONS.md) and [real-DP reference evidence](docs/evidence/2026-12-02-steel-real-dp-poc.md).
@@ -17,6 +19,7 @@ Browser First, API Optimized: provide authenticated DP Web UI navigation and nat
 |---|---|
 | [PROJECT_CHARTER](docs/PROJECT_CHARTER.md) | 제품 목적, 범위, 완료 기준 |
 | [PRODUCT_SPEC](docs/PRODUCT_SPEC.md) | 기능·사용자 경험·공개 계약 요구사항 |
+| [UNIVERSAL_BROWSER](docs/UNIVERSAL_BROWSER.md) | Rev18 direction, conflict register, module classification, completion gates |
 | [DESIGN](docs/DESIGN.md) | 최소 설계 게이트, 컴포넌트 및 API Catalog 설계 후보 |
 | [SECURITY](docs/SECURITY.md) | 필수 보안 불변조건, 위험 분류 및 실행 정책 |
 | [TECHNICAL_POC](docs/TECHNICAL_POC.md) | 실제 AIO 검증 계획 및 기술 의사결정 게이트 |

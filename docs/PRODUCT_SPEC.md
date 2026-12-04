@@ -2,6 +2,8 @@
 
 상태: 제품 요구사항 v1.0 확정. 독립 트랙별 구현 진행 중; 실제 제품 인수는 미완료. 기존 도구 계약을 유지하고 P1-V/P1-A 확장 계약은 DESIGN 및 검증 결과에 따른다.
 
+> **Rev18 (Rev18, 2026-12-04):** Universal Browser MCP. Browser operation follows FR-07 (native authorization), FR-09 (no extra checks for ordinary work) and FR-16. FR-08 deny/confirm/allow and FR-10 high-risk confirmation apply to optional Native API operations, not to the browser. FR-05, FR-06, FR-12 and FR-15 describe the optional Native API/adapter surface. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 ## 1. 기능 요구사항
 
 | ID | 요구사항 | 관찰 가능한 성공 조건 |
@@ -21,7 +23,7 @@
 | FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 ; 1차 서비스형 이후 후속 마일스톤 |
 | FR-14 | 중앙 서비스 (1차) | 승인 SE/파트너, 별도 서비스 계정 없이 DP Native Login 및 MCP OAuth; 최대 동시 사용자 10명(동일 DP/서로 다른 DP), 사용자·연결·DP·권한별 메모리 세션 및 아티팩트 격리, 용량 초과 처리, 감사 |
 | FR-15 | 제품 버전 호환 | 실제 버전 및 계약 확인; 지원 미확인 버전/operation에는 명시적 오류 |
-| FR-16 | Generic browser navigation and control | Normal browser rendering at approved destinations without per-page route/resource registration; visible DOM/ARIA, dynamic references, permitted generic controls, readiness, visual fallback and outcome verification. Product helpers optional; existing effects, permissions and limits remain enforced. |
+| FR-16 | Generic browser navigation and control | Normal browser rendering at approved destinations without per-page route/resource registration; visible DOM/ARIA, dynamic references, generic controls through native actionability, readiness, visual fallback and outcome verification. The target application's own authorization decides and its denials are returned as the target's denials. Product helpers and Native API are optional optimizations; service-boundary limits (target, isolation, secrecy, expiry, size/time bounds) remain. |
 | FR-17 | Evidence capture | Genuine native device-pixel PNG (FHD/QHD/4K candidates), bounded viewport/element/region and supported full-page/tiled capture, visible object and readiness verified; restore layout/filter state; original metadata and masking state. |
 | FR-18 | Artifact delivery | Preserve original bytes, MIME type, size, dimensions and SHA-256; authorized scoped retrieval with expiry and cleanup. Verify actual ChatGPT and Claude document environments can use original PNG in both PPTX and DOCX without manual Base64 transcription. |
 | FR-19 | Hybrid correlation and efficiency | Verified API search/aggregation, same authorized object/scope/time in UI, compact/scoped/delta observation and bounded typed batches; validate each step, reject stale refs, stop on failure and never replay uncertain writes. |

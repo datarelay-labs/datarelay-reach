@@ -1,5 +1,7 @@
 # Surface Reconciliation — release user-gate contract
 
+> **Rev18 note (Rev18, 2026-12-04):** References to G01 to G06 and to reviewed controls follow the Rev18 meaning: Core adapter-free behavior is required; reviewed-contract gating is Historical. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 D09: initial service surface is central Linux deployment only; personal installation is a later milestone. Reconcile trusted user DP address selection, approved-team admission without separate service accounts, ten-user capacity, idle expiry and isolated same/mixed-DP sessions. Preserve all other capabilities and gate authority.
 
 Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, generic browser rendering without per-page registration, semantic observation, scoped dynamic references, readiness, verified permitted actions, genuine native-resolution capture and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.

@@ -2,6 +2,8 @@
 
 D09 service design: one Linux Gateway with up to 10 active independent user/DP bindings; user enters approved DP address during trusted enrollment; verify actual DP identity and native permissions before issuing the connection grant. Separate trusted team admission without a second service account, no fixed operator account or shared owner secret. Use existing OAuth transport, Rust/API and direct Playwright in each bound session; same-DP users must be isolated just as mixed-DP users. Capacity counts pending/active resources; 30-minute inactivity cleanup honors earlier DP expiry, background traffic cannot extend it. No raw CDP or arbitrary AI destinations. Personal installation follows central service. Exact implementation and resource budget subject to verification; see D09.
 
+> **Rev18 (Rev18, 2026-12-04):** the product is a Universal Browser MCP. The browser core is generic and needs no product adapter, route list, handler review or approval step; the target's native authorization decides, and target denials are shown as the target's. Native API tools, the catalog and product adapters are optional optimizations (P6). Sections below that gate browser operation on reviewed request contracts, effect leases or confirmations are Historical. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 상태: Owner 확정 경계 반영. D07에 따라 성능 민감 서버 Core는 Rust를 우선 적용하며 현재 Rust/Node/Playwright 경계를 유지하며 P1-V/P1-A의 세부 transport와 확장 도구 계약은 검증으로 확정한다.
 
 ## 1. 논리 구조
@@ -41,6 +43,8 @@ DP는 Native Authentication/Authorization을 최종 집행한다. Gateway는 사
 
 ## 3. Tool 계약 후보
 
+> **Rev18 note (Rev18, 2026-12-04):** This API-first tool contract is the optional Native API surface (P6); the browser tools are the primary interface. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 소수의 공통 도구를 기본안으로 삼는다. MCP Client가 동적 도구 등록 없이 사용할 수 있도록 고정된 발견/호출 인터페이스를 우선 검증한다. 사용성이 떨어질 때만 일부 대표 도구의 직접 노출을 검토한다.
 
 | 제안 도구명 | 입력 | 출력 |
@@ -57,6 +61,8 @@ DP는 Native Authentication/Authorization을 최종 집행한다. Gateway는 사
 결과 계약 후보: `request_id`, `operation_id`, `status`, `data`, `pagination`, `warnings`, `error`(정규화 분류 및 비밀 제거된 제품 메시지). 오류 분류 후보: `AUTH_REQUIRED`, `SESSION_EXPIRED`, `FORBIDDEN`, `UNSUPPORTED_VERSION`, `UNVERIFIED_OPERATION`, `INVALID_INPUT`, `APPROVAL_REQUIRED`, `POLICY_DENIED`, `UPSTREAM_ERROR`, `OUTCOME_UNKNOWN`, `LIMIT_EXCEEDED`. 로그인 만료 및 제품 권한 거절 매핑은 실제 응답 검증 후 결정한다.
 
 ## 4. Catalog 메타데이터
+
+> **Rev18 note (Rev18, 2026-12-04):** The catalog and its verified-status lifecycle apply to the optional Native API only; the browser does not require a catalog entry or build hash. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
 아래는 내부 저장 형식에 대한 예시(가상 operation)이며 실제 제품 API 정보는 아니다.
 
@@ -178,6 +184,8 @@ Existing 8 MiB/file, 24 MiB/session, eight items, five-minute expiry, 3 MiB prev
 D07: JS/TS owns Playwright/DOM/reference/readiness/UI integration. Rust owns existing core and measured hot-path projection, bounded transport, hashing/resource processing where beneficial. Prefer official APIs and small adapters to forks. No blanket Rust rewrite. See BROWSER_RESEARCH and TEST_PLAN A01-A08 for verification.
 
 ## Generic Browser Core — mandatory P1 architecture correction (2026-12-03)
+
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** The layer table below is partly superseded: the 'Effect enforcement' layer and the reviewed-contract role of the 'Optional DP adapter' are replaced by destination-bound pass-through and native authorization. 'Destination/session', 'Generic renderer + Human Viewer' and 'Generic AI observation/control' stay. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
 
 This is a correction of P1-V/P1-A, not a second browser product. A browser must render the approved application normally without a hand-maintained per-page resource/API inventory. Separate reusable browser mechanics from optional product adapters. The supported service remains Stellar Cyber; a non-DP controlled web fixture proves reusable core behavior (DR Control is a possible future consumer, not an authorized deployment target). No new service, browser engine or unrestricted public browsing proxy.
 

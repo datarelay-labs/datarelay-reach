@@ -161,6 +161,8 @@ Use measured baseline/candidate comparisons and record exact host/build/workload
 
 ## Generic browser compatibility and effect separation (G01–G06; mandatory P1 regression gate)
 
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** G04 (reliable effect and destination boundary) and the reviewed-surface parts of G06 are superseded by gates UB01 to UB09. G01, G02, G03 and G05 remain valid Core evidence. Existing tests stay as adapter regression and are not extended. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
+
 | ID | Verification | Required evidence |
 |---|---|---|
 | G01 | Actual DP pre-login render without credentials | Compare normal Chromium and candidate on approved real DP; login fields visible/actionable, asynchronous boot completes, frames progress, no perpetual loader; collect redacted resource failures and distinguish stream from renderer. No user password/MFA needed |

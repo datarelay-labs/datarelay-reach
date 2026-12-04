@@ -2,6 +2,8 @@
 
 상태: D01~D09 및 P1-V/P1-A 개선 방향 반영 | 2026-12-02
 
+> **Rev18 (Rev18, 2026-12-04):** the product is the ISOC Universal Browser MCP; Stellar Cyber is the first verification target. Where this charter describes the product as Stellar-specific or gates browser use on product catalogs, reviewed requests or approvals, read it as the optional Stellar adapter. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 ## 1. 제품 정의
 
 **Stellar Cyber ISOC MCP**는 Stellar Cyber SE와 승인된 파트너 엔지니어가 정상적으로 로그인한 Stellar Cyber 사용자 계정의 권한을 AI Client(ChatGPT, Claude 등)가 활용할 수 있도록 연결하는 경량 MCP Gateway이다. 공식 Public API 기반 접근의 기능 제약을 보완하기 위해 Web UI가 정상적으로 사용하는 Internal API와 사용자 세션에 바인딩된 Browser Automation을 함께 지원한다. 대량 데이터 검색·집계에는 API를 우선 사용하고 실제 화면 탐색·증적은 Browser를 사용한다. Public API는 필요하고 인증 방식이 적합한 경우 보완적으로 사용한다.

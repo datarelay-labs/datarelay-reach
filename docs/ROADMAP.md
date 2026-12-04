@@ -1,8 +1,30 @@
 # Development Roadmap
 
-**Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. P1 prioritizes product-grade human login and AI browser control and P3/P5 require 10-user isolation and capacity evidence. P6 (later): personal Linux installation using the same core; not a first-release gate. Do not change existing functional or security requirements.
+**Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. Product-grade human login and AI browser control, and 10-user isolation and capacity evidence, are covered by the Rev18 priorities below (P1 to P5). Personal Linux installation (legacy L6, later) uses the same core and is not a first-release gate. Do not change existing functional or security requirements.
+
+## Operative roadmap (Rev18)
+
+**Owner directive 2026-12-04: ISOC Universal Browser MCP.** Browser First, Product Agnostic, API Optimized, Native Authorization. The top goal is a working universal web-browser automation product, not a security product. Stellar Cyber DP is the first verification target, not the architecture of the core. Full direction, the 13-category conflict register, the module classification and the completion gates UB01 to UB09 are in [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md). This section replaces every earlier priority ordering below; earlier sections are kept as Historical records.
+
+Work continues in the existing ACTIVE Work Packet (Issue #2) and PR #92. Completed work is re-placed under the new priorities, not repeated. Existing track names (P1-G, P1-V, P1-A) are retained for traceability only.
+
+| Priority | Goal | Done so far (state unchanged, carried forward) | Remaining |
+|---|---|---|---|
+| **P0** Document and design consistency | One consistent direction across all valid documents; conflicting requirements marked Historical/Superseded; Work Packet updated | Rev17 wording (`3bc534e`, `95e0519`) | This Rev18 change; verify by re-query |
+| **P1** Universal Browser Core | The browser works on any approved web application with no product code, route registration, handler review or approval step. The target's native authorization decides; its denials are shown as the target's denials. Core modules do not import adapter modules | Generic semantic observation, dynamic references, readiness, capture (P1-A, synthetic); two adapter-free fixture applications (G02/G03/G05, synthetic); pinned pooled transport; bounded diagnostics and denial-kind reporting (`b2ef233`) | (1) Destination-bound pass-through replaces the path allowlist; (2) act/navigate/ready without reviewed contracts; (3) split generic session from the DP-native adapter; (4) move fixed DP tools to the adapter and rewrite tool descriptions; (5) Core tests and an import-boundary test (UB09); (6) fix the real Dashboard loader and the Cases click with the Core, not with routes |
+| **P2** Browser session and UX | Normal login rendering, input, hand-back, reconnect; recovery after a lost MCP session; no repeated DP login while the native session is valid | Event-driven screencast viewer, ordered input, hand-back and cleanup (P1-V, synthetic); same-connection re-initialize replaces the old session | Automatic recovery from HTTP 400 `session_required_*` / 404 at the client boundary; real-client login reconnect; actionable partial-render state after hand-back |
+| **P3** Performance and stability | Ten concurrent users (same-DP and mixed-DP); P50/P95/P99, CPU/RSS, cleanup | Ten-binding saturation and recovery and ten-viewer fixtures (synthetic); transport pooling measurements | Real-host measurements and sizing |
+| **P4** Artifacts and reports | FHD/QHD/4K original device-pixel capture, original bytes and SHA-256 delivered to the real client, Word/PowerPoint embedding | Chunked original delivery, Chromium capture and synthetic Office rendering (synthetic) | Real ChatGPT and Claude PPTX and DOCX from a user template with matching embedded bytes |
+| **P5** Real universality | Stellar full E2E (Dashboard and all menus); at least two further real web applications with no product code; real ChatGPT and Claude E2E; other MCP clients | Credential-free real-DP pre-login probes (render, input, frames) | All real E2E. Synthetic fixtures never count as PASS here |
+| **P6** Optional Product Adapter / API optimization | Speed and exactness for Stellar; never a prerequisite | Native operations promoted at `55de06d` (kept, none removed); DP object-route shortcuts | Further promotion stays paused until P1 to P5 have real evidence |
+
+Not roadmap work under Rev18: new security workstreams, URL/route allowlist growth, permission catalogs, effect inventories, approval workflows for ordinary browser operation, per-product handler review. The existing service boundary (target validation and TLS, per-member isolation, credential screen exclusion, memory-only sessions, expiry) stays as implemented. Real E2E is required for P5; development fixtures prove progress only.
+
+Execution record: Codex is unavailable on the reachable hosts (no executable, no authentication state; see UNIVERSAL_BROWSER section 7). Claude implements directly under the owner's fallback rule and the independent audit is NOT RUN until a separate auditor exists.
 
 ## Priority reset (2026-12-04, owner directive): Browser First, Product Agnostic, API Optimized
+
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** Consistent with Rev18 in intent; the operative ordering is the table above. Items R01/R02/R07 are carried into P1/P2 and R05/R06 into P4. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
 
 The Generic Browser is the default execution path: operate an approved web application through the user's normal native login and browser session. The target application's native RBAC, privileges and tenant scope are the authority for application access; ISOC is not a second product authorization system. Stellar Cyber DP is the first compatibility target, not the architecture of the browser core. Optional product adapters and Native API operations improve speed and accuracy but are not prerequisites for ordinary browser use.
 
@@ -19,6 +41,8 @@ Paused: promotion of further private API candidates (P4) until the browser items
 
 ## P1-G immediate remediation — actual post-login rendering failure (2026-12-04)
 
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** Its approach (diagnose and admit each denied request one by one, then re-test) is the per-route pattern Rev18 rejects. The December 4 evidence it cites is retained. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
+
 **First execution priority within existing R01/R02/R07 and P1-G/P1-V/P1-A; not a new workstream.** Owner reports improved pointer behavior but incomplete authenticated Dashboard rendering at running candidate 62489ca. Native login was confirmed; the UI showed a software-version GET 403 and persistent chart loading. The browser-review page returned 404. Gateway evidence records HUMAN_VERIFIED read/render/effect-category denials; individual upstream HTTP attribution is incomplete. Direct policy evaluation reproduces the displayed GET denial in HUMAN_VERIFIED and AI. Reviewed chart-data POST reads are denied before AI hand-back. The dev roster has no reviewed browser contracts; the member console displays a link although the controller does not attach a review binding in that case. Read-only DP host inspection found the main UI, web and API deployments ready, not proof of all upstream requests succeeding. See [Issue #2 finding](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2#issuecomment-7405961706). This is observed FAIL for authenticated rendering and review-link usability, not a reason to re-run the already failed user login or call a credential-free probe full acceptance.
 
 | Order (existing track) | Required remediation | Completion evidence |
@@ -32,6 +56,8 @@ Paused: promotion of further private API candidates (P4) until the browser items
 Steps 1–4 and affected fixtures come before another requested user login. Collect authenticated evidence through the legitimate user session after prechecks. P4 API promotion remains paused. Earlier working capture/file features and evidence are retained. Do not divert this work into speculative security enhancements.
 
 ## P1-G — Generic Browser Core correction (2026-12-03, immediate blocking finding)
+
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** Track states stay valid as records of synthetic evidence; the corrective work is now P1 (Universal Browser Core). "Effect and destination" wording is superseded. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
 
 The current central DP composition contains product-specific route and read contracts. These are historical implementation evidence and compatibility constraints, not a roadmap to expand product authorization. Future work targets reusable rendering, semantic navigation, native session behavior, readiness and artifacts. Product adapters remain optional optimizations; the browser core must not require a separate product permission model. See [Audit Remediation](AUDIT_REMEDIATION.md) and [Native Operations](NATIVE_OPERATIONS.md).
 
@@ -48,6 +74,8 @@ The current central DP composition contains product-specific route and read cont
 Execution: resolve G0–G3 before requesting another human login; run independent P2/P3/P4 work where unaffected. Follow existing engineering and acceptance contracts without inventing new prerequisites. Stellar Cyber is the first release target, not a restriction on core reuse. Do not declare P1-V/P1-A complete on synthetic evidence or by patching individual missing routes.
 
 ## P1-V — Native Login Viewer productization (2026-12-02, owner-directed roadmap refinement)
+
+> **Rev18 note (Rev18, 2026-12-04):** Track IDs are retained for traceability; the deliverables and states carry into P2 (session/UX) and P3 (ten-viewer capacity). See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
 **Priority:** immediate P1 usability remediation before the next complete live-client acceptance. P2 original PNG delivery and independent P3/P4 work continue where unblocked. D07/D08/D09 and all existing security/user gates remain. Do not launch a competing product worker.
 
@@ -66,6 +94,8 @@ The candidate uses Playwright Screencast callbacks and an authenticated binary H
 
 ## P1-A — AI browser control and native evidence productization
 
+> **Rev18 note (Rev18, 2026-12-04):** Track IDs are retained for traceability; deliverables carry into P1 (observation/control/readiness) and P4 (capture). "Reviewed" control and surface wording is superseded by native actionability. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 Immediate parallel track with P1-V; P2 original file delivery starts independently. Preserve D07/D08/D09 and all P3/P4 product requirements.
 
 | Work | Deliverable | Exit evidence | State |
@@ -82,17 +112,20 @@ Immediate parallel track with P1-V; P2 original file delivery starts independent
 The fixed snapshot remains available alongside bounded semantic observation. Implementation details and compatibility are in DESIGN. BROWSER_RESEARCH records comparisons and candidate budgets. TEST_PLAN A01–A08, U14 and the surface gates govern acceptance.
 
 ## Current execution order — D08/D09 / current owner correction
+
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** The labels P0 to P6 in this older table are renamed L0 to L6 to avoid clashing with the Rev18 priorities; content is unchanged. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
+
 Browser First, Product Agnostic, API Optimized. Technical PoC P01–P10 remain acceptance obligations. P1-G corrects viewer and AI control; independent original-file delivery and unaffected product work continue in PR #92. One implementer uses the owner-selected worktree at a time.
 
 | Priority | Deliverable | Exit evidence | Current evidence |
 |---|---|---|---|
-| P0 | Select direct Playwright using actual reference PoC | Real human login/MFA, exclusive hand-back, same-session authenticated DP control and capture | Runtime decision COMPLETE by owner; reference feasibility PASS; full PoC NOT_COMPLETE (see evidence) |
-| P1 | Central native login, P1-V and P1-A | Trusted per-user DP binding, responsive viewer, semantic control and evidence, verified hand-back, native RBAC and 30-minute inactivity | Viewer and bounded browser control have synthetic evidence. The historical ChatGPT pre-login failed. A credential-free real DP probe reached actionable fields and G01 remains PARTIAL. The December 4 actual login reached native identity confirmation but authenticated Dashboard rendering and review-link usability failed at 62489ca. Full client acceptance remains incomplete. |
-| P2 | Original artifact delivery (independent of P1 implementation) | Actual ChatGPT + Claude, each PPTX + DOCX using user template, rendered pages and matching embedded PNG bytes; authorization, TTL/cleanup | Chunked original delivery and isolated Office rendering smoke are SYNTHETIC_TEST_PASS. Actual ChatGPT and Claude template delivery, matching embedded bytes and rendered visibility remain NOT_RUN. |
-| P3 | Hybrid API/UI and 10-user isolation | Same-user API/browser; same-DP and mixed-DP concurrent users; capacity saturation/recovery and native role/tenant/TLS/effect tests | SYNTHETIC_TEST_PASS for member isolation, ten-binding saturation and recovery, crossed artifact denial, and concurrent AI workflows with exact FHD retrieval. Real-DP ten-user acceptance and service-host sizing remain NOT_RUN. |
-| P4 (PAUSED behind P1-G, 2026-12-03) | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92 exposes selected system, sensor, receiver, log source and parser, connector, case, enrichment, detection, ATH and dashboard operations. The Native matrix records each supported candidate and fixture result. Actual DP authorization, effects and live readback remain NOT_RUN. |
-| P5 | Central service delivery and final qualification | 10 concurrent users, actual two-client/DP acceptance, measured resource sizing, exact candidate CI, independent security audit and separate release approval | Central development service running; full deployment-host qualification, final independent audit and release approval remain open |
-| P6 | Personal Linux installation (later milestone) | Single-user installation, actual client connection, lifecycle and cleanup using the same core | DEFERRED; not a first-service gate |
+| L0 | Select direct Playwright using actual reference PoC | Real human login/MFA, exclusive hand-back, same-session authenticated DP control and capture | Runtime decision COMPLETE by owner; reference feasibility PASS; full PoC NOT_COMPLETE (see evidence) |
+| L1 | Central native login, P1-V and P1-A | Trusted per-user DP binding, responsive viewer, semantic control and evidence, verified hand-back, native RBAC and 30-minute inactivity | Viewer and bounded browser control have synthetic evidence. The historical ChatGPT pre-login failed. A credential-free real DP probe reached actionable fields and G01 remains PARTIAL. The December 4 actual login reached native identity confirmation but authenticated Dashboard rendering and review-link usability failed at 62489ca. Full client acceptance remains incomplete. |
+| L2 | Original artifact delivery (independent of P1 implementation) | Actual ChatGPT + Claude, each PPTX + DOCX using user template, rendered pages and matching embedded PNG bytes; authorization, TTL/cleanup | Chunked original delivery and isolated Office rendering smoke are SYNTHETIC_TEST_PASS. Actual ChatGPT and Claude template delivery, matching embedded bytes and rendered visibility remain NOT_RUN. |
+| L3 | Hybrid API/UI and 10-user isolation | Same-user API/browser; same-DP and mixed-DP concurrent users; capacity saturation/recovery and native role/tenant/TLS/effect tests | SYNTHETIC_TEST_PASS for member isolation, ten-binding saturation and recovery, crossed artifact denial, and concurrent AI workflows with exact FHD retrieval. Real-DP ten-user acceptance and service-host sizing remain NOT_RUN. |
+| L4 (PAUSED behind P1-G, 2026-12-03) | Remaining approved product functionality | Preserve API candidates; supported UI or API for all approved post-installation, ATH, dashboards, IDS, enrichment and previous representative operations; actual readback/propagation/denial/cleanup | Draft PR #92 exposes selected system, sensor, receiver, log source and parser, connector, case, enrichment, detection, ATH and dashboard operations. The Native matrix records each supported candidate and fixture result. Actual DP authorization, effects and live readback remain NOT_RUN. |
+| L5 | Central service delivery and final qualification | 10 concurrent users, actual two-client/DP acceptance, measured resource sizing, exact candidate CI, independent security audit and separate release approval | Central development service running; full deployment-host qualification, final independent audit and release approval remain open |
+| L6 | Personal Linux installation (later milestone) | Single-user installation, actual client connection, lifecycle and cleanup using the same core | DEFERRED; not a first-service gate |
 
 D08/D09 retain one ISOC Gateway, the existing Rust Core, direct Playwright and one session manager. The Steel proof informs trusted login and hand-back. Follow the P1–P5 acceptance contracts and preserve existing PR #92 work. Release and production actions require separate approval. Stellar Cyber is the first qualified product; the core is designed for reuse with other approved web applications, without a mandatory product adapter.
 
@@ -140,6 +173,8 @@ Current product flow: consent returns promptly, then same-tab preparation → tr
 
 ## 독립 감사 후속 (ChatGPT 감사, 기준 HEAD 4ce82a2: CI PASS, 43/43 PASS, CONDITIONAL PASS)
 
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** F-03 (host-level egress) and similar hardening items are closed as roadmap items; F-01/F-02/F-04 to F-07 remain as recorded. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
+
 D07/D08/D09, Native DP 인증·RBAC, Rust Core, 직접 Playwright, 최대 동시 사용자 10명은 그대로 유지한다. 전체 재설계 없이 아래 항목만 처리한다.
 
 | ID | 발견 사항 | 처리 | 상태 |
@@ -158,6 +193,8 @@ D07/D08/D09, Native DP 인증·RBAC, Rust Core, 직접 Playwright, 최대 동시
 The December 4 owner scope correction takes precedence over earlier roadmap priorities within P0–P6 and P1-G/P1-V/P1-A. Prioritize browser compatibility and usability, not duplicate application authorization or speculative security-policy development. Follow existing implementation, testing, CI and qualification contracts. Personal installation remains P6, not a first-release gate. Historical status tables and evidence are not operative instructions.
 
 ## 개발 운영 방식
+
+> **HISTORICAL / SUPERSEDED (Rev18, 2026-12-04):** The statement that ChatGPT performs implementation and that Codex is terminated is retired. Current rule: Codex implements when available; Claude implements directly when Codex is genuinely unavailable; unexecuted work is never attributed. Kept as a factual record; it is not a development instruction. Operative direction: [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md) and the ROADMAP section "Operative roadmap (Rev18)".
 
 대상 저장소 AGENTS.md와 .engineering/project.yaml을 먼저 읽고 필요한 표준/테스트/릴리즈 계약만 확인한다. 현재 Engineering System 1.7.0을 실제 immutable baseline과 함께 채택하고, 현재 Owner 지시 및 execution profile에 따라 실행 주체를 선택한다. 현재 Owner 지시에 따라 ChatGPT가 직접 구현·테스트·Git/CI 검증을 수행하며 Codex는 종료 상태를 유지한다. 새 저장소는 canonical adoption 절차를 적용하며 빈 저장소의 테스트 면제는 임시 bootstrap으로만 취급한다.
 

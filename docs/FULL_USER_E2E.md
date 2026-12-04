@@ -1,5 +1,7 @@
 # Full User E2E — release user-gate contract
 
+> **Rev18 note (Rev18, 2026-12-04):** The limited real-DP check's prerequisites about provisioned browser scopes and a known reviewed surface are superseded. Real E2E is judged by gates UB01 to UB09. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 D09 first service release: U01 is central service setup and U07 must prove ten distinct concurrent users on same and mixed DPs, with 30-minute idle/native expiry, capacity handling and recovery; personal installation is a later separate gate. All other missions remain mandatory.
 
 Revision 12: execute against the integrated direct-Playwright product, not Steel or the temporary PoC. U14 still requires actual original-file materialization in both AI clients, user templates, visible rendered output and embedded SHA-256 equality. Reference results do not satisfy any exact-candidate gate; the authenticated Steel MCP test is not required. Keep all missions and existing gate authority unchanged.

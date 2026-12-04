@@ -1,0 +1,114 @@
+# ISOC Universal Browser MCP — Direction, Conflict Register and Architecture Classification
+
+Status: **operative direction, Rev18 (2026-12-04, owner directive "프로젝트 전수 검토 및 개발 방향 교정")**. Where another document disagrees with this one, this document and the ROADMAP section "Operative roadmap (Rev18)" win. Past failure evidence and verification results are facts and are not deleted or edited; documents that carried them are marked **Historical** or **Superseded** instead.
+
+## 1. Product definition
+
+ISOC is a **Universal Browser MCP**: an MCP service that lets an AI client operate an approved web application through a real browser, with the user's own normal login. Stellar Cyber DP is the **first verification target**, not the shape of the core. The deliverable is a working universal browser automation product, not a security product.
+
+| Principle | Meaning |
+|---|---|
+| **Browser First** | The generic browser is the default execution path. A browser capability must work on a web application with no product code. A failed browser operation is never reported as PASS by substituting a Native API call. |
+| **Product Agnostic** | Adding another web application must not require a core code change, a URL/route registration, a handler review or a product permission model. |
+| **API Optimized** | Native API operations and product adapters are optional accelerators for speed and exactness. They never gate browser operation, and removing them leaves the browser working. |
+| **Native Authorization** | The target application's own authentication, RBAC, privilege profile and tenant scope decide what the user may do. ISOC does not duplicate them, add a product permission engine or add approvals for ordinary work. A target denial (HTTP 401/403, an in-app message) is passed to the AI and the user as the target's denial, not rewritten as an ISOC policy decision. |
+
+## 2. What ISOC still does (service boundary) and what it does not do
+
+Kept, because these protect the ISOC service itself or the user's credentials, not the product's business rules. They are existing behavior; this direction adds no new protection work:
+
+- user-entered target selection, validated destination and per-target TLS handling (D06 exceptions stay), including DNS/redirect handling for the destination;
+- one isolated browser/session per member, no cross-member access, memory-only DP sessions, 30-minute inactivity expiry, explicit logout and cleanup;
+- human-only login/MFA viewer; credentials, cookies and session secrets are never shown to the AI and never logged; secret masking of model-visible output;
+- MCP OAuth transport authorization and resource/size/time bounds for service stability;
+- the owner-approved invitation boundary for who may use the service.
+
+Not done and not to be developed (Rev18):
+
+- a path/URL allowlist, read/effect inventory, build-hash or API-catalog precondition for ordinary browser operation;
+- product handler analysis as a precondition for a page working;
+- an ISOC-side RBAC, tenant policy or permission catalog for browser actions;
+- per-request effect grants, action leases or approval prompts for ordinary browser work;
+- a mandatory product adapter;
+- new speculative security work items (see register item 11).
+
+**Owner-accepted residual risk (Rev17/Rev18):** once the Core refactor lands, an AI-driven browser action is limited by the target application's native authorization and by the service boundary above, not by an additional ISOC product policy. Until each refactor step lands and passes its tests, the current code behavior is unchanged.
+
+## 3. Conflict register (13 categories)
+
+Scan basis: full read of `docs/ROADMAP.md`, `PROJECT_CHARTER.md`, `PRODUCT_SPEC.md`, `DECISIONS.md`, `DESIGN.md`, `SECURITY.md`; line-level scan of `AUDIT_REMEDIATION.md`, `NATIVE_OPERATIONS.md`, `SURFACE_RECONCILIATION.md`, `FULL_USER_E2E.md`, `TECHNICAL_POC.md`, `TEST_PLAN.md`, `README.md`, `poc/README.md`, `deploy/README.md`, `.engineering/*.yaml`, `AGENTS.md`, the Issue #2 Work Packet and tool descriptions/header comments in `poc/`. `AGENTS.md` and `.engineering/project.yaml` are managed Engineering System files and are not edited here. Disposition key: **S** = Superseded (kept as record), **A** = confined to the Optional Adapter, **R** = refactor in code (P1), **K** = keep (valid service boundary).
+
+| # | Category | Where it appears | Disposition |
+|---|---|---|---|
+| 1 | Stellar-only Browser Core | `PROJECT_CHARTER` §1 product definition; `README` title; `DESIGN` §1 diagram and component table written around the DP; `browser_tools.mjs` fixed DP tools (`click`/`select`/`fill`/`wait` on "reviewed control on the current DP surface", Analysis/Timeline tab, `content_search`); DP route literals in `playwright_policy.mjs` | Docs restated (this change). Fixed DP tools and route literals move to the Optional Adapter (R/A) |
+| 2 | Ever-growing product URL allowlists | `playwright_policy.mjs` (49 exact `/api` route literals, `shellReads`, `mediaAsset`, alias table), `dp_ui_api_vocabulary.json` (331 route words); `tests.yaml` "read-only request allowlist"; SECURITY "Generic browser boundary" paragraphs on reviewed request contracts. The Rev17 batch-1 change (`63d834f`, `b2ef233`: add routes/aliases/media) followed this same pattern | S. Core uses destination-bound pass-through (R). Batch-1 code is compatibility debt until replaced; its evidence stays |
+| 3 | API path registration as a precondition | `reviewed_browser_reads.mjs`, `read_catalog.mjs` browser read contracts, member-console "reviewed read bundle" approval, `browser_review_channel.mjs` (the source of the review-link 404), AUDIT_REMEDIATION R02, SECURITY "accepts additional browser read contracts only from the private operator roster" | S. Core does not read contracts. The review channel is retired after the Core stops needing it (R) |
+| 4 | Product handler analysis as a precondition | SECURITY: "Review must establish the server-side effect of every entry before provisioning"; "relay requires affirmative effect evidence"; "unreviewed GET or HEAD can change state" | S. Not a precondition for any browser page |
+| 5 | Duplicating Native RBAC | ISOC-side tenant/role preflights and expected-state checks (`tenant_role_proof.mjs`, `planned_body_permit.mjs`, per-operation permits) applied around browser/relay requests; TEST_PLAN role/tenant parity cases written as enforcement | A. Allowed only inside optional Native API operations that already do readback. Browser path: the target decides; PRODUCT_SPEC FR-07 (follow native result) stays |
+| 6 | Product permission policy engine | `effect_gate.mjs` (classification, action leases, exact one-shot grants, `permitReads`), permit logic in `playwright_session.mjs` (28 policy/permit hits), SECURITY SEC-04 to SEC-07 deny/confirm/allow table as applied to browser requests | R. Default-off for ordinary browser operation; SEC-04 to SEC-07 apply only to optional Native API operations (A). SEC-01 to SEC-03, 09, 10 are service boundary (K) |
+| 7 | Unnecessary repeated approvals | `browser_consent.mjs` read-bundle approval, `browser_review_channel.mjs`, PRODUCT_SPEC FR-10, TEST_PLAN U05/T-cases on confirmation/cancel/expiry, effect "confirmation" paths in the browser | R for the browser: connection consent and DP login hand-back only. Confirmation stays solely for irreversible optional Native API operations (A) |
+| 8 | Mandatory Product Adapter | `playwright_navigation.mjs` `reviewedRefActions` / `EFFECT_NOT_REVIEWED` (8 hits) blocks acting without a reviewed contract; `browser_tools` `snapshot` "reviewed DP surface"; SECURITY "In the AI phase, the DP adapter permits only reviewed request contracts"; DESIGN "operator-reviewed ordinary browser profile" for additional DP pages | R. Core must run with no adapter in every phase (the adapter-free fixture already proves HUMAN rendering; AI phase is proven only for fixtures) |
+| 9 | Build hash or API catalog as a precondition | `read_catalog.mjs` build binding ("build-bound" reads), SECURITY "supported build", DESIGN §4 catalog `verified_status` lifecycle, FR-05/FR-15 | A. Valid for the optional Native API only. The browser never checks a build hash |
+| 10 | Native-API-first over the generic browser | DESIGN §3 tool contract candidate (`search_operations`/`describe_operation`/`execute_operation` as the primary interface); legacy ROADMAP priority "P4 promotion" ahead of browser items; FR-06 wording | S. Browser first; API promotion becomes P6 and stays paused. Promoted operations at `55de06d` stay, none removed |
+| 11 | Speculative security tasks | F-03 host-level egress enforcement; F-07 diagnostic-log scoping; independent security audit / R09 / R10 as roadmap gates; AUDIT_REMEDIATION R08/R11 hardening items; per-request route masking and denial-kind work (`b2ef233`) | S. Closed as roadmap items. Existing code stays. Re-open only if it breaks a working browser operation. The `pull_request_target` governance `startup_failure` is a repository CI setting needing a human (not product work) |
+| 12 | Abandoned past execution instructions | ROADMAP "ChatGPT performs implementation; Codex terminated"; Work Packet "ChatGPT direct implementation only; Codex terminated", `CODEX_TERMINATION=VERIFIED`; `execution-profile.yaml` primary `CHATGPT_CHAT` | S. Current owner instruction governs: Codex implements when available, Claude implements directly when Codex is genuinely unavailable (see §7). The profile file is managed and not edited. `.cursor` retirement text stays. Note: the 20 "cursor" matches in `native_login_view.mjs` are the mouse cursor feedback, not the retired Cursor runtime |
+| 13 | Tests and completion conditions that enforce 2 to 9 | TEST_PLAN G04 (reliable effect and destination boundary), G06 "discover additional safe controls"; `tests.yaml` lines 73, 77, 110, 111, 118, 119, 249 to 253 (reviewed request evidence, unreviewed denial, reviewed iframe, ordinary profile); `test:fixture:policy`; FULL_USER_E2E limited check "browser scopes actually provisioned / known reviewed surface"; Work Packet Completion Contract "Unknown/prohibited effects remain denied; prove actual negative server state" | S for the gate meaning. Existing tests stay as Historical adapter regression and are not extended. New Core gates UB01 to UB09 (§6) replace them as the completion definition |
+
+Historical evidence kept unchanged: `docs/evidence/*`, the actual failures recorded (pre-login loader at `a1a9310`, Dashboard loaders / software-version 403 / browser-review 404 at `62489ca`, Cases click EFFECT_BLOCKED, HTTP 400 `session_required_*`), and the root-cause note `docs/evidence/2026-12-04-dashboard-initialization.md`. They explain why the Core must not depend on a route list; they are not instructions to add routes.
+
+## 4. Code architecture classification
+
+| Module | Class | Direction |
+|---|---|---|
+| `pinned_browser_proxy`, `pinned_transport` (destination/TLS pin, bounded pooled reads) | Reusable generic | Keep. Destination and TLS handling is service boundary. Becomes the single network path of the Core |
+| `dp_target.mjs` (user-entered target validation) | Reusable generic | Keep |
+| Native Login Viewer (`native_login_view.mjs`, human channel, screencast transport) | Reusable generic | Keep. Product-specific parts (DP identity proof text) move to the adapter |
+| Session Manager (`playwright_controller.mjs`, lifecycle, `member_channel`, `private_http`) | Reusable generic with product edges | Keep; separate DP identity/logout proof into the adapter hook; session recovery on a lost MCP session is P2 |
+| OAuth Gateway and MCP transport (`private_http`, `remote_gateway`) | Reusable generic | Keep |
+| Rust Core (hot-path projection, limits) | Reusable generic | Keep. `confirmation.rs` stays for optional irreversible Native API operations only |
+| Artifact Engine (original PNG bytes, chunked delivery, TTL) | Reusable generic | Keep and verify against real clients (P4) |
+| `playwright_navigation.mjs`, `playwright_binding.mjs`, `initialization_recovery.mjs`, `request_diagnostics.mjs` | Refactor | Remove the reviewed-contract requirement from observe/act/navigate/ready; initialization recovery triggers on generic incomplete-render evidence; diagnostics stay as bounded observation |
+| `effect_gate.mjs` | Duplicate restricting policy | Default-off in ordinary operation. May remain as an optional, explicitly enabled guard profile; it is not a development goal |
+| `playwright_policy.mjs`, `request_path_label.mjs`, `dp_ui_api_vocabulary.json` | Product-dependent | Replace with destination-bound pass-through (Core). DP route knowledge, if useful, becomes adapter data. Vocabulary file retired with the allowlist |
+| `reviewed_browser_reads.mjs`, `browser_review_channel.mjs`, `browser_consent.mjs` (read-bundle part) | No longer needed after Core refactor | Retire once the Core stops consuming contracts (keep git history; do not delete before replacement tests pass) |
+| `dp_browser_surfaces.mjs` | Optional Adapter | Keep as the DP adapter's object-route shortcut |
+| `read_catalog.mjs`, `public_native_operations.mjs`, `bound_identity.mjs`, `tenant_role_proof.mjs`, `native_chart_proof.mjs`, `*_permit.mjs`, `planned_body_permit.mjs` | Move to Optional Adapter | Native API optimization. The Core must not import them. `playwright_session.mjs` must stop importing them (split generic session from the DP-native operations adapter) |
+| `browser_tools.mjs` | Refactor | Generic tools (`observe`, `act_ref`, `navigate`, `ready`, `capture`, `batch`, `preview`) are the Core. Fixed DP tools (`click`, `select`, `fill`, `wait`, `hover`, `keypress` on named reviewed controls, `snapshot` of the reviewed DP surface) move to the adapter. Rewrite descriptions to drop "reviewed/unreviewed/approved surface" gating language |
+
+Constraints: no blanket allow and no per-URL fix; no wholesale rewrite. Each refactor step is small, keeps the previous tests as adapter regression, and adds a Core test first.
+
+## 5. Operative roadmap
+
+The operative table is in `docs/ROADMAP.md` ("Operative roadmap (Rev18)"). Summary of how completed work is re-placed (nothing reset, nothing repeated):
+
+| New priority | Content | Already done (carried forward, state unchanged) |
+|---|---|---|
+| P0 | Document and design consistency | Rev17 wording (`3bc534e`, `95e0519`); this Rev18 change |
+| P1 | Universal Browser Core | G02/G03/G05 adapter-free synthetic evidence; generic references, readiness and capture (P1-A1 to A6); pinned pooled transport and diagnostics (`297b7d1`, `b2ef233`) |
+| P2 | Browser session / UX | Event-driven viewer, ordered input, hand-back, cleanup (P1-V0 to V3, synthetic); same-connection reinitialize handling in `private_http` |
+| P3 | Performance and stability, 10 concurrent users | Ten-binding saturation/recovery and ten-viewer fixtures (synthetic); pooled transport measurements |
+| P4 | Artifacts and reports | Chunked original delivery, SHA-256, synthetic Office rendering, FHD/QHD/4K Chromium captures (synthetic) |
+| P5 | Real universality | Credential-free real DP pre-login probes only |
+| P6 | Optional adapter / API optimization | Native operations promoted at `55de06d` (kept), DP surface adapter |
+
+## 6. Completion gates for the Core (replace G04/G06 as the definition of done)
+
+| Gate | Condition (real evidence, not synthetic, where marked) |
+|---|---|
+| UB01 | Adapter-free rendering and interaction on at least two web applications other than Stellar, added with no product code change (synthetic fixtures count for development; at least two real third-party web applications count for acceptance) |
+| UB02 | Observe/act on previously unseen controls through native actionability; a target denial is returned as the target's denial with status and visible message, never as an ISOC policy block |
+| UB03 | Login, hand-back, reconnect and lost-MCP-session recovery work without a repeated DP login when the native session is still valid |
+| UB04 | After hand-back the page reaches an interactive, data-complete state or returns explicit PARTIAL with evidence; no indefinite loader |
+| UB05 | Original device-pixel capture at FHD/QHD/4K with matching bytes and SHA-256 |
+| UB06 | Real ChatGPT and Claude each build PPTX and DOCX from a user template with the original PNG bytes embedded and rendered |
+| UB07 | Ten concurrent users: latency P50/P95/P99, CPU/RSS, cleanup; same-DP and mixed-DP |
+| UB08 | Real Stellar Dashboard and menu navigation on the real DP; ChatGPT and Claude real E2E; at least one further MCP client |
+| UB09 | No regression of the service boundary in §2 and no reintroduced product allowlist, approval or permission engine (checked by an import/dependency test: Core modules do not import adapter modules) |
+
+Synthetic fixtures prove development progress only. Real E2E is the only PASS for UB01 acceptance, UB03 (real DP), UB06 and UB08.
+
+## 7. Execution record
+
+- The ACTIVE Work Packet is Issue #2 on PR #92 (`codex/remaining-goal-20261130`). No new Issue, Work Packet, branch or project is created.
+- Codex status checked 2026-12-04: no `codex` executable on PATH or in global npm on `dev-dratlas` (host `dev-atlas`); `~/.codex` for user `aella` contains only `tmp/` sandbox leftovers from 2026-11-30 and no authentication or configuration state; `dev-drcontrol` has neither an executable nor `~/.codex`. Codex therefore cannot be run from the available hosts. Work attributed to Codex in earlier records is unchanged and no work is attributed to Codex by this change.
+- Fallback under the owner's standing rule: Claude implements the P1 Core refactor directly on the existing branch; the independent-audit step is NOT RUN while the implementer and auditor are the same agent, and any audit result will be labeled self-audit.

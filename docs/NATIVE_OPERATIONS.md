@@ -1,5 +1,7 @@
 # Native operations in the central service
 
+> **Rev18 note (Rev18, 2026-12-04):** This is the optional Native API adapter (P6). It is never a prerequisite for browser operation and never substitutes for a failed browser test. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
+
 The central DP binding uses the version-specific Native proof and the public registry in `poc/mcp/public_native_operations.mjs`. The original Rust execution path still handles `auth.status` and `user.current`. The new registry exposes only the entries explicitly promoted into the central binding. The remaining development candidates in `poc/browser/read_catalog.mjs` and `poc/mcp/bound_identity.mjs` retain their private scope.
 
 The [candidate inventory](NATIVE_CANDIDATE_INVENTORY.md) records guarded mutation and execution callbacks separately.
