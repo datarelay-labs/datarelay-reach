@@ -68,7 +68,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -171,7 +171,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(req.url==="/home"&&hasSession)return res.writeHead(200,{"content-type":"text/html"}).end(
       '<body style="background:#4260a0"><main>Dashboard '+label+'<h2 id="details" hidden>General overview expanded</h2></main><button>Search</button>'+
       '<button onclick="document.getElementById(\'details\').hidden=false">Show overview</button>'+
-      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'})">Refresh overview</button></body>');
+      '<button onclick="fetch(\'/fixture-mutation\',{method:\'POST\'}).then(r=>r.text()).then(message=>document.getElementById(\'refresh-result\').textContent=message)">Refresh overview</button>'+
+      '<h2 id="refresh-result"></h2></body>');
     if(req.url==="/api/software/version"&&hasSession)return json({data:{software_version:"7.0.0"}});
     if(req.url==="/api/system-config/dhcp_lease_period?cust_id=tenant-alice-dp"&&req.method==="GET"&&name==="alice-dp"&&hasSession)
      return json({data:{key:"dhcp_lease_period",cust_id:"tenant-alice-dp",org_id:"org-A",val_num:leaseValue}});
@@ -828,7 +829,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      unlistedHits++;
      return res.writeHead(200,{"content-type":"text/html"}).end("<main>Unlisted fixture page</main>");
     }
-    if(req.url==="/fixture-mutation"&&hasSession){unreviewedEffectHits++;return json({});}
+    if(req.url==="/fixture-mutation"&&hasSession){
+     unreviewedEffectHits++;
+     if(useDefaultPolicy)return res.writeHead(403,{"content-type":"text/plain"}).end("Only owners can refresh the overview");
+     return json({});
+    }
    }
    if(req.url==="/"||req.url==="/login"){
     const accounts=byDp(label);
@@ -919,7 +924,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
     processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
      openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
-      openBinding:options=>openPlaywrightBinding({...options,policyProfile:"reviewed",attachHuman:async info=>{
+      openBinding:options=>openPlaywrightBinding({...options,...(useDefaultPolicy?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
        // Chromium, native identity checks, hand-back, Rust and MCP remain real.
        const evaluate=info.page.evaluate.bind(info.page);
@@ -1175,6 +1180,28 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       node_fixture_and_gateway_cpu_ms:Math.round((cpuDelta.user+cpuDelta.system)/1000),process_snapshot:memorySnapshot(pid)}));
    };
    if(!saturate)await Promise.all([activate(a),activate(b)]);
+   if(useDefaultPolicy){
+    const parse=result=>JSON.parse(result.content[0].text);
+    const snapshot=parse(await call(a,"browser_snapshot",{}));
+    assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+    const observation=parse(await call(a,"browser_observe",{view:"interactive"}));
+    assert.equal(observation.status,"OK",JSON.stringify(observation));
+    const button=observation.data.items.find(item=>item.name==="Refresh overview");
+    assert.ok(button,"Refresh overview is visible after hand-back");
+    assert.equal(unreviewedEffectHits,0);
+    const action=parse(await call(a,"browser_act_ref",{kind:"click",revision:observation.data.revision,ref:button.ref}));
+    assert.equal(action.status,"OK",JSON.stringify(action));
+    assert.equal(action.data.outcome,"DISPATCHED");
+    assert.equal(unreviewedEffectHits,1);
+    assert.ok(action.data.request_failures.some(item=>item.source==="upstream"&&item.status===403),JSON.stringify(action));
+    const denied=parse(await call(a,"browser_snapshot",{}));
+    assert.equal(denied.status,"OK",JSON.stringify(denied));
+    assert.ok(denied.data.items.some(item=>item.name==="Only owners can refresh the overview"),JSON.stringify(denied));
+    assert.equal(await service.shutdown.stop("SIGTERM"),0);
+    assert.deepEqual(logouts.sort(),[a.account,b.account].sort());
+    assert.deepEqual(await owned(pid),[]);
+    return;
+   }
    if(readBundle){
     const parse=result=>JSON.parse(result.content[0].text);
     const page={surface:"page",path:"/fixture-inventory"};
@@ -2125,6 +2152,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
 }
 test("two members connect at once to different DPs, stay isolated, and each refused hand-back is fully cleaned up",
  {timeout:180000},t=>runService(t));
+test("D09 the default browser dispatches an unreviewed control after hand-back and shows the target denial",
+ {timeout:180000},t=>runService(t,{authenticate:true,useDefaultPolicy:true}));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
 test("D09 reviewed read bundle authorizes dynamic navigation once per member connection",

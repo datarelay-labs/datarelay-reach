@@ -10,7 +10,7 @@ import {createBrowserReviewChannel} from "../mcp/browser_review_channel.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
 
 export function createPlaywrightController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding,reviewedReads=[],policyProfile=process.env.ISOC_BROWSER_POLICY||"reviewed"}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding,reviewedReads=[],policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||

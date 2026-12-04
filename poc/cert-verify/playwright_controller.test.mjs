@@ -69,6 +69,7 @@ test("a service lease is released exactly when its request can no longer become 
  const binding=await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
  assert.equal(opened.at(-1).idleTtlMs,1800000);
  assert.equal(opened.at(-1).connectAddress,"93.184.216.34");
+ assert.equal(opened.at(-1).policyProfile,process.env.ISOC_BROWSER_POLICY||"universal");
  one.abort.abort();
  assert.equal(released,4);
  opened.at(-1).onClosed();opened.at(-1).onClosed();
@@ -88,6 +89,7 @@ test("requests the browser policy refuses are reported by mode and fixed request
  const events=[],opened=[];
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,identify:()=>"alice",
+  policyProfile:"reviewed",
   onDiagnostic:event=>events.push(event),
   admit:async()=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",account:"alice-dp",release:()=>{}}),
   openBinding:async options=>{opened.push(options);return {dispose:async()=>{}};}});
