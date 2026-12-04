@@ -128,7 +128,8 @@ export async function openPlaywrightBinding({origin,pin,connectAddress,account,a
    for(const extra of context.pages())if(extra!==page)await extra.close();
    context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,loginTtlMs,sessionTtlMs,idleTtlMs,captureAllowed:universal?()=>true:captureAllowed,product:universal?null:dpBrowserSurfaces,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
+     policyProfile,effectGate:gate,reviewedScope:universal?null:reviewedScope,downloads:universal?null:downloads,
+     uploads:universal?null:uploads,effects:universal?null:effects,requestFailures:()=>recentFailures.splice(0),
      recoverInitialization:async()=>recovery.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){

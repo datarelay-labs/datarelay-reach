@@ -33,7 +33,9 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,policyProfile="reviewed"}={}){
+  const universal=policyProfile==="universal";
+  const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
   const controls=product?.controls??{};
   // The generic interface may also address a canonical, already reviewed
@@ -155,6 +157,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
   }
   async function leased(operation,describe,reservation=null,keepNavigation=false){
+    if(universal){
+      const result=await operation();
+      if(result.status!=="OK")return result;
+      if(!reservation||performance.now()<reservation.expires)
+        await settleNetwork(budget(3000,reservation));
+      const failures=requestFailures().filter(item=>item.source==="upstream").slice(-8);
+      return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"recent_session"}}:result;
+    }
     if(!effectGate)return operation();
     effectGate.drainBlocked();
     const release=effectGate.arm();
@@ -181,7 +191,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const applicable=["hover","scroll"].includes(kind)||(
       kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
-    if(!applicable)return {status:"EFFECT_NOT_REVIEWED"};
+    if(!applicable)return unsupportedAction();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
     if(!await stillCurrent())return {status:"STALE_REFERENCE"};
     if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
@@ -243,14 +253,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
-      if(data.capture_only)return {status:"EFFECT_NOT_REVIEWED"};
+      if(data.capture_only)return unsupportedAction();
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
       }
       if(["request_effect","execute_effect"].includes(input.kind)){
         if(!requestBrowserEffect||!executeBrowserEffect||frame!==page.mainFrame()||data.role!=="button"||
-           !data.enabled||!await element.isEnabled()||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
+           !data.enabled||!await element.isEnabled()||!await stillCurrent())return unsupportedAction();
         const target={document:page.url(),effect_id:input.effect_id,control:data.name,revision:input.revision,ref:input.ref};
         if(input.kind==="request_effect")return requestBrowserEffect(target,stillCurrent);
         return executeBrowserEffect(target,element,stillCurrent,actionTimeout());
@@ -289,7 +299,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         node.matches('input[type="file"], a[download], area[download]')))
         return {status:"FILE_TRANSFER_UNAVAILABLE"};
       if(input.kind==="open"){
-        if(data.role!=="link"||frame!==page.mainFrame())return {status:"EFFECT_NOT_REVIEWED"};
+        if(data.role!=="link"||frame!==page.mainFrame())return unsupportedAction();
         if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
         const link=await element.evaluate(node=>{
           if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download"))return null;
@@ -323,9 +333,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!target&&link){
           // Generic page: follow the observed same-origin link target as an explicit navigation inside an effect lease.
           let destination;
-          try{destination=new URL(link.resolved);}catch{return {status:"EFFECT_NOT_REVIEWED"};}
+          try{destination=new URL(link.resolved);}catch{return unsupportedAction();}
           if(destination.origin!==origin||destination.username||destination.password||destination.hash||
-             !genericPathAllowed(destination.pathname+destination.search))return {status:"EFFECT_NOT_REVIEWED"};
+             !genericPathAllowed(destination.pathname+destination.search))return unsupportedAction();
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
@@ -335,7 +345,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
           },{surface:data.surface},reservation,true),reservation);
         }
-        if(!target)return {status:"EFFECT_NOT_REVIEWED"};
+        if(!target)return unsupportedAction();
         if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
         if(!await stillCurrent())return {status:"STALE_REFERENCE"};
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
@@ -345,7 +355,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return recoverNavigation(()=>leased(()=>followTarget(target,path,reservation,true),
           {surface:data.surface},reservation,true),reservation);
       }
-      if(!effectGate)return {status:"EFFECT_NOT_REVIEWED"};
+      if(!universal&&!effectGate)return unsupportedAction();
       // SPA controls can navigate to an unreviewed page without issuing a
       // document request. Recover the previous approved document, never
       // redispatch the control or follow an unreviewed address.
@@ -586,7 +596,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"});
     },
-    snapshot:(parameters=null)=>parameters!==null?Promise.resolve({status:"INVALID_INPUT"}):run(async()=>{
+    snapshot:(parameters=null)=>parameters!==null?invalid():universal?observe({view:"compact"}):run(async()=>{
       const shown=scope(),surface=shown?.surface;
       // The reviewed control catalog describes reviewed surfaces only; generic pages are observed through observe.
       if(!surface||surface==="page")return {status:"SURFACE_NOT_OBSERVED"};

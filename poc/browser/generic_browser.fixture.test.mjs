@@ -13,6 +13,7 @@ import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_pr
 import {createEffectGate} from "./effect_gate.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {allowUniversalRequest} from "./universal_policy.mjs";
 
 const png1=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64");
 const revisions={
@@ -68,6 +69,9 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
  app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));
  app.get("/login",(_q,r)=>r.type("html").send('<!doctype html><h1>Sign in</h1><input type="password" aria-label="Password">'));
+ app.get("/preferences",(_q,r)=>r.type("html").send(
+  '<h1>Preferences</h1><form action="/preferences" method="post"><button>Save preferences</button></form>'));
+ app.post("/preferences",(_q,r)=>r.status(403).type("html").send('<h1>Only owners can save preferences</h1>'));
  const list=[{id:"item-1",name:"Alpha",qty:3},{id:"item-2",name:"Beta",qty:0},{id:"item-3",name:"Gamma",qty:7}];
  app.get(cfg.base+"/items",(_q,r)=>{state.reads++;r.json(list);});
  app.post(cfg.base+"/search",express.json(),(_q,r)=>{state.postReads++;r.json(list);});
@@ -93,11 +97,14 @@ async function startPartner(){
 }
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
-async function openSession(app){
- const gate=createEffectGate();
+async function openSession(app,{policyProfile="reviewed"}={}){
+ const universal=policyProfile==="universal";
+ const gate=createEffectGate(universal?{adapter:()=>allowUniversalRequest({mode:"AI"})}:undefined);
  const blockedAtRelay=[];
+ const failures=[];
  let phase="HUMAN";
- const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,allowRequest:request=>{
+ const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,requestMode:()=>phase,
+  onRequestFailure:failure=>failures.push(failure),allowRequest:request=>{
    const ok=phase==="HUMAN"||gate.allow(request);
    if(!ok)blockedAtRelay.push(request.method+" "+request.url.pathname);
    return ok;
@@ -109,7 +116,8 @@ async function openSession(app){
   const page=await context.newPage();
   const verify=async()=>({authenticated:true});
   const artifacts=createSessionArtifacts({origin:app.origin,verify});
-  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,captureAllowed:surface=>surface==="page"});
+  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,policyProfile,
+    requestFailures:()=>failures.splice(0),captureAllowed:surface=>surface==="page"});
   return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
     async close(){gate.close();artifacts.close();try{await browser.close();}finally{await relay.close();}}};
  }catch(error){
@@ -128,6 +136,33 @@ async function find(ui,role,name){
  return {revision:seen.data.revision,ref:item.ref};
 }
 const act=async(ui,role,name,kind,extra={})=>ui.act_ref({kind,...await find(ui,role,name),...extra});
+
+test("UB02 universal browser dispatches an unseen control and shows the native denial",{timeout:60000},async()=>{
+ const app=await startApp("a"),target={surface:"page",path:"/preferences"};
+ let session;
+ try{
+  session=await openSession(app,{policyProfile:"universal"});
+  session.setPhase("AI");
+  const {ui,page}=session;
+  assert.deepEqual(await ui.navigate(target),{status:"OK",data:{surface:"page"}});
+  assert.equal((await ui.ready({target,witnesses:[{role:"heading",name:"Preferences"}],wait_ms:0})).data?.state,"READY");
+  const snapshot=await ui.snapshot();
+  assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+  assert.ok(snapshot.data.items.some(item=>item.name==="Save preferences"));
+  const [response,result]=await Promise.all([
+   page.waitForResponse(result=>result.request().method()==="POST",{timeout:5000}),
+   act(ui,"button","Save preferences","click")
+  ]);
+  assert.equal(response.status(),403);
+  assert.equal(result.status,"OK",JSON.stringify(result));
+  assert.ok(result.data?.request_failures.some(item=>item.source==="upstream"&&item.status===403),JSON.stringify(result));
+  const denied=await ui.snapshot();
+  assert.ok(denied.data?.items.some(item=>item.name==="Only owners can save preferences"),JSON.stringify(denied));
+  assert.deepEqual(session.blockedAtRelay,[]);
+ }finally{
+  try{await session?.close();}finally{await app.close();}
+ }
+});
 
 for(const revision of ["a","b"]){
  test(`G02 sign-in phase renders application revision ${revision} like an ordinary browser and accepts viewer input`,{timeout:90000},async()=>{

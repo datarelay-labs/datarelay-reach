@@ -7,6 +7,21 @@ import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 const createDpNavigation=(page,origin,verify,options)=>
  createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
+test("universal snapshot uses semantic observation and excludes credential views",async()=>{
+ const origin="https://fixture.invalid";
+ let credential=false;
+ const page={url:()=>origin+"/preferences",locator:()=>({count:async()=>Number(credential)}),
+  ariaSnapshotJSON:async()=>[{role:"heading",name:"Preferences"}]};
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",effectGate:createEffectGate()});
+ const snapshot=await browser.snapshot();
+ assert.equal(snapshot.status,"OK");
+ assert.equal(snapshot.data.surface,"page");
+ assert.ok(snapshot.data.items.some(item=>item.name==="Preferences"));
+ credential=true;
+ assert.deepEqual(await browser.snapshot(),{status:"FORBIDDEN"});
+});
+
 test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
  const origin="https://fixture.invalid";
  let url=origin+"/home",authed=true,responseCode=200;

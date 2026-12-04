@@ -919,7 +919,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
     processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>
      openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:{...ownerChannel,
-      openBinding:options=>openPlaywrightBinding({...options,attachHuman:async info=>{
+      openBinding:options=>openPlaywrightBinding({...options,policyProfile:"reviewed",attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
        // Chromium, native identity checks, hand-back, Rust and MCP remain real.
        const evaluate=info.page.evaluate.bind(info.page);
@@ -928,7 +928,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       }})
      }})});
   }else{
-   child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],{stdio:["ignore","pipe","pipe"]});
+   child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],
+    {stdio:["ignore","pipe","pipe"],env:{...process.env,ISOC_BROWSER_POLICY:"reviewed"}});
    child.stdout.on("data",chunk=>{out+=chunk;});child.stderr.on("data",chunk=>{err+=chunk;});
    exited=new Promise(resolve=>child.once("exit",(code,signal)=>resolve({code,signal})));
    for(let attempt=0;attempt<100&&!out.includes('"event":"started"');attempt++)await pause(100);
