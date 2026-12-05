@@ -4,6 +4,8 @@ import {addAbortListener} from "node:events";
 import {chromium} from "playwright";
 import {mkdtemp,rm,statfs} from "node:fs/promises";
 import {join} from "node:path";
+import {openNativeTunnelProxy} from "./native_tunnel_proxy.mjs";
+import {observeNativeBrowser,observeNativeDownloadHeaders} from "./native_browser_events.mjs";
 import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {settings} from "./target_settings.mjs";
@@ -99,17 +101,16 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
  try{
    requireActive();
    if(universal)spool=await createFileSpool();
-   proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,universal,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
+   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest}):
+     await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
-       if(universal)return allowUniversalRequest({mode});
        const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&
          (humanVerified&&["HUMAN_VERIFIED","VERIFYING"].includes(mode)&&reviewedScope.allowInitialization(request,humanTenantDigest)||
           allowRequest({...request,mode,humanVerified})===true);
        if(!allowed&&page&&!reviewedScope.effectTarget(request))recovery.denied(request,mode,page.url());
        return allowed;
      },
-     observeResponse:(url,type)=>{if(mode==="AI")downloadResponses?.note(url,type);},
      acceptDownload:(request,response)=>mode==="AI"&&downloads?.accept(request,response)===true,
      observeUpload:(request,response)=>{if(mode==="AI"){uploads?.observe(request,response);effects?.observe(request,response);}}});
    requireActive();
@@ -120,7 +121,14 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:universal,...(spool?{downloadsPath:spool.downloads}:{}),timeout:15000});
    requireActive();
    note("browser_started");
+   const nativeEvents={origin:target.origin,mode:()=>mode,labelPath,downloadResponses,
+     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:()=>{loginResourceFailed=true;}};
+   if(universal)observeNativeBrowser(context,nativeEvents);
    page=context.pages()[0]??await context.newPage();
+   if(universal){
+     await observeNativeDownloadHeaders(context,page,nativeEvents);
+     context.on("page",candidate=>void observeNativeDownloadHeaders(context,candidate,nativeEvents).catch(()=>{}));
+   }
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});

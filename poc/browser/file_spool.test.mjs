@@ -137,3 +137,29 @@ test("native download failures and cancellation surface typed results and delete
  assert.equal(canceled,2);
  assert.equal(deleted,2);
 });
+
+test("temporary download accounting includes staged files and transfers reservations once",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const first=await createFileSpool(root),second=await createFileSpool(root);
+ t.after(()=>Promise.all([first.close(),second.close()]));
+ const limits={file:8,binding:10,global:12,items:3,ttl:5000,lifetime:10000};
+ const store=spool=>createSessionArtifacts({origin:"https://example.test",
+   verify:async()=>({authenticated:true}),spool,limits});
+ const a=store(first),b=store(second);
+ t.after(()=>{a.close();b.close();});
+ const initial=join(first.downloads,"initial");
+ await writeFile(initial,Buffer.alloc(8));
+ assert.equal(await first.checkTemporary(a.fileUsage,limits),null);
+ assert.equal((await a.ingest(initial,"initial.bin")).status,"OK");
+ assert.deepEqual(first.usage(),{binding:0,global:0});
+ const partial=join(second.downloads,"partial.crdownload");
+ await writeFile(partial,Buffer.alloc(5));
+ assert.equal(await second.checkTemporary(b.fileUsage,limits),"FILE_QUOTA");
+ await writeFile(partial,Buffer.alloc(9));
+ assert.equal(await second.checkTemporary(b.fileUsage,limits),"FILE_TOO_LARGE");
+ await rm(partial);
+ await writeFile(join(first.downloads,"partial.crdownload"),Buffer.alloc(3));
+ await second.checkTemporary(b.fileUsage,limits);
+ assert.equal(await first.checkTemporary(a.fileUsage,limits),"FILE_QUOTA");
+});

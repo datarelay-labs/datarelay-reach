@@ -13,7 +13,7 @@ const revisions={
        overview:"Summary",history:"Log",reports:"Documents",home:"Start"}}
 };
 
-export async function startApp(revision,partnerUrl,{signIn=false}={}){
+export async function startApp(revision,partnerUrl,{signIn=false,eventDelay=50}={}){
  const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
  const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0,redirects:0};
  const labels=cfg.l;
@@ -190,7 +190,40 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(`/static/${cfg.asset}.css`,(_q,r)=>r.type("css").send(css));
  app.get(`/static/f-${revision}.woff2`,(_q,r)=>{state.fonts++;r.type("font/woff2").send(Buffer.alloc(32));});
  app.get(`/static/logo-${revision}.png`,(_q,r)=>{state.images++;r.type("png").send(png1);});
+ app.get("/fixture-boot-error",(_req,res)=>res.type("html").end(
+  '<script defer src="/fixture-failed-script.js"></script><h1>Loading</h1>'));
+ app.get("/fixture-failed-script.js",(_req,res)=>res.sendStatus(522));
+ app.get("/fixture-network-error",req=>req.socket.destroy());
+ app.get("/fixture-events",(_req,res)=>{
+  res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
+  res.write("data: first\n\n");
+  const timer=setTimeout(()=>res.write("data: second\n\n"),eventDelay);
+  res.once("close",()=>clearTimeout(timer));
+ });
  const server=https.createServer({key,cert},app);
+ server.on("upgrade",(req,socket)=>{
+  const key=req.headers["sec-websocket-key"];
+  if(req.url!=="/fixture-echo"||req.headers.upgrade?.toLowerCase()!=="websocket"||!key)return socket.destroy();
+  const accept=createHash("sha1").update(key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+   "Sec-WebSocket-Accept: "+accept+"\r\n\r\n");
+  // Fixture only: echo one short, final, masked client text frame.
+  let frame=Buffer.alloc(0);
+  function receive(chunk){
+   frame=Buffer.concat([frame,chunk]);
+   if(frame.length<2)return;
+   const length=frame[1]&127;
+   if(frame[0]!==0x81||!(frame[1]&0x80)||length>125)return socket.destroy();
+   if(frame.length<length+6)return;
+   socket.off("data",receive);
+   const payload=Buffer.alloc(length);
+   for(let offset=0;offset<length;offset++)payload[offset]=frame[offset+6]^frame[2+offset%4];
+   socket.write(Buffer.concat([Buffer.from([0x81,length]),payload]));
+   socket.end(Buffer.from([0x88,0]));
+  }
+  socket.on("error",()=>socket.destroy());
+  socket.on("data",receive);
+ });
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
  return {cfg,state,labels,origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,close:()=>new Promise(resolve=>server.close(resolve))};
 }

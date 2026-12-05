@@ -23,6 +23,12 @@ const spoolRoot=()=>resolve(process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm");
 export const sweepStaleFileSpools=(root=spoolRoot())=>sweepStaleBrowserProfiles({root,filesOnly:true});
 const temporaryUsage=new Map();
 
+function temporaryBytes(files,except){
+ let bytes=0;
+ for(const [path,size] of files??[])if(path!==except)bytes+=size;
+ return bytes;
+}
+
 export async function createFileSpool(root=spoolRoot()){
  root=resolve(root);
  if(root==="/dev/shm"&&(await statfs(root)).type!==0x01021994)throw Error("File spool requires tmpfs");
@@ -33,24 +39,36 @@ export async function createFileSpool(root=spoolRoot()){
    const downloads=join(directory,"browser");
    await mkdir(downloads,{mode:0o700});
    let closed=false;
+   const reserved=new Set();
    const forgetTemporary=()=>temporaryUsage.delete(directory);
-   return {directory,downloads,forgetTemporary,async checkTemporary(){
-     try{
-       const names=await readdir(downloads);
-       let bytes=0,tooLarge=false;
-       for(const name of names){
-         const info=await stat(join(downloads,name)).catch(()=>null);
-         if(!info?.isFile())continue;
-         bytes+=info.size;
-         tooLarge||=info.size>fileLimits.file;
-       }
-       if(closed)return null;
-       temporaryUsage.set(directory,bytes);
-       if(tooLarge)return "FILE_TOO_LARGE";
-       const global=[...temporaryUsage.values()].reduce((sum,value)=>sum+value,0);
-       return bytes>fileLimits.binding||global>fileLimits.global?"FILE_QUOTA":null;
-     }catch{return null;}
-   },close(){
+   function usage(except){
+     let global=0;
+     for(const files of temporaryUsage.values())global+=temporaryBytes(files,except);
+     return {binding:temporaryBytes(temporaryUsage.get(directory),except),global};
+   }
+   return {directory,downloads,forgetTemporary,usage,
+     reserveTemporary(path){
+       reserved.add(path);
+       temporaryUsage.get(directory)?.delete(path);
+       return ()=>reserved.delete(path);
+     },
+     async checkTemporary(fileUsage=()=>({binding:0,global:0}),limits=fileLimits){
+       try{
+         const files=new Map();
+         for(const name of await readdir(downloads)){
+           const path=join(downloads,name);
+           const info=await stat(path).catch(()=>null);
+           if(info?.isFile())files.set(path,info.size);
+         }
+         if(closed)return null;
+         for(const path of reserved)files.delete(path);
+         temporaryUsage.set(directory,files);
+         if([...files.values()].some(size=>size>limits.file))return "FILE_TOO_LARGE";
+         const temporary=usage(),stored=fileUsage();
+         return temporary.binding+stored.binding>limits.binding||temporary.global+stored.global>limits.global?
+           "FILE_QUOTA":null;
+       }catch{return null;}
+     },close(){
      closed=true;
      forgetTemporary();
      return rm(directory,{recursive:true,force:true});

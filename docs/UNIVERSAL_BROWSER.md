@@ -65,7 +65,9 @@ Historical evidence kept unchanged: `docs/evidence/*`, the actual failures recor
 
 | Module | Class | Direction |
 |---|---|---|
-| `pinned_browser_proxy`, `pinned_transport` (destination/TLS pin, bounded pooled reads) | Reusable generic | Keep. Destination and TLS handling is service boundary. Becomes the single network path of the Core |
+| `pinned_browser_proxy`, `pinned_transport` (destination/TLS pin, bounded pooled reads) | Reviewed binding transport | `ISOC_BROWSER_POLICY=reviewed` selects the rollback profile |
+| `native_tunnel_proxy`, `native_transport_probe` | Universal binding transport and credential-free UB11 comparison | CONNECT targets the verified address. A shared leaf-pin preflight precedes Chromium TLS when a pin is configured. |
+| `native_browser_events`, `file_transfer`, `file_spool` | Universal browser diagnostics and files | Context events capture masked HTTP and transport failures. Browser response headers supply MIME when available. Download quotas cover temporary and stored files. |
 | `dp_target.mjs` (user-entered target validation) | Reusable generic | Keep |
 | Native Login Viewer (`native_login_view.mjs`, human channel, screencast transport) | Reusable generic | Keep. Product-specific parts (DP identity proof text) move to the adapter |
 | Session Manager (`playwright_controller.mjs`, lifecycle, `member_channel`, `private_http`) | Reusable generic with product edges | Keep; separate DP identity/logout proof into the adapter hook; session recovery on a lost MCP session is P2 |
@@ -132,10 +134,12 @@ For a generic target, the viewer enables Return control once the approved origin
 
 | Gate | Observable condition |
 |---|---|
-| UB11 | Native network compatibility: same-host actual pre-login works repeatedly on exact candidate without relay-induced loader failure; compare native Chromium and candidate protocols/latencies/resources. |
+| UB11 | Native network compatibility: on the exact candidate, repeated credential-free actual pre-login on the same host shows the login input with latency within 10% of direct Chromium, no ISOC-attributable resource failure, and upstream failures (for example the aio KIX 522) reported separately with cf-ray and curl reproduction; never counted as PASS or as ISOC failure. Tool: `native_transport_probe.mjs`. |
 | UB12 | Multi-site workflow: independently authenticate Stellar and two distinct other actual apps, at least one real SAML/OIDC app with external IdP; native redirects/popups/MFA when used and return to authorized application. Switch explicit site/tab handles and complete a requested workflow without product-specific core code or unnecessary re-login. |
 | UB13 | Native sign-in and AI-exclusive hand-back: user alone completes required native login/MFA/SSO in temporary viewer, ordered input drain and server-side viewer/input revocation at explicit hand-back, same authenticated context available only to AI for authorized work. User can stop/revoke; reauthenticate only if required. No repeating takeover acceptance. |
 | UB14 | Valid-session reuse: ordinary client disconnect/reconnect and site switching retain authorized native sessions; real expiry/logout/revocation correctly ends relevant session. |
 | UB15 | Client delivery: original capture and real upload/download roundtrip used in actual ChatGPT and Claude; documents made by AI client, no custom report engine. |
+
+Universal page requests and responses stream through Chromium without relay body caps. Artifact upload and download limits still apply to files. A foreign redirect retains the application's redirect response and fails when Chromium attempts the foreign connection. Server errors and request failures come from browser events. The TLS preflight and Chromium authenticate separate connections, with the remaining certificate-change risk described in [DESIGN](DESIGN.md#immediate-transport-remediation-ub11-measured-2026-12-05).
 
 UB01–UB10 retain prior regression/evidence meaning and are supplemented by UB11–UB15. No synthetic evidence substitutes for real acceptance. Existing formal user gates remain.

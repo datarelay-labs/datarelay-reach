@@ -165,9 +165,11 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     entry.timer.unref();
     if(entry.metadata)entry.metadata=Object.freeze({...entry.metadata,expires_at:new Date(expiresAt).toISOString()});
   }
-  function reserve(entry,bytes){
+  const fileUsage=()=>({binding:fileBytes,global:globalFileBytes});
+  function reserve(entry,bytes,path){
     if(bytes+entry.reserved>limits.file)return "FILE_TOO_LARGE";
-    if(fileBytes+bytes>limits.binding||globalFileBytes+bytes>limits.global)return "FILE_QUOTA";
+    const temporary=spool?.usage(path)??{binding:0,global:0};
+    if(fileBytes+temporary.binding+bytes>limits.binding||globalFileBytes+temporary.global+bytes>limits.global)return "FILE_QUOTA";
     entry.reserved+=bytes;
     fileBytes+=bytes;
     globalFileBytes+=bytes;
@@ -253,7 +255,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }catch(error){return reject(error?.code==="ENOSPC"?"FILE_QUOTA":"UPLOAD_FAILED");}
   }
   async function ingest(path,name,responseMime){
-    let entry;
+    let entry,releaseTemporary;
     const expected=generation;
     try{
       if(!spool||!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
@@ -261,8 +263,9 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
       if(!created.entry)return created;
       entry=created.entry;
       const size=statSync(path).size;
-      const status=reserve(entry,size);
+      const status=reserve(entry,size,path);
       if(status!=="OK")return {status};
+      releaseTemporary=spool.reserveTemporary(path);
       for await(const bytes of createReadStream(path)){
         if(entries.get(entry.id)!==entry)return {status:"DOWNLOAD_CANCELED"};
         entry.size+=bytes.length;
@@ -274,7 +277,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
       renameSync(path,entry.path);
       return commit(entry,"download",name,downloadMime(name,responseMime),entry.hash.digest("hex"));
     }catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
-    finally{if(entry&&!entry.metadata)remove(entry.id);}
+    finally{
+      if(entry&&!entry.metadata)remove(entry.id);
+      releaseTemporary?.();
+    }
   }
   function capturePath(entry){
     if(entry.attachment)return {status:"OK",path:entry.attachment.path};
@@ -351,5 +357,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeDownload,read,list,put,ingest,attachments,clear,close});
+  return Object.freeze({store,storeDownload,read,list,put,ingest,attachments,clear,close,fileUsage});
 }

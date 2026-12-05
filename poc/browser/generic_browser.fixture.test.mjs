@@ -13,7 +13,6 @@ import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_pr
 import {createEffectGate} from "./effect_gate.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
-import {allowUniversalRequest} from "./universal_policy.mjs";
 import {startApp} from "./generic_fixture_app.mjs";
 import {readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
@@ -39,13 +38,12 @@ async function startPartner(){
 }
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
-async function openSession(app,{policyProfile="reviewed"}={}){
- const universal=policyProfile==="universal";
- const gate=createEffectGate(universal?{adapter:()=>allowUniversalRequest({mode:"AI"})}:undefined);
+async function openSession(app){
+ const gate=createEffectGate();
  const blockedAtRelay=[];
  const failures=[];
  let phase="HUMAN";
- const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,universal,requestMode:()=>phase,
+ const relay=await openPinnedBrowserProxy({origin:app.origin,pin:app.pin,requestMode:()=>phase,
   onRequestFailure:failure=>failures.push(failure),allowRequest:request=>{
    const ok=phase==="HUMAN"||gate.allow(request);
    if(!ok)blockedAtRelay.push(request.method+" "+request.url.pathname);
@@ -58,7 +56,7 @@ async function openSession(app,{policyProfile="reviewed"}={}){
   const page=await context.newPage();
   const verify=async()=>({authenticated:true});
   const artifacts=createSessionArtifacts({origin:app.origin,verify});
-  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,policyProfile,
+  const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,
     requestFailures:()=>failures.splice(0),captureAllowed:surface=>surface==="page"});
   return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
     async close(){gate.close();artifacts.close();try{await browser.close();}finally{await relay.close();}}};
@@ -106,29 +104,25 @@ test("UB09 generic production binding observes, acts and captures without adapte
 
 test("UB02 universal browser dispatches an unseen control and shows the native denial",{timeout:60000},async()=>{
  const app=await startApp("a"),target={surface:"page",path:"/preferences"};
- let session;
  try{
-  session=await openSession(app,{policyProfile:"universal"});
-  session.setPhase("AI");
-  const {ui,page}=session;
-  assert.deepEqual(await ui.navigate(target),{status:"OK",data:{surface:"page"}});
-  assert.equal((await ui.ready({target,witnesses:[{role:"heading",name:"Preferences"}],wait_ms:0})).data?.state,"READY");
-  const snapshot=await ui.snapshot();
-  assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
-  assert.ok(snapshot.data.items.some(item=>item.name==="Save preferences"));
-  const [response,result]=await Promise.all([
-   page.waitForResponse(result=>result.request().method()==="POST",{timeout:5000}),
-   act(ui,"button","Save preferences","click")
-  ]);
-  assert.equal(response.status(),403);
-  assert.equal(result.status,"OK",JSON.stringify(result));
-  assert.ok(result.data?.request_failures.some(item=>item.source==="upstream"&&item.status===403),JSON.stringify(result));
-  const denied=await ui.snapshot();
-  assert.ok(denied.data?.items.some(item=>item.name==="Only owners can save preferences"),JSON.stringify(denied));
-  assert.deepEqual(session.blockedAtRelay,[]);
- }finally{
-  try{await session?.close();}finally{await app.close();}
- }
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   assert.equal(await viewer.returnControl(),true);
+   assert.deepEqual(await ui.navigate(target),{status:"OK",data:{surface:"page"}});
+   assert.equal((await ui.ready({target,witnesses:[{role:"heading",name:"Preferences"}],wait_ms:0})).data?.state,"READY");
+   const snapshot=await ui.snapshot();
+   assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+   assert.ok(snapshot.data.items.some(item=>item.name==="Save preferences"));
+   const [response,result]=await Promise.all([
+    viewer.page.waitForResponse(result=>result.request().method()==="POST",{timeout:5000}),
+    act(ui,"button","Save preferences","click")
+   ]);
+   assert.equal(response.status(),403);
+   assert.equal(result.status,"OK",JSON.stringify(result));
+   assert.ok(result.data?.request_failures.some(item=>item.source==="upstream"&&item.status===403),JSON.stringify(result));
+   const denied=await ui.snapshot();
+   assert.ok(denied.data?.items.some(item=>item.name==="Only owners can save preferences"),JSON.stringify(denied));
+  });
+ }finally{await app.close();}
 });
 
 for(const revision of ["a","b"]){
@@ -384,12 +378,16 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
  }
 });
 
-async function withUniversalBinding(app,callback){
+async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic}={}){
  let binding,viewer;
  try{
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
-   attachHuman:async input=>{viewer=input;return {revoke:async()=>true,close:async()=>{}};}});
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,
+   attachHuman:async input=>{
+    viewer=input;
+    await input.page.waitForLoadState("domcontentloaded");
+    return {revoke:async()=>true,close:async()=>{}};
+   }});
   await callback(binding,viewer);
  }finally{await binding?.dispose();}
 }
@@ -669,4 +667,87 @@ test("UB10 ten universal bindings transfer concurrently with isolated spool budg
   try{await Promise.allSettled(bindings.map(binding=>binding.dispose()));}finally{await app.close();}
  }
  assert.deepEqual((await owned()).sort(),initial.sort());
+});
+
+test("UB11 universal binding streams SSE, echoes WebSocket, downloads attachments and denies foreign redirects",{timeout:120000},async()=>{
+ const partner=await startPartner();
+ let app;
+ try{
+   app=await startApp("a",partner.url);
+   await withUniversalBinding(app,async(binding,viewer)=>{
+     const {page}=viewer;
+     await page.goto(app.origin+"/preferences");
+     const streamed=await page.evaluate(()=>Promise.all([
+       new Promise((resolve,reject)=>{
+         const stream=new EventSource("/fixture-events"),messages=[];
+         stream.onmessage=event=>{
+           messages.push(event.data);
+           if(messages.length===2){stream.close();resolve(messages);}
+         };
+         stream.onerror=()=>{stream.close();reject(Error("SSE failed"));};
+       }),
+       new Promise((resolve,reject)=>{
+         const socket=new WebSocket(location.origin.replace(/^https:/u,"wss:")+"/fixture-echo");
+         socket.onopen=()=>socket.send("tunnel echo");
+         socket.onmessage=event=>resolve(event.data);
+         socket.onerror=()=>reject(Error("WebSocket failed"));
+       })
+     ]));
+     assert.deepEqual(streamed,[["first","second"],"tunnel echo"]);
+     assert.equal(await viewer.returnControl(),true);
+     const ui=binding.ui;
+     assert.equal((await ui.navigate({surface:"page",path:app.cfg.base+"/transfer"})).status,"OK");
+     const downloaded=await act(ui,"link","Attachment","click");
+     assert.equal(downloaded.status,"OK",JSON.stringify(downloaded));
+     const [item]=downloaded.data.downloads;
+     assert.equal(item.name,"résumé report.zip");
+     assert.equal(item.mime_source,"response");
+     assert.deepEqual((await binding.readArtifact(item.id,{offset:0})).data.bytes,
+       Buffer.from([0x50,0x4b,3,4,0,255,0,128]));
+
+     const [redirect]=await Promise.all([
+       page.waitForResponse(response=>response.url()===app.origin+"/go"),
+       assert.rejects(page.goto(app.origin+"/go"),/ERR_TUNNEL_CONNECTION_FAILED/u)
+     ]);
+     assert.equal(redirect.status(),302);
+     assert.equal(partner.hits(),0);
+   });
+ }finally{
+   await Promise.all([app?.close(),partner.close()]);
+ }
+});
+
+test("UB11 a native event stream stays usable beyond the former relay deadline",{timeout:100000},async()=>{
+ const app=await startApp("a",undefined,{eventDelay:61500});
+ try{
+   await withUniversalBinding(app,async(_binding,viewer)=>{
+     await viewer.page.goto(app.origin+"/preferences");
+     assert.equal(await viewer.returnControl(),true);
+     const messages=await viewer.page.evaluate(()=>new Promise((resolve,reject)=>{
+       const stream=new EventSource("/fixture-events"),received=[];
+       stream.onmessage=event=>{
+         received.push(event.data);
+         if(received.length===2){stream.close();resolve(received);}
+       };
+       stream.onerror=()=>{stream.close();reject(Error("event stream disconnected"));};
+     }));
+     assert.deepEqual(messages,["first","second"]);
+   },{sessionTtlMs:90000});
+ }finally{await app.close();}
+});
+
+test("UB11 native login viewer records upstream script errors and masked network failures",{timeout:45000},async()=>{
+ const app=await startApp("a"),events=[];
+ try{
+   await withUniversalBinding(app,async(_binding,viewer)=>{
+     await viewer.page.goto(app.origin+"/fixture-boot-error");
+     assert.equal(viewer.loadIssue(),true);
+     assert.ok(events.some(event=>event.kind==="browser_request"&&event.source==="upstream"&&
+       event.status===522&&event.destination==="script"));
+     await viewer.page.evaluate(()=>fetch("/fixture-network-error?secret=fixture-secret").catch(()=>null));
+     assert.ok(events.some(event=>event.kind==="browser_request"&&event.source==="relay"&&
+       event.reason==="transport"&&event.status===502));
+     assert.doesNotMatch(JSON.stringify(events),/fixture-network-error|fixture-secret/u);
+   },{onDiagnostic:event=>events.push(event)});
+ }finally{await app.close();}
 });

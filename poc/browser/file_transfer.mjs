@@ -6,11 +6,14 @@ export function createDownloadResponses(){
  const responses=new Map();
  const key=url=>createHash("sha256").update(url.split("#",1)[0]).digest("hex");
  return {
-   note(url,type){
+   note(url,type,attachment=false){
      if(!mimeValue(type))return;
      if(responses.size>=128)responses.delete(responses.keys().next().value);
      const id=key(url),now=Date.now(),previous=responses.get(id);
-     responses.set(id,{type:previous?.expires>now&&previous.type!==type?null:type,expires:now+10000});
+     const current=previous?.expires>now?previous:null;
+     if(current?.attachment&&!attachment)return;
+     responses.set(id,{type:current&&current.attachment===attachment&&current.type!==type?null:type,
+       attachment,expires:now+10000});
    },
    take(url){
      if(!url.startsWith("https:"))return undefined;
@@ -29,10 +32,10 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
    if(poll||!spool)return;
    poll=setTimeout(async()=>{
      try{
-       const status=await spool.checkTemporary();
+       const status=await spool.checkTemporary(artifacts.fileUsage);
        if(status)for(const state of pending.values()){
          if(!state.downloading)continue;
-         state.status=status;
+         state.status??=status;
          void state.download.cancel().catch(()=>{});
        }
      }finally{
@@ -56,7 +59,12 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
          completed.set(sequence,result);
          if(completed.size>64)completed.delete(completed.keys().next().value);
        }
-     }).finally(()=>pending.delete(sequence));
+     }).finally(()=>{
+       pending.delete(sequence);
+       // A finished or canceled download no longer occupies temporary space. Do not wait for the next
+       // poll: a stale reading would reject an upload that fits right after a canceled download.
+       if(spool&&![...pending.values()].some(item=>item.downloading))spool.forgetTemporary();
+     });
      state.work=work;
      pending.set(sequence,state);
      startMonitor();
@@ -66,7 +74,6 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
    const {download}=state;
    let timer;
    try{
-     const type=responses?.take(download.url());
      if(pending.size>=fileLimits.items)return {status:"ARTIFACT_LIMIT"};
      const timeout=new Promise(resolve=>{
        timer=setTimeout(()=>resolve(null),60000);
@@ -75,7 +82,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      const path=await Promise.race([download.path(),timeout]);
      state.downloading=false;
      if(state.status||!path)return {status:state.status??"DOWNLOAD_CANCELED"};
-     return await artifacts.ingest(path,download.suggestedFilename(),type);
+     return await artifacts.ingest(path,download.suggestedFilename(),responses?.take(download.url()));
    }catch{
      const failure=await download.failure().catch(()=>null);
      return {status:state.status??(failure==="canceled"?"DOWNLOAD_CANCELED":"DOWNLOAD_FAILED")};

@@ -12,6 +12,15 @@ const trustErrors=new Set([
   "UNABLE_TO_GET_ISSUER_CERT_LOCALLY","UNABLE_TO_VERIFY_LEAF_SIGNATURE"
 ]);
 
+export function verifyPinnedPeer(socket,hostname,verifier,peer=socket.getPeerCertificate()){
+  const hostnameError=tls.checkServerIdentity(hostname,peer);
+  const trust=socket.authorizationError;
+  const errorCode=socket.authorized?(hostnameError?-200:0):
+    trustErrors.has(trust)?-202:trust==="ERR_TLS_CERT_ALTNAME_INVALID"?-200:-2;
+  const certificate=peer.raw&&"-----BEGIN CERTIFICATE-----\n"+peer.raw.toString("base64")+"\n-----END CERTIFICATE-----";
+  return verifier.decision({hostname,errorCode,certificate:{data:certificate}})!==-2;
+}
+
 export function createPinnedTransport(origin,pin,{connectAddress,readPool=false}={}){
   const config=settings(origin,pin);
   const target=new URL(config.origin);
@@ -70,12 +79,7 @@ export function createPinnedTransport(origin,pin,{connectAddress,readPool=false}
     socket.once("secureConnect",()=>{
       if(closed||signal?.aborted)return failure(cancelled());
       const peer=socket.getPeerCertificate();
-      const hostnameError=tls.checkServerIdentity(hostname,peer);
-      const trust=socket.authorizationError;
-      const errorCode=socket.authorized?(hostnameError?-200:0):
-        trustErrors.has(trust)?-202:trust==="ERR_TLS_CERT_ALTNAME_INVALID"?-200:-2;
-      const certificate=peer.raw&&"-----BEGIN CERTIFICATE-----\n"+peer.raw.toString("base64")+"\n-----END CERTIFICATE-----";
-      if(verifier.decision({hostname,errorCode,certificate:{data:certificate}})===-2)
+      if(!verifyPinnedPeer(socket,hostname,verifier,peer))
         return failure(Error("Pinned TLS verification failed"));
       settled=true;
       validUntil.set(socket,Math.min(Date.now()+maxAgeMs,Date.parse(peer.valid_to)));

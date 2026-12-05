@@ -1,6 +1,6 @@
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
-import {universalRefActions,upstreamDocumentHeader} from "./universal_policy.mjs";
+import {universalRefActions} from "./universal_policy.mjs";
 import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -121,8 +121,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(mark!==undefined){
         if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
         const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
-        const relayFailure=requestFailures().find(item=>item.source==="relay"&&[413,503].includes(item.status));
-        if(relayFailure)failures.unshift(relayFailure.status===413?"FILE_TOO_LARGE":"FILE_QUOTA");
         if(failures.length||downloads.length)result={...result,
           status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
             ...(failures.length?{download_failures:failures}:{})}};
@@ -189,9 +187,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         await settleNetwork(budget(3000,reservation));
       const documentFailure=result.data?.request_failures?.[0];
       const recent=requestFailures();
-      const relayFailure=recent.find(item=>item.source==="relay"&&[413,503].includes(item.status));
-      if(relayFailure)return {...result,status:relayFailure.status===413?"FILE_TOO_LARGE":"FILE_QUOTA"};
-      const failures=recent.filter(item=>item.source==="upstream"&&
+      const failures=recent.filter(item=>
         !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
       if(documentFailure)failures.push(documentFailure);
       return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"recent_session"}}:result;
@@ -606,8 +602,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const destination=new URL(path,origin);
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
-      if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()&&
-         await response.headerValue(upstreamDocumentHeader)==="1"){
+      if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()){
         const shown=scope(),failure={source:"upstream",status:response.status(),category:"navigation"};
         try{
           const observed=await semantics.snapshot({view:"compact"},scope);
