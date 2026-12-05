@@ -1,6 +1,14 @@
 import {createHash} from "node:crypto";
 import {fileLimits,mimeValue} from "./file_spool.mjs";
 
+let activeUploads=0;
+
+// The synchronous 30-site burst had successful end-to-end uploads up to 12 s.
+// Keep the old idle budget and allow up to 15 s for attachment under contention.
+export function uploadAttachmentBudget(concurrent,reservationMs=Infinity){
+ return Math.max(1,Math.min(15000,5000+500*(concurrent-1),Math.ceil(reservationMs)));
+}
+
 // Keep short-lived, binding-local response metadata for Chromium's download events.
 export function createDownloadResponses(){
  const responses=new Map();
@@ -113,29 +121,52 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      void state.download.cancel().catch(()=>{});
    }
  }
- async function attach(page,element,ids,stillCurrent,timeout){
-   const direct=await element.evaluate(node=>node.matches('input[type="file"]'));
-   const selected=await artifacts.attachments(ids);
-   if(selected.status!=="OK")return selected;
-   const payload=selected.files.map(file=>file.payload);
-   let chooser, timer, listener, input=element;
-   const deadline=Date.now()+timeout;
+ async function attach(page,element,ids,stillCurrent,reservationEnd=Infinity,dropTarget=null){
+   activeUploads++;
+   const started=performance.now();
+   let selected, direct, chooser, timer, listener, input=element;
    try{
+     const properties=await element.evaluate(node=>({
+       direct:node.matches('input[type="file"]'),multiple:node.multiple,directory:node.webkitdirectory
+     }));
+     direct=properties.direct;
+     if(properties.directory)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+     if(direct&&ids.length>1&&!properties.multiple)return {status:"UPLOAD_MULTIPLE_UNSUPPORTED"};
+     selected=await artifacts.attachments(ids);
+     if(selected.status!=="OK")return selected;
+     const payload=selected.files.map(file=>file.payload);
      if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+     const deadline=started+uploadAttachmentBudget(activeUploads,reservationEnd-started);
+     const remaining=()=>{
+       const ms=Math.ceil(deadline-performance.now());
+       if(ms<=0)throw Error("Upload attachment deadline");
+       return ms;
+     };
+     if(dropTarget){
+       // Playwright reads path-based drop files into memory, unlike its input attachment path.
+       if(typeof payload[0]==="string")return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+       await dropTarget.drop({files:payload},{timeout:remaining()});
+       return {status:"OK",data:{outcome:"FILES_DROPPED",files:selected.files.map(file=>file.metadata)}};
+     }
      if(direct){
-       if(ids.length>1&&!await element.evaluate(node=>node.multiple))return {status:"UPLOAD_MULTIPLE_UNSUPPORTED"};
-       await element.setInputFiles(payload,{timeout:Math.max(1,deadline-Date.now())});
+       await element.setInputFiles(payload,{timeout:remaining()});
      }else{
-       const armed=new Promise(resolve=>{
-         listener=resolve;
-         page.once("filechooser",listener);
-         timer=setTimeout(()=>resolve(null),Math.min(2000,timeout));
-       });
-       [chooser]=await Promise.all([armed,element.click({timeout,noWaitAfter:true})]);
+       let finishChooser;
+       const armed=new Promise(resolve=>{finishChooser=resolve;});
+       listener=value=>{chooser=value;finishChooser(value);};
+       page.once("filechooser",listener);
+       await element.click({timeout:remaining(),noWaitAfter:true});
+       if(!chooser){
+         timer=setTimeout(()=>finishChooser(null),Math.min(2000,remaining()));
+         await armed;
+       }
        if(!chooser)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
-       if(ids.length>1&&!chooser.isMultiple())return {status:"UPLOAD_MULTIPLE_UNSUPPORTED"};
-       await chooser.setFiles(payload,{timeout:Math.max(1,deadline-Date.now())});
        input=chooser.element();
+       if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+       const directory=await input.evaluate(node=>node.webkitdirectory);
+       if(directory)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+       if(ids.length>1&&!chooser.isMultiple())return {status:"UPLOAD_MULTIPLE_UNSUPPORTED"};
+       await chooser.setFiles(payload,{timeout:remaining()});
      }
      const files=selected.files.map(file=>file.metadata);
      if(typeof payload[0]==="string"){
@@ -147,11 +178,12 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
        }
      }
      return {status:"OK",data:{outcome:"FILES_ATTACHED",files}};
-   }catch{return {status:direct||chooser?"UPLOAD_FAILED":"UPLOAD_TARGET_UNSUPPORTED"};}
+   }catch{return {status:"UPLOAD_FAILED"};}
    finally{
+     activeUploads--;
      clearTimeout(timer);
      if(listener)page.off("filechooser",listener);
-     selected.release();
+     selected?.release?.();
    }
  }
  return {listen,settle,mark:()=>serial,clear,attach};

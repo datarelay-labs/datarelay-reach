@@ -197,7 +197,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    await server.connect(st);
    await client.connect(ct);
    const schema=(await client.listTools()).tools.find(tool=>tool.name==="artifact_fetch").inputSchema;
-   assert.deepEqual(Object.keys(schema.properties),["id","offset"]);
+   assert.deepEqual(Object.keys(schema.properties),["id","offset","limit"]);
    const parts=[];
    let offset=undefined,guard=0;
    for(;;){
@@ -220,6 +220,18 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    }
    assert.equal(parts.length,3);
    assert.ok(Buffer.concat(parts).equals(original));
+   for(const limit of [1023,512*1024+1,1024.5,"1024",null]){
+     const denied=await client.callTool({name:"artifact_fetch",arguments:{id,limit}});
+     assert.equal(denied.isError,true);
+     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"INVALID_INPUT"});
+   }
+   const limited=await client.callTool({name:"artifact_fetch",arguments:{id,limit:8192}});
+   const limitedBytes=Buffer.from(limited.content[0].resource.blob,"base64");
+   assert.deepEqual(limitedBytes,original.subarray(0,8192));
+   assert.deepEqual(JSON.parse(limited.content[1].text),{
+     status:"OK",id,bytes:size,sha256:wholeSha,offset:0,length:8192,
+     chunk_sha256:createHash("sha256").update(limitedBytes).digest("hex"),next_offset:8192,complete:false
+   });
    // A tail offset is valid and complete; everything else is a text-only refusal.
    const tail=await client.callTool({name:"artifact_fetch",arguments:{id,offset:size-1}});
    assert.equal(JSON.parse(tail.content[1].text).complete,true);
@@ -272,7 +284,7 @@ test("approved download artifacts keep original text bytes and reject wrong scop
  }finally{await client.close();await server.close();}
 });
 
-test("universal listing is product-agnostic and the reviewed listing matches Rev18 step 2b",async()=>{
+test("universal listing is product-agnostic and the reviewed listing preserves the catalog with updated artifact delivery",async()=>{
  const ok=async()=>({status:"OK"});
  const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:ok};
  const operations=["snapshot","observe","inspect_ref","act_ref","navigate","ready","inspect_object",
@@ -288,9 +300,9 @@ test("universal listing is product-agnostic and the reviewed listing matches Rev
    await client.connect(ct);
    const {tools}=await client.listTools();
    if(policyProfile==="reviewed"){
-    // Full ordered listing from the step 2b server, including descriptions and schemas.
+    // Ordered Rev18 tool catalog with the shared artifact delivery schema and descriptions updated.
     assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
-      "423faa5bc0fe1171ea20717972ab9b324cd42aa91f78020ba457b964ad2c026d");
+      "3279c45694ac4d739ae609c2e15a199b61865014c8814f10ce1537a14c7deea0");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_navigate","browser_ready",
@@ -556,14 +568,36 @@ test("universal file tools stage opaque bytes and deliver authenticated spool ra
    assert.equal((await invoke("artifact_fetch",{id:item.id})).isError,true);
    authenticated=true;
    await assert.rejects(client.readResource({uri:item.uri}),/Artifact read busy/);
-   const first=await client.readResource({uri:item.uri+"?offset=0"});
-   assert.deepEqual(Buffer.from(first.contents[0].blob,"base64"),input.subarray(0,chunk));
+   const pieces=[];
+   for(let offset=0;offset<chunk;){
+     const result=await invoke("artifact_fetch",{id:item.id,offset,limit:65536});
+     const info=JSON.parse(result.content[1].text);
+     const bytes=Buffer.from(result.content[0].resource.blob,"base64");
+     assert.equal(info.offset,offset);
+     assert.equal(info.length,65536);
+     assert.equal(info.chunk_sha256,hash(bytes));
+     assert.equal(info.sha256,params.sha256);
+     assert.equal(info.next_offset,offset+bytes.length);
+     pieces.push(bytes);
+     offset=info.next_offset;
+   }
+   assert.deepEqual(Buffer.concat(pieces),input.subarray(0,chunk));
    const tail=await invoke("artifact_fetch",{id:item.id,offset:chunk});
    const summary=JSON.parse(tail.content[1].text);
    assert.equal(summary.chunk_sha256,hash(input.subarray(chunk)));
    assert.equal(summary.sha256,params.sha256);
    assert.equal(summary.complete,true);
    assert.equal((await invoke("artifact_fetch",{id:item.id})).isError,true);
+   const jpeg={...params,upload_id:randomUUID(),name:"photo.jpg",mime_type:"image/jpeg"};
+   const jpegPut=async(offset,bytes)=>JSON.parse((await invoke("file_put",{...jpeg,offset,data_base64:bytes.toString("base64")})).content[0].text);
+   await jpegPut(0,input.subarray(0,chunk));
+   const {data:photo}=await jpegPut(chunk,input.subarray(chunk));
+   const view=await invoke("artifact_view",{id:photo.id});
+   assert.equal(view.isError,false);
+   assert.equal(view.content[0].mimeType,"image/jpeg");
+   assert.deepEqual(Buffer.from(view.content[0].data,"base64"),input);
+   const resource=await client.readResource({uri:photo.uri+"?offset=0"});
+   assert.deepEqual(Buffer.from(resource.contents[0].blob,"base64"),input.subarray(0,chunk));
  }finally{await client.close();await server.close();}
 });
 

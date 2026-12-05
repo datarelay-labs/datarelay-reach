@@ -121,6 +121,7 @@ $("panel").textContent="Overview of the application";load();`;
  };
  app.get(transfer,(_req,response)=>response.type("html").send(`<!doctype html><meta charset="utf-8"><h1>File transfers</h1>
  <a href="${transfer}/report">Attachment</a>
+ <a href="${transfer}" target="_blank">Open transfer tab</a>
  <form action="${transfer}/report" method="post"><button>POST attachment</button></form>
  <button onclick="window.open('${transfer}/report')">Popup attachment</button>
  <a href="${transfer}/inline" download="network.pcap">Network download</a>
@@ -130,6 +131,8 @@ $("panel").textContent="Overview of the application";load();`;
  <label>Visible file <input type="file" id="visible"></label>
  <input type="file" id="hidden" hidden aria-label="Hidden file">
  <input type="file" id="multiple" hidden multiple>
+ <input type="file" id="directory" webkitdirectory hidden aria-label="Choose folder">
+ <button id="drop">Drop files here</button><button id="reject-drop">Reject file drops</button>
  <button onclick="document.getElementById('multiple').click()">Choose files</button><output id="result"></output>
  <script>
  const save=(url,name)=>Object.assign(document.createElement('a'),{href:url,download:name}).click();
@@ -144,12 +147,16 @@ $("panel").textContent="Overview of the application";load();`;
    xhr.send();
  };
  document.getElementById('data').onclick=()=>save('data:application/zip;base64,${zip.toString("base64")}','report.zip');
- for(const input of document.querySelectorAll('input'))input.onchange=async()=>{
+ const send=async files=>{
    const data=new FormData();
-   for(const file of input.files)data.append('file',file);
+   for(const file of files)data.append('file',file);
    const response=await fetch('${transfer}/echo',{method:'POST',body:data});
    document.getElementById('result').textContent=response.ok?'Received':'Upload refused';
  };
+ for(const input of document.querySelectorAll('input'))input.onchange=()=>send(input.files);
+ const drop=document.getElementById('drop');
+ drop.ondragover=event=>event.preventDefault();
+ drop.ondrop=event=>{event.preventDefault();void send(event.dataTransfer.files);};
  </script>`));
  app.get(transfer+"/report",report);
  app.post(transfer+"/report",report);

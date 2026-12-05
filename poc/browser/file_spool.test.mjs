@@ -163,3 +163,34 @@ test("temporary download accounting includes staged files and transfers reservat
  await second.checkTemporary(b.fileUsage,limits);
  assert.equal(await first.checkTemporary(a.fileUsage,limits),"FILE_QUOTA");
 });
+
+test("maximum-size staging uses ordered disk chunks and supplies a native path",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const spool=await createFileSpool(root);
+ const store=createSessionArtifacts({origin:"https://example.test",verify:async()=>({authenticated:true}),spool});
+ t.after(()=>store.close());
+ const total=64*1024*1024;
+ const chunk=Buffer.alloc(512*1024,0xb7);
+ const hash=createHash("sha256");
+ for(let offset=0;offset<total;offset+=chunk.length)hash.update(chunk);
+ const params={upload_id:randomUUID(),name:"maximum.bin",mime_type:"application/octet-stream",
+   total_bytes:total,sha256:hash.digest("hex"),data_base64:chunk.toString("base64")};
+ assert.equal((await store.put({...params,total_bytes:total+1,offset:0})).status,"FILE_TOO_LARGE");
+ let result;
+ for(let offset=0;offset<total;offset+=chunk.length){
+   result=await store.put({...params,offset});
+   assert.equal(result.status,"OK");
+   if(offset+chunk.length<total)assert.equal(result.data.next_offset,offset+chunk.length);
+ }
+ assert.equal(result.data.bytes,total);
+ assert.equal(result.data.sha256,params.sha256);
+ const attachment=await store.attachments([result.data.id]);
+ assert.equal(attachment.status,"OK");
+ try{
+   const {payload,metadata}=attachment.files[0];
+   assert.equal(typeof payload,"string");
+   assert.equal((await stat(payload)).size,total);
+   assert.equal(metadata.sha256,params.sha256);
+ }finally{attachment.release();}
+});

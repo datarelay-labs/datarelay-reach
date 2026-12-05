@@ -237,7 +237,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true,
        ...(!interactive.has(node.role)?{capture_only:true}:{})};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
-     return useElement?await useElement({data,element,frame,stillCurrent,matchesLink}):{status:"OK",data};
+     return useElement?await useElement({data,element,locator,frame,stillCurrent,matchesLink}):{status:"OK",data};
    }catch(error){
      if(!valid())return {status:"STALE_REFERENCE"};
      throw error;

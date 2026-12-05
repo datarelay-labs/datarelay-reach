@@ -1,9 +1,10 @@
-import {mimeValue} from "../browser/file_spool.mjs";
+import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/file_spool.mjs";
 // Private in-process SDK feasibility probe. No listener or session export.
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {browserRoute,browserTools,routedBrowserTool,workspaceTools} from "./browser_tools.mjs";
+const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
 export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
@@ -75,9 +76,11 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
- if(readArtifact)listed.push({name:"artifact_fetch",description:(universal?"Fetch original file bytes from this browser session.":"Fetch original PNG evidence or an explicitly reviewed downloaded file from this authorized browser session.")+" Files above 512 KiB arrive in ordered chunks: pass the returned next_offset as offset until complete is true, concatenate the chunks unmodified and compare the whole-file sha256",
-   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},offset:{type:"integer",minimum:0,maximum:8388608}},required:["id"],additionalProperties:false}});
- if(readArtifact)listed.push({name:"artifact_view",description:"Inspect a saved original report capture from this session. Use artifact_fetch to retrieve the original file or browser_preview to inspect the live viewport.",
+ if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images.",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},
+     offset:{type:"integer",minimum:0,maximum:Math.max(8388608,fileLimits.file-1)},
+     limit:{type:"integer",minimum:artifactChunkMin,maximum:artifactChunkLimit}},required:["id"],additionalProperties:false}});
+ if(readArtifact)listed.push({name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes.",
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
  for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
@@ -147,8 +150,6 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  }
  // Vision previews must stay small enough for a model context; the original file is delivered separately.
  const artifactPreviewLimit=3*1024*1024;
- // Spool reads and chunked capture responses use this range size.
- const artifactChunkLimit=512*1024;
  // Whole-file reads (resources/read and artifact_view) copy and encode up to 8 MiB each. Their number per binding is
  // bounded, so parallel readers cannot retain several large responses at once; excess readers get a typed busy
  // result that points at the chunked artifact_fetch path. Slots are released on completion and on error.
@@ -165,12 +166,14 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      return {status:"ARTIFACT_UNAVAILABLE"};
    }finally{if(whole)wholeReads--;}
  }
- async function artifactReadUnbounded(id,{previewLimit=null,offset,whole=false,uri=null}={}){
+ async function artifactReadUnbounded(id,{previewLimit=null,offset,limit,whole=false,uri=null}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
+   const chunkSize=limit??artifactChunkLimit;
+   const readSize=previewLimit??chunkSize;
    let result;
    try{
      result=universal?await readArtifact(id,{deferDelivery:true,
-       ...(typeof browserUi?.file_put==="function"?{offset:whole?undefined:offset??0,limit:artifactChunkLimit}:{})}):await readArtifact(id);
+       ...(typeof browserUi?.file_put==="function"?{offset:whole?undefined:offset??0,limit:readSize}:{})}):await readArtifact(id);
    }catch{return {status:"ARTIFACT_UNAVAILABLE"};}
    if(result?.status==="ARTIFACT_READ_BUSY")return {status:result.status,use:"artifact_fetch"};
    if(["INVALID_OFFSET","AUTH_REQUIRED"].includes(result?.status)&&typeof browserUi?.file_put==="function")
@@ -180,23 +183,23 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      const descriptor=artifactDescriptor(metadata);
      if(!canReadArtifact()||result?.status!=="OK"||metadata?.id!==id||!descriptor||
         (uri!==null&&descriptor.uri!==uri)||!Buffer.isBuffer(bytes)||
-        (descriptor.spooled?range_start!==(offset??0)||bytes.length!==Math.min(artifactChunkLimit,metadata.bytes-range_start):bytes.length!==metadata.bytes))return {status:"ARTIFACT_UNAVAILABLE"};
+        (descriptor.spooled?range_start!==(offset??0)||bytes.length!==Math.min(readSize,metadata.bytes-range_start):bytes.length!==metadata.bytes))return {status:"ARTIFACT_UNAVAILABLE"};
      if(descriptor.spec&&(!validDownloadBytes(bytes,descriptor.spec)||createHash("sha256").update(bytes).digest("hex")!==metadata.sha256))
        return {status:"ARTIFACT_UNAVAILABLE"};
-     if(previewLimit!==null&&(descriptor.spooled||descriptor.mimeType!=="image/png"))return {status:"ARTIFACT_UNAVAILABLE"};
+     if(previewLimit!==null&&!["image/png","image/jpeg"].includes(descriptor.mimeType))return {status:"ARTIFACT_UNAVAILABLE"};
      if(previewLimit!==null&&bytes.length>previewLimit)return {status:"PREVIEW_TOO_LARGE"};
      if(offset!==undefined&&(!Number.isSafeInteger(offset)||offset<0||offset>=metadata.bytes&&!(descriptor.spooled&&metadata.bytes===0&&offset===0)))return {status:"INVALID_OFFSET"};
      const summary={id,bytes:metadata.bytes};
      for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
      if(descriptor.spec||descriptor.spooled)Object.assign(summary,{name:descriptor.name,mime_type:descriptor.mimeType,uri:descriptor.uri});
-     const partial=!whole&&(descriptor.spooled||offset!==undefined||bytes.length>artifactChunkLimit);
+     const partial=!whole&&(descriptor.spooled||offset!==undefined||limit!==undefined||bytes.length>chunkSize);
      const start=partial?offset??0:0;
-     const body=partial&&!descriptor.spooled?bytes.subarray(start,Math.min(bytes.length,start+artifactChunkLimit)):bytes;
+     const body=partial&&!descriptor.spooled?bytes.subarray(start,Math.min(bytes.length,start+chunkSize)):bytes;
      const next=start+body.length<metadata.bytes?start+body.length:null;
      const read={status:"OK",summary,
        resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:descriptor.mimeType,blob:body.toString("base64")},
        chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
-     result.acknowledge?.(start,body.length);
+     if(previewLimit===null||!descriptor.spooled)result.acknowledge?.(start,body.length);
      return read;
    }finally{if(Buffer.isBuffer(bytes))bytes.fill(0);}
  }
@@ -222,13 +225,15 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(readArtifact&&(params.name==="artifact_fetch"||params.name==="artifact_view")){
      const view=params.name==="artifact_view";
      const keys=args&&Object.getPrototypeOf(args)===Object.prototype?Reflect.ownKeys(args):[];
-     const shaped=Object.hasOwn(args,"id")&&(keys.length===1||(!view&&keys.length===2&&Object.hasOwn(args,"offset")));
-     const read=shaped?await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit,whole:true}:{offset:args.offset}):
-       {status:"ARTIFACT_UNAVAILABLE"};
+     const shaped=keys.includes("id")&&keys.every(key=>key==="id"||!view&&["offset","limit"].includes(key));
+     const validLimit=!keys.includes("limit")||
+       Number.isInteger(args.limit)&&args.limit>=artifactChunkMin&&args.limit<=artifactChunkLimit;
+     const read=!shaped?{status:"ARTIFACT_UNAVAILABLE"}:!validLimit?{status:"INVALID_INPUT"}:
+       await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit,whole:true}:{offset:args.offset,limit:args.limit});
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status,...(read.use?{use:read.use}:{})})}]};
-     return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:"image/png"},
+     return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
        {isError:false,content:[{type:"resource",resource:read.resource},
          ...(read.chunk||read.summary.name?[{type:"text",text:JSON.stringify({status:"OK",...read.summary,...read.chunk})}]:[])]};

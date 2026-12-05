@@ -590,8 +590,24 @@ test("UB10 universal native download variants and upload fidelity on two applica
    const large=await ui.navigate({surface:"page",path:app.cfg.base+"/transfer/large"});
    const item=large.data.downloads?.[0];
    assert.equal(item?.bytes,51*1024*1024);
+   const stage={upload_id:randomUUID(),name:item.name,mime_type:item.mime_type,
+     total_bytes:item.bytes,sha256:item.sha256};
+   let staged;
+   for(let offset=0;offset<item.bytes;){
+     const range=await binding.readArtifact(item.id,{offset,deferDelivery:true});
+     assert.equal(range.status,"OK");
+     const {bytes,range_start}=range.data;
+     assert.equal(range_start,offset);
+     assert.ok(bytes.length>0);
+     const put=await ui.file_put({...stage,offset,data_base64:bytes.toString("base64")});
+     assert.equal(put.status,"OK",JSON.stringify(put));
+     offset+=bytes.length;
+     if(offset<item.bytes)assert.equal(put.data.next_offset,offset);
+     else staged=put.data;
+   }
+   assert.equal(staged.sha256,item.sha256);
    const before=app.state.receivedCount;
-   const outcome=await act(ui,"file","Visible file","upload",{file_ids:[item.id]});
+   const outcome=await act(ui,"file","Visible file","upload",{file_ids:[staged.id]});
    assert.equal(outcome.status,"OK",JSON.stringify(outcome));
    const until=Date.now()+12000;
    while(app.state.receivedCount===before&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));
@@ -602,6 +618,44 @@ test("UB10 universal native download variants and upload fidelity on two applica
    assert.equal(app.state.received[0].sha256,item.sha256);
   }finally{try{await binding?.dispose();}finally{await app.close();}}
  }
+});
+
+test("UB10 registered popup downloads and explicit file drops preserve original bytes",{timeout:60000},async t=>{
+ const app=await startApp("a");
+ t.after(()=>app.close());
+ const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
+   policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:55000,
+   attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}});
+ try{
+   assert.equal(await binding.returnControl(),true);
+   assert.equal((await binding.ui.navigate({surface:"page",path:app.cfg.base+"/transfer"})).status,"OK");
+   const opened=await act(binding.ui,"link","Open transfer tab","click");
+   assert.equal(opened.status,"OK");
+   const [pageId]=opened.data.page_ids;
+   const popup=binding.listPages().find(entry=>entry.id===pageId);
+   assert.ok(popup);
+   const download=await act(popup.ui,"link","Attachment","click");
+   assert.equal(download.status,"OK");
+   const [file]=download.data.downloads;
+   const original=Buffer.from([0x50,0x4b,3,4,0,255,0,128]);
+   assert.equal(file.name,"résumé report.zip");
+   assert.equal(file.mime_type,"application/zip");
+   assert.equal(file.bytes,original.length);
+   assert.equal(file.sha256,createHash("sha256").update(original).digest("hex"));
+   const read=await binding.readArtifact(file.id,{offset:0,deferDelivery:true});
+   assert.deepEqual(read.data.bytes,original);
+   const args={file_ids:[file.id,file.id],drop:true};
+   const accepted=await act(popup.ui,"button","Drop files here","upload",args);
+   assert.equal(accepted.status,"OK",JSON.stringify(accepted));
+   assert.equal(accepted.data.outcome,"FILES_DROPPED");
+   assert.deepEqual(app.state.received,Array.from({length:2},()=>({
+     name:file.name,mime_type:file.mime_type,bytes:file.bytes,sha256:file.sha256
+   })));
+   const before=app.state.receivedCount;
+   assert.equal((await act(popup.ui,"button","Reject file drops","upload",args)).status,"UPLOAD_FAILED");
+   assert.equal((await act(popup.ui,"file","Choose folder","upload",{file_ids:[file.id]})).status,"UPLOAD_TARGET_UNSUPPORTED");
+   assert.equal(app.state.receivedCount,before);
+ }finally{await binding.dispose();}
 });
 
 test("UB10 ten universal bindings transfer concurrently with isolated spool budgets",{timeout:120000},async t=>{

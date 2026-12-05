@@ -66,7 +66,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
   const validProfileAction=input=>universal&&input?.kind==="upload"?
-    exact(input,["kind","revision","ref","file_ids"])&&opaque(input.revision)&&opaque(input.ref)&&
+    exact(input,["kind","revision","ref","file_ids",...(Object.hasOwn(input,"drop")?["drop"]:[])])&&
+      (!Object.hasOwn(input,"drop")||input.drop===true)&&opaque(input.revision)&&opaque(input.ref)&&
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
     validAction(input)&&(!universal||universalRefActions.includes(input.kind));
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
@@ -123,7 +124,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
         const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
         if(failures.length||downloads.length)result={...result,
-          status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
+          status:result.status==="UPLOAD_FAILED"?result.status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
             ...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
@@ -284,11 +285,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function actRef(input,reservation=null){
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
-    return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
+    return run(()=>location()?semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
       if(input.kind==="upload"&&universal){
-        if(!transfer||data.capture_only)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+        if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
-        return leased(()=>transfer.attach(page,element,input.file_ids,stillCurrent,actionTimeout()),data,reservation);
+        return leased(()=>transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null),data,reservation);
       }
       if(data.capture_only||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
