@@ -263,3 +263,56 @@ test("slow viewer writes stay bounded while inputs flow and reconnect remains ow
  }
  assert.equal(stops,2);
 });
+
+test("UB13 queued popup input cannot move to the opener after the popup closes",{timeout:10000},async t=>{
+ const origin="https://fixture.invalid",controller=new AbortController();
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async()=>"owner"});
+ const firstStarted=Promise.withResolvers(),release=Promise.withResolvers(),secondAdmitted=Promise.withResolvers();
+ let listener,started=0,checks=0,openerInputs=0;
+ const cast=()=>({start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{}});
+ const opener={id:crypto.randomUUID(),origin:"https://app.invalid",page:{screencast:cast(),
+   viewportSize:()=>({width:640,height:480}),keyboard:{press:async()=>{openerInputs++;}}}};
+ const popup={id:crypto.randomUUID(),origin:opener.origin,opener:opener.id,page:{screencast:cast(),
+   viewportSize:()=>{
+     if(++checks===2)secondAdmitted.resolve();
+     return {width:640,height:480};
+   },keyboard:{press:async()=>{
+     started++;
+     firstStarted.resolve();
+     await release.promise;
+   }}}};
+ const entries=new Map([[opener.id,opener],[popup.id,popup]]);
+ const tabs={find:page=>[...entries.values()].find(entry=>entry.page===page),get:id=>entries.get(id),
+   list:()=>[...entries.values()],subscribe:fn=>{listener=fn;return ()=>{};}};
+ const lease=channel.attach({page:opener.page,tabs,owner:"owner",signal:controller.signal,returnControl:async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const server=app.listen(0,"127.0.0.1");
+ t.after(async()=>{
+   release.resolve();
+   await channel.close();
+   server.closeAllConnections();
+   await new Promise(resolve=>server.close(resolve));
+ });
+ await once(server,"listening");
+ const base="http://127.0.0.1:"+server.address().port+"/native-login/"+lease.id+"/";
+ const post=(path,body,stream)=>fetch(base+path,{method:"POST",
+   headers:{origin,"content-type":"application/json",...(stream?{"x-isoc-viewer-stream":stream}:{})},body:JSON.stringify(body)});
+ assert.equal((await post("switch",{id:popup.id})).status,204);
+ const response=await fetch(base+"stream");
+ const stream=response.headers.get("x-isoc-viewer-stream"),reader=response.body.getReader();
+ await reader.read();
+ assert.equal((await post("painted",{stream,sequence:1})).status,204);
+ const first=post("input",{kind:"key",key:"Enter"},stream);
+ await firstStarted.promise;
+ const queued=post("input",{kind:"key",key:"Escape"},stream);
+ await secondAdmitted.promise;
+ entries.delete(popup.id);
+ listener(popup,true);
+ release.resolve();
+ assert.equal((await first).status,204);
+ assert.equal((await queued).status,409);
+ assert.equal(started,1);
+ assert.equal(openerInputs,0);
+ assert.equal((await (await fetch(base+"tabs")).json()).selected,opener.id);
+});

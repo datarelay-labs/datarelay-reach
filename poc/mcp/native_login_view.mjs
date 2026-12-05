@@ -39,7 +39,8 @@ export const genericLoginHtml=loginHtml
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
   .replace("This is the Web application sign-in page.","Only enter credentials for the approved web application.")
   .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
-  .replace("Stellar Cyber browser","Web application browser");
+  .replace("Stellar Cyber browser","Web application browser")
+  .replace('<div id="stage">','<p id="tab-origin" hidden></p><label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><div id="stage">');
 
 export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
@@ -74,6 +75,9 @@ const submit = document.getElementById("return");
 const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
+const tabs = GENERIC ? document.getElementById("tabs") : null;
+const tabOrigin = GENERIC ? document.getElementById("tab-origin") : null;
+let switching = false, acknowledgedStream = null, tabOptions = "";
 let pointerTimer, recentPoint, pointerEpoch = 0;
 // Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
 let failedInputs = 0, acknowledgedFailures = 0;
@@ -130,7 +134,10 @@ async function paintFrames() {
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (stopped || request !== frameRequest || request.signal.aborted) return;
           void fetch("painted",{method:"POST",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({stream,sequence}),signal:request.signal}).catch(()=>{});
+            body:JSON.stringify({stream,sequence}),signal:request.signal}).then(response=>{
+              if (response.ok && request === frameRequest && !request.signal.aborted) acknowledgedStream = stream;
+            }).catch(()=>{});
+
         }));
       }
       if (status.textContent === waitingForImage || status.textContent === reconnecting) status.textContent = "";
@@ -181,6 +188,8 @@ async function connect() {
   while (!stopped) {
     const request = new AbortController();
     frameRequest = request;
+    acknowledgedStream = null;
+    clearPointer();
     let silenceTimer;
     const receiving = () => {
       clearTimeout(silenceTimer);
@@ -195,6 +204,10 @@ async function connect() {
         return;
       }
       if (response.ok && response.body) {
+        if (tabs && response.headers.has("x-isoc-viewer-tab")) {
+          tabOrigin.textContent = response.headers.get("x-isoc-viewer-origin") || "No committed origin";
+          tabOrigin.hidden = false;
+        }
         receiving();
         if (!geometry && !returning) status.textContent = waitingForImage;
         await showStream(response,request,receiving);
@@ -216,13 +229,15 @@ async function connect() {
 async function post(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
-      const {epoch,...inputAction} = action;
-      const response = await fetch("input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(inputAction)});
+      const {epoch,viewerStream,...inputAction} = action;
+      const headers = {"Content-Type":"application/json"};
+      if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
+      const response = await fetch("input",{method:"POST",headers,body:JSON.stringify(inputAction)});
       if (response.status === 404) { stop(""); notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "move") {
           const {cursor} = await response.json();
-          if (epoch === pointerEpoch && !stopped) screen.dataset.cursor = cursor;
+          if (epoch === pointerEpoch && viewerStream === acknowledgedStream && !stopped) screen.dataset.cursor = cursor;
         } else status.textContent = "";
         return true;
       }
@@ -241,9 +256,17 @@ async function pump() {
   finally { pumping = false; }
 }
 function enqueue(action) {
-  if (stopped || returning) return;
+  if (stopped || returning || switching) return;
+  action.viewerStream ??= acknowledgedStream;
+  if (tabOrigin && !tabOrigin.hidden && !action.viewerStream) {
+    if (action.kind !== "move") {
+      failedInputs++;
+      status.textContent = "Wait for the sign-in image before entering input.";
+    }
+    return;
+  }
   const last = queue[queue.length - 1];
-  if (action.kind === "text" && last?.kind === "text" && last.text.length + action.text.length <= 2000) last.text += action.text;
+  if (action.kind === "text" && last?.kind === "text" && last.viewerStream === action.viewerStream && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
   else if (queue.length < 500) queue.push(action);
   else if (action.kind !== "move") {
@@ -280,7 +303,8 @@ function clearPointer() {
 }
 stage.addEventListener("pointermove",event=>{
   if (event.pointerType !== "mouse" || stopped || returning) return;
-  recentPoint = sourcePoint(event);
+  const point = sourcePoint(event);
+  recentPoint = point && {...point,viewerStream:acknowledgedStream};
   if (pointerTimer || !recentPoint) return;
   pointerTimer = setTimeout(()=>{
     pointerTimer = null;
@@ -317,7 +341,7 @@ document.getElementById("input").addEventListener("submit",event=>{
   sendText(text);
 });
 function setReady(ready,loadIssue=false) {
-  submit.disabled = !ready || returning || stopped;
+  submit.disabled = !ready || switching || returning || stopped;
   if (GENERIC) {
     readiness.textContent = ready ? "The approved page is loaded. Complete any sign-in before returning control." :
       loadIssue ? "A web application resource returned a server error." : "Waiting for the approved page to load.";
@@ -327,10 +351,47 @@ function setReady(ready,loadIssue=false) {
     loadIssue ? "A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect." :
     "Waiting for Stellar Cyber to confirm sign-in.";
 }
+async function refreshTabs() {
+  if (!tabs || switching) return;
+  const response = await fetch("tabs",{cache:"no-store"});
+  if (!response.ok || switching || stopped) return;
+  const state = await response.json();
+  if (switching || stopped) return;
+  const options = JSON.stringify(state.tabs);
+  if (options !== tabOptions) {
+    tabs.replaceChildren(...state.tabs.map((tab,index)=>{
+      const choice = document.createElement("option");
+      choice.value = tab.id;
+      choice.textContent = "Tab " + (index + 1) + " · " + (tab.origin || "No committed origin");
+      return choice;
+    }));
+    tabOptions = options;
+  }
+  tabs.value = state.selected ?? "";
+  document.getElementById("tab-choices").hidden = state.tabs.length < 2;
+}
+tabs?.addEventListener("change",async()=>{
+  if (stopped || returning || switching) return;
+  const id = tabs.value;
+  switching = tabs.disabled = submit.disabled = true;
+  try {
+    const until = Date.now() + flushLimitMs;
+    while ((pumping || queue.length) && !stopped && Date.now() < until) await pause(25);
+    if (pumping || queue.length || stopped) return;
+    const response = await fetch("switch",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({id})});
+    if (!response.ok) status.textContent = "The sign-in tab could not be selected.";
+  } catch { status.textContent = "The sign-in tab could not be selected."; }
+  finally {
+    switching = tabs.disabled = false;
+    await refreshTabs().catch(()=>{});
+  }
+});
 async function checkReadiness() {
   while (!stopped) {
-    if (!returning) {
+    if (!returning && !switching) {
       try {
+        await refreshTabs();
         const response = await fetch("ready",{cache:"no-store"});
         if (!returning && !stopped) setReady(response.status === 204,response.status === 425 && response.headers.get("X-ISOC-Login-Load") === "upstream-error");
       } catch { if (!returning && !stopped) setReady(false); }
@@ -339,7 +400,7 @@ async function checkReadiness() {
   }
 }
 submit.addEventListener("click",async()=>{
-  if (stopped || returning) return;
+  if (stopped || returning || switching) return;
   if (composing) {
     status.textContent = "Finish entering text before returning control.";
     return;

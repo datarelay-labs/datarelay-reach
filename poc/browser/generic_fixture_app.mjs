@@ -13,7 +13,11 @@ const revisions={
        overview:"Summary",history:"Log",reports:"Documents",home:"Start"}}
 };
 
-export async function startApp(revision,partnerUrl,{signIn=false,eventDelay=50}={}){
+const fixturePassword="fixture-password",fixtureMfa="314159";
+const fixtureFederatedCode="fixture-confirmed";
+const fixtureCookie={secure:true,httpOnly:true,sameSite:"strict",path:"/"};
+
+export async function startApp(revision,partnerUrl,{signIn=false,eventDelay=50,tabFixture=false,idp=null,host="127.0.0.1"}={}){
  const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
  const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0,redirects:0};
  const labels=cfg.l;
@@ -54,33 +58,56 @@ $("panel").textContent="Overview of the application";load();`;
   (revision==="b"?"main{margin-left:12rem}aside{float:left;max-width:12rem}footer{margin-top:5rem}":"");
  const app=express();
  if(signIn){
+  const sessionName=idp?"fixture_session_"+revision:"fixture_session";
+  if(idp){
+   const authorization=popup=>idp.origin+"/authorize?popup="+Number(popup);
+   app.get("/fixture-sso-start",(_req,res)=>res.redirect(authorization(false)));
+   app.get("/fixture-sso-popup",(_req,res)=>res.redirect(authorization(true)));
+  }
   const session=randomBytes(16).toString("hex");
   const challenge=randomBytes(16).toString("hex");
   const hasCookie=(req,name,value)=>req.headers.cookie?.split(/; */u).includes(name+"="+value);
-  const cookie={secure:true,httpOnly:true,sameSite:"strict",path:"/"};
+  const cookie=fixtureCookie;
+  if(idp)app.get("/fixture-sso-callback",(req,res)=>{
+   if(req.query.code!==fixtureFederatedCode)return res.sendStatus(403);
+   state.completedSignIns=(state.completedSignIns??0)+1;
+   res.cookie(sessionName,session,{...cookie,sameSite:"lax"});
+   if(req.query.popup==="1")return res.type("html").send(
+     '<script>if(window.opener){window.opener.location.replace("/");window.close();}</script>');
+   return res.redirect(303,"/");
+  });
   const formPage=(title,color,attributes)=>'<!doctype html><style>body{background:'+color+
-   ';margin:16px}input{position:absolute;left:16px;top:80px;width:180px}</style><h1>'+title+
+   ';margin:16px}input{position:absolute;left:16px;top:80px;width:180px}form button{position:absolute;left:16px;top:120px}</style><h1>'+title+
    '</h1><form method="post"><input name="answer" '+attributes+' required><button>Continue</button></form>';
   app.use((req,res,next)=>{
-   if(req.path==="/fixture-password"||req.path==="/fixture-mfa"||hasCookie(req,"fixture_session",session))return next();
+   if(req.path==="/fixture-password"||req.path==="/fixture-mfa"||hasCookie(req,sessionName,session))return next();
    if(req.path==="/")state.signedOutStarts=(state.signedOutStarts??0)+1;
    res.redirect("/fixture-password");
   });
-  app.get("/fixture-password",(_req,res)=>res.type("html").send(formPage("Sign in","#406080",'type="password" autocomplete="current-password"')));
+  app.get("/fixture-password",(_req,res)=>res.type("html").send(
+   formPage("Sign in","#406080",'type="password" autocomplete="current-password"')+(idp?
+     '<a href="/fixture-sso-start">Fixture SSO redirect</a> '+
+     '<button onclick="window.open(\'/fixture-sso-popup\')">Fixture SSO popup</button>':"")));
   app.post("/fixture-password",express.urlencoded({extended:false}),(req,res)=>{
-   if(req.body.answer!=="fixture-password")return res.sendStatus(403);
+   if(req.body.answer!==fixturePassword)return res.sendStatus(403);
    res.cookie("fixture_challenge",challenge,cookie).redirect(303,"/fixture-mfa");
   });
   app.get("/fixture-mfa",(_req,res)=>res.type("html").send(formPage("Verification code","#804060",'inputmode="numeric" autocomplete="one-time-code"')));
   app.post("/fixture-mfa",express.urlencoded({extended:false}),(req,res)=>{
-   if(!hasCookie(req,"fixture_challenge",challenge)||req.body.answer!=="314159")return res.sendStatus(403);
+   if(!hasCookie(req,"fixture_challenge",challenge)||req.body.answer!==fixtureMfa)return res.sendStatus(403);
    state.completedSignIns=(state.completedSignIns??0)+1;
-   res.clearCookie("fixture_challenge",cookie).cookie("fixture_session",session,cookie).redirect(303,"/");
+   res.clearCookie("fixture_challenge",cookie).cookie(sessionName,session,cookie).redirect(303,"/");
   });
   app.use((req,_res,next)=>{
    if(req.path===cfg.start)state.signedInLoads=(state.signedInLoads??0)+1;
    next();
   });
+ }
+ if(tabFixture){
+  app.get("/fixture-tabs",(_req,res)=>res.type("html").send(
+    '<h1>Fixture tabs</h1><a href="/fixture-tab?fixture_token=masked" target="_blank" rel="opener">Open tab</a>'+
+    '<button onclick="window.open()">Open blank tab</button><input aria-label="Opener text">'));
+  app.get("/fixture-tab",(_req,res)=>res.type("html").send('<h1>Fixture popup</h1><input aria-label="Popup text">'));
  }
  const transfer=cfg.base+"/transfer";
  const zip=Buffer.from([0x50,0x4b,3,4,0,255,0,128]);
@@ -224,6 +251,30 @@ $("panel").textContent="Overview of the application";load();`;
   socket.on("error",()=>socket.destroy());
   socket.on("data",receive);
  });
- await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
- return {cfg,state,labels,origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,close:()=>new Promise(resolve=>server.close(resolve))};
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,host,resolve);});
+ return {cfg,state,labels,origin:"https://"+host+":"+server.address().port,pin:"sha256//"+pin,close:()=>new Promise(resolve=>server.close(resolve))};
+}
+
+// Synthetic redirect and confirmation only. The callback is configured by the
+// test and never supplied by the browser. There are no tokens or OIDC claims.
+export async function startFixtureIdp(){
+ const {key,cert,pin}=await createRelayCertificate(),app=express();
+ let callback,hits=0;
+ app.get("/authorize",(req,res)=>{
+  hits++;
+  const popup=Number(req.query.popup==="1");
+  res.type("html").send('<h1>Fixture identity provider</h1><form method="post" action="/confirm?popup='+popup+
+   '"><label>Verification code <input name="answer"></label><button>Confirm</button></form>');
+ });
+ app.post("/confirm",express.urlencoded({extended:false}),(req,res)=>{
+  if(!callback||req.body.answer!==fixtureMfa)return res.sendStatus(403);
+  const target=new URL("/fixture-sso-callback",callback);
+  target.searchParams.set("code",fixtureFederatedCode);
+  target.searchParams.set("popup",Number(req.query.popup==="1"));
+  return res.redirect(303,target.href);
+ });
+ const server=https.createServer({key,cert},app);
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.3",resolve);});
+ return {origin:"https://127.0.0.3:"+server.address().port,pin,
+  setApp:origin=>{callback=origin;},hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }

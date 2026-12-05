@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {createDpSessionAuth} from "./dp_session_auth.mjs";
 import {createDpAdapter} from "./dp_adapter.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
@@ -321,4 +322,54 @@ test("C02 a transient DP probe failure keeps the browser and its authority; an e
    assert.equal(f.state.closed,1,label+" ends the browser");
   }finally{await f.binding.dispose();}
  }
+});
+
+test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the binding live",async t=>{
+ const context=new EventEmitter(),pages=new Set();
+ context.pages=()=>[...pages];
+ function open(url,parent=null){
+   const page=new EventEmitter(),frame={};
+   page.url=()=>url;
+   page.mainFrame=()=>frame;
+   page.opener=async()=>parent;
+   page.isClosed=()=>!pages.has(page);
+   page.evaluate=async(_fn,expected)=>new URL(url).origin===expected;
+   page.commit=next=>{url=next;page.emit("framenavigated",frame);};
+   page.close=async()=>{pages.delete(page);page.emit("close");};
+   pages.add(page);
+   context.emit("page",page);
+   parent?.emit("popup",page);
+   return page;
+ }
+ const initial=open(origin+"/login");
+ const tabs=createNativePageRegistry(context,origin);
+ const chosen=open("about:blank",initial),authentication=open("https://idp.invalid/confirm",initial);
+ authentication.commit(origin+"/callback");
+ const abandoned=open("about:blank",initial);
+ const id=tabs.find(chosen).id;
+ assert.equal(tabs.find(chosen).origin,null);
+ assert.equal(tabs.find(chosen).opener,tabs.find(initial).id);
+ chosen.commit(origin+"/app");
+ assert.equal(tabs.find(chosen).id,id);
+ assert.equal(tabs.find(chosen).origin,origin);
+ let closed=0;
+ const binding=bindPlaywrightSession({page:initial,origin,context,tabs,generic:true,policyProfile:"universal",
+   effectGate:createEffectGate(),revokeHuman:async()=>true,closeBrowser:async()=>{},onClosed:()=>{closed++;},
+   loginTtlMs:30000,sessionTtlMs:30000});
+ t.after(()=>binding.dispose());
+ assert.equal(await binding.humanReady(abandoned),false);
+ await initial.close();
+ assert.equal(await binding.returnControl(chosen),true);
+ assert.equal(authentication.isClosed(),true);
+ assert.equal(abandoned.isClosed(),true);
+ assert.deepEqual(binding.listPages().map(entry=>entry.id),[id]);
+ const next=open(origin+"/next",chosen);
+ const selected=binding.listPages().find(entry=>entry.id===id);
+ chosen.emit("crash");
+ assert.equal(closed,0);
+ assert.equal(binding.browserControlAvailable(),true);
+ assert.deepEqual(await selected.ui.snapshot(),{status:"AUTH_REQUIRED"});
+ await next.close();
+ assert.equal(closed,1);
+ assert.deepEqual(binding.listPages(),[]);
 });

@@ -13,7 +13,7 @@ import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_pr
 import {createEffectGate} from "./effect_gate.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
-import {startApp} from "./generic_fixture_app.mjs";
+import {startApp,startFixtureIdp} from "./generic_fixture_app.mjs";
 import {readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
@@ -381,7 +381,7 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
 async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic}={}){
  let binding,viewer;
  try{
-  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
    generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,
    attachHuman:async input=>{
     viewer=input;
@@ -750,4 +750,159 @@ test("UB11 native login viewer records upstream script errors and masked network
      assert.doesNotMatch(JSON.stringify(events),/fixture-network-error|fixture-secret/u);
    },{onDiagnostic:event=>events.push(event)});
  }finally{await app.close();}
+});
+
+test("UB13 native viewer switches a same-origin popup, rejects stale input and returns focus to its opener",{timeout:60000},async t=>{
+ const app=await startApp("a",undefined,{tabFixture:true});
+ t.after(()=>app.close());
+ const {key,cert,pin}=await createRelayCertificate();
+ const web=express(),server=https.createServer({key,cert},web);
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+ const origin="https://127.0.0.1:"+server.address().port;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.headers.cookie==="owner=fixture"?"fixture":null});
+ web.use("/native-login",channel.router);
+ t.after(()=>channel.close());
+ let viewer,lease,closed=0;
+ const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
+   policyProfile:"universal",loginTtlMs:45000,sessionTtlMs:30000,onClosed:()=>{closed++;},
+   attachHuman:async options=>{
+    viewer=options;
+    lease=channel.attach({...options,owner:"fixture",generic:true});
+    return lease;
+   }});
+ t.after(()=>binding.dispose());
+ const {page,tabs}=viewer;
+ await page.goto(app.origin+"/fixture-tabs");
+ const [popup]=await Promise.all([page.waitForEvent("popup"),page.getByRole("link",{name:"Open tab"}).click()]);
+ await popup.getByRole("heading",{name:"Fixture popup"}).waitFor();
+ const openerId=tabs.find(page).id,popupId=tabs.find(popup).id;
+ assert.notEqual(openerId,popupId);
+ assert.equal(tabs.find(popup).opener,openerId);
+
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server",
+  "--ignore-certificate-errors-spki-list="+pin]});
+ t.after(()=>browser.close());
+ const human=await browser.newContext({serviceWorkers:"block"});
+ await human.addCookies([{name:"owner",value:"fixture",url:origin}]);
+ const view=await human.newPage(),url=origin+"/native-login/"+lease.id+"/";
+ const initialPaint=view.waitForResponse(response=>response.url()===url+"painted"&&response.status()===204);
+ await view.goto(url);
+ const token=(await initialPaint).request().postDataJSON().stream;
+ const tabSelector=view.getByRole("combobox",{name:"Sign-in tab"});
+ const popupPaint=view.waitForResponse(response=>response.url()===url+"painted"&&response.status()===204);
+ await tabSelector.selectOption(popupId);
+ const popupToken=(await popupPaint).request().postDataJSON().stream;
+ assert.notEqual(token,popupToken);
+ assert.equal(await view.locator("#tab-origin").textContent(),app.origin);
+ assert.ok(!(await tabSelector.textContent()).includes("fixture_token"));
+ const input=(stream,text)=>view.evaluate(async({stream,text})=>(await fetch("input",{method:"POST",
+  headers:{"Content-Type":"application/json","X-ISOC-Viewer-Stream":stream},body:JSON.stringify({kind:"text",text})})).status,
+  {stream,text});
+ await popup.getByRole("textbox",{name:"Popup text"}).focus();
+ await page.getByRole("textbox",{name:"Opener text"}).focus();
+ assert.equal(await input(token,"stale opener input"),409);
+ assert.equal(await input(popupToken,"popup only"),204);
+ assert.equal(await popup.getByRole("textbox").inputValue(),"popup only");
+ const openerPaint=view.waitForResponse(response=>response.url()===url+"painted"&&response.status()===204);
+ await popup.close();
+ await openerPaint;
+ await view.waitForFunction(id=>document.querySelector("#tabs").value===id,openerId);
+ assert.equal(await input(popupToken,"late closed tab input"),409);
+ assert.equal(await page.getByRole("textbox").inputValue(),"");
+
+ const [blank]=await Promise.all([page.waitForEvent("popup"),page.getByRole("button",{name:"Open blank tab"}).click()]);
+ assert.equal(tabs.find(blank).origin,null);
+ const returned=view.waitForResponse(response=>response.url()===url+"return");
+ await view.getByRole("button",{name:"Return control"}).click();
+ assert.equal((await returned).status(),204);
+ assert.equal(blank.isClosed(),true);
+ assert.deepEqual(binding.listPages().map(entry=>entry.id),[openerId]);
+
+ const result=await act(binding.ui,"link","Open tab","click");
+ assert.equal(result.status,"OK");
+ const [actionTab]=binding.listPages().filter(entry=>entry.id!==openerId);
+ assert.ok(actionTab);
+ assert.deepEqual(result.data.page_ids,[actionTab.id]);
+ await page.close();
+ assert.equal(closed,0);
+ assert.equal(binding.browserControlAvailable(),true);
+ assert.equal((await actionTab.ui.observe({view:"compact"})).status,"OK");
+ assert.equal((await binding.ui.observe({view:"compact"})).status,"AUTH_REQUIRED");
+ await tabs.get(actionTab.id).page.close();
+ assert.equal(closed,1);
+ assert.equal(binding.browserControlAvailable(),false);
+});
+
+test("UB12 two generic origins authenticate independently and the single-authority tunnel refuses the IdP popup",{timeout:60000},async t=>{
+ const idp=await startFixtureIdp();
+ t.after(()=>idp.close());
+ const first=await startApp("a",undefined,{signIn:true});
+ t.after(()=>first.close());
+ const second=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2"});
+ t.after(()=>second.close());
+ idp.setApp(second.origin);
+ assert.equal(new Set([first.origin,second.origin,idp.origin]).size,3);
+ async function signIn(page){
+  await page.locator('input[name="answer"]').fill("fixture-password");
+  await page.getByRole("button",{name:"Continue"}).click();
+  await page.getByRole("heading",{name:"Verification code"}).waitFor();
+  await page.locator('input[name="answer"]').fill("314159");
+  await page.getByRole("button",{name:"Continue"}).click();
+  await page.waitForURL(url=>url.pathname==="/inventory"||url.pathname==="/catalog");
+ }
+ await withUniversalBinding(first,async(firstBinding,firstViewer)=>{
+  await signIn(firstViewer.page);
+  assert.equal(await firstViewer.returnControl(),true);
+  await withUniversalBinding(second,async(secondBinding,viewer)=>{
+   const {page,tabs}=viewer;
+   await page.getByRole("heading",{name:"Sign in"}).waitFor();
+   const response=page.context().waitForEvent("response",res=>res.url()===second.origin+"/fixture-sso-popup");
+   const failed=page.context().waitForEvent("requestfailed",request=>request.url().startsWith(idp.origin+"/"));
+   await page.getByRole("button",{name:"Fixture SSO popup"}).click();
+   const redirect=await response;
+   assert.equal(new URL(redirect.headers().location).origin,idp.origin);
+   assert.match((await failed).failure().errorText,/ERR_TUNNEL_CONNECTION_FAILED/u);
+   // Chromium may withhold the popup Page event when the very first navigation fails.
+   assert.equal(idp.hits(),0);
+   await signIn(page);
+   assert.equal(await viewer.returnControl(),true);
+   assert.ok(tabs.app().length);
+   assert.equal(first.state.completedSignIns,1);
+   assert.equal(second.state.completedSignIns,1);
+   assert.equal(idp.hits(),0);
+   assert.equal((await firstBinding.ui.snapshot()).status,"OK");
+   assert.equal((await secondBinding.ui.snapshot()).status,"OK");
+  });
+ });
+});
+
+// Synthetic fixtures only. These tests do not replace real federated SSO acceptance (P5).
+for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority SSO "+variant,{
+ skip:"Batch 4 must admit the fixture IdP authority in the native CONNECT tunnel",timeout:60000
+},async t=>{
+ const idp=await startFixtureIdp();
+ t.after(()=>idp.close());
+ const app=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2"});
+ t.after(()=>app.close());
+ idp.setApp(app.origin);
+ await withUniversalBinding(app,async(binding,viewer)=>{
+  const {page,tabs}=viewer;
+  let login=page;
+  if(variant==="popup"){
+   [login]=await Promise.all([page.waitForEvent("popup"),page.getByRole("button",{name:"Fixture SSO popup"}).click()]);
+  }else await page.getByRole("link",{name:"Fixture SSO redirect"}).click();
+  await login.getByRole("heading",{name:"Fixture identity provider"}).waitFor();
+  assert.equal(tabs.find(login).origin,idp.origin);
+  assert.equal(await viewer.ready(login),false);
+  await login.getByRole("textbox",{name:"Verification code"}).fill("314159");
+  const closed=variant==="popup"?login.waitForEvent("close"):null;
+  await login.getByRole("button",{name:"Confirm"}).click();
+  await closed;
+  await page.waitForURL(app.origin+app.cfg.start);
+  assert.equal(await viewer.returnControl(page),true);
+  assert.equal(idp.hits(),1);
+  assert.equal(app.state.completedSignIns,1);
+  assert.equal((await binding.ui.snapshot()).status,"OK");
+ });
 });

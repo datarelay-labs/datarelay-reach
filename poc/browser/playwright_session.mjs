@@ -11,7 +11,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,generic=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,policyProfile="reviewed"}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed"}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
@@ -23,9 +23,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
   let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let reviewGeneration=randomUUID();
   let clientEpoch=0,initializationRecovery="SKIPPED";
+  let stopTracking;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
+    stopTracking?.();
+    if(tabs)context.off("close",browserClosed);
     page.off("close",browserClosed);
     page.off("crash",browserClosed);
     // A verified human sign-in can also be logged out when the member
@@ -73,24 +76,24 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     verifyAI,markActivity,wrapProof:proof=>lifecycle.wrapProof(proof)}):null;
   const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
     result.current_user_read===true&&typeof result.binding==="string"&&/^[a-f0-9]{64}$/.test(result.binding);
-  function onApprovedOrigin(){
-    try{return !page.isClosed?.()&&new URL(page.url()).origin===origin;}catch{return false;}
+  function onApprovedOrigin(candidate=page){
+    try{return !candidate.isClosed?.()&&(!tabs||!!tabs.find(candidate))&&new URL(candidate.url()).origin===origin;}catch{return false;}
   }
-  async function genericReady(){
-    if(!onApprovedOrigin())return false;
+  async function genericReady(candidate){
+    if(!onApprovedOrigin(candidate))return false;
     try{
-      return await page.evaluate(expected=>location.origin===expected&&document.readyState!=="loading",origin)===true&&onApprovedOrigin();
+      return await (candidate??page).evaluate(expected=>location.origin===expected&&document.readyState!=="loading",origin)===true&&onApprovedOrigin(candidate);
     }catch{return false;}
   }
   function browserControlAvailable(){
     if(phase!=="AI")return false;
-    if(onApprovedOrigin())return true;
+    if(tabs?tabs.app().length>0:onApprovedOrigin())return true;
     browserClosed();
     return false;
   }
-  async function humanReady(){
+  async function humanReady(candidate){
     if(phase!=="HUMAN")return false;
-    if(generic)return await genericReady()&&phase==="HUMAN";
+    if(generic)return await genericReady(candidate)&&phase==="HUMAN";
     try{
       const result=await auth.humanIdentity();
       // Native authentication alone is not proof of the approved account.
@@ -259,14 +262,35 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     }catch{return {status:"OUTCOME_UNKNOWN"};}
     finally{permit.close();}
   }
-  const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,
+  const navigation=new Map();
+  let actionPage,activeActions=0;
+  // Native download accounting is context-wide. Keep overlapping page actions
+  // from associating another tab's completed download with their result.
+  const tabAction=(candidate,name,fn)=>!tabs||["artifact_list","file_put"].includes(name)?fn:async(...args)=>{
+    if(actionPage&&actionPage!==candidate)return {status:"BROWSER_BUSY"};
+    actionPage=candidate;
+    activeActions++;
+    try{return await fn(...args);}
+    finally{if(--activeActions===0)actionPage=null;}
+  };
+  function pageUi(candidate){
+    if(navigation.has(candidate))return navigation.get(candidate).ui;
+    const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedOrigin(candidate)}):verifyAI;
+    const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
+     {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
+     openedPages:tabs?()=>tabs.app().filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
-  const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,...adapter?.ui})
-    .map(([name,fn])=>[name,markActivity(fn)])));
-  function returnControl(){
+    const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,...adapter?.ui})
+      .map(([name,fn])=>[name,markActivity(tabAction(candidate,name,fn))])));
+    navigation.set(candidate,{ui,clearClientState});
+    return ui;
+  }
+  const ui=pageUi(page);
+  const clearBrowserOutput=()=>{for(const entry of navigation.values())entry.clearClientState();};
+  const listPages=()=>phase==="AI"?tabs.app().map(({id,page})=>({id,ui:pageUi(page)})):[];
+  function returnControl(candidate=page){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
     handBack=(async()=>{
@@ -274,7 +298,13 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
         if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
         phase="VERIFYING";
         if(generic){
-          if(!await genericReady()||phase!=="VERIFYING")return false;
+          if(!await genericReady(candidate)||phase!=="VERIFYING")return false;
+          if(tabs){
+            const authenticationOnly=other=>!onApprovedOrigin(other)||
+              other!==candidate&&tabs.find(other)?.visitedExternal;
+            await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
+            if(!await genericReady(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return false;
+          }
         }else{
           const result=await auth.identity();
           if(phase!=="VERIFYING"||!verifiedIdentity(result)||(humanFingerprint!==null&&humanFingerprint!==result.binding))return false;
@@ -304,10 +334,21 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     endBrowserScope();
     return lifecycle.dispose();
   }
-  page.once("close",browserClosed);
-  page.once("crash",browserClosed);
+  if(tabs){
+    context.once("close",browserClosed);
+    stopTracking=tabs.subscribe((entry,removed)=>{
+      if(!removed)return;
+      navigation.get(entry.page)?.clearClientState();
+      navigation.delete(entry.page);
+      const remaining=phase==="HUMAN"?tabs.list():tabs.app();
+      if(phase!=="CLOSED"&&!remaining.length)browserClosed();
+    });
+  }else{
+    page.once("close",browserClosed);
+    page.once("crash",browserClosed);
+  }
   deadline(loginTtlMs);
-  return Object.freeze({policyProfile,proof:guarded,ui,...(generic?{browserControlAvailable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
+  return Object.freeze({policyProfile,proof:guarded,ui,...(tabs?{listPages}:{}),...(generic?{browserControlAvailable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit}:{}),readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.

@@ -35,7 +35,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,policyProfile="reviewed"}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed"}={}){
   const universal=policyProfile==="universal";
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
@@ -117,6 +117,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
+      const prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
       let result=await action();
       if(mark!==undefined){
         if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
@@ -124,6 +125,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(failures.length||downloads.length)result={...result,
           status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
             ...(failures.length?{download_failures:failures}:{})}};
+      }
+      if(prior&&result.status==="OK"){
+        const page_ids=openedPages().filter(entry=>!prior.has(entry.id)).map(entry=>entry.id);
+        if(page_ids.length)result={...result,data:{...result.data,page_ids}};
       }
       return await authorized()?result:{status:"AUTH_REQUIRED"};
     }catch{

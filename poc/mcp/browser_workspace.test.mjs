@@ -227,3 +227,27 @@ test("UB12 spontaneous site end quarantines failed cleanup and leaves its peer a
  assert.equal((await api.call("site_add")).status,"LIMIT_EXCEEDED");
  assert.equal((await api.call("browser_snapshot")).data.label,"one");
 });
+
+test("UB12 native registry IDs replace the fallback and stale routes stay bound to the original page",async t=>{
+ const workspace=createBrowserWorkspace({owner:"connection",member:"member",resource:"https://service.test/mcp"});
+ t.after(()=>workspace.close());
+ const binding=fakeBinding("native");
+ const first={id:randomUUID(),ui:binding.ui};
+ const second={id:randomUUID(),ui:fakeBinding("popup").ui};
+ let pages=[first];
+ binding.listPages=()=>pages;
+ const ready=Promise.resolve(binding);
+ const site=workspace.addPrimary({origin:"https://app.test"},ready,null,"ai");
+ await ready;
+ assert.deepEqual(workspace.list()[0].page_ids,[first.id]);
+ const captured=workspace.resolve(site.id,undefined,true);
+ assert.equal(captured.ui,first.ui);
+ pages=[first,second];
+ assert.deepEqual(workspace.list()[0].page_ids,[first.id,second.id]);
+ assert.equal(workspace.resolve(site.id,undefined,true),null);
+ assert.equal(workspace.resolve(site.id,second.id,true).ui,second.ui);
+ pages=[second];
+ assert.equal(workspace.live(captured),false);
+ assert.equal(workspace.resolve(site.id,first.id,true),null);
+ assert.equal(workspace.resolve(site.id,undefined,true).ui,second.ui);
+});

@@ -5,6 +5,7 @@ import {genericLoginHtml,loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} fr
 import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const refusedInput=Symbol("refused viewer input");
 const frameLimit=4*1024*1024, inputLimit=32;
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
   "ArrowUp","ArrowDown","Home","End","Space","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
@@ -38,22 +39,29 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    if(active.get(entry.id)===entry)active.delete(entry.id);
    entry.signal.removeEventListener("abort",entry.cancel);
    entry.availability.abort();
+   entry.untrack?.();
    let deadline;
-   const drained=Promise.allSettled([entry.inputTail,entry.stream?.stop()]).then(results=>
-     results.every(result=>result.status==="fulfilled"));
+   const drained=entry.inputTail.then(()=>entry.stream?.stop()).then(()=>!entry.streamFailure,()=>false);
    entry.closing=Promise.race([drained,new Promise(resolve=>{
      deadline=setTimeout(()=>resolve(false),5000);
      deadline.unref?.();
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,generic=false}){
+ function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,generic=false}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,signal,owner,returnControl,ready,loadIssue,cancelSignIn,generic,
+   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,generic,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
+   entry.untrack=tabs?.subscribe((changed,removed)=>{
+     if(changed!==entry.selected)return;
+     entry.epoch++;
+     entry.nextReadiness=0;
+     if(removed)entry.selected=tabs.get(changed.opener)??tabs.list()[0];
+     void entry.stream?.stop().catch(()=>{});
+   });
    entry.cancel=()=>{void end(entry);};
    active.set(id,entry);
    signal.addEventListener("abort",entry.cancel,{once:true});
@@ -78,11 +86,16 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  }
  function readiness(entry,{fresh=false}={}){
    if(!entry.ready)return Promise.resolve(true);
-   if(entry.readinessPending)return entry.readinessPending;
+   if(entry.readinessPending){
+     if(!fresh)return entry.readinessPending;
+     return entry.readinessPending.then(()=>readiness(entry,{fresh:true}));
+   }
    if(!fresh&&Date.now()<entry.nextReadiness)return Promise.resolve(entry.lastReadiness);
    entry.readinessPending=entry.inputTail.then(async()=>{
-     const ready=entry.enabled&&!entry.signal.aborted&&await entry.ready()===true;
-     return ready&&entry.enabled&&!entry.signal.aborted;
+     const selected=entry.selected,epoch=entry.epoch;
+     const ready=entry.enabled&&!entry.signal.aborted&&(!entry.tabs||!!selected)&&
+       await entry.ready(selected?.page)===true;
+     return ready&&entry.enabled&&!entry.signal.aborted&&entry.epoch===epoch;
    }).catch(()=>false).then(ready=>{
      entry.lastReadiness=ready;
      entry.nextReadiness=Date.now()+1000;
@@ -93,7 +106,8 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  }
 
  function streamFrames(entry,req,res){
-   const streamId=randomUUID();
+   const streamId=randomUUID(),selected=entry.selected,epoch=entry.epoch,page=selected?.page??entry.page;
+   const current=()=>entry.epoch===epoch&&entry.selected===selected;
    let latest,waiting=false,closed=false,sequence=0,cleanup,bytes=0,offered=0,drains=0;
    const began=Date.now();
    note("stream_started");
@@ -104,7 +118,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      latest=null;
      clearInterval(heartbeat);
      res.off("drain",flush);
-     cleanup=started.then(()=>entry.page.screencast.stop()).finally(()=>{
+     cleanup=started.catch(()=>{}).then(()=>page.screencast.stop()).catch(error=>{
+       if(selected&&entry.tabs.get(selected.id)!==selected)return;
+       entry.streamFailure=true;
+       throw error;
+     }).finally(()=>{
        if(entry.stream===stream)entry.stream=null;
      });
      res.destroy();
@@ -115,7 +133,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      if(waiting||closed||!latest||res.writableNeedDrain)return;
      waiting=true;
      try{
-       if(await admitted(req)!==entry||closed||res.destroyed)return fail();
+       if(await admitted(req)!==entry||closed||!current()||res.destroyed)return fail();
        const {data,width,height}=latest;
        latest=null;
        const frame=Buffer.allocUnsafe(12+data.length);
@@ -134,20 +152,21 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      }
    }
    const offer=({data,viewportWidth:width,viewportHeight:height})=>{
-     if(closed||!entry.enabled||!Buffer.isBuffer(data)||data.length<2||data.length>frameLimit||
+     if(closed||!current()||!entry.enabled||!Buffer.isBuffer(data)||data.length<2||data.length>frameLimit||
         data.readUInt16BE()!==0xffd8||![width,height].every(n=>Number.isInteger(n)&&n>0&&n<=65535))return;
      latest={data,width,height};
      offered++;
      void flush();
    };
    let painted=false;
-   const stream={stop,paint:(id,frame)=>{
-     if(closed||id!==streamId||frame>sequence)return false;
+   const stream={stop,accept:id=>!closed&&current()&&painted&&id===streamId,paint:(id,frame)=>{
+     if(closed||!current()||id!==streamId||frame>sequence)return false;
      if(!painted){painted=true;note("first_painted",{ms:Date.now()-began,frames:frame});}
      return true;
    }};
    entry.stream=stream;
-   res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no","X-ISOC-Viewer-Stream":streamId});
+   res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no","X-ISOC-Viewer-Stream":streamId,
+     ...(entry.tabs?{"X-ISOC-Viewer-Tab":selected.id,"X-ISOC-Viewer-Origin":selected.origin??""}:{})});
    res.flushHeaders();
    res.on("drain",()=>{drains++;void flush();});
    res.once("close",fail);
@@ -156,7 +175,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      void flush();
    },viewerHeartbeatMs);
    heartbeat.unref?.();
-   const started=Promise.resolve().then(()=>entry.page.screencast.start({onFrame:offer}));
+   const started=Promise.resolve().then(()=>page.screencast.start({onFrame:offer}));
    void started.catch(fail);
  }
  router.get("/:id/",async(req,res)=>{
@@ -186,13 +205,23 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    }catch{}
    return res.sendStatus(ready?204:425);
  });
+ router.get("/:id/tabs",async(req,res)=>{
+   if(req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin")return res.sendStatus(403);
+   const entry=await admitted(req);
+   if(!entry?.tabs)return res.sendStatus(404);
+   return res.json({selected:entry.selected?.id??null,
+     tabs:entry.tabs.list().map(({id,origin})=>({id,origin}))});
+ });
  router.get("/:id/stream",async(req,res)=>{
    if((req.get("origin")&&req.get("origin")!==origin)||
       (req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin"))return res.sendStatus(403);
    const entry=await admitted(req);
    if(!entry)return res.sendStatus(404);
+   if(entry.returning||entry.switching||entry.tabs&&!entry.selected)return res.sendStatus(409);
+   if(entry.streamFailure)return res.sendStatus(502);
    if(entry.stream){note("stream_busy");return res.sendStatus(409);}
-   if(typeof entry.page.screencast?.start!=="function"||typeof entry.page.screencast?.stop!=="function")
+   const page=entry.selected?.page??entry.page;
+   if(typeof page.screencast?.start!=="function"||typeof page.screencast?.stop!=="function")
      return res.sendStatus(502);
    streamFrames(entry,req,res);
  });
@@ -211,10 +240,33 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       !Number.isInteger(input.sequence)||input.sequence<1||input.sequence>0xffffffff)return res.sendStatus(422);
    return res.sendStatus(entry.stream?.paint(input.stream,input.sequence)?204:409);
  });
+ router.post("/:id/switch",async(req,res)=>{
+   const entry=res.locals.human,input=req.body;
+   if(!entry?.enabled||!entry.tabs)return res.sendStatus(404);
+   if(!exact(input,["id"])||typeof input.id!=="string"||!idPattern.test(input.id))return res.sendStatus(422);
+   const selected=entry.tabs.get(input.id);
+   if(!selected)return res.sendStatus(409);
+   const task=queueInput(entry,async()=>{
+     if(entry.tabs.get(input.id)!==selected)return false;
+     if(entry.selected===selected)return true;
+     entry.switching=true;
+     try{
+       await entry.stream?.stop();
+       if(!entry.enabled||entry.tabs.get(input.id)!==selected)return false;
+       entry.selected=selected;
+       entry.epoch++;
+       entry.nextReadiness=0;
+       return true;
+     }finally{entry.switching=false;}
+   });
+   try{return res.sendStatus(task&&await task?204:409);}
+   catch{return res.sendStatus(502);}
+ });
  router.post("/:id/input",async(req,res)=>{
    const entry=res.locals.human,input=req.body;
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
-   const page=entry.page,view=page.viewportSize();
+   const selected=entry.selected,epoch=entry.epoch,stream=entry.stream;
+   const page=selected?.page??entry.page,view=page.viewportSize();
    if(!view)return res.sendStatus(422);
    let invoke;
    const point=exact(input,["kind","x","y"])&&[input.x,input.y].every(Number.isSafeInteger)&&
@@ -235,10 +287,15 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      invoke=()=>page.mouse.wheel(0,input.pixels);
    if(!invoke)return res.sendStatus(422);
    try{
-     const task=queueInput(entry,invoke);
+     const acknowledged=req.get("x-isoc-viewer-stream");
+     const current=()=>!entry.tabs||entry.epoch===epoch&&entry.selected===selected&&
+       stream===entry.stream&&stream?.accept(acknowledged);
+     if(!current())return res.sendStatus(409);
+     const task=queueInput(entry,()=>current()?invoke():refusedInput);
      if(!task)return res.sendStatus(409);
      const output=await task;
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+     if(output===refusedInput)return res.sendStatus(409);
      if(input.kind==="move")return res.json({cursor:output});
      return res.sendStatus(204);
    }catch{return res.sendStatus(502);}
@@ -248,12 +305,13 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
    if(entry.returning)return res.sendStatus(409);
    entry.returning=true;
+   const selected=entry.selected,epoch=entry.epoch;
    try{
      const ready=await readiness(entry,{fresh:true});
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
-     if(!ready)return res.sendStatus(425);
+     if(!ready||entry.epoch!==epoch)return res.sendStatus(425);
      const complete=await end(entry);
-     const verified=await entry.returnControl();
+     const verified=await entry.returnControl(selected?.page);
      return res.sendStatus(complete&&verified===true?204:409);
    }catch{return res.sendStatus(409);}
    finally{entry.returning=false;}

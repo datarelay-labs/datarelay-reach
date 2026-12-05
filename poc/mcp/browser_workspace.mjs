@@ -7,9 +7,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  let closed=false,qualified=false;
  function insert(profile,phase,binding,dispose){
    const site={id:randomUUID(),profile,phase,binding,dispose,pages:new Map(),controller:new AbortController()};
-   // Current bindings expose one native page through the binding UI.
+   // Bindings without a native registry retain the original single-page route.
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
+   if(binding)Promise.resolve(binding).then(value=>{site.listPages=value?.listPages;},()=>{});
    return site;
  }
  function closeSite(site){
@@ -71,6 +72,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      site.phase="verifying";
      try{
        const binding=await site.binding;
+       site.listPages=binding?.listPages;
        if(site.phase!=="verifying")return false;
        if(!binding||typeof binding.dispose!=="function"||typeof binding.browserControlAvailable!=="function"||binding.policyProfile!=="universal"){
          void closeSite(site);
@@ -87,19 +89,29 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      }catch{void closeSite(site);return false;}
    }});
  }
+ function pages(site){
+   return site.listPages?new Map(site.listPages().map(({id,ui})=>[id,ui])):site.pages;
+ }
+ function live({site,page,ui}){
+   if(closed||sites.get(site.id)!==site||site.phase!=="ai")return false;
+   if(page===undefined)return true;
+   const available=pages(site);
+   return available.has(page)&&available.get(page)===ui;
+ }
  function resolve(siteId,pageId,pageScoped){
    if(closed)return null;
    const eligible=[...sites.values()].filter(s=>s.phase==="ai");
    const site=siteId===undefined?(eligible.length===1?eligible[0]:null):sites.get(siteId);
    if(site?.phase!=="ai")return null;
    if(!pageScoped)return pageId===undefined?{site}:null;
-   const page=pageId===undefined&&site.pages.size===1?site.pages.keys().next().value:pageId;
-   return site.pages.has(page)?{site,page,ui:site.pages.get(page)}:null;
+   const available=pages(site);
+   const page=pageId===undefined&&available.size===1?available.keys().next().value:pageId;
+   return available.has(page)?{site,page,ui:available.get(page)}:null;
  }
  return Object.freeze({
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
    requestSite,beginSite,resolve,
-   // Batch 3 connects these hooks to native page events and supplies each page's own UI.
+   // Manual registration for bindings without a native registry.
    addPage:(id,ui)=>{
      const site=sites.get(id);
      if(closed||site?.phase!=="ai")return null;
@@ -109,10 +121,9 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    },
    removePage:(id,page)=>sites.get(id)?.pages.delete(page)??false,
    qualify:()=>{qualified=true;},qualified:()=>qualified,
-   live:({site,page,ui})=>!closed&&sites.get(site.id)===site&&site.phase==="ai"&&
-     (page===undefined||site.pages.has(page)&&site.pages.get(page)===ui),
+   live,
    list:()=>[...sites.values()].map(site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
-     page_ids:site.phase==="ai"?[...site.pages.keys()]:[]})),
+     page_ids:site.phase==="ai"?[...pages(site).keys()]:[]})),
    closeSite:id=>sites.has(id)?closeSite(sites.get(id)):null,
    close:()=>{
      closed=true;
