@@ -154,16 +154,16 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  // result that points at the chunked artifact_fetch path. Slots are released on completion and on error.
  const maxWholeReads=2;let wholeReads=0;
  async function artifactRead(id,options={}){
-   if(options.whole!==true)return artifactReadUnbounded(id,options);
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};
-   if(wholeReads>=maxWholeReads)return {status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"};
-   wholeReads++;
+   const whole=options.whole===true;
+   if(whole&&wholeReads>=maxWholeReads)return {status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"};
+   if(whole)wholeReads++;
    try{
      const read=await withOperationDeadline(artifactReadUnbounded(id,options));
      if(read!==operationExpired)return read;
      invalidateOperation();
      return {status:"ARTIFACT_UNAVAILABLE"};
-   }finally{wholeReads--;}
+   }finally{if(whole)wholeReads--;}
  }
  async function artifactReadUnbounded(id,{previewLimit=null,offset,whole=false,uri=null}={}){
    if(typeof id!=="string"||!artifactId.test(id)||!canReadArtifact())return {status:"ARTIFACT_UNAVAILABLE"};

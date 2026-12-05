@@ -28,6 +28,7 @@ import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {createPlaywrightController} from "../cert-verify/playwright_controller.mjs";
 import {openNativeRuntime} from "../cert-verify/runtime_service.mjs";
 import {startApp} from "./generic_fixture_app.mjs";
+import {fixtureMcpPostHeaders} from "./service_fixture_http.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
@@ -71,7 +72,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,transferRoundTrip=false,profileChange=null}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -84,11 +85,13 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const dir=await mkdtemp(join(tmpdir(),"isoc-service-"));
  let child,browser,service,genericApp,out="",err="";
  const servers=[];
+ const targets=[];
+ const browserOperationTimeoutMs=3000;
  const hits={A:0,B:0},loggedIn=new Set(),logouts=[];
  let probeFault=0,loginPosts=0;
  const viewerStreams=new Set();
  const upstreamFailures=new Map();
- const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
+ const mcpTraffic={received:0,finished:0,client_close_requested:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
  let viewerBytes=0,reviewedPageHits=0,unreviewedEffectHits=0,historyHits=0,unlistedHits=0,embeddedHits=0;
  let uploadWrites=0,uploadedBytes=null,effectWrites=0;
@@ -859,9 +862,18 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
    const trackMcp=req.method==="POST"&&req.url==="/mcp";
+   const freshClientSocket=saturate&&trackMcp&&req.headers.connection==="close";
+   if(freshClientSocket){
+    mcpTraffic.client_close_requested++;
+    delete headers.connection;
+   }
    if(trackMcp)mcpTraffic.received++;
    const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{
-    res.writeHead(answer.statusCode,answer.headers);
+    if(freshClientSocket){
+     const responseHeaders={...answer.headers,connection:"close"};
+     delete responseHeaders["keep-alive"];
+     res.writeHead(answer.statusCode,responseHeaders);
+    }else res.writeHead(answer.statusCode,answer.headers);
     answer.once("aborted",()=>{if(trackMcp)mcpTraffic.gateway_response_aborted++;});
     answer.once("error",()=>{if(!res.destroyed)res.destroy();});
     if(saturate&&answer.statusCode===200&&/^\/native-login\/[a-f0-9-]+\/stream$/u.test(req.url)){
@@ -940,7 +952,14 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
        info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
        return options.attachHuman(info);
       }})}:{})};
-     if(!profileChange)return openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:channel});
+     if(genericTarget&&!profileChange&&!queuedReturn){
+      channel.openBinding=options=>openPlaywrightBinding({...options,attachHuman:async info=>{
+       targets.push(info.page);
+       return options.attachHuman(info);
+      }});
+     }
+     if(!profileChange)return openConfiguredPlaywrightRuntime(raw,{onDiagnostic,ownerChannel:channel,
+      ...(wedgedRenderer?{browserOperationTimeoutMs}:{})});
      const controller=createPlaywrightController({...channel,resource:raw.resource,onDiagnostic});
      let hold=true;
      return openNativeRuntime({...raw,browserConsent:true,onDiagnostic,approvalTimeoutMs:300000,
@@ -1030,7 +1049,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   assert.equal(await intruderPage.getByRole("heading",{name:/Signed in as/}).count(),0);
   await intruder.close();
 
-  const members=await Promise.all((genericTarget||profileChange?[alice]:[alice,bob]).map(member));
+  const members=await Promise.all(((genericTarget&&!wedgedRenderer)||profileChange?[alice]:[alice,bob]).map(member));
   const [a,b]=members;
   if(!genericTarget&&!profileChange)for(const user of users.slice(2))members.push(await member(user));
   const baseline=saturate?memorySnapshot(pid):null;
@@ -1054,7 +1073,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    await page.locator("button[value=approve]").click({noWaitAfter:true});
    state.consent=page;
   };
-  await Promise.all(members.slice(0,2).map(approve));
+  let wedgedProfile;
+  if(wedgedRenderer){
+   await approve(a);
+   await a.consent.waitForURL(/\/native-login\/[0-9a-f-]{36}\/$/,{timeout:60000});
+   const profiles=await owned(pid);
+   assert.equal(profiles.length,1);
+   [wedgedProfile]=profiles;
+   await approve(b);
+  }else await Promise.all(members.slice(0,2).map(approve));
 
   if(profileChange){
    let timeout;
@@ -1161,6 +1188,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    const rpc=async(state,method,params,{sessionId=state.sessionId,notification=false}={})=>{
     try{
      return await state.context.request.post(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
+      ...(saturate?fixtureMcpPostHeaders:{}),
       Authorization:"Bearer "+state.token,Accept:"application/json, text/event-stream",
       ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
      },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
@@ -1202,8 +1230,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    if(profileChange&&!genericTarget){await activate(a);await assertReplacement();return;}
    if(genericTarget){
     const parse=result=>JSON.parse(result.content[0].text);
-    const waitForFrame=async color=>{
-     await a.console.waitForFunction(expected=>{
+    const waitForFrame=async (color,state=a)=>{
+     await state.console.waitForFunction(expected=>{
       const screen=document.getElementById("screen");
       if(!screen?.naturalWidth)return false;
       const canvas=new OffscreenCanvas(1,1),ctx=canvas.getContext("2d");
@@ -1211,19 +1239,137 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       return expected.every((value,i)=>Math.abs(value-ctx.getImageData(0,0,1,1).data[i])<12);
      },color,{timeout:15000});
     };
-    const submit=async value=>{
-     const screen=a.console.locator("#screen");
+    const submit=async (value,state=a)=>{
+     const screen=state.console.locator("#screen");
      const {width,height}=await screen.evaluate(img=>({width:img.clientWidth,height:img.clientHeight}));
      // The frame is a downscaled capture of a 1280x720 page, so aim by page position: the fixture input centre is at (106,90).
      await screen.click({position:{x:106*width/1280,y:90*height/720}});
-     await a.console.keyboard.insertText(value);
-     await a.console.keyboard.press("Enter");
+     await state.console.keyboard.insertText(value);
+     await state.console.keyboard.press("Enter");
     };
+    if(wedgedRenderer){
+     const observe=state=>call(state,"browser_observe",{view:"compact"}).then(parse);
+     for(const state of [a,b]){
+      await waitForFrame([64,96,128],state);
+      await submit("fixture-password",state);
+      await waitForFrame([128,64,96],state);
+      await submit("314159",state);
+      await waitForFrame([255,255,255],state);
+      await state.console.getByRole("button",{name:"Return control",exact:true}).click();
+      await connectMcp(state);
+      assert.equal((await observe(state)).status,"OK");
+     }
+     const matchesProfile=async()=>{
+      const pids=await readdir("/proc");
+      return (await Promise.all(pids.filter(value=>/^\d+$/u.test(value)).map(async value=>{
+       const cmdline=await readFile("/proc/"+value+"/cmdline","utf8").catch(()=>"");
+       return cmdline.split("\0").includes("--user-data-dir=/dev/shm/"+wedgedProfile)?value:null;
+      }))).filter(Boolean);
+     };
+     const roots=await matchesProfile();
+     assert.ok(roots.length>0,"the wedged user's Chromium exists before timeout");
+     const descendants=new Set(roots.map(Number));
+     const rows=execFileSync("ps",["-eo","pid=,ppid="],{encoding:"utf8"})
+      .trim().split("\n").map(row=>row.trim().split(/\s+/u).map(Number));
+     let previous;
+     do{
+      previous=descendants.size;
+      for(const [id,parent] of rows)if(descendants.has(parent))descendants.add(id);
+     }while(descendants.size!==previous);
+     const processIdentity=async id=>{
+      const stat=await readFile("/proc/"+id+"/stat","utf8").catch(()=>"");
+      if(!stat)return null;
+      const fields=stat.slice(stat.lastIndexOf(")")+2).split(" ");
+      return fields[0]==="Z"?null:fields[19];
+     };
+     const processes=await Promise.all([...descendants].map(async id=>[id,await processIdentity(id)]));
+     assert.equal(targets.length,2);
+     await targets[0].evaluate(()=>{setTimeout(()=>{for(;;){}},0);});
+     const started=performance.now();
+     let settled=false;
+     const timedOut=call(a,"browser_observe",{view:"compact"}).finally(()=>{settled=true;});
+     await Promise.all([
+      (async()=>{
+       await pause(100);
+       assert.equal((await observe(b)).status,"OK");
+       assert.equal(settled,false,"the healthy user completed while the wedged user's operation was pending");
+      })(),
+      (async()=>{
+       const result=await timedOut;
+       assert.equal(result.isError,true);
+       assert.deepEqual(parse(result),{status:"OPERATION_TIMEOUT"});
+       const elapsed=performance.now()-started;
+       assert.ok(elapsed>=browserOperationTimeoutMs-100&&elapsed<browserOperationTimeoutMs+2500,
+        "configured browser operation deadline, observed "+Math.round(elapsed)+" ms");
+      })()
+     ]);
+     const rejected=await rpc(a,"tools/call",{name:"auth_status",arguments:{}});
+     assert.equal(rejected.status(),401);
+     assert.deepEqual(await rejected.json(),{error:"authentication_required"});
+     assert.match(rejected.headers()["www-authenticate"],/^Bearer .*resource_metadata=/u);
+     const until=performance.now()+15000;
+     while((await owned(pid)).includes(wedgedProfile)&&performance.now()<until)await pause(50);
+     const remaining=await owned(pid);
+     assert.equal(remaining.length,1,"only the healthy user's binding remains");
+     assert.ok(!remaining.includes(wedgedProfile));
+     assert.deepEqual(await matchesProfile(),[],"no Chromium process with the wedged profile remains");
+     const surviving=await Promise.all(processes.map(async([id,identity])=>
+      identity!==null&&identity===await processIdentity(id)?id:null));
+     assert.deepEqual(surviving.filter(id=>id!==null),[],"no live Chromium descendant remains");
+     assert.equal((await observe(b)).status,"OK");
+     return;
+    }
     stage="generic password and MFA";
     await waitForFrame([64,96,128]);
     assert.equal(genericApp.state.signedOutStarts,1);
     await submit("fixture-password");
     await waitForFrame([128,64,96]);
+    if(queuedReturn){
+     const held=Promise.withResolvers(),release=Promise.withResolvers();
+     let returns=0;
+     await a.console.route("**/native-login/*/return",route=>{
+      returns++;
+      return route.continue();
+     });
+     await a.console.route("**/native-login/*/input",async route=>{
+      const {kind,text,key}=route.request().postDataJSON();
+      if(kind==="text"&&text==="314159"){
+       held.resolve();
+       await release.promise;
+      }
+      if(kind==="key"&&key==="Escape"){
+       return route.continue({postData:JSON.stringify({kind,key:"UnrecognizedFixtureKey"})});
+      }
+      return route.continue();
+     });
+     const returnButton=a.console.getByRole("button",{name:"Return control",exact:true});
+     const mfaPost=a.console.waitForRequest(request=>request.url().endsWith("/input")&&
+      request.postDataJSON()?.text==="314159",{timeout:10000});
+     const refused=a.console.waitForResponse(response=>response.url().endsWith("/input")&&response.status()===422,
+      {timeout:15000});
+     try{
+      await submit("314159");
+      await mfaPost;
+      await held.promise;
+      await a.console.keyboard.press("Escape");
+      await returnButton.click();
+      assert.equal(await returnButton.isDisabled(),true);
+      assert.equal(returns,0);
+      assert.equal(genericApp.state.completedSignIns??0,0);
+     }finally{release.resolve();}
+     await refused;
+     const confirm=a.console.getByRole("button",{name:"Return control without that input",exact:true});
+     await confirm.waitFor({timeout:10000});
+     await waitForFrame([255,255,255]);
+     assert.equal(genericApp.state.completedSignIns,1,"queued verification code and Enter arrived before hand-back");
+     assert.equal(returns,0,"refused input requires an explicit decision");
+     assert.equal(a.callbackUrl,null);
+     await confirm.click();
+     await connectMcp(a);
+     assert.equal(returns,1);
+     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"OK");
+     return;
+    }
     await submit("314159");
     await waitForFrame([255,255,255]);
     assert.equal(genericApp.state.completedSignIns,1);
@@ -1269,27 +1415,50 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     {
      // UB05: an original far above the chunk size is delivered through the default service in ordered, verified chunks.
      assert.equal(parse(await call(a,"browser_navigate",{surface:"page",path:"/noise"})).status,"OK");
-     const big=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));
+     assert.equal(targets.length,1);
+     const [targetPage]=targets,screenshot=targetPage.screenshot;
+     let original,big;
+     targetPage.screenshot=async function(options){
+      const bytes=await screenshot.call(this,options);
+      original=Buffer.from(bytes);
+      return bytes;
+     };
+     try{big=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));}
+     finally{targetPage.screenshot=screenshot;}
      assert.equal(big.status,"OK",JSON.stringify(big));
      assert.ok(big.data.bytes>2*512*1024,"the capture is large enough to need chunks: "+big.data.bytes);
-     const parts=[];
-     for(let offset,guard=0;;){
-      const result=await call(a,"artifact_fetch",offset===undefined?{id:big.data.id}:{id:big.data.id,offset});
+     const chunkSize=512*1024,parts=[];
+     for(const offset of [big.data.bytes,big.data.bytes+1]){
+      const denied=await call(a,"artifact_fetch",{id:big.data.id,offset});
+      assert.equal(denied.isError,true);
+      assert.deepEqual(denied.content.map(item=>item.type),["text"]);
+      assert.deepEqual(parse(denied),{status:"INVALID_OFFSET"});
+     }
+     const captureSmall=()=>call(a,"browser_capture",{kind:"region",rect:{x:10,y:10,width:20,height:20}});
+     for(let offset=0;offset<big.data.bytes;offset+=chunkSize){
+      const result=await call(a,"artifact_fetch",offset===0?{id:big.data.id}:{id:big.data.id,offset});
       assert.equal(result.isError,false,JSON.stringify(result.content[1]??result.content[0]).slice(0,200));
       const bytes=Buffer.from(result.content[0].resource.blob,"base64"),info=JSON.parse(result.content[1].text);
-      assert.ok(bytes.length<=512*1024);
-      assert.deepEqual([info.status,info.bytes,info.sha256,info.offset,info.length],["OK",big.data.bytes,big.data.sha256,offset??0,bytes.length]);
+      const length=Math.min(chunkSize,big.data.bytes-offset),complete=offset+length===big.data.bytes;
+      assert.equal(bytes.length,length);
+      assert.deepEqual([info.status,info.bytes,info.sha256,info.offset,info.length,info.next_offset,info.complete],
+       ["OK",big.data.bytes,big.data.sha256,offset,length,complete?null:offset+length,complete]);
       assert.equal(info.chunk_sha256,createHash("sha256").update(bytes).digest("hex"));
       parts.push(bytes);
-      if(info.complete){assert.equal(info.next_offset,null);break;}
-      assert.equal(info.next_offset,info.offset+info.length);
-      offset=info.next_offset;
-      assert.ok(++guard<40);
+      if(offset===0){
+       for(let index=0;index<7;index++)assert.equal(parse(await captureSmall()).status,"OK");
+      }
+      if(!complete)assert.equal(parse(await captureSmall()).status,"ARTIFACT_LIMIT","partial delivery must not free capacity");
      }
-     assert.ok(parts.length>=3);
      const whole=Buffer.concat(parts);
+     assert.ok(Buffer.isBuffer(original),"recorded the actual Chromium capture");
      assert.equal(whole.length,big.data.bytes);
-     assert.equal(createHash("sha256").update(whole).digest("hex"),big.data.sha256);
+     assert.ok(whole.equals(original),"reassembled bytes equal the original Chromium PNG");
+     assert.equal(createHash("sha256").update(original).digest("hex"),big.data.sha256);
+     assert.equal(parse(await captureSmall()).status,"OK","complete delivery makes room for a new capture");
+     const evicted=await call(a,"artifact_fetch",{id:big.data.id});
+     assert.equal(evicted.isError,true);
+     assert.deepEqual(parse(evicted),{status:"ARTIFACT_UNAVAILABLE"});
     }
     const spoolDirs=()=>owned(pid,{root:process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm",prefix:"isoc-files-"});
     if(transferRoundTrip){
@@ -1357,6 +1526,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      {op:"observe",args:{view:"compact"},expect:target},
      {op:"capture",args:{kind:"viewport",resolution:"fhd"},expect:target}
     ];
+    const closeRequestsBefore=mcpTraffic.client_close_requested;
     const cpu=process.cpuUsage(),roundStarted=performance.now();
     const elapsed=[],sizes={png_bytes:0,observation_bytes:0};
     let calls=0;
@@ -1392,6 +1562,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      sizes.observation_bytes+=Buffer.byteLength(JSON.stringify(results[2].data));
     }));
     assert.equal(calls,group.length*(batched?2:5));
+    if(saturate)assert.equal(mcpTraffic.client_close_requested-closeRequestsBefore,calls);
     const cpuDelta=process.cpuUsage(cpu);
     t.diagnostic(JSON.stringify({ai_active_clients:group.length,mode:batched?"batch":"separate",
       resident_bindings:10,workflow_ms:percentiles(elapsed),round_ms:Math.round(performance.now()-roundStarted),calls,...sizes,
@@ -2387,6 +2558,10 @@ test("D09 the default browser dispatches an unreviewed control after hand-back a
  {timeout:180000},t=>runService(t,{authenticate:true,useDefaultPolicy:true}));
 test("D09 generic target uses the viewer, adopts browser control, and cleans up on logout",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true}));
+test("C04 default service flushes queued viewer input and asks before returning after a refusal",
+ {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,queuedReturn:true}));
+test("C06 default service times out and disposes only the wedged renderer binding",
+ {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,wedgedRenderer:true}));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
  {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
 test("D09 reviewed read bundle authorizes dynamic navigation once per member connection",

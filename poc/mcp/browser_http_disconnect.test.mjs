@@ -88,11 +88,11 @@ test("a session retired during reauthorization gets the same JSON-RPC guidance a
  }finally{release?.();await h.close();}
 });
 
-for(const reason of ["disconnect","shutdown"]){
+for(const reason of ["disconnect","shutdown","revocation"]){
  test("supersession does not allocate after "+reason,async t=>{
-   let allocations=0,release,cleanupEntered;
+   let allocations=0,release,cleanupEntered,authorized=true;
    const cleaning=new Promise(resolve=>{cleanupEntered=resolve;});
-   const {h,send}=await fixture(t,{createBinding:async()=>{
+   const {h,send}=await fixture(t,{authorize:async()=>authorized?"owner":null,createBinding:async()=>{
      const first=++allocations===1;
      return {proof:{},dispose:async()=>{
        if(first){cleanupEntered();await new Promise(resolve=>{release=resolve;});}
@@ -105,11 +105,26 @@ for(const reason of ["disconnect","shutdown"]){
      if(reason==="disconnect"){
        replacement.res.destroyed=true;
        replacement.res.emit("close");
-     }else void h.close();
+     }else if(reason==="shutdown")void h.close();
+     else{authorized=false;await h.revokeOwner("owner");}
      release();
      await replacement.done;
+     if(reason==="revocation")assert.equal(replacement.res.status,401);
      assert.equal(allocations,1);
      assert.equal(h.cleanupStatus().pending_allocations,0);
    }finally{release?.();await h.close();}
  });
 }
+
+test("the private HTTP listener passes the configured browser operation deadline to its MCP server",async t=>{
+ let observed;
+ const {h,send}=await fixture(t,{browserOperationTimeoutMs:1500,createProductMcpServer:async(_proof,options)=>{
+   observed=options.browserOperationTimeoutMs;
+   return {server:{connect:async()=>{},close:async()=>{}},gateway:{close(){}}};
+ }});
+ try{
+   await send({method:"initialize"}).done;
+   assert.equal(h.cleanupStatus().active_transports,1);
+   assert.equal(observed,1500);
+ }finally{await h.close();}
+});

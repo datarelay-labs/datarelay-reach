@@ -6025,6 +6025,15 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
   await assert.rejects(browserRead(statusArgs),/Invalid native auth state/);
   reset();auth=()=>new Response(Uint8Array.of(255),{headers:{"content-type":"application/json"}});
   await assert.rejects(browserRead(statusArgs),error=>error instanceof TypeError);
+  reset();
+  let invalidResponseSignal;
+  globalThis.fetch=async(url,options)=>{
+    if(url==="/auth/build_hash")return build();
+    invalidResponseSignal=options.signal;
+    return new Response(new ReadableStream(),{headers:{"content-type":"text/html"}});
+  };
+  await assert.rejects(browserRead(statusArgs),/Invalid response type/);
+  assert.equal(invalidResponseSignal.aborted,true,"a rejected response must stop the unread body");
   // Browsers expose manual redirects as opaque redirect responses. Redirects to sign-in
   // must not be mistaken for the fetch rejection produced by redirect:"error".
   reset();

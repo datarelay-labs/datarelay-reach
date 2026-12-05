@@ -1499,6 +1499,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             return {status:r.status,body:JSON.parse(text)};
           }finally{reader.releaseLock();}
         }catch(error){
+          controller.abort();
           if(probe&&error?.name==="AbortError")throw new Error("Native upstream unavailable");
           throw error;
         }finally{clearTimeout(timer);}

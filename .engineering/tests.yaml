@@ -108,6 +108,9 @@ scenarios:
       - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
       - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
       - "UB10 generic download and upload fidelity, ten isolated bindings and chunked MCP HTTP transfer"
+      - "default generic service drains queued viewer input before Return control and requires a labelled confirmation after a refused input"
+      - "default generic service responds with OPERATION_TIMEOUT for a wedged renderer, requires re-authentication, and disposes only that browser"
+      - "chunked original PNG delivery validates exact ranges and hashes, rejects out-of-range offsets, and only reclaims fully delivered captures"
       - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
       - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
       - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
@@ -139,6 +142,27 @@ scenarios:
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
+    release_gate: false
+
+  - id: POC-D09-HTTP-IDLE-FIXTURE-001
+    cost: cheap
+    estimated_seconds: 2
+    timeout_seconds: 15
+    agent_default: false
+    scope: integration
+    name: D09 fixture MCP POST socket lifetime
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - nightly
+    platforms:
+      - "linux"
+    command: "node --test poc/browser/service_fixture_http.test.mjs"
+    invariants:
+      - "an idle server close at the reuse boundary can reset a POST before the server sees it"
+      - "the D09 fixture uses fresh downstream sockets for measured MCP POSTs without retrying them"
     release_gate: false
 
   - id: POC-MCP-STDIO-001

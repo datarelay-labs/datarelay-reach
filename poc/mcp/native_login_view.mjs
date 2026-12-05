@@ -242,7 +242,6 @@ async function pump() {
 }
 function enqueue(action) {
   if (stopped || returning) return;
-  if (action.kind !== "move") submit.textContent = "Return control";
   const last = queue[queue.length - 1];
   if (action.kind === "text" && last?.kind === "text" && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;

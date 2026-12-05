@@ -34,3 +34,15 @@ test("Return control flushes a pending text commit before handing back",async()=
  await returnControl();
  assert.deepEqual(requests.map(([path])=>path),["input"]);
 });
+
+test("new input cannot turn an outstanding loss confirmation into an ordinary return",async()=>{
+ const {element,requests,returnControl}=viewer();
+ element("capture").value="fixture";
+ element("capture").events.input({});
+ await new Promise(setImmediate);
+ await returnControl();
+ element("capture").value="replacement";
+ element("capture").events.input({});
+ assert.equal(element("return").textContent,"Return control without that input");
+ assert.deepEqual(requests.map(([path])=>path),["input","input"]);
+});

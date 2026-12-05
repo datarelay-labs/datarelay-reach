@@ -79,10 +79,10 @@ export async function playwrightDeploymentPreflight(raw){
    prerequisites_ready:base.prerequisites_ready&&browser&&tmpfs&&openssl});
 }
 
-export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic}={}){
+export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs}={}){
  const c=validateDeploymentConfig(raw);
  return openPlaywrightRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
-   ownerChannel,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true,
+   ownerChannel,onDiagnostic,browserOperationTimeoutMs,rustProfile:c.rustProfile,browserConsent:true,
    // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.
    approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000),
    // The pre-approval member sign-in window follows the human login window, never the 120 s approval click.

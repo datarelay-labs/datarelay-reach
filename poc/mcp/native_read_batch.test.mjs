@@ -183,8 +183,9 @@ test("artifact_view returns a bounded image for model vision with the same owner
 
 test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chunks while resources/read stays whole",async()=>{
  const id="12345678-aaaa-bbbb-cccc-1234567890aa",uri="isoc-artifact://capture/"+id;
- const size=1300*1024+17,original=Buffer.alloc(size);
- for(let index=0;index<size;index++)original[index]=(index*31+7)&255;
+ const size=1300*1024+17,original=Buffer.alloc(size,0x11);
+ original.fill(0x22,512*1024,1024*1024);
+ original.fill(0x33,1024*1024);
  const wholeSha=createHash("sha256").update(original).digest("hex");
  let auth=true;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
@@ -222,7 +223,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    // A tail offset is valid and complete; everything else is a text-only refusal.
    const tail=await client.callTool({name:"artifact_fetch",arguments:{id,offset:size-1}});
    assert.equal(JSON.parse(tail.content[1].text).complete,true);
-   for(const args of [{id,offset:size},{id,offset:-1},{id,offset:1.5},{id,offset:"0"},{id,offset:null},{id,offset:0,extra:1},{offset:0}]){
+   for(const args of [{id,offset:size},{id,offset:size+1},{id,offset:-1},{id,offset:1.5},{id,offset:"0"},{id,offset:null},{id,offset:0,extra:1},{offset:0}]){
      const denied=await client.callTool({name:"artifact_fetch",arguments:args});
      assert.equal(denied.isError,true,JSON.stringify(args));
      assert.ok(denied.content.every(item=>item.type==="text"));
@@ -564,4 +565,24 @@ test("universal file tools stage opaque bytes and deliver authenticated spool ra
    assert.equal(summary.complete,true);
    assert.equal((await invoke("artifact_fetch",{id:item.id})).isError,true);
  }finally{await client.close();await server.close();}
+});
+
+test("a stalled artifact_fetch uses the browser operation deadline",async()=>{
+ const id="12345678-aaaa-bbbb-cccc-123456789000";
+ const invalidations=[];
+ let release;
+ const {server}=await createReadMcpServer(null,{
+   policyProfile:"universal",browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
+   readArtifact:()=>new Promise(resolve=>{release=resolve;}),
+   onInvalidated:reason=>invalidations.push(reason)
+ });
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"chunk-timeout",version:"1"});
+ try{
+   await server.connect(st);await client.connect(ct);
+   const result=await client.callTool({name:"artifact_fetch",arguments:{id}},undefined,{timeout:500});
+   assert.equal(result.isError,true);
+   assert.deepEqual(JSON.parse(result.content[0].text),{status:"ARTIFACT_UNAVAILABLE"});
+   assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
+ }finally{release?.({status:"ARTIFACT_UNAVAILABLE"});await client.close();await server.close();}
 });

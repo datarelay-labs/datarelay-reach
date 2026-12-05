@@ -11,9 +11,10 @@ function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
 }
-export async function openBrowserHttp({authorize,createBinding,createProductMcpServer,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null,allocationTimeoutMs=10000,cleanupTimeoutMs=5000}={}){
+export async function openBrowserHttp({authorize,createBinding,createProductMcpServer,maxSessions=4,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null,allocationTimeoutMs=10000,cleanupTimeoutMs=5000,browserOperationTimeoutMs=120000}={}){
  if(resourceMetadataUrl!==null){const u=new URL(resourceMetadataUrl);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==resourceMetadataUrl)throw Error("Invalid trusted resource metadata URL");}
  if(![allocationTimeoutMs,cleanupTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
+ if(!Number.isSafeInteger(browserOperationTimeoutMs)||browserOperationTimeoutMs<1||browserOperationTimeoutMs>600000)throw Error("Invalid trusted browser operation deadline");
  if(typeof authorize!=="function"||typeof createBinding!=="function"||
  !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>20||
  !Array.isArray(allowedOrigins)||allowedOrigins.some(x=>typeof x!=="string"||!canonicalHttpsOrigin(x)))throw Error("Trusted HTTP configuration required");
@@ -122,7 +123,13 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      // native binding is owned by the OAuth connection, so only the old MCP session is closed here.
      if(owners.has(owner)&&!pending.has(owner)&&!quarantined.has(owner)){
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
-       if(previous){await previous.server.close().catch(()=>{});await previous.dispose().catch(()=>{});}
+       if(previous){
+         await previous.server.close().catch(()=>{});
+         await previous.dispose().catch(()=>{});
+         if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
+         if(closing)return reject(res,503);
+         try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
+       }
      }
      if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
      if(closing)return reject(res,503);
@@ -164,7 +171,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        if(cancelled())return rejectCancelled();
        if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
        const createServer=typeof binding.browserControlAvailable==="function"?createBrowserMcpServer:createProductMcpServer;
-       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,executeNativeOperation:binding.executeNativeOperation??null});
+       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,executeNativeOperation:binding.executeNativeOperation??null});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
