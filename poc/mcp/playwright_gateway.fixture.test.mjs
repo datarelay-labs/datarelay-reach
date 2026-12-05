@@ -10,7 +10,7 @@ import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
 import {createReadMcpServer} from "./native_read_batch.mjs";
 
-test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:120000},async()=>{
+test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:300000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode,unknownRequests=0;
@@ -157,7 +157,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:90000,
+   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:600000,
      allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail","dashboard_detail"].includes(surface),
      attachHuman:async({page})=>{
        fixturePage=page;

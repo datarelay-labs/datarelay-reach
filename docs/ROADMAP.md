@@ -56,6 +56,10 @@ Investigated state at `3f11715`: the relay denies every attachment response (403
 
 Not done under this item: product file-type adapters, URL allowlists, content scanning, approval prompts for ordinary transfers, new security workstreams. The reviewed download/upload contracts stay as the reviewed-profile rollback and are not extended.
 
+### Follow-up roadmap (owner decision, 2026-12-06)
+
+The File System Access pickers `showOpenFilePicker` and `showSaveFilePicker`, and directory upload (`webkitdirectory` inputs and folder drops), are not supported today. A directory input returns `UPLOAD_TARGET_UNSUPPORTED`. They are follow-up work, not P1 to P5 gates and not a reason to hold P5. Promote one only when real verification on an actual application shows that its workflow cannot be completed with ordinary file inputs, drops and downloads. Record the application, the control and the observed result first. The change then extends the existing file transfer path with native Playwright handling and adds no new store, policy or approval step.
+
 Execution record: Codex is unavailable on the reachable hosts (no executable, no authentication state; see UNIVERSAL_BROWSER section 7). Claude implements directly under the owner's fallback rule and the independent audit is NOT RUN until a separate auditor exists.
 
 ## Priority reset (2026-12-04, owner directive): Browser First, Product Agnostic, API Optimized

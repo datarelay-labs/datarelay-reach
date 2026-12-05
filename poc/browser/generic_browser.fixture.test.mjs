@@ -582,6 +582,7 @@ test("UB10 universal native download variants and upload fidelity on two applica
      ["button","Choose files",[zip.id,zip.id]]]){
     const before=app.state.receivedCount??0;
     const outcome=await act(ui,role,name,"upload",{file_ids:ids});
+    for(const deadline=Date.now()+15000;(app.state.receivedCount??0)<before+1&&Date.now()<deadline;)await new Promise(resolve=>setTimeout(resolve,50));
     assert.equal(app.state.receivedCount,before+1);
     assert.equal(outcome.status,"OK",JSON.stringify(outcome));
     assert.deepEqual(app.state.received.map(file=>file.sha256),ids.map(()=>zip.sha256));
@@ -705,6 +706,9 @@ test("UB10 ten universal bindings transfer concurrently with isolated spool budg
     return act(ui,"file","Visible file","upload",{file_ids:[items[index].id]});
    }));
    assert.ok(uploads.every(result=>result.status==="OK"));
+   // An OK upload means the file was attached to the page's input. The page's own change handler posts it afterwards,
+   // so the fixture server receives each request on the page's schedule, not on the tool's.
+   for(const deadline=Date.now()+30000;(app.state.receivedCount??0)<10&&Date.now()<deadline;)await new Promise(resolve=>setTimeout(resolve,50));
    assert.equal(app.state.receivedCount,10);
    assert.equal(app.state.received[0].sha256,items[0].sha256);
   }finally{clearInterval(sample);}

@@ -1200,7 +1200,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    };
    const call=async(state,name,args)=>{
     if(!saturate)stage=name==="execute_operation"?name+" "+args.operation_id:name;
+    const started=Date.now();
     const response=await rpc(state,"tools/call",{name,arguments:args});
+    if(process.env.ISOC_TEST_TIMING){const key=name==="execute_operation"?name+" "+args.operation_id:name;const slot=(globalThis.__isocCallTimes??=new Map()).get(key)??{count:0,ms:0,max:0};const took=Date.now()-started;slot.count++;slot.ms+=took;slot.max=Math.max(slot.max,took);globalThis.__isocCallTimes.set(key,slot);}
     assert.equal(response.status(),200);
     const body=await response.json();
     assert.ok(body.result,JSON.stringify(body));
@@ -2580,3 +2582,10 @@ for(const [direction,genericTarget] of [["DP to generic",false],["generic to DP"
 
 test("UB10 universal service stages, attaches and fetches opaque chunks over MCP HTTP",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,transferRoundTrip:true}));
+
+if(process.env.ISOC_TEST_TIMING)process.on("exit",()=>{
+ const rows=[...(globalThis.__isocCallTimes??new Map())].sort((x,y)=>y[1].ms-x[1].ms);
+ const total=rows.reduce((n,[,v])=>n+v.ms,0);
+ console.error("CALL_TIMING total_ms="+total+" calls="+rows.reduce((n,[,v])=>n+v.count,0));
+ for(const [key,v] of rows.slice(0,12))console.error("CALL_TIMING "+key+" n="+v.count+" ms="+v.ms+" max="+v.max);
+});
