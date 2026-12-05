@@ -49,12 +49,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,deniedDestination=null,restart=null,secondary=false,generic=false}){
+ function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,secondary=false,generic=false}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,deniedDestination,restart,secondary,generic,
+   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
@@ -204,10 +204,6 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    if(!ready)try{
      if(entry.loadIssue?.()===true)res.set("X-ISOC-Login-Load","upstream-error");
    }catch{}
-   if(entry.restart)try{
-     const denied=new URL(entry.deniedDestination?.());
-     if(denied.protocol==="https:")res.set("X-ISOC-Denied-Origin",denied.origin);
-   }catch{}
    return res.sendStatus(ready?204:425);
  });
  router.get("/:id/tabs",async(req,res)=>{
@@ -320,17 +316,6 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      return res.sendStatus(complete&&verified===true?204:409);
    }catch{return res.sendStatus(409);}
    finally{entry.returning=false;}
- });
- router.post("/:id/restart",async(_req,res)=>{
-   const entry=res.locals.human;
-   if(!entry?.enabled||entry.returning||!entry.restart||!entry.deniedDestination?.())return res.sendStatus(404);
-   try{
-     if(!await end(entry))return res.sendStatus(409);
-     const pending=await entry.restart();
-     if(pending?.status!=="OK")return res.sendStatus(409);
-     const url=new URL(pending.url);
-     return res.json({path:url.pathname+url.search});
-   }catch{return res.sendStatus(409);}
  });
  router.post("/:id/cancel",async(_req,res)=>{
    const entry=res.locals.human;

@@ -316,35 +316,3 @@ test("UB13 queued popup input cannot move to the opener after the popup closes",
  assert.equal(openerInputs,0);
  assert.equal((await (await fetch(base+"tabs")).json()).selected,opener.id);
 });
-
-test("UB13 denied origin is owner-only and restart ends the viewer before replacing the site",async t=>{
- const origin="https://fixture.invalid";
- const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner"),
-   continueUrl:"/authorize?continue=1&returned=1"});
- const signal=new AbortController().signal;
- const path="/native-login/site-add?request=11111111-2222-3333-4444-000000000001";
- let restarts=0;
- const lease=channel.attach({page:{},signal,owner:"owner-a",generic:true,secondary:true,ready:async()=>false,
-   returnControl:async()=>assert.fail("restart must never hand back"),
-   deniedDestination:()=>"https://idp.fixture.invalid/callback?secret=token",
-   restart:async()=>{
-     assert.equal(lease.signal.aborted,true);
-     restarts++;
-     return {status:"OK",url:origin+path};
-   }});
- const app=express();
- app.use("/native-login",channel.router);
- const listener=app.listen(0,"127.0.0.1");
- t.after(async()=>{await channel.close();await new Promise(resolve=>listener.close(resolve));});
- await once(listener,"listening");
- const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/";
- const headers={"x-fixture-owner":"owner-a",origin,"content-type":"application/json"};
- const ready=await fetch(url+"ready",{headers});
- assert.equal(ready.headers.get("X-ISOC-Denied-Origin"),"https://idp.fixture.invalid");
- assert.equal((await fetch(url+"ready",{headers:{"x-fixture-owner":"owner-b"}})).status,404);
- assert.match(await (await fetch(url+"view.js",{headers})).text(),/CONTINUE = null/u);
- const restart=await fetch(url+"restart",{method:"POST",headers,body:"{}"});
- assert.deepEqual(await restart.json(),{path});
- assert.equal((await fetch(url+"restart",{method:"POST",headers,body:"{}"})).status,404);
- assert.equal(restarts,1);
-});

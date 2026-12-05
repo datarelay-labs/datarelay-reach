@@ -24,9 +24,9 @@ export function fixtureBrowserCa(t){
  run("certutil",["-A","-n","ISOC fixture CA","-t","C,,","-i",root,"-d","sql:"+db]);
  return {
    home,
-   issue(ip){
+   issue(ip,dnsNames=[]){
      const key=join(home,ip+".key"),csr=join(home,ip+".csr"),cert=join(home,ip+".pem"),ext=join(home,ip+".ext");
-     writeFileSync(ext,"basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:"+ip+"\nextendedKeyUsage=serverAuth\n");
+     writeFileSync(ext,"basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:"+ip+dnsNames.map(name=>",DNS:"+name).join("")+"\nextendedKeyUsage=serverAuth\n");
      run("openssl",["req","-new","-newkey","rsa:2048","-nodes","-subj","/CN="+ip,"-keyout",key,"-out",csr]);
      run("openssl",["x509","-req","-in",csr,"-CA",root,"-CAkey",rootKey,"-CAcreateserial","-days","1","-extfile",ext,"-out",cert]);
      const certificate=readFileSync(cert);

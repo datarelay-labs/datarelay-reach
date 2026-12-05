@@ -375,12 +375,12 @@ test("member target forms keep generic and DP origins exclusive through admissio
  }finally{await web.close();await channel.close();}
 });
 
-test("UB12 member console reviews and confirms exact site destinations through the pending workspace",async t=>{
+test("UB12 member console reviews and confirms the app origin through the pending workspace",async t=>{
  const {createBrowserWorkspace}=await import("./browser_workspace.mjs");
  const checked=[];
  const {channel}=build({siteConsentEnabled:true,dpPolicy:{...fakePolicy().policy,validateSite:async origin=>{
   checked.push(origin);
-  return {origin,connectAddress:"93.184.216.34",pin:pinFor(3),certificateMode:"ca"};
+  return {origin,connectAddress:"93.184.216.34",pin:pinFor(3),source:"ca"};
  }}});
  const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:origin+"/mcp"});
  const sites={
@@ -410,11 +410,9 @@ test("UB12 member console reviews and confirms exact site destinations through t
  const request=requested.searchParams.get("request");
  assert.equal((await web.call("GET",requested.pathname+requested.search,{headers:{Cookie:bob}})).status,404);
  assert.equal((await post({action:"decline",request},alice,"https://other.test")).status,403);
- const review=await post({action:"review",request,app:"https://app.test",additional:"https://idp.test\nhttps://assets.test resource"});
+ const review=await post({action:"review",request,app:"https://app.test"});
  assert.equal(review.status,200);
- assert.match(review.text,/https:\/\/app\.test \(app\)/u);
- assert.match(review.text,/https:\/\/idp\.test \(signin\)/u);
- assert.match(review.text,/https:\/\/assets\.test \(resource\)/u);
+ assert.match(review.text,/https:\/\/app\.test/u);
  const draft=/name="draft" value="([^"]+)"/u.exec(review.text)[1];
  assert.deepEqual(checked,[],"no network validation before review and confirmation");
  assert.equal((await post({action:"confirm",request,draft,pin:pinFor(1)})).status,409);
@@ -423,13 +421,12 @@ test("UB12 member console reviews and confirms exact site destinations through t
  assert.equal(confirm.status,303);
  assert.equal(confirm.headers.location,loginUrl(9));
  assert.equal((await post({action:"confirm",request,draft})).status,404);
- assert.deepEqual(checked,["https://app.test","https://idp.test","https://assets.test"]);
- assert.deepEqual(controls.profile.authorities.map(({role})=>role),["signin","resource"]);
+ assert.deepEqual(checked,["https://app.test"]);
+ assert.equal(controls.profile.origin,"https://app.test");
  assert.equal(workspace.list()[0].phase,"human_login");
- const restarted=await controls.restart();
- assert.equal(restarted.status,"OK");
+ await workspace.closeSite(workspace.list()[0].site_id);
  assert.equal(disposed,1);
- const retry=new URL(restarted.url).searchParams.get("request");
+ const retry=new URL((await post({action:"start"})).headers.location).searchParams.get("request");
  assert.equal((await post({action:"decline",request:retry})).status,200);
  assert.ok(workspace.list().every(site=>site.phase==="closed"));
 });

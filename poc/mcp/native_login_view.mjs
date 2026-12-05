@@ -37,10 +37,9 @@ export const loginHtml=`<!doctype html>
 
 export const genericLoginHtml=loginHtml
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
-  .replace("This is the Web application sign-in page.","Only enter credentials for the approved web application.")
+  .replace("This is the Web application sign-in page.","Check the sign-in tab’s origin before entering credentials.")
   .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
   .replace("Stellar Cyber browser","Web application browser")
-  .replace('<button id="cancel"','<p id="denied-destination" role="status" hidden></p><button id="restart" type="button" hidden>Restart site consent</button> <button id="cancel"')
   .replace('<div id="stage">','<p id="tab-origin" hidden></p><label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><div id="stage">');
 
 export const loginCss=`
@@ -388,25 +387,6 @@ tabs?.addEventListener("change",async()=>{
     await refreshTabs().catch(()=>{});
   }
 });
-const deniedDestination = GENERIC ? document.getElementById("denied-destination") : null;
-const restart = GENERIC ? document.getElementById("restart") : null;
-restart?.addEventListener("click",async()=>{
-  if (stopped || returning || switching) return;
-  returning = restart.disabled = true;
-  try {
-    const response = await fetch("restart",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-    if (response.ok) {
-      const {path} = await response.json();
-      if (typeof path === "string" && path.startsWith("/native-login/site-add?request=") && /^[0-9a-f-]{36}$/.test(path.split("=")[1])) {
-        stop("");
-        location.assign(path);
-        return;
-      }
-    }
-  } catch {}
-  stop("");
-  notice("Sign-in restart unavailable","Open a new site request from the member console.");
-});
 async function checkReadiness() {
   while (!stopped) {
     if (!returning && !switching) {
@@ -415,11 +395,7 @@ async function checkReadiness() {
         const response = await fetch("ready",{cache:"no-store"});
         if (!returning && !stopped) {
           setReady(response.status === 204,response.status === 425 && response.headers.get("X-ISOC-Login-Load") === "upstream-error");
-          const denied = response.headers.get("X-ISOC-Denied-Origin");
-          if (deniedDestination && restart && denied) {
-            deniedDestination.hidden = restart.hidden = false;
-            deniedDestination.textContent = "Destination denied: " + denied + ". To allow it, restart site consent and add this origin.";
-          }
+
         }
       } catch { if (!returning && !stopped) setReady(false); }
     }

@@ -1,3 +1,4 @@
+import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 // G02-G05: Generic Browser Core against an independent web application that has no product adapter. Two revisions of
 // the same application (different routes, resource names, labels and API paths) are served by the test; the product
 // sources contain no route, label or control registration for either. Server-side counters prove effects; tool
@@ -32,10 +33,10 @@ import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/d
 
 const openBinding=async options=>(await import("./playwright_binding.mjs")).openPlaywrightBinding(options);
 
-async function startPartner(host="127.0.0.1",credentials=null){
+async function startPartner(host="127.0.0.1",credentials=null,port=0){
  const {key,cert}=credentials??await createRelayCertificate();let hits=0;
  const server=https.createServer({key,cert},(_q,r)=>{hits++;r.end("partner");});
- await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,host,resolve);});
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,host,resolve);});
  return {url:"https://"+host+":"+server.address().port+"/x",hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }
 
@@ -380,13 +381,14 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
  }
 });
 
-async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,authorities}={}){
+async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,resolveDestination,inspectViewer}={}){
  let binding,viewer;
  try{
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,authorities,
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,
    attachHuman:async input=>{
     viewer=input;
+    inspectViewer?.();
     await input.page.waitForLoadState("domcontentloaded");
     return {revoke:async()=>true,close:async()=>{}};
    }});
@@ -677,6 +679,7 @@ test("UB10 ten universal bindings transfer concurrently with isolated spool budg
  try{
   for(let index=0;index<10;index++){
    bindings.push(await openBinding({origin:app.origin,pin:app.pin,generic:true,policyProfile:"universal",
+     resolveDestination:createDpTargetPolicy({allowCidrs:["127.0.0.0/8"]}).resolveDestination,
      loginTtlMs:30000,sessionTtlMs:100000,attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}}));
   }
   assert.ok((await Promise.all(bindings.map(binding=>binding.returnControl()))).every(Boolean));
@@ -890,15 +893,12 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
  assert.equal(binding.browserControlAvailable(),false);
 });
 
-test("UB12 two generic origins authenticate independently and the single-authority tunnel refuses the IdP popup",{timeout:60000},async t=>{
- const idp=await startFixtureIdp();
- t.after(()=>idp.close());
+test("UB12 two generic origins authenticate independently",{timeout:60000},async t=>{
  const first=await startApp("a",undefined,{signIn:true});
  t.after(()=>first.close());
- const second=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2"});
+ const second=await startApp("b",undefined,{signIn:true,host:"127.0.0.2"});
  t.after(()=>second.close());
- idp.setApp(second.origin);
- assert.equal(new Set([first.origin,second.origin,idp.origin]).size,3);
+ assert.equal(new Set([first.origin,second.origin]).size,2);
  async function signIn(page){
   await page.locator('input[name="answer"]').fill("fixture-password");
   await page.getByRole("button",{name:"Continue"}).click();
@@ -911,22 +911,12 @@ test("UB12 two generic origins authenticate independently and the single-authori
   await signIn(firstViewer.page);
   assert.equal(await firstViewer.returnControl(),true);
   await withUniversalBinding(second,async(secondBinding,viewer)=>{
-   const {page,tabs}=viewer;
+   const {page}=viewer;
    await page.getByRole("heading",{name:"Sign in"}).waitFor();
-   const response=page.context().waitForEvent("response",res=>res.url()===second.origin+"/fixture-sso-popup");
-   const failed=page.context().waitForEvent("requestfailed",request=>request.url().startsWith(idp.origin+"/"));
-   await page.getByRole("button",{name:"Fixture SSO popup"}).click();
-   const redirect=await response;
-   assert.equal(new URL(redirect.headers().location).origin,idp.origin);
-   assert.match((await failed).failure().errorText,/ERR_TUNNEL_CONNECTION_FAILED/u);
-   // Chromium may withhold the popup Page event when the very first navigation fails.
-   assert.equal(idp.hits(),0);
    await signIn(page);
    assert.equal(await viewer.returnControl(),true);
-   assert.ok(tabs.app().length);
    assert.equal(first.state.completedSignIns,1);
    assert.equal(second.state.completedSignIns,1);
-   assert.equal(idp.hits(),0);
    assert.equal((await firstBinding.ui.snapshot()).status,"OK");
    assert.equal((await secondBinding.ui.snapshot()).status,"OK");
   });
@@ -939,25 +929,24 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
  // Playwright resolves its installed executable above, when its module loads.
  // Only this fixture's Chromium launch reads the isolated Linux NSS database.
  process.env.HOME=trust.home;
- const idp=await startFixtureIdp({credentials:trust.issue("127.0.0.3")});
- t.after(()=>idp.close());
- const app=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2",credentials:trust.issue("127.0.0.2")});
+ const dnsNames=Array.from({length:12},(_,index)=>"cdn-"+index+".fixture.test");
+ let idp;
+ const app=await startApp("b",undefined,{signIn:true,idp:{get origin(){return idp.origin;}},host:"127.0.0.2"});
  t.after(()=>app.close());
- const resource=await startPartner("127.0.0.1",trust.issue("127.0.0.1"));
+ const port=Number(new URL(app.origin).port);
+ idp=await startFixtureIdp({credentials:trust.issue("127.0.0.3"),port});
+ t.after(()=>idp.close());
+ const resource=await startPartner("127.0.0.1",trust.issue("127.0.0.1",dnsNames),port);
  t.after(()=>resource.close());
- const fourth=await startPartner("127.0.0.4");
- t.after(()=>fourth.close());
  idp.setApp(app.origin);
- const authorities=[
-  {origin:idp.origin,role:"signin",certificateMode:"ca",connectAddress:"127.0.0.3"},
-  {origin:new URL(resource.url).origin,role:"resource",certificateMode:"ca",connectAddress:"127.0.0.1"}
- ];
+ const policy=createDpTargetPolicy({allowCidrs:["127.0.0.0/8"],resolve:async name=>
+   dnsNames.includes(name)?["127.0.0.1"]:[]});
+ const diagnostics=[];
  await withUniversalBinding(app,async(binding,viewer)=>{
   const {page,tabs}=viewer;
   const unrelated=await page.context().newPage();
-  await assert.rejects(unrelated.goto(fourth.url),/ERR_TUNNEL_CONNECTION_FAILED|chrome-error/u);
-  assert.equal(viewer.deniedDestination(),new URL(fourth.url).origin);
-  assert.equal(fourth.hits(),0);
+  await assert.rejects(unrelated.goto("https://169.254.169.254"),/ERR_TUNNEL_CONNECTION_FAILED/u);
+  assert.ok(diagnostics.some(event=>event.reason==="destination_denied"));
   await unrelated.close();
   let login=page;
   if(variant==="popup"){
@@ -976,14 +965,28 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
   assert.equal(app.state.completedSignIns,1);
   assert.equal((await binding.ui.snapshot()).status,"OK");
   const after=await page.context().newPage();
-  await assert.rejects(after.goto(idp.origin+"/authorize?after=1"),/ERR_TUNNEL_CONNECTION_FAILED|chrome-error/u);
-  assert.equal(idp.hits(),1);
+  assert.equal((await after.goto(idp.origin+"/authorize?after=1")).status(),200);
+  assert.equal(idp.hits(),2);
   await after.close();
-  const fetched=await page.context().newPage();
-  assert.equal((await fetched.goto(resource.url)).status(),200);
-  assert.equal(resource.hits(),1);
-  await fetched.close();
- },{authorities});
+  await page.evaluate(async ({dnsNames,port})=>{
+   await Promise.all(dnsNames.map(host=>fetch("https://"+host+":"+port+"/x",{mode:"no-cors"})));
+  },{dnsNames,port});
+  assert.equal(resource.hits(),dnsNames.length);
+ },{resolveDestination:policy.resolveDestination,onDiagnostic:event=>diagnostics.push(event)});
+});
+
+test("UB12 wrong app pin closes allocation before the Chromium sign-in viewer opens",{timeout:30000},async t=>{
+ const app=await startApp("a",undefined,{signIn:true});
+ t.after(()=>app.close());
+ const unrelatedKey=await createRelayCertificate();
+ const diagnostics=[];
+ let shown=false;
+ await assert.rejects(withUniversalBinding({...app,pin:"sha256//"+unrelatedKey.pin},()=>assert.fail("binding became callable"),{
+  onDiagnostic:event=>diagnostics.push(event),inspectViewer:()=>{shown=true;}
+ }),/ERR_TUNNEL_CONNECTION_FAILED/u);
+ assert.equal(shown,false);
+ assert.equal(app.state.signedOutStarts,undefined);
+ assert.ok(diagnostics.some(event=>event.reason==="tls_verification"));
 });
 
 test("UB14 Chromium sessions survive repeated reconnect, with site-local logout, reauthentication and idle cleanup",{timeout:90000},async t=>{

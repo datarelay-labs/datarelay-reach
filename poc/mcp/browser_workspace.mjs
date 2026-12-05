@@ -86,8 +86,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    site.binding=Promise.resolve().then(()=>{
      if(site.controller.signal.aborted)return null;
      return prepare({profile:site.profile,signal:site.controller.signal,onEnded:reason=>void closeSite(site,nativeSiteEndState(reason)),
-       verify:handBack=>result.verify(handBack),
-       restart:async()=>site.phase==="human_login"&&await closeSite(site)?requestSite():null});
+       verify:handBack=>result.verify(handBack)});
    });
    site.binding.catch(()=>void closeSite(site));
    const result=Object.freeze({site_id:site.id,binding:site.binding,cancel:()=>closeSite(site),verify:async(handBack=null)=>{

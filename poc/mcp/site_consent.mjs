@@ -1,6 +1,6 @@
 import express from "express";
 import {randomUUID} from "node:crypto";
-import {parseSiteConsent,validateSiteConsent} from "./dp_target.mjs";
+import {canonicalSiteOrigin} from "./dp_target.mjs";
 
 const path="/native-login/site-add";
 const token=value=>typeof value==="string"&&/^[0-9a-f-]{36}$/u.test(value);
@@ -21,9 +21,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   if(!token(request)||!sites.has(owner.member,request))return res.sendStatus(404);
   return page(res,'<h1>Add a site</h1><form method="post" action="'+path+'">'+hidden("request",request)+
    '<label>App HTTPS origin <input name="app" type="url" maxlength="300" required></label>'+
-   '<p><label>Additional HTTPS origins, one per line <textarea name="additional" maxlength="2500"></textarea></label></p>'+
-   '<p>Additional origins are for sign-in by default. Add a space and <code>resource</code> after an origin if the app needs it after hand-back.</p>'+
-   '<button name="action" value="review">Review destinations</button>'+
+   '<button name="action" value="review">Review site</button>'+
    '<button name="action" value="decline" formnovalidate>Decline</button></form>');
  });
  router.use((req,res,next)=>{
@@ -46,16 +44,16 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
    await sites.decline(owner.member,request);
    return page(res,'<h1>Site declined</h1><p><a href="/native-login/member/">Return to the member console</a></p>');
   }
-  if(body.action==="review"&&Object.keys(body).length===4){
-   let entries;
-   try{entries=parseSiteConsent(body.app,body.additional);}
-   catch{return page(res,'<h1>Invalid destinations</h1><p><a href="'+path+'?request='+request+'">Edit destinations</a></p>',400);}
+  if(body.action==="review"&&Object.keys(body).length===3){
+   let app;
+   try{app=canonicalSiteOrigin(body.app);}
+   catch{return page(res,'<h1>Invalid site</h1><p><a href="'+path+'?request='+request+'">Edit site</a></p>',400);}
    for(const [key,draft] of drafts)if(!sites.has(draft.member,draft.request))drafts.delete(key);
    if(drafts.size>=256&&!drafts.has(owner.key))return res.sendStatus(429);
    const id=randomUUID();
-   drafts.set(owner.key,{id,request,entries,member:owner.member});
-   const list=entries.map(({origin,role})=>"<li>"+escape(origin)+" ("+role+")</li>").join("");
-   return page(res,'<h1>Confirm site destinations</h1><ul>'+list+'</ul><form method="post" action="'+path+'">'+
+   drafts.set(owner.key,{id,request,app,member:owner.member});
+   const appLabel=escape(app);
+   return page(res,'<h1>Confirm site</h1><p>'+appLabel+'</p><form method="post" action="'+path+'">'+
     hidden("request",request)+hidden("draft",id)+'<button name="action" value="confirm">Confirm and open sign-in</button>'+
     '<button name="action" value="decline">Decline</button></form>');
   }
@@ -65,7 +63,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   drafts.delete(owner.key);
   validating.add(owner.member);
   try{
-   const profile=await validateSiteConsent(draft.entries,validate);
+   const profile=await validate(draft.app);
    if(session(req)?.key!==owner.key)return res.sendStatus(401);
    let viewerUrl;
    const site=sites.begin(owner.member,request,profile,options=>prepare({
@@ -78,8 +76,8 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
    }
    return res.redirect(303,viewerUrl);
   }catch{
-   return page(res,'<h1>Site could not be opened</h1><p>Check the destinations, certificates and service policy.</p>'+
-    '<p><a href="'+path+'?request='+request+'">Review destinations again</a></p>',400);
+   return page(res,'<h1>Site could not be opened</h1><p>Check the app origin, certificate and service policy.</p>'+
+    '<p><a href="'+path+'?request='+request+'">Review site again</a></p>',400);
   }finally{validating.delete(owner.member);}
  });
  router.use((_error,_req,res,_next)=>res.sendStatus(400));

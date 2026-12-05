@@ -7,7 +7,6 @@
 // MCP/OAuth exchange and never reaches the model client; DP passwords are never
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
-import {validateSiteConsent} from "./dp_target.mjs";
 import {createSiteConsent} from "./site_consent.mjs";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 
@@ -188,6 +187,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
 
  return Object.freeze({
   ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,...options})}:{}),
+  resolveDestination:dpPolicy.resolveDestination,
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
   // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.
@@ -197,11 +197,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   profileKey:member=>keyForProfile(state.get(member)?.profile),
   matchSiteProfile:async(member,profile)=>{
    const identity=roster.get(member);
-   if(closed||!identity||!Array.isArray(profile.authorities))return false;
-   const fresh=await validateSiteConsent([profile,...profile.authorities],dpPolicy.validateSite);
-   const same=(a,b)=>["origin","role","connectAddress","pin","certificateMode"].every(field=>a[field]===b[field]);
-   return !closed&&roster.get(member)?.equals(identity)===true&&same(profile,fresh)&&
-     profile.authorities.every((entry,index)=>same(entry,fresh.authorities[index]));
+   if(closed||!identity||!profile)return false;
+   const fresh=await dpPolicy.validateSite(profile.origin);
+   const same=(a,b)=>["origin","connectAddress","pin","source"].every(field=>a[field]===b[field]);
+   return !closed&&roster.get(member)?.equals(identity)===true&&same(profile,fresh);
   },
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists
@@ -238,7 +237,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    try{
     const fresh=await (profile.generic?dpPolicy.validateGeneric(profile.address):dpPolicy.validate(profile.address));
     if(closed||state.get(member)!==mine||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
-    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
+    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,nativeCertificateException:fresh.source!=="ca",owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
      captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(profile),release:lease.release};
    }catch{lease.release();return null;}
   },

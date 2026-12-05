@@ -252,7 +252,7 @@ test("UB12 native registry IDs replace the fallback and stale routes stay bound 
  assert.equal(workspace.resolve(site.id,undefined,true).ui,second.ui);
 });
 
-test("UB12 trusted consent decline and restart are site-local and hand-back gates dispatch",async t=>{
+test("UB12 trusted consent decline and cancellation are site-local and hand-back gates dispatch",async t=>{
  let reserved=0;
  const {workspace,primary}=fixture(t,{
   reserve:()=>{reserved++;return true;},release:()=>{reserved--;}
@@ -262,16 +262,15 @@ test("UB12 trusted consent decline and restart are site-local and hand-back gate
  assert.equal(workspace.hasRequest("other",request),false);
  assert.equal(workspace.declineRequest("other",request),null);
  const pending=workspace.beginSite({connection:"connection",member:"member",request,
-  profile:{origin:"https://two.test",authorities:[{origin:"https://idp.test",role:"signin"}]},
-  prepare:({profile,restart,verify})=>{
-   assert.equal(profile.authorities[0].role,"signin");
-   siteRestart=restart;
+  profile:{origin:"https://two.test"},
+  prepare:({profile,verify})=>{
+   assert.equal(profile.origin,"https://two.test");
    handBack=verify;
    binding.ready=false;
    return binding;
   }});
  const binding=fakeBinding("two");
- let siteRestart,handBack,finish;
+ let handBack,finish;
  await pending.binding;
  assert.equal(workspace.hasRequest("member",request),false);
  const verifying=handBack(()=>new Promise(resolve=>{finish=()=>{binding.ready=true;resolve(true);};}));
@@ -286,9 +285,10 @@ test("UB12 trusted consent decline and restart are site-local and hand-back gate
 
  const unready=workspace.requestSite();
  const next=workspace.beginSite({connection:"connection",member:"member",request:new URL(unready.url).searchParams.get("request"),
-  profile:{origin:"https://two.test"},prepare:({restart})=>{siteRestart=restart;return fakeBinding("retry");}});
+  profile:{origin:"https://two.test"},prepare:()=>fakeBinding("retry")});
  await next.binding;
- const retry=await siteRestart();
+ await next.cancel();
+ const retry=workspace.requestSite();
  assert.equal(retry.status,"OK");
  assert.notEqual(retry.site_id,next.site_id);
  assert.equal(reserved,1);

@@ -265,7 +265,7 @@ $("panel").textContent="Overview of the application";load();`;
 
 // Synthetic redirect and confirmation only. The callback is configured by the
 // test and never supplied by the browser. There are no tokens or OIDC claims.
-export async function startFixtureIdp({credentials=null}={}){
+export async function startFixtureIdp({credentials=null,port=0}={}){
  const {key,cert,pin}=credentials??await createRelayCertificate(),app=express();
  let callback,hits=0;
  app.get("/authorize",(req,res)=>{
@@ -282,7 +282,7 @@ export async function startFixtureIdp({credentials=null}={}){
   return res.redirect(303,target.href);
  });
  const server=https.createServer({key,cert},app);
- await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.3",resolve);});
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,"127.0.0.3",resolve);});
  return {origin:"https://127.0.0.3:"+server.address().port,pin,
   setApp:origin=>{callback=origin;},hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }

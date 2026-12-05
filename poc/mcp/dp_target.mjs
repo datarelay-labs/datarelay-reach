@@ -24,7 +24,7 @@ function list(entries){
  return out;
 }
 // Never reachable by a member, whatever the operator allows.
-const forbidden=list([["0.0.0.0",8],["169.254.0.0",16],["224.0.0.0",4],["240.0.0.0",4],["::",128],["fe80::",10],["ff00::",8]]);
+const forbidden=list([["0.0.0.0",8],["169.254.0.0",16],["224.0.0.0",4],["240.0.0.0",4],["100.100.100.200",32],["::",128],["fd00:ec2::254",128],["fe80::",10],["ff00::",8]]);
 // Not publicly routable: allowed only when the operator names the range.
 const nonPublic=list([["10.0.0.0",8],["172.16.0.0",12],["192.168.0.0",16],["100.64.0.0",10],["127.0.0.0",8],
  ["192.0.0.0",24],["192.0.2.0",24],["198.18.0.0",15],["198.51.100.0",24],["203.0.113.0",24],["::1",128],["fc00::",7],["2001:db8::",32]]);
@@ -128,13 +128,8 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   return true;
  }
 
- async function validate(input,mode){
-  const generic=mode==="generic",site=mode==="site";
-  const {hostname,port,ip,trailingDot}=parseAddress(input,{stripTrailingDot:!generic&&!site});
-  const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
-  if(generic?!targets.has(input):(!site&&targets.has(origin))||!hostAllowed(hostname,hosts))
-   throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
-  if(trailingDot)throw refuse("DP_ADDRESS_INVALID","DP address is not acceptable");
+ async function resolveDestination(hostname){
+  const ip=isIP(hostname)!==0;
   let addresses;
   if(ip)addresses=[hostname];
   else{
@@ -143,8 +138,18 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
     throw refuse("DP_ADDRESS_UNRESOLVED","DP address does not resolve");
   }
   if(!addresses.every(permitted))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
+  return normalize(addresses[0]);
+ }
+
+ async function validate(input,mode){
+  const generic=mode==="generic",site=mode==="site";
+  const {hostname,port,trailingDot}=parseAddress(input,{stripTrailingDot:!generic&&!site});
+  const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
+  if(generic?!targets.has(input):(!site&&targets.has(origin))||!hostAllowed(hostname,hosts))
+   throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
+  if(trailingDot)throw refuse("DP_ADDRESS_INVALID","DP address is not acceptable");
+  const connectAddress=await resolveDestination(hostname);
   // Probe the very address that passed the policy; a fresh DNS answer is never trusted here.
-  const connectAddress=normalize(addresses[0]);
   let observed;
   try{observed=await probe(connectAddress,hostname,port,timeoutMs);}
   catch{throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");}
@@ -154,9 +159,9 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   if(site){
    const exactAuthority=new URL(origin).hostname+":"+port;
    const approved=[configuredPin,pins.get(key),pins.get(exactAuthority)].filter(pin=>pin!==undefined);
-   if(!observed.authorized||!observed.hostnameOk||approved.some(pin=>pin!==observed.pin))
+   if(approved.length?approved.some(pin=>pin!==observed.pin):!observed.authorized||!observed.hostnameOk)
     throw refuse("DP_TLS_UNTRUSTED","DP certificate is not trusted");
-   return Object.freeze({origin,connectAddress,pin:observed.pin,operatorPin:approved.length>0,certificateMode:"ca"});
+   return Object.freeze({origin,connectAddress,pin:observed.pin,source:approved.length?"operator":"ca"});
   }
   let source;
   if(generic&&configuredPin===observed.pin)source="operator";
@@ -166,7 +171,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   settings(origin,observed.pin);
   return Object.freeze({origin,connectAddress,pin:observed.pin,source});
  }
- return Object.freeze({validate:input=>validate(input,"dp"),validateGeneric:input=>validate(input,"generic"),
+ return Object.freeze({resolveDestination,validate:input=>validate(input,"dp"),validateGeneric:input=>validate(input,"generic"),
    validateSite:input=>validate(canonicalSiteOrigin(input),"site")});
 }
 
@@ -179,32 +184,4 @@ export function canonicalSiteOrigin(input){
  if(input!==origin&&input!==origin+"/")
   throw refuse("DP_ADDRESS_INVALID","Canonical HTTPS origin required");
  return origin;
-}
-
-// Each additional line is an HTTPS origin, optionally followed by its role.
-export function parseSiteConsent(app,additional){
- if(typeof additional!=="string"||additional.length>2500)
-  throw refuse("DP_ADDRESS_INVALID","Too many destinations");
- const entries=[{origin:canonicalSiteOrigin(app),role:"app"}];
- for(const line of additional.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean)){
-  const [input,role="signin",extra]=line.split(/[ \t]+/u);
-  if(entries.length>=9||extra!==undefined||!["signin","resource"].includes(role))
-   throw refuse("DP_ADDRESS_INVALID","Invalid destination or role");
-  const origin=canonicalSiteOrigin(input);
-  if(entries.some(entry=>entry.origin===origin))
-   throw refuse("DP_ADDRESS_INVALID","Duplicate destination");
-  entries.push({origin,role});
- }
- return entries;
-}
-
-export async function validateSiteConsent(entries,validate){
- const [app,...authorities]=await Promise.all(entries.map(async({origin,role})=>{
-  const validated=await validate(origin);
-  // Preserve an operator pin on any authority. Public dependencies would
-  // otherwise use Chromium CA trust only.
-  const {pin,operatorPin,...destination}=validated;
-  return {...destination,role,...(role==="app"||operatorPin?{pin}:{})};
- }));
- return {...app,authorities};
 }
