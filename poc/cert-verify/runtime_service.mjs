@@ -9,6 +9,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
  nativeLoginWaitMs=30000,nativeLoginPollMs=500,consentResumeTtlMs=600000,browserConsent=false,rustProfile="debug",onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
     (controller.consentRouter!==undefined&&typeof controller.consentRouter!=="function")||
+    (controller.siteConsentRouter!==undefined&&typeof controller.siteConsentRouter!=="function")||
     (controller.nativeLoginRouter!==undefined&&typeof controller.nativeLoginRouter!=="function")||
     (controller.consentIdentify!==undefined&&controller.consentIdentify!==null&&typeof controller.consentIdentify!=="function")||
     (controller.consentAdoptionKey!==undefined&&controller.consentAdoptionKey!==null&&typeof controller.consentAdoptionKey!=="function")||
@@ -37,7 +38,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    // ready only attests controller availability. Actual native identity is
    // independently checked before issuing a code and again before token.
    gateway=await openRemoteGateway({resource,redirects,port,maxSessions,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,browserOperationTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
-     consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,
+     consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,siteConsentRouter:controller.siteConsentRouter??null,
      consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,approvedProfileKey:controller.approvedProfileKey??null,
      approve:(request,context)=>controller.approve(request,context),
      prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),

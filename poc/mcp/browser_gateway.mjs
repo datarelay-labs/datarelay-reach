@@ -7,7 +7,7 @@ import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxAdditionalSites=maxSessions,siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxAdditionalSites=maxSessions,siteRequestTtlMs=600000}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
@@ -222,6 +222,35 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    next();
  });
  if(browserConsent){consent=createBrowserConsent({resource,resumeTtlMs:consentResumeTtlMs,knownOrigins:enrollment.httpsOrigins,lookupClient:id=>enrollment.provider.clientsStore.getClient(id),callbackAllowed:enrollment.callbackAllowed,registeredCallbackAllowed:enrollment.registeredCallbackAllowed,identify:consentIdentify,signInPath:consentSignInPath,...(typeof consentLoginLink==="function"&&prepareNativeBinding?{loginLink:consentLoginLink,startAuthorization:(client,params,res)=>enrollment.provider.authorize(client,params,res),issuer:issuerId,flightTtlMs:approvalTimeoutMs+30000}:{}),onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null});app.use("/authorize",consent.router);}
+ if(siteConsentRouter!==null&&typeof siteConsentRouter!=="function")throw Error("Trusted site consent router required");
+ function liveEntry(owner){
+   const entry=native.get(owner);
+   return !closed&&entry&&!entry.disposal&&!entry.detached&&!preparing.has(owner)&&!invalidOwners.has(owner)&&enrollment.hasGrant(owner)?entry:null;
+ }
+ function beginSite(details){return liveEntry(details.connection)?.workspace.beginSite(details)??null;}
+ if(siteConsentRouter){
+   function ticketEntry(member,request){
+     for(const [owner,id] of memberOf){
+       if(id!==member)continue;
+       const entry=liveEntry(owner);
+       if(entry?.workspace.hasRequest(member,request))return entry;
+     }
+     return null;
+   }
+   app.use("/native-login/site-add",siteConsentRouter({
+     start(member){
+       const entries=[...memberOf].filter(([,id])=>id===member).map(([owner])=>liveEntry(owner)).filter(Boolean);
+       return entries.length===1?entries[0].workspace.requestSite():null;
+     },
+     has:(member,request)=>ticketEntry(member,request)!==null,
+     decline:(member,request)=>ticketEntry(member,request)?.workspace.declineRequest(member,request),
+     begin(member,request,profile,prepare){
+       const entry=ticketEntry(member,request);
+       return entry?beginSite({connection:entry.owner,member,request,profile,prepare}):null;
+     }
+   }));
+   app.use("/native-login/member",(_req,res,next)=>{res.locals.siteConsentEnabled=true;next();});
+ }
  if(nativeLoginRouter!==null)app.use("/native-login",nativeLoginRouter);
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  app.use(mcpAuthRouter(options));
@@ -305,13 +334,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        complete:transport.complete&&native.size===0&&preparing.size===0});
    }
    return Object.freeze({url:http.url,audit:()=>audit.map(e=>({...e})),cleanupStatus,
-   // Batch 4 wires trusted consent to this service-private ingress. The verified member,
-   // approved profile and allocator come from the trusted controller.
-   beginSite:details=>{
-     const entry=native.get(details.connection);
-     return !closed&&!entry?.disposal&&!entry?.detached&&!invalidOwners.has(details.connection)?
-       entry?.workspace.beginSite(details)??null:null;
-   },
+   beginSite,
    // Immediately ends every running or pending connection that a member opened: tokens are revoked
    // and the native binding (DP logout, browser, profile) is disposed. Returns how many were ended.
    revokeMember:async member=>{

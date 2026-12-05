@@ -13,6 +13,7 @@ import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_pr
 import {createEffectGate} from "./effect_gate.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {fixtureBrowserCa} from "./fixture_browser_ca.mjs";
 import {startApp,startFixtureIdp} from "./generic_fixture_app.mjs";
 import {readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
@@ -30,11 +31,11 @@ import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/d
 
 const openBinding=async options=>(await import("./playwright_binding.mjs")).openPlaywrightBinding(options);
 
-async function startPartner(){
- const {key,cert}=await createRelayCertificate();let hits=0;
+async function startPartner(host="127.0.0.1",credentials=null){
+ const {key,cert}=credentials??await createRelayCertificate();let hits=0;
  const server=https.createServer({key,cert},(_q,r)=>{hits++;r.end("partner");});
- await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
- return {url:"https://127.0.0.1:"+server.address().port+"/x",hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,host,resolve);});
+ return {url:"https://"+host+":"+server.address().port+"/x",hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
@@ -378,11 +379,11 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
  }
 });
 
-async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic}={}){
+async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,authorities}={}){
  let binding,viewer;
  try{
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,authorities,
    attachHuman:async input=>{
     viewer=input;
     await input.page.waitForLoadState("domcontentloaded");
@@ -878,16 +879,31 @@ test("UB12 two generic origins authenticate independently and the single-authori
 });
 
 // Synthetic fixtures only. These tests do not replace real federated SSO acceptance (P5).
-for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority SSO "+variant,{
- skip:"Batch 4 must admit the fixture IdP authority in the native CONNECT tunnel",timeout:60000
-},async t=>{
- const idp=await startFixtureIdp();
+for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority SSO "+variant,{timeout:60000},async t=>{
+ const trust=fixtureBrowserCa(t);
+ // Playwright resolves its installed executable above, when its module loads.
+ // Only this fixture's Chromium launch reads the isolated Linux NSS database.
+ process.env.HOME=trust.home;
+ const idp=await startFixtureIdp({credentials:trust.issue("127.0.0.3")});
  t.after(()=>idp.close());
- const app=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2"});
+ const app=await startApp("b",undefined,{signIn:true,idp,host:"127.0.0.2",credentials:trust.issue("127.0.0.2")});
  t.after(()=>app.close());
+ const resource=await startPartner("127.0.0.1",trust.issue("127.0.0.1"));
+ t.after(()=>resource.close());
+ const fourth=await startPartner("127.0.0.4");
+ t.after(()=>fourth.close());
  idp.setApp(app.origin);
+ const authorities=[
+  {origin:idp.origin,role:"signin",certificateMode:"ca",connectAddress:"127.0.0.3"},
+  {origin:new URL(resource.url).origin,role:"resource",certificateMode:"ca",connectAddress:"127.0.0.1"}
+ ];
  await withUniversalBinding(app,async(binding,viewer)=>{
   const {page,tabs}=viewer;
+  const unrelated=await page.context().newPage();
+  await assert.rejects(unrelated.goto(fourth.url),/ERR_TUNNEL_CONNECTION_FAILED|chrome-error/u);
+  assert.equal(viewer.deniedDestination(),new URL(fourth.url).origin);
+  assert.equal(fourth.hits(),0);
+  await unrelated.close();
   let login=page;
   if(variant==="popup"){
    [login]=await Promise.all([page.waitForEvent("popup"),page.getByRole("button",{name:"Fixture SSO popup"}).click()]);
@@ -904,5 +920,13 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
   assert.equal(idp.hits(),1);
   assert.equal(app.state.completedSignIns,1);
   assert.equal((await binding.ui.snapshot()).status,"OK");
- });
+  const after=await page.context().newPage();
+  await assert.rejects(after.goto(idp.origin+"/authorize?after=1"),/ERR_TUNNEL_CONNECTION_FAILED|chrome-error/u);
+  assert.equal(idp.hits(),1);
+  await after.close();
+  const fetched=await page.context().newPage();
+  assert.equal((await fetched.goto(resource.url)).status(),200);
+  assert.equal(resource.hits(),1);
+  await fetched.close();
+ },{authorities});
 });

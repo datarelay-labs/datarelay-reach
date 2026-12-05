@@ -17,8 +17,8 @@ const fixturePassword="fixture-password",fixtureMfa="314159";
 const fixtureFederatedCode="fixture-confirmed";
 const fixtureCookie={secure:true,httpOnly:true,sameSite:"strict",path:"/"};
 
-export async function startApp(revision,partnerUrl,{signIn=false,eventDelay=50,tabFixture=false,idp=null,host="127.0.0.1"}={}){
- const cfg=revisions[revision],{key,cert,pin}=await createRelayCertificate();
+export async function startApp(revision,partnerUrl,{signIn=false,eventDelay=50,tabFixture=false,idp=null,host="127.0.0.1",credentials=null}={}){
+ const cfg=revisions[revision],{key,cert,pin}=credentials??await createRelayCertificate();
  const state={archives:0,purges:0,deletes:0,beacons:0,reads:0,postReads:0,fonts:0,images:0,scripts:0,redirects:0};
  const labels=cfg.l;
  const links=`<nav><a href="${cfg.reports}">${labels.reports}</a> <a href="/danger/${revision==="a"?"delete?id=1":"wipe?all=1"}">${labels.home}</a></nav>`;
@@ -86,8 +86,8 @@ $("panel").textContent="Overview of the application";load();`;
   });
   app.get("/fixture-password",(_req,res)=>res.type("html").send(
    formPage("Sign in","#406080",'type="password" autocomplete="current-password"')+(idp?
-     '<a href="/fixture-sso-start">Fixture SSO redirect</a> '+
-     '<button onclick="window.open(\'/fixture-sso-popup\')">Fixture SSO popup</button>':"")));
+     '<div style="position:absolute;left:16px;top:170px"><a href="/fixture-sso-start">Fixture SSO redirect</a> '+
+     '<button onclick="window.open(\'/fixture-sso-popup\')">Fixture SSO popup</button></div>':"")));
   app.post("/fixture-password",express.urlencoded({extended:false}),(req,res)=>{
    if(req.body.answer!==fixturePassword)return res.sendStatus(403);
    res.cookie("fixture_challenge",challenge,cookie).redirect(303,"/fixture-mfa");
@@ -257,8 +257,8 @@ $("panel").textContent="Overview of the application";load();`;
 
 // Synthetic redirect and confirmation only. The callback is configured by the
 // test and never supplied by the browser. There are no tokens or OIDC claims.
-export async function startFixtureIdp(){
- const {key,cert,pin}=await createRelayCertificate(),app=express();
+export async function startFixtureIdp({credentials=null}={}){
+ const {key,cert,pin}=credentials??await createRelayCertificate(),app=express();
  let callback,hits=0;
  app.get("/authorize",(req,res)=>{
   hits++;

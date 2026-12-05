@@ -17,10 +17,10 @@ import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,account,generic=false,allowRequest,attachHuman,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,authorities,account,generic=false,allowRequest,attachHuman,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions}){
  const target=settings(origin,pin);
- if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
+ if(!target.pin||(authorities!==undefined&&!generic)||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
     (generic&&(policyProfile!=="universal"||account!==undefined))||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
@@ -47,7 +47,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
    reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
  // Keep only bounded non-secret counts, never request payloads or user URLs.
  const recentFailures=[];
- let loginResourceFailed=false;
+ let loginResourceFailed=false,deniedOrigin=null;
  const noteRequest=event=>{
    // A same-target document/script server error can leave a healthy viewer
    // showing an incomplete login page. Retain only a binding-local boolean.
@@ -102,7 +102,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
  try{
    requireActive();
    if(universal)spool=await createFileSpool();
-   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest}):
+   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,authorities,onDenied:origin=>{deniedOrigin=origin;},onDiagnostic:noteRequest}):
      await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
@@ -148,9 +148,10 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
            if(mode!=="HUMAN")mode="HUMAN_AUTHENTICATED";
          }else mode=authenticated?(humanVerified?"HUMAN_VERIFIED":"HUMAN_AUTHENTICATED"):"HUMAN";
        }
-     },onControlVerified:()=>{mode="AI";humanVerified=false;humanTenantDigest=null;},
+     },onControlVerified:()=>{proxy.handBack?.();mode="AI";humanVerified=false;humanTenantDigest=null;},
      revokeHuman:async()=>{
        if(typeof human?.revoke!=="function"||await human.revoke()!==true)return false;
+       proxy.verifying?.();
        mode="VERIFYING";
        return true;
      },closeBrowser});
@@ -163,11 +164,11 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
    // The trusted viewer can show progress as soon as the login document commits.
    // A slow DP script should not prevent the viewer from attaching.
    try{await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});}
-   catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");throw error;}
+   catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");if(!deniedOrigin||lifecycle.signal.aborted)throw error;}
    requireActive();
    note("document_committed");
    const attached=Promise.resolve().then(()=>attachHuman({page,tabs,signal:lifecycle.signal,
-     ready:binding.humanReady,loadIssue:()=>loginResourceFailed,
+     ready:binding.humanReady,deniedDestination:()=>deniedOrigin,loadIssue:()=>loginResourceFailed,
      cancelSignIn:binding.cancelHuman,returnControl:async candidate=>{
      await attached;
      return binding.returnControl(candidate);

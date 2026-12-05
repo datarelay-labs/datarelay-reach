@@ -374,3 +374,62 @@ test("member target forms keep generic and DP origins exclusive through admissio
   dp.release();
  }finally{await web.close();await channel.close();}
 });
+
+test("UB12 member console reviews and confirms exact site destinations through the pending workspace",async t=>{
+ const {createBrowserWorkspace}=await import("./browser_workspace.mjs");
+ const checked=[];
+ const {channel}=build({siteConsentEnabled:true,dpPolicy:{...fakePolicy().policy,validateSite:async origin=>{
+  checked.push(origin);
+  return {origin,connectAddress:"93.184.216.34",pin:pinFor(3),certificateMode:"ca"};
+ }}});
+ const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:origin+"/mcp"});
+ const sites={
+  start:member=>member==="alice"?workspace.requestSite():null,
+  has:workspace.hasRequest,decline:workspace.declineRequest,
+  begin:(member,request,profile,prepare)=>workspace.beginSite({connection:"grant",member,request,profile,prepare})
+ };
+ const router=express.Router();
+ let controls,disposed=0,ready=false;
+ router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
+  controls=input;
+  input.onViewer(loginUrl(9));
+  return {policyProfile:"universal",browserControlAvailable:()=>ready,dispose:async()=>{disposed++;}};
+ }}));
+ router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);
+ const web=await serve(router);
+ t.after(()=>web.close());
+ t.after(()=>workspace.close());
+ t.after(()=>channel.close());
+ const alice=cookieOf(await signIn(web,"alice",code("a")));
+ const bob=cookieOf(await signIn(web,"bob",code("b")));
+ const path="/native-login/site-add";
+ const post=(body,cookie=alice,source=origin)=>web.call("POST",path,{headers:{Origin:source,Cookie:cookie},body:form(body)});
+ const start=await post({action:"start"});
+ assert.equal(start.status,303);
+ const requested=new URL(start.headers.location);
+ const request=requested.searchParams.get("request");
+ assert.equal((await web.call("GET",requested.pathname+requested.search,{headers:{Cookie:bob}})).status,404);
+ assert.equal((await post({action:"decline",request},alice,"https://other.test")).status,403);
+ const review=await post({action:"review",request,app:"https://app.test",additional:"https://idp.test\nhttps://assets.test resource"});
+ assert.equal(review.status,200);
+ assert.match(review.text,/https:\/\/app\.test \(app\)/u);
+ assert.match(review.text,/https:\/\/idp\.test \(signin\)/u);
+ assert.match(review.text,/https:\/\/assets\.test \(resource\)/u);
+ const draft=/name="draft" value="([^"]+)"/u.exec(review.text)[1];
+ assert.deepEqual(checked,[],"no network validation before review and confirmation");
+ assert.equal((await post({action:"confirm",request,draft,pin:pinFor(1)})).status,409);
+ assert.equal((await post({action:"confirm",request,draft},bob)).status,404);
+ const confirm=await post({action:"confirm",request,draft});
+ assert.equal(confirm.status,303);
+ assert.equal(confirm.headers.location,loginUrl(9));
+ assert.equal((await post({action:"confirm",request,draft})).status,404);
+ assert.deepEqual(checked,["https://app.test","https://idp.test","https://assets.test"]);
+ assert.deepEqual(controls.profile.authorities.map(({role})=>role),["signin","resource"]);
+ assert.equal(workspace.list()[0].phase,"human_login");
+ const restarted=await controls.restart();
+ assert.equal(restarted.status,"OK");
+ assert.equal(disposed,1);
+ const retry=new URL(restarted.url).searchParams.get("request");
+ assert.equal((await post({action:"decline",request:retry})).status,200);
+ assert.deepEqual(workspace.list(),[]);
+});

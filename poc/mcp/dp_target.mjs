@@ -31,7 +31,7 @@ const nonPublic=list([["10.0.0.0",8],["172.16.0.0",12],["192.168.0.0",16],["100.
 
 function family(ip){return isIP(ip)===6?"ipv6":"ipv4";}
 function normalize(ip){
- const lower=ip.toLowerCase();
+ const lower=isIP(ip)===6?new URL("https://["+ip+"]").hostname.slice(1,-1):ip.toLowerCase();
  const dotted=/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(lower);
  if(dotted&&isIP(dotted[1])===4)return dotted[1];
  const hex=/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(lower);
@@ -128,10 +128,11 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   return true;
  }
 
- async function validate(input,generic){
-  const {hostname,port,ip,trailingDot}=parseAddress(input,{stripTrailingDot:!generic});
+ async function validate(input,mode){
+  const generic=mode==="generic",site=mode==="site";
+  const {hostname,port,ip,trailingDot}=parseAddress(input,{stripTrailingDot:!generic&&!site});
   const origin=new URL("https://"+(isIP(hostname)===6?"["+hostname+"]":hostname)+":"+port).origin;
-  if(generic?!targets.has(input):targets.has(origin)||!hostAllowed(hostname,hosts))
+  if(generic?!targets.has(input):(!site&&targets.has(origin))||!hostAllowed(hostname,hosts))
    throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
   if(trailingDot)throw refuse("DP_ADDRESS_INVALID","DP address is not acceptable");
   let addresses;
@@ -150,6 +151,13 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   if(!observed||typeof observed.pin!=="string"||!PIN.test(observed.pin))throw refuse("DP_TLS_UNREACHABLE","DP did not complete a TLS handshake");
   const key=hostname+":"+port;
   const configuredPin=targets.get(origin);
+  if(site){
+   const exactAuthority=new URL(origin).hostname+":"+port;
+   const approved=[configuredPin,pins.get(key),pins.get(exactAuthority)].filter(pin=>pin!==undefined);
+   if(!observed.authorized||!observed.hostnameOk||approved.some(pin=>pin!==observed.pin))
+    throw refuse("DP_TLS_UNTRUSTED","DP certificate is not trusted");
+   return Object.freeze({origin,connectAddress,pin:observed.pin,operatorPin:approved.length>0,certificateMode:"ca"});
+  }
   let source;
   if(generic&&configuredPin===observed.pin)source="operator";
   else if((!generic||configuredPin===undefined)&&observed.authorized===true&&observed.hostnameOk===true)source="ca";
@@ -158,5 +166,45 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   settings(origin,observed.pin);
   return Object.freeze({origin,connectAddress,pin:observed.pin,source});
  }
- return Object.freeze({validate:input=>validate(input,false),validateGeneric:input=>validate(input,true)});
+ return Object.freeze({validate:input=>validate(input,"dp"),validateGeneric:input=>validate(input,"generic"),
+   validateSite:input=>validate(canonicalSiteOrigin(input),"site")});
+}
+
+
+export function canonicalSiteOrigin(input){
+ parseAddress(input);
+ if(!/^https:\/\//u.test(input)||input.includes("\\"))
+  throw refuse("DP_ADDRESS_INVALID","HTTPS origin required");
+ const origin=new URL(input).origin;
+ if(input!==origin&&input!==origin+"/")
+  throw refuse("DP_ADDRESS_INVALID","Canonical HTTPS origin required");
+ return origin;
+}
+
+// Each additional line is an HTTPS origin, optionally followed by its role.
+export function parseSiteConsent(app,additional){
+ if(typeof additional!=="string"||additional.length>2500)
+  throw refuse("DP_ADDRESS_INVALID","Too many destinations");
+ const entries=[{origin:canonicalSiteOrigin(app),role:"app"}];
+ for(const line of additional.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean)){
+  const [input,role="signin",extra]=line.split(/[ \t]+/u);
+  if(entries.length>=9||extra!==undefined||!["signin","resource"].includes(role))
+   throw refuse("DP_ADDRESS_INVALID","Invalid destination or role");
+  const origin=canonicalSiteOrigin(input);
+  if(entries.some(entry=>entry.origin===origin))
+   throw refuse("DP_ADDRESS_INVALID","Duplicate destination");
+  entries.push({origin,role});
+ }
+ return entries;
+}
+
+export async function validateSiteConsent(entries,validate){
+ const [app,...authorities]=await Promise.all(entries.map(async({origin,role})=>{
+  const validated=await validate(origin);
+  // Preserve an operator pin on any authority. Public dependencies would
+  // otherwise use Chromium CA trust only.
+  const {pin,operatorPin,...destination}=validated;
+  return {...destination,role,...(role==="app"||operatorPin?{pin}:{})};
+ }));
+ return {...app,authorities};
 }

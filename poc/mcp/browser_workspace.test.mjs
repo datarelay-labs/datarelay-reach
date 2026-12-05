@@ -251,3 +251,48 @@ test("UB12 native registry IDs replace the fallback and stale routes stay bound 
  assert.equal(workspace.resolve(site.id,first.id,true),null);
  assert.equal(workspace.resolve(site.id,undefined,true).ui,second.ui);
 });
+
+test("UB12 trusted consent decline and restart are site-local and hand-back gates dispatch",async t=>{
+ let reserved=0;
+ const {workspace,primary}=fixture(t,{
+  reserve:()=>{reserved++;return true;},release:()=>{reserved--;}
+ });
+ const requested=workspace.requestSite();
+ const request=new URL(requested.url).searchParams.get("request");
+ assert.equal(workspace.hasRequest("other",request),false);
+ assert.equal(workspace.declineRequest("other",request),null);
+ const pending=workspace.beginSite({connection:"connection",member:"member",request,
+  profile:{origin:"https://two.test",authorities:[{origin:"https://idp.test",role:"signin"}]},
+  prepare:({profile,restart,verify})=>{
+   assert.equal(profile.authorities[0].role,"signin");
+   siteRestart=restart;
+   handBack=verify;
+   binding.ready=false;
+   return binding;
+  }});
+ const binding=fakeBinding("two");
+ let siteRestart,handBack,finish;
+ await pending.binding;
+ assert.equal(workspace.hasRequest("member",request),false);
+ const verifying=handBack(()=>new Promise(resolve=>{finish=()=>{binding.ready=true;resolve(true);};}));
+ await Promise.resolve();
+ assert.equal(workspace.list().find(site=>site.site_id===pending.site_id).phase,"verifying");
+ assert.equal(workspace.resolve(pending.site_id,undefined,true),null);
+ assert.ok(workspace.resolve(primary.id,undefined,true));
+ finish();
+ assert.equal(await verifying,true);
+ assert.ok(workspace.resolve(pending.site_id,undefined,true));
+ await workspace.closeSite(pending.site_id);
+
+ const unready=workspace.requestSite();
+ const next=workspace.beginSite({connection:"connection",member:"member",request:new URL(unready.url).searchParams.get("request"),
+  profile:{origin:"https://two.test"},prepare:({restart})=>{siteRestart=restart;return fakeBinding("retry");}});
+ await next.binding;
+ const retry=await siteRestart();
+ assert.equal(retry.status,"OK");
+ assert.notEqual(retry.site_id,next.site_id);
+ assert.equal(reserved,1);
+ assert.equal(await workspace.declineRequest("member",new URL(retry.url).searchParams.get("request")),true);
+ assert.equal(reserved,0);
+ assert.ok(workspace.resolve(primary.id,undefined,true));
+});

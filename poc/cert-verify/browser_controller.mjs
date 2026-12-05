@@ -6,7 +6,7 @@ import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,profileKey,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,profileKey,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -44,6 +44,21 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
     };
     return review?review.router(req,res,route):route();
    },
+   ...(typeof siteConsent==="function"&&policyProfile==="universal"?{
+     siteConsentRouter:sites=>siteConsent({sites,prepare:async({profile,signal,owner,onEnded,onViewer,verify,restart})=>{
+       if(closed||signal.aborted)throw Error("Native login admission unavailable");
+       return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
+         authorities:profile.authorities,generic:true,policyProfile,signal,loginTtlMs,sessionTtlMs,
+         idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:()=>{onEnded();},
+         attachHuman:async({page,tabs,signal,ready,loadIssue,deniedDestination,cancelSignIn,returnControl})=>{
+           if(closed||signal.aborted)throw Error("Native login admission unavailable");
+           const lease=human.attach({page,tabs,signal,owner,ready,loadIssue,deniedDestination,cancelSignIn,
+             restart,secondary:true,returnControl:candidate=>verify(()=>returnControl(candidate)),generic:true});
+           onViewer(url.origin+"/native-login/"+lease.id+"/");
+           return lease;
+         }});
+     }})
+   }:{}),
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
    approve:async(request,context)=>{
      if(closed||request?.resource!==resource||!(request.signal instanceof AbortSignal)||request.signal.aborted)

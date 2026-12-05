@@ -196,7 +196,12 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    }
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
- return Object.freeze({provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,clientMetadataSupported:cimd!==null,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
+ return Object.freeze({
+  hasGrant:id=>{
+   const grant=grants.get(id);
+   return !closed&&!!grant&&grant.invalidated!==true&&grant.expires>now();
+  },
+  provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,clientMetadataSupported:cimd!==null,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();for(const c of refreshFlights.values())c.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();

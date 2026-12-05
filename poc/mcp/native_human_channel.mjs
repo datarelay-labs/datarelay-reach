@@ -19,6 +19,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    throw Error("Trusted human origin and authenticator required");
  const loginScript=loginScriptFor(continueUrl);
  const genericLoginScript=loginScriptFor(continueUrl,true);
+ const secondaryLoginScript=loginScriptFor(null,true);
  const router=express.Router(),active=new Map();
  let closed=false;
  // Secret-free viewer lifecycle (names and counters only), so a stuck sign-in can be explained from the service log.
@@ -48,12 +49,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,generic=false}){
+ function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,deniedDestination=null,restart=null,secondary=false,generic=false}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,generic,
+   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,deniedDestination,restart,secondary,generic,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
@@ -188,7 +189,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  });
  router.get("/:id/view.js",async(req,res)=>{
    const entry=await admitted(req);
-   return entry?res.type("js").send(entry.generic?genericLoginScript:loginScript):res.sendStatus(404);
+   return entry?res.type("js").send(entry.secondary?secondaryLoginScript:entry.generic?genericLoginScript:loginScript):res.sendStatus(404);
  });
  router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
  router.get("/:id/ready",async(req,res)=>{
@@ -202,6 +203,10 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    // this advisory, and only while authentication is still unverified.
    if(!ready)try{
      if(entry.loadIssue?.()===true)res.set("X-ISOC-Login-Load","upstream-error");
+   }catch{}
+   if(entry.restart)try{
+     const denied=new URL(entry.deniedDestination?.());
+     if(denied.protocol==="https:")res.set("X-ISOC-Denied-Origin",denied.origin);
    }catch{}
    return res.sendStatus(ready?204:425);
  });
@@ -315,6 +320,17 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      return res.sendStatus(complete&&verified===true?204:409);
    }catch{return res.sendStatus(409);}
    finally{entry.returning=false;}
+ });
+ router.post("/:id/restart",async(_req,res)=>{
+   const entry=res.locals.human;
+   if(!entry?.enabled||entry.returning||!entry.restart||!entry.deniedDestination?.())return res.sendStatus(404);
+   try{
+     if(!await end(entry))return res.sendStatus(409);
+     const pending=await entry.restart();
+     if(pending?.status!=="OK")return res.sendStatus(409);
+     const url=new URL(pending.url);
+     return res.json({path:url.pathname+url.search});
+   }catch{return res.sendStatus(409);}
  });
  router.post("/:id/cancel",async(_req,res)=>{
    const entry=res.locals.human;

@@ -150,3 +150,34 @@ test("the approved profile key stays bound to the admitted target across a profi
   assert.equal(controller.approvedProfileKey(request),undefined);
  }finally{await controller.close();}
 });
+
+test("UB12 trusted site allocation forwards the authority set and opens an independent viewer",async t=>{
+ const resource="https://fixture.invalid/mcp";
+ const owner="alice";
+ const signal=new AbortController().signal;
+ const page={};
+ const authorities=[{origin:"https://idp.example",connectAddress:"93.184.216.35",role:"signin",certificateMode:"ca"}];
+ const profile={origin:"https://app.example",pin:"sha256//"+Buffer.alloc(32).toString("base64"),
+   connectAddress:"93.184.216.34",authorities};
+ let prepare,viewerUrl;
+ const controller=createPlaywrightController({resource,policyProfile:"universal",loginTtlMs:5000,sessionTtlMs:30000,
+   authorizeOwner:async()=>owner,ownerChannelReady:async()=>true,
+   admit:async()=>assert.fail("secondary site must use its own workspace reservation"),
+   publishLogin:async()=>assert.fail("secondary viewer must not resume OAuth enrollment"),
+   siteConsent:options=>{prepare=options.prepare;return ()=>{};},
+   openBinding:async options=>{
+     assert.equal(options.generic,true);
+     assert.equal(options.signal,signal);
+     assert.equal(options.origin,profile.origin);
+     assert.equal(options.authorities,authorities);
+     const lease=await options.attachHuman({page,signal,ready:async()=>true,cancelSignIn:()=>{},
+       returnControl:async()=>true});
+     return {dispose:lease.close};
+   }});
+ t.after(()=>controller.close());
+ controller.siteConsentRouter({});
+ const binding=await prepare({profile,signal,owner,onEnded:()=>{},onViewer:url=>{viewerUrl=url;},
+   verify:async returned=>await returned(),restart:()=>{}});
+ assert.match(viewerUrl,/^https:\/\/fixture\.invalid\/native-login\/[0-9a-f-]{36}\/$/u);
+ assert.equal(await binding.dispose(),true);
+});

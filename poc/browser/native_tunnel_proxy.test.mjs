@@ -203,3 +203,109 @@ test("UB11 stalled TLS preflight returns 403 without a Chromium dial",{timeout:1
    await new Promise(resolve=>server.close(resolve));
  }
 });
+
+test("UB12 multi-authority CONNECT admits exact destinations and retires sign-in sockets",{timeout:10000},async t=>{
+ const peers=new Set();
+ let dials=0;
+ const server=net.createServer(socket=>{
+   dials++;
+   peers.add(socket);
+   socket.once("close",()=>peers.delete(socket));
+ });
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ t.after(async()=>{
+   for(const peer of peers)peer.destroy();
+   await new Promise(resolve=>server.close(resolve));
+ });
+ const port=server.address().port;
+ const app="app.example:"+port,idp="idp.example:"+port,resource="assets.example:"+port;
+ const denied=[];
+ const profile=(authority,role)=>({origin:"https://"+authority,role,certificateMode:"ca",connectAddress:"127.0.0.1"});
+ const tunnel=await openNativeTunnelProxy({origin:"https://"+app,connectAddress:"127.0.0.1",
+   authorities:[profile(resource,"resource")],onDenied:origin=>denied.push(origin)});
+ t.after(()=>tunnel.close());
+ assert.ok(!tunnel.args.some(arg=>arg.startsWith("--ignore-certificate-errors")));
+ async function connect(authority,authenticated=true){
+   const url=new URL(tunnel.proxy.server);
+   const socket=net.connect(Number(url.port),url.hostname);
+   const auth=Buffer.from(tunnel.proxy.username+":"+tunnel.proxy.password).toString("base64");
+   socket.write("CONNECT "+authority+" HTTP/1.1\r\n"+(authenticated?"Proxy-Authorization: Basic "+auth+"\r\n":"")+"\r\n");
+   const [bytes]=await once(socket,"data");
+   return {socket,status:Number(bytes.toString().split(" ")[1])};
+ }
+ const unauthenticated=await connect(idp,false);
+ assert.equal(unauthenticated.status,407);
+ unauthenticated.socket.destroy();
+ assert.deepEqual(denied,[]);
+ assert.equal(await connectStatus(tunnel,idp),403);
+ assert.deepEqual(denied,["https://"+idp]);
+ assert.equal(dials,0);
+ tunnel.admit(profile(idp,"signin"));
+ assert.throws(()=>tunnel.admit(profile(idp,"resource")));
+ tunnel.verifying();
+ const active=await connect(idp);
+ assert.equal(active.status,200);
+ const appTunnel=await connect(app),resourceTunnel=await connect(resource);
+ assert.equal(appTunnel.status,200);
+ assert.equal(resourceTunnel.status,200);
+ const idpClosed=once(active.socket,"close");
+ tunnel.handBack();
+ await idpClosed;
+ assert.equal(await connectStatus(tunnel,idp),403);
+ assert.equal(await connectStatus(tunnel,"unapproved.example:"+port),403);
+ assert.equal(dials,3);
+ assert.equal(appTunnel.socket.destroyed,false);
+ assert.equal(resourceTunnel.socket.destroyed,false);
+ const resourceClosed=once(resourceTunnel.socket,"close");
+ tunnel.removeAuthority(resource);
+ await resourceClosed;
+ assert.equal(await connectStatus(tunnel,resource),403);
+ assert.equal(dials,3);
+ appTunnel.socket.destroy();
+});
+
+test("UB12 replaced authority cannot reuse the stale generation after TLS preflight",{timeout:10000},async t=>{
+ const dir=mkdtempSync(join(tmpdir(),"isoc-tunnel-generation-"));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const leaf=certificate(dir,"idp","fixture.invalid",1);
+ const server=tls.createServer(leaf);
+ let dials=0;
+ const peers=new Set();
+ server.on("connection",socket=>{
+   dials++;
+   peers.add(socket);
+   socket.once("close",()=>peers.delete(socket));
+ });
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ t.after(async()=>{
+   for(const peer of peers)peer.destroy();
+   await new Promise(resolve=>server.close(resolve));
+ });
+ const authority="fixture.invalid:"+server.address().port;
+ const entry={origin:"https://"+authority,pin:leaf.pin,role:"signin",certificateMode:"ca",connectAddress:"127.0.0.1"};
+ const tunnel=await openNativeTunnelProxy({origin:"https://app.example",connectAddress:"127.0.0.1",authorities:[entry]});
+ t.after(()=>tunnel.close());
+ const connect=tls.connect;
+ const interception=t.mock.method(tls,"connect",(...args)=>{
+   const socket=connect(...args);
+   socket.once("close",()=>{
+     tunnel.removeAuthority(authority);
+     tunnel.admit(entry);
+   });
+   return socket;
+ });
+ const proxy=new URL(tunnel.proxy.server);
+ const client=net.connect(Number(proxy.port),proxy.hostname);
+ const auth=Buffer.from(tunnel.proxy.username+":"+tunnel.proxy.password).toString("base64");
+ let response="";
+ client.on("data",chunk=>{response+=chunk;});
+ client.write("CONNECT "+authority+" HTTP/1.1\r\nProxy-Authorization: Basic "+auth+"\r\n\r\n");
+ await once(client,"close");
+ interception.mock.restore();
+ assert.equal(response,"");
+ assert.equal(dials,1,"only the preflight dial reached the previous generation");
+ assert.equal(await connectStatus(tunnel,authority),200);
+ assert.equal(dials,3,"a replacement requires a fresh preflight and upstream connection");
+});

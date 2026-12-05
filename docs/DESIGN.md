@@ -43,6 +43,16 @@ Playwright MCP is a selective reuse reference, not a second mandatory server or 
 
 Do not reopen broad platform selection: Steel/OpenBrowser/Popcorn/Browserless/Browserbase, agent-browser, Stagehand, Browser Use, noVNC/KasmVNC and a separate Browser Fleet are not dependencies; historical research remains reference material. WebRTC, MCP Apps, Chrome DevTools MCP, generic API discovery, personal installation and commercial rollout are later/conditional on an evidenced need, not first-product prerequisites. No always-on viewer, co-browsing or standalone Control Manager. Do not add speculative product-security policy or weaken existing mandatory service safeguards.
 
+### Trusted site consent and native SSO destinations
+
+Batch 4 assumes member pre-admission pending owner confirmation. A signed-in member opens a one-use site request from MCP or starts one in the member console. Before the browser opens, the member reviews and confirms the canonical HTTPS app origin and the exact sign-in and resource origins. The service validates all resolved addresses against operator egress rules and probes TLS at the selected numeric address. Each site uses its own browser context, authenticated loopback tunnel, spool and viewer lease. Redirects, popups and page content never admit additional destinations.
+
+The CONNECT tunnel uses the confirmed authority set and dials the validated numeric address while Chromium keeps the original hostname and SNI. Sign-in authorities stay available during login and verification. The explicit hand-back verifies the selected app page, then removes sign-in authorities and closes their pending and established tunnels before AI dispatch. App and explicitly admitted resource authorities remain. P5 must verify whether each real application needs any of its IdP origins for silent renewal after hand-back.
+
+A denied CONNECT receives 403 before an upstream dial. The viewer shows only the denied origin and lets the member restart consent and explicitly add it. Restart closes the pending site and starts a fresh login. It never replays credentials, a SAML POST or an OIDC callback.
+
+The first multi-authority path requires a CA-valid app and launches Chromium without a certificate exception flag. It retains app key preflight, and independently configured operator pins remain required. Pin-less IdPs and resources use Chromium's native CA and hostname verification of the actual TLS connection. The process-wide Chromium SPKI exception remains confined to the original single-authority path for privately pinned apps. See the UB11 note below for the separate-preflight limitation.
+
 ### Immediate transport remediation (UB11, measured 2026-12-05)
 
 Measured on dev-atlas, same Chromium, credential-free `/` of aio.isoc.ooo, tool `poc/browser/native_transport_probe.mjs` (modes native, h2, h1, relay, relay_pool, tunnel):

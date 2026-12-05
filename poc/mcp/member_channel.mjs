@@ -7,6 +7,7 @@
 // MCP/OAuth exchange and never reaches the model client; DP passwords are never
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
+import {createSiteConsent} from "./site_consent.mjs";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 
 
@@ -45,9 +46,10 @@ function keyForProfile(profile){
 }
 
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
-  genericEnabled=false,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
+  genericEnabled=false,siteConsentEnabled=false,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||(genericEnabled&&typeof dpPolicy.validateGeneric!=="function")||
+    (siteConsentEnabled&&typeof dpPolicy.validateSite!=="function")||
     ![loginTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>64||
     ![maxConsolesPerMember,maxPendingPerMember,maxFailures].every(value=>Number.isSafeInteger(value)&&value>0&&value<=64)||
@@ -117,6 +119,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
     '<label>Approved HTTPS origin <input name="genericOrigin" type="url" required></label> <button>Save web application</button></form>':"")+
    (typeof res.locals.browserReviewPath==="string"?'<p><a href="'+res.locals.browserReviewPath+'">Review browser reads</a></p>':"")+
+   (siteConsentEnabled&&res.locals.siteConsentEnabled?'<form method="post" action="/native-login/site-add"><button name="action" value="start">Add a site</button></form>':"")+
    "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
  });
@@ -183,6 +186,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  function liveConsole(member){sweep();for(const entry of consoles.values())if(entry.member===member)return true;return false;}
 
  return Object.freeze({
+  ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,...options})}:{}),
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
   // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.

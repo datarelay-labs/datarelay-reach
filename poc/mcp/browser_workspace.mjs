@@ -50,13 +50,19 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    url.searchParams.set("request",ticket);
    return {status:"OK",site_id:site.id,url:url.href};
  }
+ function pendingSite(confirmedMember,request){
+   if(closed||confirmedMember!==member||typeof request!=="string")return null;
+   const site=[...sites.values()].find(s=>s.request?.ticket===request);
+   if(!site)return null;
+   if(site.request.expires<=now()){void closeSite(site);return null;}
+   return site;
+ }
  // Batch 4 calls this only after trusted member sign-in and destination approval.
  // The ticket is an intent, not authority to choose a target or to obtain browser control.
  function beginSite({connection,member:confirmedMember,request,profile,prepare}){
    if(closed||connection!==owner||confirmedMember!==member||typeof request!=="string")return null;
-   const site=[...sites.values()].find(s=>s.request?.ticket===request);
+   const site=pendingSite(confirmedMember,request);
    if(!site)return null;
-   if(site.request.expires<=now()){void closeSite(site);return null;}
    const origin=new URL(profile.origin);
    if(origin.protocol!=="https:"||origin.origin!==profile.origin||typeof prepare!=="function")throw Error("Trusted site profile required");
    site.request=null;
@@ -64,10 +70,12 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    site.phase="human_login";
    site.binding=Promise.resolve().then(()=>{
      if(site.controller.signal.aborted)return null;
-     return prepare({profile:site.profile,signal:site.controller.signal,onEnded:()=>void closeSite(site)});
+     return prepare({profile:site.profile,signal:site.controller.signal,onEnded:()=>void closeSite(site),
+       verify:handBack=>result.verify(handBack),
+       restart:async()=>site.phase==="human_login"&&await closeSite(site)?requestSite():null});
    });
    site.binding.catch(()=>void closeSite(site));
-   return Object.freeze({site_id:site.id,binding:site.binding,verify:async()=>{
+   const result=Object.freeze({site_id:site.id,binding:site.binding,cancel:()=>closeSite(site),verify:async(handBack=null)=>{
      if(closed||site.phase!=="human_login")return false;
      site.phase="verifying";
      try{
@@ -78,6 +86,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
          void closeSite(site);
          return false;
        }
+       if(handBack&&await handBack()!==true){void closeSite(site);return false;}
        const ready=await bindingReadiness(binding);
        if(site.phase!=="verifying")return false;
        if(ready===null){void closeSite(site);return false;}
@@ -88,6 +97,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        return true;
      }catch{void closeSite(site);return false;}
    }});
+   return result;
  }
  function pages(site){
    return site.listPages?new Map(site.listPages().map(({id,ui})=>[id,ui])):site.pages;
@@ -111,6 +121,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  return Object.freeze({
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
    requestSite,beginSite,resolve,
+   hasRequest:(member,request)=>pendingSite(member,request)!==null,
+   declineRequest:(member,request)=>{
+     const site=pendingSite(member,request);
+     return site?closeSite(site):null;
+   },
    // Manual registration for bindings without a native registry.
    addPage:(id,ui)=>{
      const site=sites.get(id);
