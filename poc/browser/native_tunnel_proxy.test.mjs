@@ -4,7 +4,7 @@ import net from "node:net";
 import tls from "node:tls";
 import {execFileSync} from "node:child_process";
 import {createHash,X509Certificate} from "node:crypto";
-import {mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -86,7 +86,16 @@ function certificate(dir,name,hostname,days){
  const key=join(dir,name+".key"),csr=join(dir,name+".csr"),cert=join(dir,name+".pem");
  execFileSync("openssl",["req","-new","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-nodes",
    "-subj","/CN="+hostname,"-keyout",key,"-out",csr],{stdio:"ignore"});
- execFileSync("openssl",["x509","-req","-in",csr,"-signkey",key,"-days",String(days),"-out",cert],{stdio:"ignore"});
+ if(days>0)execFileSync("openssl",["x509","-req","-in",csr,"-signkey",key,"-days",String(days),"-out",cert],{stdio:"ignore"});
+ else{
+   // `-days` must be positive on current OpenSSL, so an already expired leaf is issued with fixed dates.
+   const db=join(dir,name+"-db"),config=join(dir,name+".cnf");
+   mkdirSync(db);writeFileSync(join(db,"index.txt"),"");writeFileSync(join(db,"serial"),"01\n");
+   writeFileSync(config,["[ca]","default_ca=c","[c]","database="+join(db,"index.txt"),"new_certs_dir="+db,
+     "serial="+join(db,"serial"),"default_md=sha256","policy=p","unique_subject=no","[p]","commonName=supplied",""].join("\n"));
+   execFileSync("openssl",["ca","-selfsign","-batch","-notext","-config",config,"-keyfile",key,"-in",csr,
+     "-startdate","20200101000000Z","-enddate","20200102000000Z","-out",cert],{stdio:"ignore"});
+ }
  const data=readFileSync(cert);
  const spki=new X509Certificate(data).publicKey.export({type:"spki",format:"der"});
  return {key:readFileSync(key),cert:data,pin:"sha256//"+createHash("sha256").update(spki).digest("base64")};
