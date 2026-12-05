@@ -43,3 +43,22 @@ tools.push(["artifact_list","List the current browser session's file and capture
 
 export const browserTools=Object.freeze(tools.map(([operation,description,inputSchema])=>
  Object.freeze({operation,name:["file_put","artifact_list"].includes(operation)?operation:"browser_"+operation,description,inputSchema})));
+
+const handle={type:"string",format:"uuid"};
+export const workspaceTools=Object.freeze([
+ {name:"site_list",description:"List sites, their sign-in state and available page handles",inputSchema:model()},
+ {name:"site_add",description:"Request a site. Open the returned trusted service URL to approve the destination and sign in",inputSchema:model()},
+ {name:"site_close",description:"Close one site and remove its browser state and files",inputSchema:model({site_id:handle})}
+]);
+const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);
+export function browserRoute(name){
+ if(siteTools.has(name))return "site";
+ return name.startsWith("browser_")?"page":null;
+}
+export function routedBrowserTool(tool){
+ const route=browserRoute(tool.name);
+ if(!route)return tool;
+ const schema=tool.inputSchema;
+ return {...tool,inputSchema:{...schema,properties:{...schema.properties,site_id:handle,
+   ...(route==="page"?{page_id:handle}:{})}}};
+}

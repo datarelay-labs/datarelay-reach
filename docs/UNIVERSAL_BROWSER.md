@@ -135,10 +135,18 @@ For a generic target, the viewer enables Return control once the approved origin
 | Gate | Observable condition |
 |---|---|
 | UB11 | Native network compatibility: on the exact candidate, repeated credential-free actual pre-login on the same host shows the login input with latency within 10% of direct Chromium, no ISOC-attributable resource failure, and upstream failures (for example the aio KIX 522) reported separately with cf-ray and curl reproduction; never counted as PASS or as ISOC failure. Tool: `native_transport_probe.mjs`. |
-| UB12 | Multi-site workflow: independently authenticate Stellar and two distinct other actual apps, at least one real SAML/OIDC app with external IdP; native redirects/popups/MFA when used and return to authorized application. Switch explicit site/tab handles and complete a requested workflow without product-specific core code or unnecessary re-login. |
+| UB12 | Multi-site workflow: independently authenticate Stellar and two distinct other actual apps, at least one real SAML/OIDC app with external IdP; native redirects/popups/MFA when used and return to authorized application. Switch explicit site/tab handles and complete a requested workflow without product-specific core code or unnecessary re-login. Batch 2 registry and routing are covered with fake bindings and in-memory MCP. Real acceptance NOT RUN. |
 | UB13 | Native sign-in and AI-exclusive hand-back: user alone completes required native login/MFA/SSO in temporary viewer, ordered input drain and server-side viewer/input revocation at explicit hand-back, same authenticated context available only to AI for authorized work. User can stop/revoke; reauthenticate only if required. No repeating takeover acceptance. |
 | UB14 | Valid-session reuse: ordinary client disconnect/reconnect and site switching retain authorized native sessions; real expiry/logout/revocation correctly ends relevant session. |
 | UB15 | Client delivery: original capture and real upload/download roundtrip used in actual ChatGPT and Claude; documents made by AI client, no custom report engine. |
+
+Batch 2 workspace tools
+
+- `site_list({})` lists site handles, approved origins, phases and page handles available to AI.
+- `site_add({})` reserves one pending site and returns its handle and a one-use, expiring service URL. The trusted consent and native sign-in flow for this URL is a Batch 4 integration point.
+- `site_close({site_id})` closes the selected site and its files. `logout({site_id})` also targets that site. The legacy single-site `logout({})` keeps its existing behavior.
+- `browser_*` tools accept `site_id` and `page_id`. Supply each selector when its scope has multiple eligible choices. A batch runs on one page. Native tab discovery and viewer switching are Batch 3 integration points.
+- `authenticate`, `auth_status`, `artifact_list`, `artifact_fetch`, `artifact_view` and `file_put` accept `site_id`. Workspace results identify their site, and page-scoped results identify their page. Artifact URIs use `isoc-artifact://<kind>/<site_id>/<id>` in workspace mode, with the existing chunk offsets. Legacy single-site calls retain their original URIs.
 
 Universal page requests and responses stream through Chromium without relay body caps. Artifact upload and download limits still apply to files. A foreign redirect retains the application's redirect response and fails when Chromium attempts the foreign connection. Server errors and request failures come from browser events. The TLS preflight and Chromium authenticate separate connections, with the remaining certificate-change risk described in [DESIGN](DESIGN.md#immediate-transport-remediation-ub11-measured-2026-12-05).
 

@@ -3,10 +3,10 @@ import {mimeValue} from "../browser/file_spool.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
-import {browserTools} from "./browser_tools.mjs";
+import {browserRoute,browserTools,routedBrowserTool,workspaceTools} from "./browser_tools.mjs";
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -29,7 +29,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
  ].join(" "):undefined;
- const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact?{resources:{}}:{})},instructions});
+ const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact||workspace?{resources:{}}:{})},instructions});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
  let promotedBusy=false,promotedTimedOut=false,operationTimedOut=false;
@@ -209,19 +209,14 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(read.status==="ARTIFACT_READ_BUSY")return read;
    return read.status==="OK"&&read.resource.uri===uri?read.resource:null;
  }
- if(readArtifact){
-   server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
-   server.setRequestHandler(ReadResourceRequestSchema,async({params})=>{
-     const scheme=[artifactScheme,downloadScheme,...(universal?[uploadScheme]:[])].find(s=>params.uri.startsWith(s));
-     const resource=scheme?await artifactResource(params.uri,scheme):null;
-     if(resource?.status==="ARTIFACT_READ_BUSY")throw new McpError(ErrorCode.InternalError,"Artifact read busy; fetch large artifacts in chunks with artifact_fetch",{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
-     if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
-     return {contents:[resource]};
-   });
+ async function readResource({params}){
+   const scheme=[artifactScheme,downloadScheme,...(universal?[uploadScheme]:[])].find(s=>params.uri.startsWith(s));
+   const resource=scheme?await artifactResource(params.uri,scheme):null;
+   if(resource?.status==="ARTIFACT_READ_BUSY")throw new McpError(ErrorCode.InternalError,"Artifact read busy; fetch large artifacts in chunks with artifact_fetch",{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
+   if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
+   return {contents:[resource]};
  }
- server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:schemes?
-   listed.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):listed}));
- server.setRequestHandler(CallToolRequestSchema,async({params},context)=>{
+ async function callTool({params},context,pageUi=null){
    const args=params.arguments??{};
    const started=Date.now();
    if(readArtifact&&(params.name==="artifact_fetch"||params.name==="artifact_view")){
@@ -246,8 +241,9 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          // A renderer that stays alive but stops answering must not hold the operation, and the member's HTTP
          // request, until browser expiry: the operation has its own deadline. Its late result is discarded, and the
          // binding is invalidated so the bearer is revoked and the slot is freed by the normal terminal cleanup.
+         const ui=pageUi??browserUi;
          const operation=Promise.resolve().then(()=>browserTool.operation==="snapshot"&&emptyArgs(args)?
-           browserUi.snapshot():browserUi[browserTool.operation](args));
+           ui.snapshot():ui[browserTool.operation](args));
          result=await withOperationDeadline(operation);
          if(result===operationExpired){
            invalidateOperation();
@@ -330,7 +326,160 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      if(lifecycle&&["authenticate","logout"].includes(params.name))gateway.recordLifecycle(params.name,body.status,started);
    }
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
+ }
+ const local={listed,callTool,readResource,close:()=>gateway.close()};
+ const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,
+   createSiteServer:(binding,site)=>createBrowserMcpServer(binding.proof,{
+     browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
+     browserControlAvailable:binding.browserControlAvailable,browserOperationTimeoutMs,
+     logoutBrowser:()=>workspace.closeSite(site.id),
+     onInvalidated:()=>void workspace.closeSite(site.id),onAudit:event=>onAudit({...event,site_id:site.id})
+   }).handlers}):local;
+ if(readArtifact||workspace){
+   server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
+   server.setRequestHandler(ReadResourceRequestSchema,handlers.readResource);
+ }
+ server.setRequestHandler(ListToolsRequestSchema,async()=>{
+   const tools=await (handlers.listTools?.()??listed);
+   return {tools:schemes?tools.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):tools};
  });
- server.onclose=()=>{transportClosed=true;gateway.close();};
- return {server,gateway};
+ server.setRequestHandler(CallToolRequestSchema,handlers.callTool);
+ server.onclose=handlers.close;
+ return {server,gateway:workspace?Object.freeze({...gateway,close:handlers.close}):gateway,handlers};
+}
+
+const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|download|upload)\/)/u,"$1"+site+"/");
+const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]});
+
+function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,createSiteServer}){
+ const children=new Map();
+ let closed=false;
+ async function serverFor(site){
+   if(site===primarySite)return local;
+   if(!children.has(site)){
+     const remove=()=>{
+       const entry=children.get(site);
+       children.delete(site);
+       if(entry)void entry.child.then(child=>child?.close());
+     };
+     const child=site.binding.then(binding=>closed||!workspace.live({site})?null:createSiteServer(binding,site))
+       .catch(()=>{void workspace.closeSite(site.id);return null;});
+     children.set(site,{child,remove});
+     site.controller.signal.addEventListener("abort",remove,{once:true});
+   }
+   return children.get(site).child;
+ }
+ const stillLive=route=>!closed&&workspace.live(route);
+ async function closeSite(id){
+   const cleanup=workspace.closeSite(id);
+   if(!cleanup)return toolResult({status:"SITE_UNAVAILABLE"});
+   workspace.qualify();
+   const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
+   return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",site_id:id});
+ }
+ function annotate(result,{site,page},name){
+   const scope={site_id:site.id,...(page===undefined?{}:{page_id:page})};
+   function artifact(item){
+     if(typeof item?.uri==="string"&&item.uri.startsWith("isoc-artifact://")){
+       item.uri=qualifiedUri(item.uri,site.id);
+       Object.assign(item,scope);
+     }
+   }
+   function data(value){
+     artifact(value);
+     if(Array.isArray(value?.artifacts))value.artifacts.forEach(artifact);
+     if(Array.isArray(value?.downloads))value.downloads.forEach(artifact);
+     if(Array.isArray(value?.results))for(const step of value.results){
+       artifact(step.data);
+       if(Array.isArray(step.data?.downloads))step.data.downloads.forEach(artifact);
+     }
+   }
+   let hasText=false;
+   const content=result.content.map(item=>{
+     if(item.type==="resource_link")return {...item,uri:qualifiedUri(item.uri,site.id)};
+     if(item.type==="resource")return {...item,resource:{...item.resource,uri:qualifiedUri(item.resource.uri,site.id)}};
+     if(item.type!=="text")return item;
+     hasText=true;
+     const body=JSON.parse(item.text);
+     if(name==="artifact_fetch"||name==="artifact_view")artifact(body);
+     else if(browserRoute(name))data(body.data);
+     return {...item,text:JSON.stringify({...body,...scope})};
+   });
+   if(!hasText)content.push({type:"text",text:JSON.stringify({status:"OK",...scope})});
+   return {...result,content};
+ }
+ return {
+   listTools:async()=>{
+     if(closed)return [];
+     const primary=workspace.live({site:primarySite})?local.listed:[];
+     const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool)]));
+     for(const {site_id} of workspace.list()){
+       const route=workspace.resolve(site_id,undefined,false);
+       if(!route||route.site===primarySite)continue;
+       const child=await serverFor(route.site);
+       if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool));
+     }
+     return [...tools.values(),...workspaceTools];
+   },
+   callTool:async(request,context)=>{
+     if(closed)return toolResult({status:"AUTH_REQUIRED"});
+     const {name}=request.params,args=request.params.arguments??{};
+     if(name==="site_list"||name==="site_add"){
+       if(Object.keys(args).length)return toolResult({status:"INVALID_INPUT"});
+       return toolResult(name==="site_add"?workspace.requestSite():{status:"OK",sites:workspace.list()});
+     }
+     if(name==="site_close"||name==="logout"&&Object.hasOwn(args,"site_id")){
+       if(Object.keys(args).length!==1||typeof args.site_id!=="string")return toolResult({status:"INVALID_INPUT"});
+       return closeSite(args.site_id);
+     }
+     const kind=browserRoute(name);
+     const explicit=Object.hasOwn(args,"site_id")||Object.hasOwn(args,"page_id");
+     const scoped=workspace.qualified()||explicit;
+     if(!kind&&explicit)return toolResult({status:"INVALID_INPUT"});
+     // Keep the original proof/lifecycle handlers on the primary binding.
+     if(!scoped){
+       const page=kind==="page"?workspace.resolve(primarySite.id,undefined,true):null;
+       if(kind==="page"&&!page&&primarySite.phase==="ai")return toolResult({status:"ROUTE_UNAVAILABLE"});
+       const result=await local.callTool(request,context,page?.ui);
+       if((workspace.qualified()&&name!=="logout"||page&&primarySite.phase==="ai")&&!stillLive(page??{site:primarySite}))
+         return toolResult({status:"ROUTE_UNAVAILABLE"});
+       return result;
+     }
+     if(name==="logout")return toolResult({status:"SITE_REQUIRED"});
+     const {site_id,page_id,...input}=args;
+     const route=workspace.resolve(kind?site_id:primarySite.id,page_id,kind==="page");
+     if(!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
+     const target=await serverFor(route.site);
+     if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+     if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION"});
+     const result=await target.callTool({params:{name,arguments:input}},context,route.ui);
+     if(!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+     return kind?annotate(result,route,name):result;
+   },
+   readResource:async request=>{
+     const uri=request.params.uri;
+     const match=/^(isoc-artifact:\/\/(?:capture|download|upload)\/)([a-f0-9-]{36})\/(.+)$/u.exec(uri);
+     if(!match&&!workspace.qualified()&&!closed){
+       const result=await local.readResource(request);
+       if(stillLive({site:primarySite}))return result;
+       throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
+     }
+     const route=match&&workspace.resolve(match[2],undefined,false);
+     const target=route&&await serverFor(route.site);
+     const unavailable=()=>new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
+     if(!target||!stillLive(route))throw unavailable();
+     const {contents}=await target.readResource({params:{uri:match[1]+match[3]}});
+     if(!stillLive(route))throw unavailable();
+     return {contents:contents.map(resource=>({...resource,uri:qualifiedUri(resource.uri,route.site.id)}))};
+   },
+   close:()=>{
+     if(closed)return;
+     closed=true;
+     local.close();
+     for(const [site,entry] of children){
+       site.controller.signal.removeEventListener("abort",entry.remove);
+       entry.remove();
+     }
+   }
+ };
 }

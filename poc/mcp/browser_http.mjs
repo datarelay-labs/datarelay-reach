@@ -94,7 +94,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found",SESSION_GONE);
      let parsed;
      phase="body";
-     try{parsed=await body(req,entry?.staging===true);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
+     try{parsed=await body(req,entry?.staging===true||entry?.workspace?.qualified()===true);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);
      if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
      if(entry){
@@ -171,14 +171,14 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        if(cancelled())return rejectCancelled();
        if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
        const createServer=typeof binding.browserControlAvailable==="function"?createBrowserMcpServer:createProductMcpServer;
-       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,executeNativeOperation:binding.executeNativeOperation??null});
+       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
            entries.set(id,fresh);owners.add(owner);
          }});
        let disposePromise;
-       fresh={owner,server,gateway,transport,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",
+       fresh={owner,server,gateway,transport,workspace:binding.workspace,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",
          responses:new Set(),dispose:()=>{
          if(!disposePromise){
            gateway.close();
