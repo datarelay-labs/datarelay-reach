@@ -49,13 +49,13 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     artifacts.close();
     clearTimeout(timer);
   }
-  function browserClosed(){
+  function browserClosed(reason="error"){
     endBrowserScope();
-    void lifecycle.nativeClosed().catch(()=>{});
+    void lifecycle.nativeClosed(typeof reason==="string"?reason:"error").catch(()=>{});
   }
-  function deadline(ms){
+  function deadline(ms,reason="error"){
     clearTimeout(timer);
-    timer=setTimeout(browserClosed,ms);
+    timer=setTimeout(()=>browserClosed(reason),ms);
     timer.unref?.();
   }
   // Inactivity limit (service mode): only real tool use counts. Background proof
@@ -63,7 +63,8 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
   // native/OAuth revocation still end the binding.
   function touch(){
     if(idleTtlMs===null||phase!=="AI")return;
-    deadline(Math.max(1,Math.min(idleTtlMs,absoluteEnd-Date.now())));
+    const remaining=absoluteEnd-Date.now();
+    deadline(Math.max(1,Math.min(idleTtlMs,remaining)),idleTtlMs<remaining?"idle":"error");
   }
   const markActivity=fn=>async(...args)=>{
     const result=await fn(...args);
@@ -88,7 +89,6 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
   function browserControlAvailable(){
     if(phase!=="AI")return false;
     if(tabs?tabs.app().length>0:onApprovedOrigin())return true;
-    browserClosed();
     return false;
   }
   async function humanReady(candidate){
@@ -322,13 +322,36 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
         }
         onControlVerified();
         phase="AI";
-        absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
-        deadline(Math.min(idleTtlMs??Infinity,sessionTtlMs??Infinity));
+        if(!absoluteEnd)absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
+        const remaining=absoluteEnd-Date.now();
+        deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":"error");
         return true;
       }catch{return false;}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
     })();
     return handBack;
+  }
+  function clearClientState(){
+    if(phase!=="AI")return false;
+    clientEpoch++;
+    reviewGeneration=randomUUID();
+    reviewedScope?.clear();
+    effectGate?.clearGrants();
+    clearBrowserOutput();
+    downloads?.clear();
+    uploads?.clear();
+    effects?.clear();
+    transfer?.clear();
+    artifacts.clear();
+    return true;
+  }
+  function beginReauthentication(){
+    if(policyProfile!=="universal"||phase!=="AI"||activeActions||!clearClientState())return false;
+    phase="HUMAN";
+    handBack=null;
+    humanFingerprint=null;
+    deadline(Math.max(1,Math.min(loginTtlMs,absoluteEnd-Date.now())));
+    return true;
   }
   function dispose(){
     endBrowserScope();
@@ -386,24 +409,11 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
       artifacts.clear();
       return true;
     },
-    clearClientState:()=>{
-      if(phase!=="AI")return false;
-      clientEpoch++;
-      reviewGeneration=randomUUID();
-      reviewedScope?.clear();
-      effectGate?.clearGrants();
-      clearBrowserOutput();
-      downloads?.clear();
-      uploads?.clear();
-      effects?.clear();
-      transfer?.clear();
-      artifacts.clear();
-      return true;
-    },
+    clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
       endBrowserScope();
-      return lifecycle.nativeClosed();
+      return lifecycle.nativeClosed("revoked");
     },
     returnControl,dispose,logoutCurrent:async()=>{
     await dispose();

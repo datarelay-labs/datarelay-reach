@@ -7,6 +7,7 @@
 // MCP/OAuth exchange and never reaches the model client; DP passwords are never
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
+import {validateSiteConsent} from "./dp_target.mjs";
 import {createSiteConsent} from "./site_consent.mjs";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 
@@ -194,6 +195,14 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   memberIds:()=>[...roster.keys()].sort(),
   // Identity of the member's current DP target; a kept DP session is only taken over for the same target.
   profileKey:member=>keyForProfile(state.get(member)?.profile),
+  matchSiteProfile:async(member,profile)=>{
+   const identity=roster.get(member);
+   if(closed||!identity||!Array.isArray(profile.authorities))return false;
+   const fresh=await validateSiteConsent([profile,...profile.authorities],dpPolicy.validateSite);
+   const same=(a,b)=>["origin","role","connectAddress","pin","certificateMode"].every(field=>a[field]===b[field]);
+   return !closed&&roster.get(member)?.equals(identity)===true&&same(profile,fresh)&&
+     profile.authorities.every((entry,index)=>same(entry,fresh.authorities[index]));
+  },
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists
   // those members so the caller can end their running connections (gateway revokeMember).

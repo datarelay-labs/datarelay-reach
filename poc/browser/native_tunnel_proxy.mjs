@@ -185,6 +185,12 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,authoriti
        const entry=entries.get(authority);
        if(entry&&entry.role!=="app")remove(entry);
      },
+     beginSignIn(){
+       if(closed||phase!=="ai")return false;
+       phase="human_login";
+       for(const entry of authorities)if(entry.role==="signin")admit(entry);
+       return true;
+     },
      verifying(){if(phase==="human_login")phase="verifying";},
      handBack(){
        phase="ai";

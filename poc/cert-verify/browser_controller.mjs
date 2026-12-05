@@ -6,7 +6,7 @@ import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,profileKey,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,profileKey,matchSiteProfile,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -25,6 +25,13 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    return reviewed??=loadReviewed({origin:url.origin,authorizeOwner,onDiagnostic,reviewedReads,rawReviewedReads});
  }
  let closed=false;
+ function attachReauthentication(owner,generic){
+   return async details=>{
+     if(closed)throw Error("Native reauthentication unavailable");
+     const lease=human.attach({...details,owner,secondary:true,generic});
+     return {...lease,url:url.origin+"/native-login/"+lease.id+"/"};
+   };
+ }
  return Object.freeze({
    // The owner console (when supplied) is served first on /native-login/owner;
    // every other path reaches the human login channel unchanged.
@@ -49,7 +56,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
        if(closed||signal.aborted)throw Error("Native login admission unavailable");
        return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
          authorities:profile.authorities,generic:true,policyProfile,signal,loginTtlMs,sessionTtlMs,
-         idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:()=>{onEnded();},
+         idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,true),
          attachHuman:async({page,tabs,signal,ready,loadIssue,deniedDestination,cancelSignIn,returnControl})=>{
            if(closed||signal.aborted)throw Error("Native login admission unavailable");
            const lease=human.attach({page,tabs,signal,owner,ready,loadIssue,deniedDestination,cancelSignIn,
@@ -95,6 +102,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      const binding=await openBinding({reviewedReads:contracts,onDiagnostic,policyProfile,...(target.generic?{generic:true}:{}),
        initializationRead:reviewedInitializationRead,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
+       ...(identify?{attachReauthentication:attachReauthentication(target.owner,target.generic)}:{}),
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow??(()=>true),
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,tabs,signal,ready:checkReady,loadIssue=null,cancelSignIn,returnControl})=>{
@@ -129,6 +137,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    consentSignInPath:signInPath??null,
    consentLoginLink:loginLink??null,
    consentAdoptionKey:profileKey??null,
+   matchSiteProfile,
    close:async()=>{
      closed=true;
      try{(await reviewed)?.review.close();}

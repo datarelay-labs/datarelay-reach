@@ -1,22 +1,31 @@
 import {randomUUID} from "node:crypto";
 import {bindingReadiness} from "./native_login_ready.mjs";
 
-// The gateway owns this registry for the lifetime of an OAuth connection.
-export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,now=Date.now,reserve=()=>true,release=()=>{}}){
- const sites=new Map();
+export const nativeSiteEndState=reason=>reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
+
+// The gateway retains this registry across trusted replacement grants.
+export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,closedTtlMs=300000,siteLifecycle=false,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
+ const sites=new Map(),retired=new Map();
+ let suspended=false,adopting=false,epoch=0;
  let closed=false,qualified=false;
  function insert(profile,phase,binding,dispose){
-   const site={id:randomUUID(),profile,phase,binding,dispose,pages:new Map(),controller:new AbortController()};
+   const site={id:randomUUID(),profile,phase,binding,dispose,generation:0,operations:new Set(),pages:new Map(),controller:new AbortController()};
    // Bindings without a native registry retain the original single-page route.
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
    if(binding)Promise.resolve(binding).then(value=>{site.listPages=value?.listPages;},()=>{});
    return site;
  }
- function closeSite(site){
+ const status=site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
+   state:site.phase==="ai"?"ready":site.reason??site.phase,
+   page_ids:site.phase==="ai"&&!suspended?[...pages(site).keys()]:[]});
+ function sweep(){for(const [id,entry] of retired)if(entry.expires<=now())retired.delete(id);}
+ function closeSite(site,reason="closed_error"){
+   site.reason??=reason;
    if(site.cleanup)return site.cleanup;
    site.phase="closing";
    site.request=null;
+   delete site.loginUrl;
    clearTimeout(site.timer);
    site.pages.clear();
    // Set the cleanup promise before aborting. A binding can report its end during abort.
@@ -30,14 +39,20 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      }catch{return false;}
      site.phase="closed";
      sites.delete(site.id);
+     if(!closed){
+       sweep();
+       if(retired.size>=capacity*4)retired.delete(retired.keys().next().value);
+       retired.set(site.id,{status:status(site),expires:now()+closedTtlMs});
+     }
      if(site.secondary)release();
      return true;
    });
    site.controller.abort();
+   if(![...sites.values()].some(candidate=>candidate.phase==="ai"))onNoReady();
    return site.cleanup;
  }
  function requestSite(){
-   if(closed||typeof member!=="string")return {status:"AUTH_REQUIRED"};
+   if(closed||suspended||typeof member!=="string")return {status:"AUTH_REQUIRED"};
    if(sites.size>=capacity||!reserve())return {status:"LIMIT_EXCEEDED"};
    qualified=true;
    const site=insert(null,"pending",null,null);
@@ -51,7 +66,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    return {status:"OK",site_id:site.id,url:url.href};
  }
  function pendingSite(confirmedMember,request){
-   if(closed||confirmedMember!==member||typeof request!=="string")return null;
+   if(closed||suspended||confirmedMember!==member||typeof request!=="string")return null;
    const site=[...sites.values()].find(s=>s.request?.ticket===request);
    if(!site)return null;
    if(site.request.expires<=now()){void closeSite(site);return null;}
@@ -60,7 +75,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  // Batch 4 calls this only after trusted member sign-in and destination approval.
  // The ticket is an intent, not authority to choose a target or to obtain browser control.
  function beginSite({connection,member:confirmedMember,request,profile,prepare}){
-   if(closed||connection!==owner||confirmedMember!==member||typeof request!=="string")return null;
+   if(closed||suspended||connection!==owner||confirmedMember!==member||typeof request!=="string")return null;
    const site=pendingSite(confirmedMember,request);
    if(!site)return null;
    const origin=new URL(profile.origin);
@@ -70,7 +85,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    site.phase="human_login";
    site.binding=Promise.resolve().then(()=>{
      if(site.controller.signal.aborted)return null;
-     return prepare({profile:site.profile,signal:site.controller.signal,onEnded:()=>void closeSite(site),
+     return prepare({profile:site.profile,signal:site.controller.signal,onEnded:reason=>void closeSite(site,nativeSiteEndState(reason)),
        verify:handBack=>result.verify(handBack),
        restart:async()=>site.phase==="human_login"&&await closeSite(site)?requestSite():null});
    });
@@ -92,7 +107,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        if(ready===null){void closeSite(site);return false;}
        if(!ready){site.phase="human_login";return false;}
        clearTimeout(site.timer);
-       site.pages.set(randomUUID(),null);
+       if(!site.pages.size)site.pages.set(randomUUID(),null);
        site.phase="ai";
        return true;
      }catch{void closeSite(site);return false;}
@@ -102,21 +117,102 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  function pages(site){
    return site.listPages?new Map(site.listPages().map(({id,ui})=>[id,ui])):site.pages;
  }
- function live({site,page,ui}){
-   if(closed||sites.get(site.id)!==site||site.phase!=="ai")return false;
+ function suspend(){
+   if(closed||suspended)return false;
+   suspended=true;
+   epoch++;
+   for(const site of sites.values())if(site.phase!=="ai")void closeSite(site,"closed_revoked");
+   return true;
+ }
+ async function adopt({owner:next,member:confirmedMember,matches,stillMatches=()=>true,waitCleanup=cleanup=>cleanup}){
+   if(closed||!suspended||adopting||confirmedMember!==member||typeof member!=="string"||!member)return false;
+   adopting=true;
+   const generation=++epoch;
+   owner=next;
+   const current=()=>!closed&&suspended&&epoch===generation;
+   const results=await Promise.all([...sites.values()].filter(site=>site.phase==="ai").map(async site=>{
+     try{
+       const binding=await site.binding;
+       await Promise.allSettled([...site.operations]);
+       const match=await matches(site);
+       if(!current()||site.phase!=="ai")return false;
+       if(match&&await bindingReadiness(binding)===true&&current()&&site.phase==="ai"&&stillMatches(site)&&
+          (typeof binding.clearClientState!=="function"||binding.clearClientState()===true))return true;
+       if(current())await waitCleanup(closeSite(site,match&&stillMatches(site)?"closed_error":"closed_revoked"));
+     }catch{if(current())await waitCleanup(closeSite(site));}
+     return false;
+   }));
+   adopting=false;
+   if(!current())return false;
+   if(!results.some(Boolean)||![...sites.values()].some(site=>site.phase==="ai"))return false;
+   suspended=false;
+   return true;
+ }
+ function authStatus(id){
+   if(closed||suspended)return null;
+   sweep();
+   const site=sites.get(id);
+   return site?{...status(site),...(site.loginUrl?{login_url:site.loginUrl}:{})}:retired.get(id)?.status??null;
+ }
+ async function reauthenticate(id){
+   const site=sites.get(id);
+   if(closed||suspended||site?.phase!=="ai")return authStatus(id);
+   site.phase="human_login";
+   const generation=++site.generation;
+   const current=phase=>!closed&&!suspended&&site.generation===generation&&site.phase===phase;
+   try{
+     await Promise.allSettled([...site.operations]);
+     if(!current("human_login"))return authStatus(id);
+     const binding=await site.binding;
+     if(!current("human_login"))return authStatus(id);
+     if(typeof binding.reauthenticate!=="function"){
+       site.phase="ai";
+       return {...authStatus(id),reauthentication_unavailable:true};
+     }
+     const link=await binding.reauthenticate(async handBack=>{
+       if(!current("human_login"))return false;
+       site.phase="verifying";
+       delete site.loginUrl;
+       try{
+         if(await handBack()===true&&await bindingReadiness(binding)===true&&current("verifying")){
+           site.phase="ai";
+           return true;
+         }
+       }catch{}
+       if(current("verifying"))void closeSite(site);
+       return false;
+     });
+     if(current("human_login")){
+       const target=new URL(link);
+       if(target.origin!==new URL(resource).origin||!/^\/native-login\/[a-f0-9-]{36}\/$/u.test(target.pathname)||target.search||target.hash||target.username||target.password)
+         throw Error("Invalid trusted login link");
+       site.loginUrl=target.href;
+     }
+   }catch{if(current("human_login"))void closeSite(site);}
+   return authStatus(id);
+ }
+ function track(route,call){
+   if(!live(route))return null;
+   const task=Promise.resolve().then(()=>live(route)?call():null);
+   route.site.operations.add(task);
+   return task.finally(()=>route.site.operations.delete(task));
+ }
+ function live({site,page,ui,generation=site.generation,ownerEpoch=epoch}){
+   if(closed||suspended||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
    if(page===undefined)return true;
    const available=pages(site);
    return available.has(page)&&available.get(page)===ui;
  }
  function resolve(siteId,pageId,pageScoped){
-   if(closed)return null;
+   if(closed||suspended)return null;
    const eligible=[...sites.values()].filter(s=>s.phase==="ai");
    const site=siteId===undefined?(eligible.length===1?eligible[0]:null):sites.get(siteId);
    if(site?.phase!=="ai")return null;
-   if(!pageScoped)return pageId===undefined?{site}:null;
+   const route={site,generation:site.generation,ownerEpoch:epoch};
+   if(!pageScoped)return pageId===undefined?route:null;
    const available=pages(site);
    const page=pageId===undefined&&available.size===1?available.keys().next().value:pageId;
-   return available.has(page)?{site,page,ui:available.get(page)}:null;
+   return available.has(page)?{...route,page,ui:available.get(page)}:null;
  }
  return Object.freeze({
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
@@ -136,13 +232,19 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    },
    removePage:(id,page)=>sites.get(id)?.pages.delete(page)??false,
    qualify:()=>{qualified=true;},qualified:()=>qualified,
-   live,
-   list:()=>[...sites.values()].map(site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
-     page_ids:site.phase==="ai"?[...pages(site).keys()]:[]})),
-   closeSite:id=>sites.has(id)?closeSite(sites.get(id)):null,
+   siteLifecycle,
+   access:()=>{const generation=epoch;return ()=>!suspended&&epoch===generation;},
+   live,track,suspend,adopt,authStatus,reauthenticate,
+   hasReadySite:()=>[...sites.values()].some(site=>site.phase==="ai"),
+   list:()=>{sweep();return [...sites.values()].map(status).concat([...retired.values()].map(entry=>entry.status));},
+   closeSite:(id,reason)=>{
+     sweep();
+     return sites.has(id)?closeSite(sites.get(id),reason):retired.has(id)?Promise.resolve(true):null;
+   },
    close:()=>{
      closed=true;
-     const cleanup=Promise.all([...sites.values()].map(closeSite));
+     retired.clear();
+     const cleanup=Promise.all([...sites.values()].map(site=>closeSite(site,"closed_revoked")));
      return cleanup.then(results=>results.every(Boolean));
    }
  });

@@ -14,8 +14,9 @@ async function until(check,what,ms=5000){
 }
 
 async function harness(options={}){
+ let now=Date.now();
  const state={authenticated:true,approvals:0,allocations:0,disposed:0,onClosed:null,members:[]};
- const gateway=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,maxSessions:3,nativeLoginWaitMs:15000,nativeLoginPollMs:20,
+ const gateway=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,maxSessions:3,enrollmentClock:()=>now,nativeLoginWaitMs:15000,nativeLoginPollMs:20,
   consentIdentify:req=>/(?:^|; )m=(alice|bob)/.exec(req.headers.cookie??"")?.[1]??null,
   consentSignInPath:"/native-login/member/",consentLoginLink:()=>null,
   approve:async(_request,context)=>{state.approvals++;state.members.push(context?.member);return true;},
@@ -62,7 +63,12 @@ async function harness(options={}){
   return sid;
  };
  const list=async(token,sid,id)=>{const r=await mcp(token,{jsonrpc:"2.0",id,method:"tools/list"},sid);const status=r.status;await r.body.cancel();return status;};
- return {gateway,state,base,client,authorize,refresh,mcp,initialize,list};
+ const expire=()=>{now+=3601000;};
+ const revoke=token=>fetch(base+"/revoke",form({client_id:client.client_id,token})).then(async response=>{
+  assert.equal(response.status,200);
+  await response.body.cancel();
+ });
+ return {gateway,state,base,client,authorize,refresh,mcp,initialize,list,expire,revoke};
 }
 
 test("refresh, parallel calls and a lost refresh response keep one MCP session and one DP session",{timeout:30000},async()=>{
@@ -109,12 +115,8 @@ test("a grant that ends without a security event keeps the member's DP session, 
  try{
   const first=await h.authorize("alice");
   const sid=await h.initialize(first.access_token);
-  // The client disconnects (token revocation): the connection and its MCP session end, the DP session stays.
-  const revoked=await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:first.refresh_token})});
-  assert.equal(revoked.status,200);await revoked.body.cancel();
+  h.expire();
   assert.equal(await h.list(first.access_token,sid,2),401);
-  await pause(100);
-  assert.equal(h.state.disposed,0,"the DP session was not logged out");
 
   const second=await h.authorize("alice");
   assert.equal(h.state.allocations,1,"no new DP login or browser");
@@ -127,7 +129,7 @@ test("a grant that ends without a security event keeps the member's DP session, 
   assert.equal(h.state.allocations,2);assert.ok(other.access_token);
 
   // Removing the member ends the DP session, including one that no grant currently uses.
-  await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:second.refresh_token})}).then(r=>r.body.cancel());
+  h.expire();
   assert.equal(h.state.disposed,0);
   assert.equal(await h.gateway.revokeMember("alice"),1);
   assert.equal(h.state.disposed,1);
@@ -183,7 +185,7 @@ test("a DP session adopted by a flight that never completes goes back to waiting
  const h=await harness();
  try{
   const first=await h.authorize("alice");
-  await fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token:first.refresh_token})}).then(r=>r.body.cancel());
+  h.expire();
   // The DP session is checked again at the token exchange; if that fails the exchange is abandoned.
   const verifier=randomBytes(32).toString("base64url");
   const args={client_id:h.client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
@@ -232,8 +234,7 @@ test("a kept DP session is taken over only by its own member and only for the sa
  const h=await harness({adoptionKey:member=>keys[member]??"target-one"});
  try{
   const first=await h.authorize("alice");
-  const revoke=token=>fetch(h.base+"/revoke",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:h.client.client_id,token})}).then(r=>r.body.cancel());
-  await revoke(first.refresh_token);
+  h.expire();
   assert.equal(h.state.disposed,0);
 
   // Another member connecting meanwhile starts their own DP session and never touches alice's.
@@ -248,7 +249,6 @@ test("a kept DP session is taken over only by its own member and only for the sa
   assert.equal(h.state.allocations,3);
 
   // Same target afterwards: adopted again, no new login.
-  await revoke(second.refresh_token);
   await h.authorize("alice");
   assert.equal(h.state.allocations,3);assert.equal(h.state.disposed,1);
  }finally{await h.gateway.close();}
@@ -278,5 +278,56 @@ test("C01 a refused session request answers with a JSON-RPC error that tells the
   const reasons=events.filter(event=>event.reason).map(event=>event.reason);
   assert.ok(reasons.includes("session_required_post_tools_call"),String(reasons));
   assert.ok(reasons.includes("session_not_found"),String(reasons));
+ }finally{await h.gateway.close();}
+});
+
+test("UB14 explicit OAuth revocation destroys the retained browser and ends its grant",{timeout:30000},async()=>{
+ const h=await harness({adoptionKey:()=>"fixture"});
+ try{
+  const first=await h.authorize("alice"),sid=await h.initialize(first.access_token);
+  await h.revoke(first.refresh_token);
+  assert.equal(await h.list(first.access_token,sid,2),401);
+  await until(()=>h.state.disposed===1,"revoked browser disposed");
+  assert.ok((await h.authorize("alice")).access_token);
+  assert.equal(h.state.allocations,2);
+ }finally{await h.gateway.close();}
+});
+
+test("UB14 the replacement grant owns the surviving sites and the former grant cannot reach them",{timeout:30000},async()=>{
+ let sites,disposed=0;
+ const h=await harness({
+  adoptionKey:()=>JSON.stringify([false,"https://primary.invalid","pin","fixture-account"]),
+  siteConsentRouter:controller=>{sites=controller;return (_req,_res,next)=>next();},
+  matchSiteProfile:(member,profile)=>member==="alice"&&profile.origin==="https://keep.invalid"
+ });
+ try{
+  let id=2;
+  async function call(token,sid,name,args={}){
+   const r=await h.mcp(token,{jsonrpc:"2.0",id:id++,method:"tools/call",params:{name,arguments:args}},sid);
+   assert.equal(r.status,200);
+   const rpc=await r.json();
+   assert.ok(rpc.result,JSON.stringify(rpc));
+   return JSON.parse(rpc.result.content[0].text);
+  }
+  const first=await h.authorize("alice"),sid=await h.initialize(first.access_token);
+  const handles=[];
+  for(const origin of ["https://keep.invalid","https://changed.invalid"]){
+   const pending=await call(first.access_token,sid,"site_add");
+   const attempt=sites.begin("alice",new URL(pending.url).searchParams.get("request"),{origin},()=>({
+    policyProfile:"universal",browserControlAvailable:()=>true,ui:{snapshot:()=>({status:"OK",data:{origin}})},
+    dispose:async()=>{disposed++;}
+   }));
+   assert.equal(await attempt.verify(),true);
+   handles.push(pending.site_id);
+  }
+  const replacement=await h.authorize("alice");
+  assert.equal(await h.list(first.access_token,sid,99),401);
+  assert.equal(h.state.allocations,1);
+  const reconnected=await h.initialize(replacement.access_token);
+  assert.equal((await call(replacement.access_token,reconnected,"browser_snapshot",{site_id:handles[0]})).data.origin,"https://keep.invalid");
+  assert.equal((await call(replacement.access_token,reconnected,"auth_status",{site_id:handles[1]})).state,"closed_revoked");
+  assert.equal(disposed,1);
+  await h.revoke(replacement.refresh_token);
+  await until(()=>disposed===2&&h.state.disposed===1,"every revoked site closes");
  }finally{await h.gateway.close();}
 });

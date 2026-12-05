@@ -11,7 +11,10 @@ test("shared deployment configuration rejects unknown fields, invalid resource a
  const c=validateDeploymentConfig(base);
  assert.equal(validateDeploymentConfig({...base,rustProfile:"release"}).rustProfile,"release");assert.ok(Object.isFrozen(c)&&Object.isFrozen(c.redirects));
  assert.equal(validateDeploymentConfig({...base,mode:"central",maxSessions:20}).maxSessions,20);
- for(const x of [{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
+ const lifecycle=validateDeploymentConfig({...base,idleTtlMs:60000,maxSitesPerConnection:3});
+ assert.equal(lifecycle.idleTtlMs,60000);
+ assert.equal(lifecycle.maxSitesPerConnection,3);
+ for(const x of [{idleTtlMs:0},{idleTtlMs:2147483648},{maxSitesPerConnection:0},{maxSitesPerConnection:21},{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
   assert.throws(()=>validateDeploymentConfig({...base,...x}),{code:"INVALID_DEPLOYMENT_CONFIG"});
  }
 });

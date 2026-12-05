@@ -6,7 +6,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import express from "../mcp/node_modules/express/index.js";
-import {createHash} from "node:crypto";
+import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
+import {createHash,randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
@@ -15,7 +16,7 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {fixtureBrowserCa} from "./fixture_browser_ca.mjs";
 import {startApp,startFixtureIdp} from "./generic_fixture_app.mjs";
-import {readdirSync,readFileSync} from "node:fs";
+import {existsSync,readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 
@@ -929,4 +930,128 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
   assert.equal(resource.hits(),1);
   await fetched.close();
  },{authorities});
+});
+
+test("UB14 Chromium sessions survive repeated reconnect, with site-local logout, reauthentication and idle cleanup",{timeout:90000},async t=>{
+ const resource="https://service.test/mcp",member="fixture";
+ const workspace=createBrowserWorkspace({owner:"initial",member,resource});
+ t.after(()=>workspace.close());
+ const apps=[];
+ for(const [revision,host] of [["a","127.0.0.1"],["b","127.0.0.2"]]){
+  const app=await startApp(revision,undefined,{signIn:true,host});
+  apps.push(app);
+  t.after(()=>app.close());
+ }
+ async function signIn(page){
+  await page.locator('input[name="answer"]').fill("fixture-password");
+  await page.getByRole("button",{name:"Continue"}).click();
+  await page.getByRole("heading",{name:"Verification code"}).waitFor();
+  await page.locator('input[name="answer"]').fill("314159");
+  await page.getByRole("button",{name:"Continue"}).click();
+  await page.waitForURL(url=>url.pathname==="/inventory"||url.pathname==="/catalog");
+ }
+ async function openSite(app,idleTtlMs,onClosed){
+  let viewer,reauthViewer;
+  const before=new Set(readdirSync("/dev/shm"));
+  const lease={revoke:async()=>true,close:async()=>{}};
+  const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
+   generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:null,idleTtlMs,onClosed,
+   attachHuman:async options=>{viewer=options;return lease;},
+   attachReauthentication:async options=>{
+    reauthViewer=options;
+    return {...lease,url:new URL("/native-login/"+randomUUID()+"/",resource).href};
+   }});
+  t.after(()=>binding.dispose());
+  const profile=ownProfile(before);
+  assert.ok(profile);
+  await signIn(viewer.page);
+  return {binding,viewer,profile:"/dev/shm/"+profile,reauthViewer:()=>reauthViewer};
+ }
+ let primary;
+ const first=await openSite(apps[0],30000,reason=>void workspace.closeSite(primary.id,reason==="idle"?"closed_idle":"closed_error"));
+ assert.equal(await first.viewer.returnControl(),true);
+ primary=workspace.addPrimary({origin:apps[0].origin},Promise.resolve(first.binding),null,"ai");
+ const ticket=workspace.requestSite();
+ let second;
+ const site=workspace.beginSite({connection:"initial",member,request:new URL(ticket.url).searchParams.get("request"),
+  profile:{origin:apps[1].origin},prepare:async({onEnded})=>{
+   second=await openSite(apps[1],10000,onEnded);
+   return second.binding;
+  }});
+ assert.equal(await site.verify(async()=>second.viewer.returnControl()),true);
+
+ async function connect(){
+  const {server}=await createReadMcpServer(first.binding.proof,{workspace,primarySite:primary,browserUi:first.binding.ui,
+   policyProfile:"universal",browserControlAvailable:first.binding.browserControlAvailable});
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:"ub14-fixture",version:"1"});
+  await server.connect(st);
+  await client.connect(ct);
+  const close=async()=>{await client.close();await server.close();};
+  t.after(close);
+  return {close,call:async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text)};
+ }
+ const expectSignedIn=async(api,site_id,title)=>{
+  const path=title==="Inventory"?"/inventory":"/catalog";
+  assert.equal((await api.call("browser_navigate",{site_id,surface:"page",path})).status,"OK");
+  const result=await api.call("browser_ready",{site_id,target:{surface:"page",path},
+   witnesses:[{role:"heading",name:title}],wait_ms:1000});
+  assert.equal(result.data?.state,"READY",JSON.stringify(result));
+ };
+ let api=await connect();
+ const firstSite=primary.id,secondSite=ticket.site_id;
+ const before=(await api.call("site_list")).sites;
+ await api.close();
+ assert.equal(workspace.suspend(),true);
+ assert.equal(await workspace.adopt({owner:"replacement",member,matches:site=>apps.some(app=>app.origin===site.profile.origin)}),true);
+ for(let reconnect=0;reconnect<2;reconnect++){
+  api=await connect();
+  assert.deepEqual((await api.call("site_list")).sites,before);
+  await expectSignedIn(api,firstSite,"Inventory");
+  await expectSignedIn(api,secondSite,"Catalog");
+  if(reconnect===0)await api.close();
+ }
+ assert.deepEqual(apps.map(app=>app.state.completedSignIns),[1,1]);
+
+ // The first app really removes its cookie and natively redirects to its sign-in page.
+ assert.equal(await first.viewer.page.evaluate(async()=> (await fetch("/fixture-logout",{method:"POST"})).status),204);
+ await first.viewer.page.goto(apps[0].origin+"/");
+ await first.viewer.page.getByRole("heading",{name:"Sign in"}).waitFor();
+ const login=await api.call("authenticate",{site_id:firstSite,signed_out:true});
+ assert.equal(login.state,"human_login");
+ assert.equal((await api.call("browser_snapshot",{site_id:firstSite})).status,"ROUTE_UNAVAILABLE");
+ await expectSignedIn(api,secondSite,"Catalog");
+ await signIn(first.reauthViewer().page);
+ assert.equal(await first.reauthViewer().returnControl(),true);
+ await expectSignedIn(api,firstSite,"Inventory");
+ assert.deepEqual(apps.map(app=>app.state.completedSignIns),[2,1]);
+
+ // Status polling must not keep the browser or tmpfs profile alive.
+ const browserProcess=profile=>readdirSync("/proc").find(pid=>{
+  if(!/^\d+$/u.test(pid))return false;
+  try{
+   const args=readFileSync("/proc/"+pid+"/cmdline","utf8").split("\0");
+   return args.includes("--user-data-dir="+profile)&&!args.some(arg=>arg.startsWith("--type="));
+  }
+  catch{return false;}
+ });
+ const firstProcess=browserProcess(first.profile),secondProcess=browserProcess(second.profile);
+ assert.ok(firstProcess&&secondProcess);
+ const end=Date.now()+15000;
+ while((existsSync(second.profile)||browserProcess(second.profile))&&Date.now()<end){
+  await api.call("auth_status",{site_id:secondSite});
+  await api.call("site_list");
+  await new Promise(resolve=>setTimeout(resolve,200));
+ }
+ assert.equal(existsSync(second.profile),false);
+ assert.equal(second.viewer.page.isClosed(),true);
+ assert.equal(browserProcess(second.profile),undefined);
+ assert.equal((await api.call("auth_status",{site_id:secondSite})).state,"closed_idle");
+ assert.equal(existsSync(first.profile),true);
+ assert.equal(first.viewer.page.isClosed(),false);
+ assert.equal(browserProcess(first.profile),firstProcess);
+ await expectSignedIn(api,firstSite,"Inventory");
+ assert.equal((await api.call("logout",{site_id:firstSite})).status,"OK");
+ assert.equal((await api.call("auth_status",{site_id:firstSite})).state,"closed_logout");
+ assert.equal(existsSync(first.profile),false);
 });

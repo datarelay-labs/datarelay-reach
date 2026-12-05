@@ -17,7 +17,7 @@ import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,authorities,account,generic=false,allowRequest,attachHuman,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,authorities,account,generic=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions}){
  const target=settings(origin,pin);
  if(!target.pin||(authorities!==undefined&&!generic)||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
@@ -190,7 +190,29 @@ export async function openBrowserBinding({origin,pin,connectAddress,authorities,
    if(typeof human?.revoke!=="function"||typeof human.close!=="function")
      throw Error("Authenticated human control lease required");
    note("viewer_attached");
-   return binding;
+   const reauthenticate=async verify=>{
+   requireActive();
+   if(!binding.beginReauthentication())throw Error("Native reauthentication unavailable");
+   mode="HUMAN";
+   deniedOrigin=null;
+   loginResourceFailed=false;
+   recentFailures.length=0;
+   proxy.beginSignIn?.();
+   const candidate=tabs?.app()[0]?.page??tabs?.list()[0]?.page??page;
+   if(new URL(candidate.url()).origin!==target.origin)
+     await candidate.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
+   requireActive();
+   const channel=await attachReauthentication({page:candidate,tabs,signal:lifecycle.signal,ready:binding.humanReady,
+     deniedDestination:()=>deniedOrigin,loadIssue:()=>loginResourceFailed,cancelSignIn:binding.cancelHuman,
+     returnControl:selected=>verify(()=>binding.returnControl(selected))});
+   if(lifecycle.signal.aborted){
+     await channel?.close?.();
+     throw Error("Native reauthentication cancelled");
+   }
+   human=channel;
+   return channel.url;
+ };
+ return universal&&typeof attachReauthentication==="function"?Object.freeze({...binding,reauthenticate}):binding;
  }catch(error){
    try{
      if(binding)await binding.dispose();

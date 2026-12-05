@@ -431,5 +431,5 @@ test("UB12 member console reviews and confirms exact site destinations through t
  assert.equal(disposed,1);
  const retry=new URL(restarted.url).searchParams.get("request");
  assert.equal((await post({action:"decline",request:retry})).status,200);
- assert.deepEqual(workspace.list(),[]);
+ assert.ok(workspace.list().every(site=>site.phase==="closed"));
 });

@@ -1303,10 +1303,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
         "configured browser operation deadline, observed "+Math.round(elapsed)+" ms");
       })()
      ]);
-     const rejected=await rpc(a,"tools/call",{name:"auth_status",arguments:{}});
-     assert.equal(rejected.status(),401);
-     assert.deepEqual(await rejected.json(),{error:"authentication_required"});
-     assert.match(rejected.headers()["www-authenticate"],/^Bearer .*resource_metadata=/u);
+     // A wedged renderer ends only that site; the grant stays so the member can re-authenticate it.
+     const closedStatus=parse(await call(a,"auth_status",{}));
+     assert.equal(closedStatus.state,"closed_error");
+     assert.equal(closedStatus.authenticated,false);
+     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"ROUTE_UNAVAILABLE");
      const until=performance.now()+15000;
      while((await owned(pid)).includes(wedgedProfile)&&performance.now()<until)await pause(50);
      const remaining=await owned(pid);
@@ -1379,7 +1380,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     await connectMcp(a);
     if(profileChange){await assertReplacement();return;}
     for(const name of ["authenticate","auth_status"])
-     assert.deepEqual(parse(await call(a,name,{})),{status:"OK",browser_control_available:true,action:"NONE"});
+     assert.equal(parse(await call(a,name,{})).state,"ready");
     const snapshot=parse(await call(a,"browser_snapshot",{}));
     assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
     assert.ok(snapshot.data.items.some(item=>item.name==="Inventory"),JSON.stringify(snapshot));
@@ -1387,12 +1388,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const profiles=await owned(pid);
     assert.equal(profiles.length,1);
     const priorGrant={...a};
-    const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
-     form:{client_id:clientId,token:a.refreshToken}});
-    assert.equal(revoke.status(),200);
-    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
     await approve(a);
     await connectMcp(a);
+    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
     assert.match(out,/"event":"native_approval","reason":"native_adopted"/u);
     assert.deepEqual(await owned(pid),profiles);
     assert.equal(genericApp.state.completedSignIns,1);
@@ -1496,7 +1494,11 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      // Leave one partial transaction for logout to clean up.
      assert.equal((await put(0,bytes.subarray(0,size))).status,"OK");
     }
-    assert.deepEqual(parse(await call(a,"logout",{})),{status:"OK",browser_cleanup_complete:true});
+    assert.equal(parse(await call(a,"logout",{})).status,"OK");
+    assert.equal(parse(await call(a,"auth_status",{})).state,"closed_logout");
+    const revoked=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
+     form:{client_id:clientId,token:a.refreshToken}});
+    assert.equal(revoked.status(),200);
     if(transferRoundTrip)assert.deepEqual(await spoolDirs(),[]);
     assert.deepEqual(await owned(pid),[]);
     assert.equal((await rpc(a,"tools/list",{})).status(),401);
@@ -2443,12 +2445,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     await ownerReview.getByRole("heading",{name:"Read approval revoked"}).waitFor();
     assert.equal(parse(await call(a,"browser_observe",{view:"interactive"})).status,"SURFACE_NOT_OBSERVED");
     assert.equal(parse(await call(a,"browser_navigate",{surface:"dashboard"})).status,"OK");
-    const revoke=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
-     form:{client_id:clientId,token:a.refreshToken}});
-    assert.equal(revoke.status(),200);
-    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
     await approve(a);
     await connectMcp(a);
+    assert.equal((await rpc(priorGrant,"tools/list",{})).status(),401);
     assert.match(out,/"event":"native_approval","reason":"native_adopted"/u);
     const replay=await a.context.request.post(reviewUrl,{ignoreHTTPSErrors:true,headers:{Origin:origin},
      form:{...staleApproval,contract:"fixture-inventory"}});

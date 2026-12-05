@@ -14,9 +14,9 @@ function resourceUrl(s){
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
-export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
+export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
- if(typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
+ if(typeof allowReplacement!=="boolean"||typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
  !Number.isSafeInteger(refreshRetryMs)||refreshRetryMs<0||refreshRetryMs>300000||!Number.isSafeInteger(accessGraceSeconds)||accessGraceSeconds<0||accessGraceSeconds>120||
  !Number.isSafeInteger(grantTtlSeconds)||grantTtlSeconds<60||grantTtlSeconds>86400||!Number.isSafeInteger(maxGrantLifetimeSeconds)||maxGrantLifetimeSeconds<grantTtlSeconds||maxGrantLifetimeSeconds>172800||
@@ -100,7 +100,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    },
    async authorize(c,p,res){
      await reap();
-     if(closed||pending>=maxGrants||grants.size+codes.size+pending+exchanging>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
+     if(closed||pending>=maxGrants||(allowReplacement?0:grants.size)+codes.size+pending+exchanging>=maxGrants)throw new TemporarilyUnavailableError("Enrollment capacity reached");
      if(!registeredCallbackAllowed(c.redirect_uris,p.redirectUri)||!opaque(p.codeChallenge)||!sameResource(p.resource)||
        (p.state!==undefined&&(typeof p.state!=="string"||p.state.length>512)))throw new InvalidRequestError("Invalid authorization request");
      scope(p.scopes);

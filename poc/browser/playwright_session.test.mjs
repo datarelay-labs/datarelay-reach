@@ -159,7 +159,8 @@ test("idle expiry: background status polling never extends a session, real tool 
  const keepAlive=setTimeout(()=>{},5000);
  try{
   // 1. only background polling: closes at the idle limit
-  const polled=fixture({sessionTtlMs:5000,idleTtlMs:150});
+  const ends=[];
+  const polled=fixture({sessionTtlMs:5000,idleTtlMs:150,onClosed:reason=>ends.push(reason)});
   assert.equal(await polled.binding.returnControl(),true);
   const started=Date.now(),cleanup=once(polled.state.notifications,"cleanup");
   const poll=setInterval(()=>{
@@ -170,6 +171,7 @@ test("idle expiry: background status polling never extends a session, real tool 
   await cleanup;clearInterval(poll);
   assert.ok(Date.now()-started<450,"polling or rejected tool use kept the session alive");
   assert.equal(polled.state.closed,1);
+  assert.deepEqual(ends,["idle"]);
   // 2. real activity inside the idle window keeps it open; silence then closes it
   const used=fixture({sessionTtlMs:null,idleTtlMs:150});
   assert.equal(await used.binding.returnControl(),true);
@@ -372,4 +374,28 @@ test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the
  await next.close();
  assert.equal(closed,1);
  assert.deepEqual(binding.listPages(),[]);
+});
+
+test("UB14 a native session requires a fresh viewer revocation for reauthentication",async()=>{
+ const page=new EventEmitter();
+ page.url=()=>origin;
+ page.evaluate=async()=>true;
+ let viewerRevocations=0,release;
+ const binding=bindPlaywrightSession({page,origin,generic:true,policyProfile:"universal",effectGate:createEffectGate(),
+   revokeHuman:()=>++viewerRevocations===1?true:new Promise(resolve=>{release=resolve;}),
+   closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000});
+ try{
+   assert.equal(await binding.returnControl(),true);
+   assert.equal(binding.beginReauthentication(),true);
+   assert.equal(binding.browserControlAvailable(),false);
+   assert.equal((await binding.ui.snapshot()).status,"AUTH_REQUIRED");
+   assert.equal(await binding.humanReady(),true);
+   const returned=binding.returnControl();
+   await Promise.resolve();
+   assert.equal(binding.browserControlAvailable(),false);
+   release(true);
+   assert.equal(await returned,true);
+   assert.equal(binding.browserControlAvailable(),true);
+   assert.equal(viewerRevocations,2);
+ }finally{await binding.dispose();}
 });

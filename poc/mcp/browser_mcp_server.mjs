@@ -352,7 +352,7 @@ const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|downl
 const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]});
 
 function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,createSiteServer}){
- const children=new Map();
+ const children=new Map(),active=workspace.access();
  let closed=false;
  async function serverFor(site){
    if(site===primarySite)return local;
@@ -370,8 +370,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    return children.get(site).child;
  }
  const stillLive=route=>!closed&&workspace.live(route);
- async function closeSite(id){
-   const cleanup=workspace.closeSite(id);
+ async function closeSite(id,reason){
+   const cleanup=workspace.closeSite(id,reason);
    if(!cleanup)return toolResult({status:"SITE_UNAVAILABLE"});
    workspace.qualify();
    const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
@@ -410,8 +410,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
  }
  return {
    listTools:async()=>{
-     if(closed)return [];
-     const primary=workspace.live({site:primarySite})?local.listed:[];
+     if(closed||!active())return [];
+     const primary=workspace.live({site:primarySite})?local.listed:local.listed.filter(tool=>["auth_status","authenticate"].includes(tool.name));
      const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool)]));
      for(const {site_id} of workspace.list()){
        const route=workspace.resolve(site_id,undefined,false);
@@ -423,25 +423,51 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    },
    callTool:async(request,context)=>{
      if(closed)return toolResult({status:"AUTH_REQUIRED"});
+     // An ended grant keeps the original contract: auth_status reports unauthenticated, not an error.
+     // In site-lifecycle mode auth_status still reports the masked site state (for example closed_logout).
+     if(!active()&&!(workspace.siteLifecycle&&request.params.name==="auth_status"))
+       return toolResult(request.params.name==="auth_status"?{status:"OK",authenticated:false}:{status:"AUTH_REQUIRED"});
      const {name}=request.params,args=request.params.arguments??{};
      if(name==="site_list"||name==="site_add"){
        if(Object.keys(args).length)return toolResult({status:"INVALID_INPUT"});
        return toolResult(name==="site_add"?workspace.requestSite():{status:"OK",sites:workspace.list()});
      }
-     if(name==="site_close"||name==="logout"&&Object.hasOwn(args,"site_id")){
-       if(Object.keys(args).length!==1||typeof args.site_id!=="string")return toolResult({status:"INVALID_INPUT"});
-       return closeSite(args.site_id);
+     if(name==="site_close"||name==="logout"&&(Object.hasOwn(args,"site_id")||workspace.siteLifecycle&&!workspace.qualified())){
+       const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite.id);
+       if(typeof id!=="string"||Object.keys(args).some(key=>key!=="site_id"))return toolResult({status:"INVALID_INPUT"});
+       return closeSite(id,name==="logout"?"closed_logout":"closed_revoked");
      }
      const kind=browserRoute(name);
      const explicit=Object.hasOwn(args,"site_id")||Object.hasOwn(args,"page_id");
      const scoped=workspace.qualified()||explicit;
+     if(["auth_status","authenticate"].includes(name)&&(scoped||workspace.siteLifecycle||Object.hasOwn(args,"signed_out"))){
+       const {site_id,signed_out,...extra}=args;
+       if(Object.keys(extra).length||site_id!==undefined&&typeof site_id!=="string"||
+          signed_out!==undefined&&(name!=="authenticate"||signed_out!==true))return toolResult({status:"INVALID_INPUT"});
+       // With no live site to resolve, a lone remaining (closed) site is still the one the caller means.
+       const known=workspace.list();
+       const id=site_id??(!workspace.qualified()?primarySite.id:workspace.resolve(undefined,undefined,false)?.site.id??
+        (known.length===1?known[0].site_id:undefined));
+       if(!id)return toolResult({status:"SITE_REQUIRED"});
+       const site=signed_out?await workspace.reauthenticate(id):workspace.authStatus(id);
+       if(!site)return toolResult({status:"SITE_UNAVAILABLE"});
+       const {reauthentication_unavailable,...state}=site;
+       return toolResult({status:reauthentication_unavailable?"REAUTH_UNAVAILABLE":"OK",...state,authenticated:site.state==="ready"});
+     }
      if(!kind&&explicit)return toolResult({status:"INVALID_INPUT"});
      // Keep the original proof/lifecycle handlers on the primary binding.
      if(!scoped){
        const page=kind==="page"?workspace.resolve(primarySite.id,undefined,true):null;
        if(kind==="page"&&!page&&primarySite.phase==="ai")return toolResult({status:"ROUTE_UNAVAILABLE"});
-       const result=await local.callTool(request,context,page?.ui);
-       if((workspace.qualified()&&name!=="logout"||page&&primarySite.phase==="ai")&&!stillLive(page??{site:primarySite}))
+       const route=page??workspace.resolve(primarySite.id,undefined,false);
+       // Lifecycle tools keep the original proof/lifecycle handlers even when the primary site is not routable
+       // (for example an expired grant before the first call still reports authenticated:false).
+       const lifecycle=["logout","auth_status","authenticate"].includes(name);
+       if(!lifecycle&&!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
+       const result=lifecycle?await local.callTool(request,context):
+         await workspace.track(route,()=>local.callTool(request,context,page?.ui));
+       // A closure during the call may still deliver the call's own error (for example UPSTREAM_TIMEOUT), never late data.
+       if(!lifecycle&&(!result||(!stillLive(route)&&result.isError!==true)))
          return toolResult({status:"ROUTE_UNAVAILABLE"});
        return result;
      }
@@ -452,24 +478,27 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      const target=await serverFor(route.site);
      if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION"});
-     const result=await target.callTool({params:{name,arguments:input}},context,route.ui);
-     if(!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+     const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+     if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      return kind?annotate(result,route,name):result;
    },
    readResource:async request=>{
+     if(!active())throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      const uri=request.params.uri;
      const match=/^(isoc-artifact:\/\/(?:capture|download|upload)\/)([a-f0-9-]{36})\/(.+)$/u.exec(uri);
      if(!match&&!workspace.qualified()&&!closed){
-       const result=await local.readResource(request);
-       if(stillLive({site:primarySite}))return result;
+       const route=workspace.resolve(primarySite.id,undefined,false);
+       const result=route&&await workspace.track(route,()=>local.readResource(request));
+       if(result&&stillLive(route))return result;
        throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      }
      const route=match&&workspace.resolve(match[2],undefined,false);
      const target=route&&await serverFor(route.site);
      const unavailable=()=>new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      if(!target||!stillLive(route))throw unavailable();
-     const {contents}=await target.readResource({params:{uri:match[1]+match[3]}});
-     if(!stillLive(route))throw unavailable();
+     const result=await workspace.track(route,()=>target.readResource({params:{uri:match[1]+match[3]}}));
+     if(!result||!stillLive(route))throw unavailable();
+     const {contents}=result;
      return {contents:contents.map(resource=>({...resource,uri:qualifiedUri(resource.uri,route.site.id)}))};
    },
    close:()=>{

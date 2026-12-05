@@ -1,30 +1,30 @@
 // Bounded OAuth workspaces. Private loopback only.
 // Trusted runtime supplies operator consent and a dedicated native binding.
+import {TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import express from "express";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
-import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createBrowserWorkspace,nativeSiteEndState} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxAdditionalSites=maxSessions,siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxAdditionalSites=maxSessions*(maxSitesPerConnection-1),siteRequestTtlMs=600000}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
  if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
  if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
+ if(matchSiteProfile!==null&&typeof matchSiteProfile!=="function")throw Error("Trusted site profile matcher required");
  if(![maxSitesPerConnection,siteRequestTtlMs].every(n=>Number.isSafeInteger(n)&&n>0)||
     !Number.isSafeInteger(maxAdditionalSites)||maxAdditionalSites<0)throw Error("Invalid workspace capacity");
  let http,closed=false,consent,additionalSites=0;
  const native=new Map();
  const memberOf=new Map();   // connection -> signed-in member (service mode), for revocation by member
- const preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
- // A member's DP native session outlives the OAuth grant that opened it. When a grant ends without a security
- // event the session is kept here, keyed by member, until the member authorizes again (adoption) or the session
- // itself ends (idle limit, DP sign-out, explicit logout, member removal, shutdown).
+ const memberApprovals=new Set(),preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
+ // Soft grant loss retains a member workspace until replacement authorization or the last live site ends.
  const detached=new Map();
- const SOFT_REVOCATIONS=new Set(["refresh_failed","expired","rotation_limit","client_revoke"]);
+ const SOFT_REVOCATIONS=new Set(["refresh_failed","expired","rotation_limit","replaced"]);
  // Service-private, bounded metadata only. No tool exposes this buffer.
  const audit=[];
  function record(owner,event){
@@ -34,6 +34,8 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  function attachWorkspace(entry,member,phase){
    const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxSitesPerConnection,requestTtlMs:siteRequestTtlMs,
+     siteLifecycle:!!siteConsentRouter&&typeof member==="string",
+     onNoReady:()=>{if(entry.detached)void disposeNative(entry.owner);},
      reserve:()=>{if(closed||additionalSites>=maxAdditionalSites)return false;additionalSites++;return true;},
      release:()=>{additionalSites--;}});
    // The existing member admission key captures the approved origin and trust profile.
@@ -52,8 +54,9 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      if(!runtimeClean)throw Error("Native execution cleanup incomplete");
    },phase);
  }
- function endPrimary(entry){
-   if(entry.workspace.qualified())void entry.workspace.closeSite(entry.primary.id);
+ function siteLifecycle(entry){return entry.workspace.siteLifecycle||entry.workspace.qualified();}
+ function endPrimary(entry,reason){
+   if(siteLifecycle(entry))void entry.workspace.closeSite(entry.primary.id,nativeSiteEndState(reason));
    else{
      void enrollment.revokeConnection(entry.owner).catch(()=>{});
      void disposeNative(entry.owner).catch(()=>{});
@@ -78,58 +81,55 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  function detach(owner){
    const entry=native.get(owner),member=memberOf.get(owner);
-   if(!entry||entry.workspace.qualified()||entry.disposal||closed||typeof member!=="string"||preparing.has(owner)||invalidOwners.has(owner)||terminalOwners.has(owner))return false;
+   if(!entry||entry.disposal||closed||typeof member!=="string"||preparing.has(owner)||invalidOwners.has(owner)||terminalOwners.has(owner))return false;
+   if(!entry.workspace.hasReadySite()||!entry.workspace.suspend())return false;
    const previous=detached.get(member);
    entry.detached=true;entry.adopted=false;detached.set(member,owner);
    if(previous!==undefined&&previous!==owner)void disposeNative(previous).catch(()=>{});
    return true;
  }
- async function checkSignedIn(entry){
-   const binding=await entry.binding;
-   if(await bindingReadiness(binding)!==true)return false;
-   // A fresh grant can reuse native sign-in and its open page. References and
-   // original artifacts belong to the previous OAuth connection.
-   return typeof binding.clearClientState!=="function"||binding.clearClientState()===true;
- }
- // A member who authorizes again takes over the live DP session that their previous connection left. The
- // consent page (member sign-in and approval) still ran; only the DP login is not repeated. A session that is no
- // longer signed in, or was opened for another DP target, is ended instead and the member signs in again.
+ // Claim a detached workspace before any asynchronous profile checks.
  async function adopt(member,owner,request){
-   if(typeof member!=="string")return false;
    const old=detached.get(member),entry=old===undefined?undefined:native.get(old);
-   if(!entry||entry.disposal||entry.detached!==true){detached.delete(member);return false;}
-   let key;try{key=adoptionKey===null?null:adoptionKey(member);}catch{key=undefined;}
-   if(key===undefined||key!==entry.profileKey){await disposeNative(old);return false;}
-   // Taken before any await: no second flight can adopt the same session.
+   if(!entry||entry.disposal||!entry.detached)return false;
    detached.delete(member);entry.detached=false;entry.adopted=true;
    native.delete(old);memberOf.delete(old);entry.owner=owner;native.set(owner,entry);memberOf.set(owner,member);
-   attachWorkspace(entry,member,"verifying");
    preparing.add(owner);
-   let signedIn=false;
-   try{signedIn=await checkSignedIn(entry);}catch{signedIn=false;}finally{preparing.delete(owner);}
-   if(native.get(owner)!==entry||closed)return false;
-   if(adoptionKey!==null){
-     try{signedIn=signedIn&&adoptionKey(member)===entry.profileKey;}catch{signedIn=false;}
-   }
-   if(signedIn)entry.primary.phase="ai";
-   if(signedIn&&!request.signal.aborted){note("native_adopted");return true;}
-   if(signedIn){detach(owner);return false;}
+   let adopted=false;
+   try{
+     await entry.detachDrain;
+     const primaryMatches=()=>{
+       const key=adoptionKey===null?null:adoptionKey(member);
+       return key!==undefined&&key===entry.profileKey;
+     };
+     adopted=await entry.workspace.adopt({owner,member,waitCleanup,stillMatches:site=>site!==entry.primary||primaryMatches(),matches:site=>{
+       if(native.get(owner)!==entry||closed)return false;
+       if(site===entry.primary)return primaryMatches();
+       return matchSiteProfile?.(member,site.profile)??false;
+     }});
+   }finally{preparing.delete(owner);}
+   if(native.get(owner)!==entry||entry.disposal||closed)return false;
+   if(adopted&&!request.signal.aborted){note("native_adopted");return true;}
+   if(adopted&&detach(owner))return false;
    entry.adopted=false;await disposeNative(owner);
    return false;
  }
  // An attempt that never became a grant must not log out a session that was the member's before it.
  async function abandonNative(owner){
-   if(native.get(owner)?.adopted===true&&detach(owner))return;
+   if(native.get(owner)?.adopted===true&&(preparing.has(owner)||detach(owner)))return;
    return disposeNative(owner);
  }
  const note=reason=>{if(typeof onDiagnostic==="function")try{onDiagnostic({kind:"native_approval",reason});}catch{}};
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
-   if(entry.workspace.qualified())return !entry.detached&&!signal?.aborted;
+   if(siteLifecycle(entry)&&(entry.adopted||enrollment.hasGrant(owner))){
+     return !entry.detached&&!signal?.aborted&&(enrollment.hasGrant(owner)||entry.workspace.hasReadySite());
+   }
    try{
      const binding=await entry.binding;
-     const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted;
+     const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted&&
+       !["closing","closed"].includes(entry.primary.phase);
      if(!current())return false;
      if(waitForLogin&&signal&&nativeLoginWaitMs>0){
        const ready=await waitBindingReady(()=>current()?bindingReadiness(binding):null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
@@ -147,7 +147,30 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    if(browserConsent&&!consent?.approved(request)){note("consent_not_approved");return false;}
    // Service mode: the member who signed in on the trusted consent page rides along.
    const context=Object.freeze({member:consent?.member()??null});
-   if(prepareNativeBinding&&typeof context.member==="string"&&await adopt(context.member,request.connection_id,request)&&!closed&&!request.signal.aborted)return true;
+   const member=context.member;
+   if(typeof member!=="string")return prepareApproved(request,context);
+   if(memberApprovals.has(member))return false;
+   memberApprovals.add(member);
+   try{
+     if(siteConsentRouter||adoptionKey!==null){
+       const current=[...memberOf].find(([,id])=>id===member);
+       const prior=current&&native.get(current[0]);
+       if(prior&&!prior.detached&&!prior.disposal){
+         if(!enrollment.hasGrant(prior.owner))return false;
+         await enrollment.revokeConnection(prior.owner,"replaced");
+       }
+     }
+     if(closed||request.signal.aborted)return false;
+     if(await adopt(member,request.connection_id,request))return true;
+     if(closed||request.signal.aborted)return false;
+     return await prepareApproved(request,context);
+   }finally{memberApprovals.delete(member);}
+ }
+ async function prepareApproved(request,context){
+   // A signed-in member at capacity gets a temporary refusal, as when grants counted against capacity at authorization.
+   if(typeof context.member==="string"&&!native.has(request.connection_id)&&native.size>=maxSessions){
+     note("capacity");throw new TemporarilyUnavailableError("Native capacity reached");
+   }
    if(await approve(request,context)!==true||closed||request.signal.aborted){note(request.signal.aborted?"aborted":"admission_refused");return false;}
    const owner=request.connection_id;
    if(native.has(owner)||native.size>=maxSessions){note("capacity");return false;}
@@ -159,7 +182,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      try{profileKey=approvedProfileKey===null?adoptionKey(context.member):approvedProfileKey(request);}
      catch{profileKey=undefined;}
    }
-   const entry={owner,profileKey,binding:Promise.resolve().then(()=>prepareNativeBinding(request,()=>endPrimary(entry)))};
+   const entry={owner,profileKey,binding:Promise.resolve().then(()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason)))};
    attachWorkspace(entry,context.member,"human_login");
    native.set(owner,entry);preparing.add(owner);
    if(typeof context.member==="string")memberOf.set(owner,context.member);
@@ -170,18 +193,18 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }
- const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,clientMetadata,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,
+ const enrollment=createEnrollmentProvider({resource,allowedRedirects:redirects,clientMetadata,clock:enrollmentClock,allowReplacement:!!siteConsentRouter||adoptionKey!==null,onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:null,
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
    onAbandon:prepareNativeBinding?abandonNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
    onRevoke:async(id,reason)=>{
-     // Only a security event or a native-side end is final for the DP session. Token expiry, a client
-     // disconnect or a failed refresh end the grant and its MCP sessions; the DP session stays for the member.
-     const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id);
-     const workspaceCleanup=native.get(id)?.workspace.qualified()?disposeNative(id):null;
-     try{await http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});}
-     finally{try{if(workspaceCleanup)await workspaceCleanup;else if(!(keep&&detach(id)))await disposeNative(id);}
-       finally{invalidOwners.delete(id);terminalOwners.delete(id);}}
+     const entry=native.get(id);
+     const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id)&&detach(id);
+     const cleanup=keep?null:disposeNative(id);
+     const drain=http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});
+     if(keep)entry.detachDrain=Promise.resolve(drain).catch(()=>{});
+     try{await drain;}
+     finally{try{await cleanup;}finally{invalidOwners.delete(id);terminalOwners.delete(id);}}
    }});
  const app=express();app.disable("x-powered-by");
  const options={provider:enrollment.provider,issuerUrl:issuer,resourceServerUrl:u,scopesSupported:["mcp:tools"]};
@@ -268,13 +291,16 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    }
    try{
      const b=await entry.binding;
-     if(closed||entry.disposal||preparing.has(owner)||invalidOwners.has(owner))throw Error("Native connection closed");
+     if(closed||entry.disposal||entry.detached||native.get(owner)!==entry||preparing.has(owner)||invalidOwners.has(owner))throw Error("Native connection closed");
      // Terminal native state belongs to the OAuth connection, not a
      // transient MCP transport. Keep its tombstone until grant revocation.
      const invalidate=reason=>{
        const owner=entry.owner;
        if(native.get(owner)!==entry)return;
-       if(entry.workspace.qualified()){void entry.workspace.closeSite(entry.primary.id);return;}
+       if(siteLifecycle(entry)){
+         void entry.workspace.closeSite(entry.primary.id,reason==="LOGOUT"?"closed_logout":"closed_error");
+         return;
+       }
        if(!invalidOwners.has(owner)){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}
        // Terminal Rust proof starts by disabling grant access, then reports
        // its outcome before the parent closes the execution process.

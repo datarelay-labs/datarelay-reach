@@ -176,7 +176,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  try{
   const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
-  ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs,
+  ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.idleTtlMs??idleTtlMs,
    maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:!reviewed&&genericTargets.length>0,siteConsentEnabled:!reviewed});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;

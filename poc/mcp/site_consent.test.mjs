@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createMemberChannel} from "./member_channel.mjs";
 import {test} from "node:test";
 import {createDpTargetPolicy,parseSiteConsent,validateSiteConsent} from "./dp_target.mjs";
 
@@ -60,4 +61,24 @@ test("UB12 site consent rejects duplicate, oversized and non-origin input",()=>{
   [app,idp+" app"],[app,idp+" resource 127.0.0.1"],[app,idp+" "+pin]
  ])assert.throws(()=>parseSiteConsent(origin,extra),{code:"DP_ADDRESS_INVALID"});
  assert.deepEqual(parseSiteConsent(app,""),[{origin:app,role:"app"}]);
+});
+
+test("UB14 retained secondary profiles revalidate every authority and the signed-in member",async()=>{
+ let address="93.184.216.34",leaf=pin;
+ const dpPolicy=createDpTargetPolicy({
+  resolve:async()=>[address],
+  probe:async()=>({...trusted,pin:leaf})
+ });
+ const member={id:"alice",codeHash:"a".repeat(64)};
+ const channel=createMemberChannel({origin:"https://service.example",members:[member],dpPolicy,loginTtlMs:1000,maxSessions:1,siteConsentEnabled:true});
+ try{
+  const profile=await validateSiteConsent(parseSiteConsent(app,idp),dpPolicy.validateSite);
+  assert.equal(await channel.matchSiteProfile("alice",profile),true);
+  assert.equal(await channel.matchSiteProfile("bob",profile),false);
+  leaf=otherPin;
+  assert.equal(await channel.matchSiteProfile("alice",profile),false);
+  leaf=pin;
+  address="93.184.216.35";
+  assert.equal(await channel.matchSiteProfile("alice",profile),false);
+ }finally{await channel.close();}
 });

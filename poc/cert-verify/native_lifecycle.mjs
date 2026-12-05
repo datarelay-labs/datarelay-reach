@@ -7,9 +7,9 @@ export function createNativeLifecycle({cleanup,onClosed=()=>{}}){
   if(!disposal){closing=true;disposal=Promise.resolve().then(cleanup);}
   return disposal;
  }
- function nativeClosed(){
+ function nativeClosed(reason){
   const result=dispose();
-  if(!notified){notified=true;try{onClosed();}catch{}}
+  if(!notified){notified=true;try{onClosed(reason);}catch{}}
   return result;
  }
  const denied=()=>({authenticated:false,binding_invalid:true});

@@ -59,6 +59,7 @@ export function routedBrowserTool(tool){
  const route=browserRoute(tool.name);
  if(!route)return tool;
  const schema=tool.inputSchema;
- return {...tool,inputSchema:{...schema,properties:{...schema.properties,site_id:handle,
+ return {...tool,...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:handle,
+   ...(tool.name==="authenticate"?{signed_out:{type:"boolean",const:true}}:{}),
    ...(route==="page"?{page_id:handle}:{})}}};
 }

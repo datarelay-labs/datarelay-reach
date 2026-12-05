@@ -84,6 +84,7 @@ $("panel").textContent="Overview of the application";load();`;
    if(req.path==="/")state.signedOutStarts=(state.signedOutStarts??0)+1;
    res.redirect("/fixture-password");
   });
+  app.post("/fixture-logout",(_req,res)=>res.clearCookie(sessionName,cookie).sendStatus(204));
   app.get("/fixture-password",(_req,res)=>res.type("html").send(
    formPage("Sign in","#406080",'type="password" autocomplete="current-password"')+(idp?
      '<div style="position:absolute;left:16px;top:170px"><a href="/fixture-sso-start">Fixture SSO redirect</a> '+
