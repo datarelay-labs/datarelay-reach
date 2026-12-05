@@ -51,10 +51,16 @@ async function idleBoundary(t,headers){
  return {next,accepted,completed,early,sawTimeout};
 }
 
-test("D09 an idle close can reset a reused POST before the server sees a request",{timeout:5000},async t=>{
- assert.deepEqual(await idleBoundary(t,{}),{
-   next:{code:"ECONNRESET",reused:true},accepted:1,completed:1,early:0,sawTimeout:true
- });
+test("D09 a POST at the server idle boundary either resets on the reused socket or opens a fresh one",{timeout:5000},async t=>{
+ // Whether the agent still holds the closing socket depends on the Node version and timing: the dev host
+ // reproduces ECONNRESET on the reused socket, GitHub's runner opened a fresh one. Both outcomes are legal
+ // for a keep-alive client. What must never happen is the server abandoning a request it accepted.
+ const outcome=await idleBoundary(t,{});
+ assert.equal(outcome.early,0);
+ assert.equal(outcome.sawTimeout,true);
+ const reset=outcome.next.code==="ECONNRESET"&&outcome.next.reused===true&&outcome.accepted===1&&outcome.completed===1;
+ const fresh=outcome.next.status===200&&outcome.next.reused===false&&outcome.accepted===2&&outcome.completed===2;
+ assert.ok(reset||fresh,JSON.stringify(outcome));
 });
 
 test("D09 fixture MCP POSTs use fresh sockets at the same idle boundary",{timeout:5000},async t=>{
