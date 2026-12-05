@@ -1,8 +1,26 @@
 # Development Roadmap
 
-**Service-first scope (D09):** up to 10 concurrent users, same or different user-entered approved DPs, native DP login only, approved SE/partners, 30-minute inactivity expiry. Product-grade human login and AI browser control, and 10-user isolation and capacity evidence, are covered by the Rev18 priorities below (P1 to P5). Personal Linux installation (legacy L6, later) uses the same core and is not a first-release gate. Do not change existing functional or security requirements.
+## Operative roadmap (Rev19 — 2026-12-05)
 
-## Operative roadmap (Rev18)
+Owner confirmed eight product decisions in PROJECT_CHARTER.md. Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Functionality First, API Optimized. Hosted first for initial invited users, long-term general commercial service; personal installation later. Ten concurrent users remains the initial capacity target. One user can work with multiple authenticated web apps and repeatably take/return control. Keep valid native sessions when practical. AI clients generate documents; ISOC delivers originals. Existing verified product APIs retained; generic API discovery/use later. Stellar and two distinct other apps are required for first usable product qualification.
+
+Current exact baseline 77cf040: local/remote/runtime match and CI 47477570087 SUCCESS; reported synthetic unit counts 210 browser, 215 MCP, 79 cert-verify, 35 policy and 69 full fixture, UB10 synthetic file transfer. Actual owner pre-login failed (upstream script 522, 19.697s); independent same-host comparison reproduces relay loader failure. Ordinary Chromium default reaches login input ~7.1s, h2-only and h1-only did not within ~20s. No proven root cause yet. Existing prior tests/commits retained, not a product acceptance claim.
+
+| Priority | Work and observable exit |
+|---|---|
+| P0 | Product/document alignment (this change); reconcile stale packet and instructions. No source/deployment changes in document batch. |
+| P1 | Native browser transport and compatibility (UB11): measure same-host direct Chromium vs actual relay; favor Chromium/Playwright native functionality and minimal custom network integration; actual no-credential aio login fields and viewer work repeatedly before requesting login. Preserve file transfer and existing service boundaries; no route fixes or timeout-only closure. |
+| P2 | Multi-site workspace and repeatable human/AI control (UB12/UB13): independent site contexts, explicit page/target selection, real live viewer takeover/return with input ordering, no unnecessary login. Keep working single-site path during migration. |
+| P3 | Session continuity and resource stability (UB14): valid site session reuse across reconnect and switching; distinct logout/expiry and resource lifecycle; measure ten concurrent users across same/mixed sites and multiple contexts. Existing 30-minute idle policy is implementation debt, not a product target; no forced persistent login or credential replay. |
+| P4 | Original evidence and file delivery (UB05/UB06/UB10/UB15): preserve existing FHD/QHD/4K, download/upload, hash/chunking; actual ChatGPT/Claude materialization, report templates produced by AI clients, not gateway. |
+| P5 | First usable product qualification: real Stellar and two distinct non-Stellar apps without core product code, actual ChatGPT and Claude workflows including cross-site, takeover, reconnect and original files; exact candidate CI and formal user acceptance. Other clients as compatibility follow-up; preserve existing supported feature regressions. |
+| P6 | Optional generic API discovery and use, verified existing adapters optimized only after browser compatibility. Commercial onboarding/pricing/public release and personal installation are separate later milestones, not blockers to first usable product. |
+
+P1 is immediate priority, not another speculative security workstream. Reuse existing code, tests and observed evidence. Do not begin unrelated optimization until actual login works; independent safe work may proceed. Exact non-Stellar targets and durable restart persistence are not decided. Existing engineering/service and user authorization obligations apply; production/release separately approved. Claude design/supervision/audit, Codex implementation per explicit owner instruction. Existing ACTIVE Issue #2 and PR #92 only. See docs/CODEX_IMPLEMENTATION.md for execution.
+
+All prior sections below are historical implementation and evidence references, including old P/L ordering, single-site/idle policy, unavailable-Codex record and older deployment states. They do not supersede Rev19 or the current packet.
+
+## Historical Rev18 roadmap (superseded by Rev19)
 
 **Owner directive 2026-12-04: ISOC Universal Browser MCP.** Browser First, Product Agnostic, API Optimized, Native Authorization. The top goal is a working universal web-browser automation product, not a security product. Stellar Cyber DP is the first verification target, not the architecture of the core. Full direction, the 14-category conflict register, the module classification and the completion gates UB01 to UB09 are in [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md). This section replaces every earlier priority ordering below; earlier sections are kept as Historical records.
 

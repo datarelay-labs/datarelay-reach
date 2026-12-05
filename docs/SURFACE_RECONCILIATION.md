@@ -2,9 +2,9 @@
 
 > **Rev18 note (Rev18, 2026-12-04):** References to G01 to G06 and to reviewed controls follow the Rev18 meaning: Core adapter-free behavior is required; reviewed-contract gating is Historical. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
-D09: initial service surface is central Linux deployment only; personal installation is a later milestone. Reconcile trusted user DP address selection, approved-team admission without separate service accounts, ten-user capacity, idle expiry and isolated same/mixed-DP sessions. Preserve all other capabilities and gate authority.
+Rev19: hosted Linux first, personal installation later. Reconcile central admission, multi-site workspace, ten-user capacity, independent site/user contexts, valid-session continuity and repeatable live viewer control. Existing authority and all other capabilities remain.
 
-Revision 12: reconcile the integrated direct-Playwright surface and single owner-bound session, including trusted login, exclusive hand-back, generic browser rendering without per-page registration, semantic observation, scoped dynamic references, readiness, verified permitted actions, genuine native-resolution capture and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
+Revision 12: reconcile the integrated direct-Playwright surface and owner-bound independent site contexts, including trusted login, exclusive hand-back, generic browser rendering without per-page registration, semantic observation, scoped dynamic references, readiness, verified permitted actions, genuine native-resolution capture and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
 
 Scope: actual supported MCP clients, trusted login/confirmation UI, Linux installation surface. Normative inventory: PRODUCT_SPEC.md, SECURITY.md and candidate operation inventory. This contract does not authorize deployment or high-risk actions.
 
@@ -21,13 +21,16 @@ Reconcile each capability and every exposed tool/control, installation/configura
 | S03 | Search/describe/execute registered operations, schema, pagination/limits, unknown operations and invalid inputs |
 | S04 | Supported system/sensor/connector/data/detection/events/cases/parser/IDS capabilities, roles/scopes and clear results |
 | S05 | Normal changes without repeat approval; high-risk confirmation/cancel/expiry, forbidden actions rejected |
-| S06 | Central team admission, DP-native identity, independent user/connection/DP sessions (same/mixed DP), 10-user capacity and audit access/isolation, 30-minute idle expiry |
+| S06 | Central admission, native site identity, independent user/connection/site contexts (same/mixed sites), 10-user capacity, valid session continuity, expiry and cleanup |
 | S07 | Failure/timeout/stale references/version mismatch/recovery, no hidden/legacy controls or misleading success |
 | S08 | Discover ATH and custom dashboard workflows, supported configuration and outputs, native role/scope checks, and cleanup controls |
 | S09 | Discover IDS Home/External Network options and CIDRs, Private IP Enrichment, and supported built-in GeoIP settings and Custom Geo overrides, including scope and applied-state feedback |
 | S10 | Discover supported post-install configuration controls and their version, deployment and permission prerequisites, saved/applied state feedback, and audit outcomes |
 | S11 | Responsive trusted viewer and normal pre-login rendering (G01–G06); adapter-free generic safe control; semantic snapshot and stale-reference handling, accurate browser interaction/readiness, bounded batch and hybrid API/vision, native-resolution viewport/element/region/graph evidence and current identity/object reconciliation (P1-V/P1-A) |
 | S12 | Artifact retrieval and original file access in actual ChatGPT and Claude; correct metadata, authorization, failure/expiry/cleanup, no UI-only preview misrepresented as file |
+| S13 | One AI workspace uses multiple independently authenticated sites/tabs with explicit routing, no cross-user session reuse; Stellar and two other real applications. |
+| S14 | Authenticated live viewer supports repeated human takeover and return, input ordering and session continuity. |
+| S15 | Native browser transport compatibility and real original upload/download delivery; AI client owns document creation. |
 
 ## Evidence and convergence
 Maintain private candidate-bound machine-readable scenario/finding ledgers, timestamps, role, screenshots/readback, actual outcomes and run-owned session/process/resource registry. Continue every safe independent scenario, freeze complete findings before remediation, final report/readback/offboarding, then bounded batched fixes. Rebind changed candidate/contract and rerun affected scenarios until all frozen findings are targeted-clean; then one brand-new complete confirmation with new run identity. New findings return to targeted convergence; no fixed pass ceiling. Zero mandatory FAIL/PARTIAL/BLOCKED or unresolved blocking findings; prove cleanup/orphan truth. Evidence JSON follows canonical schema; structural validation is not execution PASS. Both gates must PASS at same exact HEAD before candidate freeze; release authority remains separate.

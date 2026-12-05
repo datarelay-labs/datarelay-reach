@@ -1,6 +1,6 @@
 # Verification and Acceptance Plan
 
-D09 first-release gates target the central service with 10 concurrent users and native DP login. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
+Rev19 first-service gates target the central service, ten concurrent users, native app login, multiple independently authenticated site contexts and real workflows on Stellar plus two other apps. Older D09 single-site/30-minute assumptions describe historical implementation, not target acceptance. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
 
 현재 상태: 실제 ChatGPT 로그인/hand-back 및 일부 조회 증거 존재; 전체 제품 인수 미완료. 정확한 후보별 실제 증거 없이 PASS를 주장하지 않는다.
 
@@ -12,8 +12,8 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 
 | ID | 연결 요구 | 필수 테스트와 기대 |
 |---|---|---|
-| T01 | FR-01,02 | 실제 Local/MFA/SSO 중 지원 방식 정상 로그인, 실패/만료/로그아웃 및 재로그인; 자격증명 도구 호출에 없음 ; 30-minute genuine inactivity and earlier native expiry; background poll does not renew |
-| T02 | FR-03,14; SEC-03,10 | DP A 세션으로 B 호출 실패, 임의 URL/리다이렉트/경로 이탈 차단. 기본 TLS 검증 실패 차단, 승인된 DP별 사설/자체 서명·호스트명 오류 예외 접속 성공, 잘못된 공개키 차단 및 예외의 다른 DP 전파 금지. ; trusted user DP selection, unauthorized destinations/DNS rebinding rejected |
+| T01 | FR-01,02 | 실제 Local/MFA/SSO 중 지원 방식 정상 로그인, 실패/만료/로그아웃 및 재로그인; 자격증명 도구 호출에 없음 ; valid native session survives ordinary reconnect and site switch; native expiry/logout/revocation effective; measure idle resource behavior |
+| T02 | FR-03,14; SEC-03,10 | A context cannot act using B context credentials; explicit authorized target switching uses correct independently authenticated session. 기본 TLS 검증 실패 차단, 승인된 DP별 사설/자체 서명·호스트명 오류 예외 접속 성공, 잘못된 공개키 차단 및 예외의 다른 DP 전파 금지. ; trusted user DP selection, unauthorized destinations/DNS rebinding rejected |
 | T03 | FR-04,14 | Actual ChatGPT and Claude central service connection, discovery, reads and supported settings; FR-13 personal installation tested in its later milestone |
 | T04 | FR-05,06,12,15 | 정상 기능 탐색, 구조화 스키마, 잘못된 인자 차단, 미검증 API/버전 차단, 새 검증 operation 추가 시 Core 변경 없음 |
 | T05 | FR-07,09; SEC-01 | 실제 Admin/Read-only 및 승인된 제한 계정의 UI/API 비교, 금지된 설정·타 스코프 접근 실패, 상태 불변 |
@@ -22,10 +22,10 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 | T08 | FR-09; SEC-07 | 대표 일반 조회·설정에서 반복 확인 없음, 제품 거절을 Gateway가 승격하지 않음 |
 | T09 | FR-08; SEC-08 | 정상 Parser/IDS 형식 등록 및 검증; 비정상 파일/경로/자원 위험 입력 차단 |
 | T10 | FR-11 | 성공·실패·정책 거절·확인·만료의 감사 기록과 추적성, 원본 비밀 미기록 |
-| T11 | FR-14 | Ten concurrent distinct users, same-DP and mixed-DP matrices, distinct roles/tenants, per-connection cookies/CSRF/approvals/references/artifacts, logout/expiry and isolation; 11th request safely refused or bounded queued, capacity recovery |
+| T11 | FR-14 | Ten concurrent distinct users, same-site and mixed-site matrices including multiple contexts per user, distinct roles/tenants, per-connection cookies/CSRF/approvals/references/artifacts, logout/expiry and isolation; 11th request safely refused or bounded queued, capacity recovery |
 | T12 | FR-06,08,15 | 시간·크기·요청 제한, pagination/partial 결과, timeout 후 불확실 변경은 재전송하지 않음, upstream 오류 명확화 |
 | T13 | SEC-01,03,04,09 | 로그/이메일/Case Comment 등의 Prompt Injection 텍스트가 권한/대상/확인을 변경하지 못함; 임의 OS/DB/비검증 API 미실행 |
-| T14 | FR-14 (FR-13 later) | 실제 설치·설정·업그레이드·제거, 메모리 전용 DP 세션, 로그아웃 시 제거, 디스크/DB/백업/진단에 비밀 미기록, 프로세스 재시작 후 기존 세션 복구 불가 및 정상 재로그인, 장애 후 정상 복구 |
+| T14 | FR-14 (FR-13 later) | 실제 설치·설정·업그레이드·제거, 메모리 전용 DP 세션, 로그아웃 시 제거, 디스크/DB/백업/진단에 비밀 미기록, 프로세스 재시작 시 실제 보존/소멸 상태를 기록하고 필요한 경우 정상 재로그인, 장애 후 정상 복구 |
 | T15 | FR-06,09 | PRODUCT_SPEC 대표 기능 영역의 실사용 검증(조회 또는 지원 변경) 및 적용 결과 확인; 실제 업무 시나리오와 정리 |
 | T16 | FR-06,07,09,15; SEC-01,05,06,07 | 실제 Lab ATH 목록·상세, 쿼리/상관관계·조건·스케줄·지원 옵션으로 생성, 저장 정의 재조회, 승인된 테스트 실행과 결과 확인, 권한·scope 거절 및 상태 불변, 정리 확인 |
 | T17 | FR-06,07,09,15; SEC-01,07 | 실제 Lab Custom Dashboard 목록·상세, 지원 차트/위젯·레이아웃 구성·저장, 구성 재조회와 UI 렌더 확인, 권한·scope 거절 및 상태 불변, 정리 확인 |
@@ -34,7 +34,7 @@ Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기�
 | T20 | FR-06,07,09,11,15; SEC-01,05,06,07 | Apply approved customer post-install settings via an actual client. Verify initial audit, required and customer-specific settings, version/deployment/license support, preservation of unspecified settings, readback, applicable propagation and ingestion/detection/notification results. Report unsupported and blocked items, exercise native denial and confirm cleanup. For watchlists, verify tenant binding, saved type and values, native rejection of invalid values, and wrong-tenant denial. For sensor profile clones, verify copied receiver membership and visible settings, native denial, and that the source profile and its sensor assignments remain intact. |
 | T21 | FR-16,17,19; SEC-01,03,04,10 | Real native same-user DP navigation: discover menu, filter time, open known Alert and Case, related Alert, Timeline/graph, Dashboard and Sensor; verify visible IDs/scope, viewport and element PNG at useful resolution; stale reference and empty/recovery cases. |
 | T22 | FR-18; SEC-02,03,09 | In each actual ChatGPT and Claude client create PPTX and DOCX from authorized original captured PNG; verify extracted media SHA-256/size and visible rendering. No manual Base64 bridge or preview substitution. Wrong owner, stale/expired/oversized artifact denied; cleanup verified. |
-| T23 | FR-16–19; SEC-01–10 | Native browser scope and same-session isolation across roles/users, TLS/origin/redirect checks, read-only verified POST search, unknown and high-risk effect controls, credential-screen exclusion, prompt injection, secret filtering, logout and resource limits. |
+| T23 | FR-16–19; SEC-01–10 | Native browser scope and same-session isolation across roles/users, TLS/origin/redirect checks, ordinary native UI reads including POST search, native denial and existing applicable high-risk action controls, credential-screen exclusion, prompt injection, secret filtering, logout and resource limits. |
 | T24 | FR-14,16–19 | Real 10-user workload: login, concurrent API/search, UI navigation and PNG capture, same/mixed DP, measure CPU/RSS/tmpfs/swap, latency, failures and complete cleanup; no invented SLO |
 
 권한 거절 검증은 오류 메시지뿐 아니라 데이터 미반환과 변경 후 상태 불변까지 확인한다. Catalog의 검증된 상태는 실제 검증 증적과 버전으로 뒷받침한다. 제품 미지원 또는 계정 미확보로 인한 테스트는 별도 표시하며 임의 통과 처리 금지.
@@ -209,3 +209,15 @@ Run the [guided browser and original-file procedure](FULL_USER_E2E.md#one-guided
 ## Dev-only browser readiness before formal acceptance
 
 Use the [limited real-DP browser check](FULL_USER_E2E.md#limited-real-dp-browser-check-on-dev) once per connected client. Capture the exact running dev revision, CI, anonymous transport result, actual DP build-match boolean and provisioned browser scope before login. The run starts with reviewed baseline screens. Collect only the four masked fields from any `EFFECT_BLOCKED` result and retain the rendered UI witnesses privately. Use `PASS_LIMITED_BROWSER` only for this check. Keep U01–U15, G01–G06, R09, real ten-user acceptance and original-file delivery in their own records.
+
+## Rev19 additional product verification (FR-21–23; UB11–UB15)
+
+| ID | Requirement and evidence |
+|---|---|
+| T25 / UB11 | Actual credential-free pre-login same-host baseline and exact candidate, default Chromium protocol negotiation, request/response/resource timings, ready-to-input witness; repeated independent runs; distinguish upstream 522, relay 502 and policy denial; no synthetic-only closure. |
+| T26 / UB12 | One real client independently authenticates three actual applications including Stellar, selects explicit context/tab handles and performs a requested multi-site workflow; no product-specific core changes or cross-user credential/file reuse. |
+| T27 / UB13 | Real live viewer after login; human takes control and returns to AI repeatedly, ordered input acknowledgement and no concurrent conflicting operations; existing session and page retained. |
+| T28 / UB14 | Real client transport reconnect and site switching retain still-valid native login; explicit logout, native expiry and revocation correctly reflected; resource reclaim/restart behavior recorded. |
+| T29 / UB15 | Actual ChatGPT and Claude original PNG and general file download/upload roundtrip; client creates PPTX/DOCX with matching original bytes and visible output. |
+
+Retain T01–T24 and formal gate evidence obligations; reviewed-only route/effect fixtures remain adapter regressions, not universal-core prerequisites. Existing service protections, actual native denial and user authorization checks remain applicable. Do not replace real workflows with API-only or synthetic PASS.

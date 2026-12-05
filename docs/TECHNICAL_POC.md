@@ -1,5 +1,8 @@
 # Phase 1 — Technical PoC Plan
 
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
+
+
 > **Rev18 note (Rev18, 2026-12-04):** The 'effect isolation per G01 to G06' wording is superseded; qualify adapter-free generic mechanics and native authorization behavior per UB01 to UB09. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
 D09 service acceptance adds trusted user DP selection, native account verification, 10 independent concurrent users across same/mixed DPs, capacity and 30-minute idle/native expiry. Existing reference PoC and single-owner launcher fixture are evidence only; actual ChatGPT login/hand-back has partial evidence; integrated service acceptance remains incomplete. No repeat Steel qualification.

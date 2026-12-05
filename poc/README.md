@@ -1,5 +1,8 @@
 # Development verification (not a user installation guide)
 
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](../docs/PROJECT_CHARTER.md) and [ROADMAP](../docs/ROADMAP.md). Existing service safeguards and verification authority remain.
+
+
 The temporary SSH/VNC, graphical stdio, private Unix socket and terminal
 enrollment-code launchers have been retired. The final product must offer
 trusted web authentication and connection approval, with no SSH/VNC or

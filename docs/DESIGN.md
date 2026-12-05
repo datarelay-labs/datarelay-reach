@@ -1,6 +1,48 @@
 # Minimal System Design
 
-D09 service design: one Linux Gateway with up to 10 active independent user/DP bindings; user enters approved DP address during trusted enrollment; verify actual DP identity and native permissions before issuing the connection grant. Separate trusted team admission without a second service account, no fixed operator account or shared owner secret. Use existing OAuth transport, Rust/API and direct Playwright in each bound session; same-DP users must be isolated just as mixed-DP users. Capacity counts pending/active resources; 30-minute inactivity cleanup honors earlier DP expiry, background traffic cannot extend it. No raw CDP or arbitrary AI destinations. Personal installation follows central service. Exact implementation and resource budget subject to verification; see D09.
+## Rev19 target design — Native First
+
+Authoritative target architecture for D19-01 through D19-08. Current implementation and older D07–D10 details below are retained as implementation history and regression reference, not instructions to restore single-site, login-only or fixed idle-logout behavior.
+
+```text
+ChatGPT / Claude / other MCP client
+              |
+        ISOC MCP Gateway
+              |
+  User workspace / target-context registry
+    |         |         |
+  Site A    Site B    Site C    (independent native sessions)
+    |         |         |
+  Playwright BrowserContext / Page + control-ownership lease
+              |
+       Chromium native network/rendering stack
+              |
+       Authorized web applications
+
+  Shared user-facing live viewer <-> selected context
+  Original artifacts <-> scoped artifact engine <-> AI client
+  Optional API discovery/adapter (separate, later acceleration)
+```
+
+### Responsibility and migration
+
+- Chromium: native TLS/ALPN, HTTP/1.1/2/3 where supported, network connection management, cache, cookies, rendering, JavaScript, browser protocol behavior. Prefer maintained browser behavior rather than custom HTTP reserialization.
+- Playwright: native context/page lifecycle, navigation, locators, accessibility/DOM observation, actionability, input, download/file chooser and screenshots. Reuse existing working primitives.
+- ISOC: standard MCP connection; explicit user/workspace/site/page routing; live viewer and exclusive human/AI lease transfer; compact semantic references and readiness, original artifact materialization, resource accounting and cleanup. User may repeatedly take/return control; input acknowledgements and ownership transitions must be deterministic; retain same native session.
+- Target app: native login, MFA/SSO and RBAC. Site-specific identity or API helpers optional, not necessary for generic rendering. Do not add product endpoint approvals or URL catalogs as browser prerequisites.
+- Multi-site: one authorized user workspace with independently authenticated site contexts; opaque site/page handles, selected target shown on every result, reference and file bound to proper context. Cross-site workflows use explicit user-authorized data transfers, not shared cookies or credentials. Do not design separate user RBAC for target operations.
+- Session: distinguish client/MCP transport, service admission/grant, browser context and native login expiry. Reattach valid same-user context on reconnect; explicit site logout affects that site. Idle resource policy is measured/configurable, not fixed 30-minute native logout. Keep existing credential protections; durable credential/session storage and restart persistence require separate design decision and are not first-release promises.
+- Artifact: retain UB05/UB10 original bytes, hash, metadata, chunking and cleanup. AI clients create Office/report documents, not ISOC.
+- Capacity: retain ten concurrent user target; measure number of active contexts/tabs, CPU/RSS, latency and spool resources rather than assume ten users equals ten contexts. No new arbitrary limits as acceptance conditions.
+
+### Immediate transport remediation
+
+Observed at deployed 77cf040: actual login stuck before input; 64 successful upstream resources, one script HTTP 522 after 19.697s. Same-host independent no-credential tests: default Chromium ready ~7.1s (18 h2 and 193 h3 responses); h2-only/h1-only did not show input by ~19.6/19.7s; ISOC relay did not show input by ~21s, one relay 502. Counts are diagnostic, not evidence of loss or exact cause. The custom relay terminates TLS and reissues HTTP/1.1 requests with default no keep-alive and disables QUIC. Prioritize comparison of normal native networking with candidate architecture, preserving existing service boundaries, actual user authority, error reporting and file/session behavior. Do not presume HTTP/2 or HTTP/3 alone solves the failure. Prefer proven native transport primitives; if a custom component is necessary, justify it using measured compatibility and keep it minimal. No new speculative security work. Use credential-free exact-candidate real pre-login verification before asking for another login. Do not change live policy or production from this design document.
+
+## Existing implementation record (historical D07–D10; not target design)
+
+
+Historical D09 implementation: one Linux Gateway with up to 10 active independent user/DP bindings; user enters approved DP address during trusted enrollment; verify actual DP identity and native permissions before issuing the connection grant. Separate trusted team admission without a second service account, no fixed operator account or shared owner secret. Use existing OAuth transport, Rust/API and direct Playwright in each bound session; same-DP users must be isolated just as mixed-DP users. Capacity counts pending/active resources; 30-minute inactivity cleanup honors earlier DP expiry, background traffic cannot extend it. No raw CDP or arbitrary AI destinations. Personal installation follows central service. Exact implementation and resource budget subject to verification; see D09.
 
 > **Rev18 (Rev18, 2026-12-04):** the product is a Universal Browser MCP. The browser core is generic and needs no product adapter, route list, handler review or approval step; the target's native authorization decides, and target denials are shown as the target's. Native API tools, the catalog and product adapters are optional optimizations (P6). Sections below that gate browser operation on reviewed request contracts, effect leases or confirmations are Historical. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 

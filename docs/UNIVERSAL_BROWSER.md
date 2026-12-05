@@ -1,8 +1,12 @@
 # ISOC Universal Browser MCP — Direction, Conflict Register and Architecture Classification
 
-Status: **operative direction, Rev18 (2026-12-04, owner directive "프로젝트 전수 검토 및 개발 방향 교정")**. Where another document disagrees with this one, this document and the ROADMAP section "Operative roadmap (Rev18)" win. Past failure evidence and verification results are facts and are not deleted or edited; documents that carried them are marked **Historical** or **Superseded** instead.
+Status: Rev19. Current product definition and owner decisions are in [PROJECT_CHARTER](PROJECT_CHARTER.md); target architecture in [DESIGN](DESIGN.md), operative priorities in [ROADMAP](ROADMAP.md). Rev18 evidence/classifications below are historical where the implementation differs from Rev19.
 
-## 1. Product definition
+## Rev19 operating principles
+
+Native First: prefer maintained Chromium/Playwright capabilities and defaults, minimal custom MCP integration, function first. Long-term general commercial audience; hosted first, personal later. One workspace can use multiple independent site contexts; user may view, take control and hand back repeatedly. Retain valid native sessions across reconnect; no fixed 30-minute logout requirement. AI clients create reports; ISOC delivers originals. Generic API discovery is later, optional. First usable product requires real Stellar plus two distinct non-Stellar apps. Preserve existing service/user boundaries; do not create speculative duplicate product policy. Current code is not claimed to satisfy these new requirements.
+
+## 1. Rev18 product definition (implementation history)
 
 ISOC is a **Universal Browser MCP**: an MCP service that lets an AI client operate an approved web application through a real browser, with the user's own normal login. Stellar Cyber DP is the **first verification target**, not the shape of the core. The deliverable is a working universal browser automation product, not a security product.
 
@@ -13,7 +17,7 @@ ISOC is a **Universal Browser MCP**: an MCP service that lets an AI client opera
 | **API Optimized** | Native API operations and product adapters are optional accelerators for speed and exactness. They never gate browser operation, and removing them leaves the browser working. |
 | **Native Authorization** | The target application's own authentication, RBAC, privilege profile and tenant scope decide what the user may do. ISOC does not duplicate them, add a product permission engine or add approvals for ordinary work. A target denial (HTTP 401/403, an in-app message) is passed to the AI and the user as the target's denial, not rewritten as an ISOC policy decision. |
 
-## 2. What ISOC still does (service boundary) and what it does not do
+## 2. Rev18 service boundary (current implementation snapshot; Rev19 lifecycle and multi-site targets supersede fixed single-binding and idle policy)
 
 Kept, because these protect the ISOC service itself or the user's credentials, not the product's business rules. They are existing behavior; this direction adds no new protection work:
 
@@ -32,9 +36,9 @@ Not done and not to be developed (Rev18):
 - a mandatory product adapter;
 - new speculative security work items (see register item 11).
 
-**Owner-accepted residual risk (Rev17/Rev18):** once the Core refactor lands, an AI-driven browser action is limited by the target application's native authorization and by the service boundary above, not by an additional ISOC product policy. Until each refactor step lands and passes its tests, the current code behavior is unchanged.
+**Historical Rev17/Rev18 direction:** once the Core refactor lands, an AI-driven browser action is limited by the target application's native authorization and by the service boundary above, not by an additional ISOC product policy. Until each refactor step lands and passes its tests, the current code behavior is unchanged.
 
-## 3. Conflict register (14 categories)
+## 3. Rev18 conflict register (14 categories; historical findings, not new tasks)
 
 Scan basis: full read of `docs/ROADMAP.md`, `PROJECT_CHARTER.md`, `PRODUCT_SPEC.md`, `DECISIONS.md`, `DESIGN.md`, `SECURITY.md`; line-level scan of `AUDIT_REMEDIATION.md`, `NATIVE_OPERATIONS.md`, `SURFACE_RECONCILIATION.md`, `FULL_USER_E2E.md`, `TECHNICAL_POC.md`, `TEST_PLAN.md`, `README.md`, `poc/README.md`, `deploy/README.md`, `.engineering/*.yaml`, `AGENTS.md`, the Issue #2 Work Packet and tool descriptions/header comments in `poc/`. `AGENTS.md` and `.engineering/project.yaml` are managed Engineering System files and are not edited here. Disposition key: **S** = Superseded (kept as record), **A** = confined to the Optional Adapter, **R** = refactor in code (P1), **K** = keep (valid service boundary).
 
@@ -57,7 +61,7 @@ Scan basis: full read of `docs/ROADMAP.md`, `PROJECT_CHARTER.md`, `PRODUCT_SPEC.
 
 Historical evidence kept unchanged: `docs/evidence/*`, the actual failures recorded (pre-login loader at `a1a9310`, Dashboard loaders / software-version 403 / browser-review 404 at `62489ca`, Cases click EFFECT_BLOCKED, HTTP 400 `session_required_*`), and the root-cause note `docs/evidence/2026-12-04-dashboard-initialization.md`. They explain why the Core must not depend on a route list; they are not instructions to add routes.
 
-## 4. Code architecture classification
+## 4. Rev18 code architecture classification (historical baseline; transport disposition re-evaluated under Rev19)
 
 | Module | Class | Direction |
 |---|---|---|
@@ -81,7 +85,7 @@ Historical evidence kept unchanged: `docs/evidence/*`, the actual failures recor
 
 Constraints: no blanket allow and no per-URL fix; no wholesale rewrite. Each refactor step is small, keeps the previous tests as adapter regression, and adds a Core test first.
 
-## 5. Operative roadmap
+## 5. Rev18 roadmap summary (superseded by ROADMAP Rev19)
 
 The operative table is in `docs/ROADMAP.md` ("Operative roadmap (Rev18)"). Summary of how completed work is re-placed (nothing reset, nothing repeated):
 
@@ -95,7 +99,7 @@ The operative table is in `docs/ROADMAP.md` ("Operative roadmap (Rev18)"). Summa
 | P5 | Real universality | Credential-free real DP pre-login probes only |
 | P6 | Optional adapter / API optimization | Native operations promoted at `55de06d` (kept), DP surface adapter |
 
-## 6. Completion gates for the Core (replace G04/G06 as the definition of done)
+## 6. Existing UB01–UB10 regression and acceptance gates (supplemented by Rev19)
 
 | Gate | Condition (real evidence, not synthetic, where marked) |
 |---|---|
@@ -112,7 +116,7 @@ The operative table is in `docs/ROADMAP.md` ("Operative roadmap (Rev18)"). Summa
 
 Synthetic fixtures prove development progress only. Real E2E is the only PASS for UB01 acceptance, UB03 (real DP), UB06, UB08 and the real-client part of UB10.
 
-## 7. Execution record
+## 7. Historical Rev18 execution record
 
 - The ACTIVE Work Packet is Issue #2 on PR #92 (`codex/remaining-goal-20261130`). No new Issue, Work Packet, branch or project is created.
 - Codex availability: on 2026-12-04 no `codex` executable existed on `dev-dratlas` or `dev-drcontrol`, so Claude implemented nothing under Codex's name and recorded the cause. On 2026-12-05 the owner installed Codex CLI 0.174.0 for `aella` (`/home/aella/.local/bin/codex`, ChatGPT login, live call verified). Codex then executed P1 steps 2a, 2b and 3 to 5 under Claude's supervision (commits `64adb61`, `b2fc817`, `71fd442`, author Codex, verified and committed by Claude).
@@ -123,3 +127,15 @@ Synthetic fixtures prove development progress only. Real E2E is the only PASS fo
 The private service roster can include `genericTargets`, an array of entries such as `{"origin":"https://app.example.com","pin":"sha256//…"}`. Enter each exact HTTPS origin without a trailing slash and include a port when it differs from 443. The optional SPKI pin must match the peer key. If omitted, admission derives the pin from a CA-valid, hostname-matching certificate. Private addresses still require an operator CIDR allowance. Restart the service to apply target changes. In the universal profile, members can select these same-origin applications without entering a DP account.
 
 For a generic target, the viewer enables Return control once the approved origin has a document that has finished parsing. The owner completes any required sign-in in the viewer. Return control revokes the viewer and rechecks the loaded origin before enabling assistant control. Generic authentication tools report browser control availability. The web application determines its own sign-in state.
+
+## 8. Rev19 acceptance additions
+
+| Gate | Observable condition |
+|---|---|
+| UB11 | Native network compatibility: same-host actual pre-login works repeatedly on exact candidate without relay-induced loader failure; compare native Chromium and candidate protocols/latencies/resources. |
+| UB12 | Multi-site workflow: independently authenticate Stellar and two other actual apps, switch explicit site/tab handles and complete a requested workflow without re-login or product-specific core code changes. |
+| UB13 | Repeatable live viewer takeover: human and AI alternate control after login; drain acknowledged input, retain native session/page and resume correctly. |
+| UB14 | Valid-session reuse: ordinary client disconnect/reconnect and site switching retain authorized native sessions; real expiry/logout/revocation correctly ends relevant session. |
+| UB15 | Client delivery: original capture and real upload/download roundtrip used in actual ChatGPT and Claude; documents made by AI client, no custom report engine. |
+
+UB01–UB10 retain prior regression/evidence meaning and are supplemented by UB11–UB15. No synthetic evidence substitutes for real acceptance. Existing formal user gates remain.

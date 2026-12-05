@@ -1,5 +1,8 @@
 # Private Native candidate inventory
 
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
+
+
 This snapshot lists the operation guards in the Node browser proof. A listed candidate is not a public operation or proof of live support. Each promotion requires a reviewed product version, exact input and output, authorization and effect checks, native readback, timeout handling, and evidence in the central dispatcher. The public [Native operations matrix](NATIVE_OPERATIONS.md) records the promoted contracts. The other guarded callbacks remain private.
 
 | Trusted guard | Browser proof callback | Central exposure |

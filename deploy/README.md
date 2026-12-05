@@ -1,5 +1,8 @@
 # Linux deployment candidates (personal and central)
 
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](../docs/PROJECT_CHARTER.md) and [ROADMAP](../docs/ROADMAP.md). Existing service safeguards and verification authority remain.
+
+
 D09 first delivery is centrally hosted Linux service, maximum ten concurrent distinct users with isolated same/mixed-DP sessions; personal installation is later. Existing examples and fixed-account owner-secret launcher are historical/test candidates, not the final multi-user deployment path. The member enrollment and session lifecycle are implemented; verify approved-team admission, 30-minute idle expiry, bounded resources and measured 10-user sizing before service release. No live configuration change authorized.
 
 Direct Playwright is the selected runtime with the existing Rust Core. P1-V/P1-A improve trusted streaming and AI control inside this service; no extra browser engine, Steel, Electron or VNC product dependency.

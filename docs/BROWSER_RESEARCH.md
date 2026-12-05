@@ -1,5 +1,8 @@
 # AI browser control — technology selection and reference code
 
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
+
+
 Baseline: 07dc01e (2026-12-02). This is a technical design decision/research record, not a claim that the new features or performance targets are implemented. Installed Playwright 1.63.0 declarations include page.ariaSnapshot, ariaSnapshotJSON, AI mode, bounding boxes, deviceScaleFactor, screenshot scale and screencast. Actual reference resolution, DP coverage and rendering must be qualified. Existing browser_snapshot returns surface/object and four reviewed controls; page.goto waits for DOMContentLoaded; screenshot uses scale css with default viewport; capture cap is not a resolution guarantee. Existing reference PoC demonstrates 2560x1426 native capture and server-side byte-preserving embedding, not product-client file delivery.
 
 | Reference | Reuse pattern | Decision |
