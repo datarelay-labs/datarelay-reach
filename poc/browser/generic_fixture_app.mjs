@@ -1,5 +1,5 @@
 import https from "node:https";
-import {randomBytes} from "node:crypto";
+import {createHash,randomBytes} from "node:crypto";
 import express from "../mcp/node_modules/express/index.js";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
@@ -82,6 +82,72 @@ $("panel").textContent="Overview of the application";load();`;
    next();
   });
  }
+ const transfer=cfg.base+"/transfer";
+ const zip=Buffer.from([0x50,0x4b,3,4,0,255,0,128]);
+ const pcap=Buffer.from([0xd4,0xc3,0xb2,0xa1,2,0,4,0,255,0]);
+ const report=(request,response)=>{
+  const packet=request.method==="POST";
+  const name=packet?"network.pcap":"résumé report.zip";
+  response.set("Content-Disposition","attachment; filename*=UTF-8''"+encodeURIComponent(name));
+  response.type(packet?"application/vnd.tcpdump.pcap":"application/zip").send(packet?pcap:zip);
+ };
+ app.get(transfer,(_req,response)=>response.type("html").send(`<!doctype html><meta charset="utf-8"><h1>File transfers</h1>
+ <a href="${transfer}/report">Attachment</a>
+ <form action="${transfer}/report" method="post"><button>POST attachment</button></form>
+ <button onclick="window.open('${transfer}/report')">Popup attachment</button>
+ <a href="${transfer}/inline" download="network.pcap">Network download</a>
+ <a href="${transfer}/nonrenderable">Non-renderable</a>
+ <a href="${transfer}/sample.csv">CSV</a> <a href="${transfer}/sample.json">JSON</a> <a href="${transfer}/sample.pdf">PDF</a>
+ <button id="blob">Blob</button><button id="fetch">Fetch blob</button><button id="xhr">XHR blob</button><button id="data">Data URL</button>
+ <label>Visible file <input type="file" id="visible"></label>
+ <input type="file" id="hidden" hidden aria-label="Hidden file">
+ <input type="file" id="multiple" hidden multiple>
+ <button onclick="document.getElementById('multiple').click()">Choose files</button><output id="result"></output>
+ <script>
+ const save=(url,name)=>Object.assign(document.createElement('a'),{href:url,download:name}).click();
+ const blob=file=>{const url=URL.createObjectURL(file); save(url,'network.pcap'); setTimeout(()=>URL.revokeObjectURL(url),5000);};
+ document.getElementById('blob').onclick=()=>blob(new Blob([new Uint8Array(${JSON.stringify([...pcap])})],{type:'application/vnd.tcpdump.pcap'}));
+ document.getElementById('fetch').onclick=async()=>blob(await (await fetch('${transfer}/inline')).blob());
+ document.getElementById('xhr').onclick=()=>{
+   const xhr=new XMLHttpRequest();
+   xhr.open('GET','${transfer}/inline');
+   xhr.responseType='blob';
+   xhr.onload=()=>blob(xhr.response);
+   xhr.send();
+ };
+ document.getElementById('data').onclick=()=>save('data:application/zip;base64,${zip.toString("base64")}','report.zip');
+ for(const input of document.querySelectorAll('input'))input.onchange=async()=>{
+   const data=new FormData();
+   for(const file of input.files)data.append('file',file);
+   const response=await fetch('${transfer}/echo',{method:'POST',body:data});
+   document.getElementById('result').textContent=response.ok?'Received':'Upload refused';
+ };
+ </script>`));
+ app.get(transfer+"/report",report);
+ app.post(transfer+"/report",report);
+ app.get(transfer+"/inline",(_req,response)=>response.type("application/vnd.tcpdump.pcap").send(pcap));
+ app.get(transfer+"/nonrenderable",(_req,response)=>response.type("application/octet-stream").send(zip));
+ for(const [name,mime,bytes] of [
+   ["sample.csv","text/csv","id,name\n1,café\n"],
+   ["sample.json","application/json",'{"name":"café"}'],
+   ["sample.pdf","application/pdf","%PDF-1.7\n%fixture\n"]
+ ])app.get(transfer+"/"+name,(_req,response)=>response.attachment(name).type(mime).send(Buffer.from(bytes)));
+ app.get(transfer+"/medium",(_req,response)=>response.attachment("medium.bin").send(Buffer.alloc(2*1024*1024,0xc7)));
+ app.get(transfer+"/large",(_req,response)=>{
+   const bytes=Buffer.alloc(51*1024*1024,0x9b);
+   response.set("Content-Disposition",'attachment; filename="large.zip"').type("application/x-fixture-binary").send(bytes);
+ });
+ app.post(transfer+"/echo",express.raw({type:"multipart/form-data",limit:"130mb"}),async(req,res)=>{
+   try{
+     const multipart=await new Response(req.body,{headers:{"content-type":req.headers["content-type"]}}).formData();
+     state.received=await Promise.all(multipart.getAll("file").map(async file=>({
+       name:file.name,mime_type:file.type,bytes:file.size,
+       sha256:createHash("sha256").update(Buffer.from(await file.arrayBuffer())).digest("hex")
+     })));
+     state.receivedCount=(state.receivedCount??0)+1;
+     res.json(state.received);
+   }catch{res.sendStatus(400);}
+ });
  app.get("/",(_q,r)=>r.redirect(cfg.start));
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
  app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));

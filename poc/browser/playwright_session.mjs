@@ -1,6 +1,7 @@
 // Private lifecycle for a pinned Playwright page. The opener supplies transport,
 // the human input channel and deployment-specific authentication hooks.
 import {randomUUID} from "node:crypto";
+import {createBrowserFileTransfer} from "./file_transfer.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {settings} from "./target_settings.mjs";
@@ -10,7 +11,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,generic=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,policyProfile="reviewed"}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,policyProfile="reviewed"}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
@@ -41,6 +42,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     downloads?.close();
     uploads?.close();
     effects?.close();
+    transfer?.clear();
     artifacts.close();
     clearTimeout(timer);
   }
@@ -124,10 +126,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(phase==="AI")browserClosed();
     return unavailable();
   }
-  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal",projectObject});
+  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal",projectObject,validateDownload,spool});
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
     status:verifyAI,compareVisibleIdentifier:markActivity(expected=>expected==null?verifyAI():unavailable())});
+  const transfer=spool?createBrowserFileTransfer(artifacts,downloadResponses,spool,()=>phase==="AI"):null;
+  transfer?.listen(context);
   async function downloadBrowserLink(url,frame,stillCurrent,shown,timeout){
     if(!downloads||!await stillCurrent()||(await verifyAI()).authenticated!==true)return {status:"FILE_TRANSFER_UNAVAILABLE"};
     const epoch=clientEpoch,permit=downloads.begin(url);
@@ -256,7 +260,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     finally{permit.close();}
   }
   const {clearClientState:clearBrowserOutput,...browser}=createBrowserNavigation(page,origin,verifyAI,
-    {captureAllowed,artifacts,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,
+    {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
@@ -337,6 +341,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
       downloads?.clear();
       uploads?.clear();
       effects?.clear();
+      transfer?.clear();
       artifacts.clear();
       return true;
     },
@@ -350,6 +355,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
       downloads?.clear();
       uploads?.clear();
       effects?.clear();
+      transfer?.clear();
       artifacts.clear();
       return true;
     },

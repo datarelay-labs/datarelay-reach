@@ -9,7 +9,7 @@ const methods=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS","OTH
 const destinations=new Set(["document","iframe","frame","empty","script","style","font","image","audio","video","track","manifest","other"]);
 const categories=new Set(["navigation","render","read","effect"]);
 const reasons=new Map([["policy",new Set(["denied"])],["upstream",new Set(["http"])],
- ["relay",new Set(["attachment","redirect","download","transport"])]]);
+ ["relay",new Set(["attachment","redirect","download","transport","file_too_large","file_quota"])]]);
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{24}$/u.test(value);
 const status=value=>Number.isInteger(value)&&value>=100&&value<=599;
 

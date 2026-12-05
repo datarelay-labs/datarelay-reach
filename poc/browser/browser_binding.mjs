@@ -10,7 +10,8 @@ import {settings} from "./target_settings.mjs";
 import {markBrowserProfile,sweepStaleBrowserProfiles} from "./browser_runtime_cleanup.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {createRequestPathLabel} from "./request_path_label.mjs";
-import {isDownloadMarker} from "./download_format.mjs";
+import {createFileSpool} from "./file_spool.mjs";
+import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,account,generic=false,allowRequest,attachHuman,onClosed=()=>{},
@@ -33,8 +34,9 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
    await rm(profile,{recursive:true,force:true});
    throw error;
  }
- let proxy,context,page,binding,human,closeResult,mode="HUMAN",humanVerified=false,humanTenantDigest=null;
- const {recovery,reviewedScope,downloads,uploads,effects,createAdapter,reviewPath,projectObject,diagnosticLabels,
+ const downloadResponses=universal?createDownloadResponses():null;
+ let spool,proxy,context,page,binding,human,closeResult,mode="HUMAN",humanVerified=false,humanTenantDigest=null;
+ const {isDownloadMarker=()=>false,validateDownload,recovery,reviewedScope,downloads,uploads,effects,createAdapter,reviewPath,projectObject,diagnosticLabels,
    labelPath=createRequestPathLabel()}=reviewed??{};
  const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
    reviewedScope.effectTarget(request)?effects.allow(request):
@@ -79,7 +81,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
          if(!universal||!/^browserContext\.close: Target page, context or browser has been closed(?:\r?\n|$)/u.test(error?.message))throw error;
        }finally{
          try{await proxy?.close();}
-         finally{await rm(profile,{recursive:true,force:true});}
+         finally{try{await spool?.close();}finally{await rm(profile,{recursive:true,force:true});}}
        }
      }
    })();
@@ -96,6 +98,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
  };
  try{
    requireActive();
+   if(universal)spool=await createFileSpool();
    proxy=await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,universal,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
@@ -106,6 +109,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
        if(!allowed&&page&&!reviewedScope.effectTarget(request))recovery.denied(request,mode,page.url());
        return allowed;
      },
+     observeResponse:(url,type)=>{if(mode==="AI")downloadResponses?.note(url,type);},
      acceptDownload:(request,response)=>mode==="AI"&&downloads?.accept(request,response)===true,
      observeUpload:(request,response)=>{if(mode==="AI"){uploads?.observe(request,response);effects?.observe(request,response);}}});
    requireActive();
@@ -113,17 +117,17 @@ export async function openBrowserBinding({origin,pin,connectAddress,account,gene
    // can complete before Playwright terminates Chromium.
    context=await chromium.launchPersistentContext(profile,{headless,chromiumSandbox:true,proxy:proxy.proxy,
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
-     args:[...proxy.args],serviceWorkers:"block",acceptDownloads:false,timeout:15000});
+     args:[...proxy.args],serviceWorkers:"block",acceptDownloads:universal,...(spool?{downloadsPath:spool.downloads}:{}),timeout:15000});
    requireActive();
    note("browser_started");
    page=context.pages()[0]??await context.newPage();
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    for(const extra of context.pages())if(extra!==page)await extra.close();
-   context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
+   if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    binding=bindPlaywrightSession({page,origin:target.origin,account,generic,loginTtlMs,sessionTtlMs,idleTtlMs,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
+     spool,downloadResponses,validateDownload,context,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
      recoverInitialization:async()=>recovery?.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted)??"SKIPPED",
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){

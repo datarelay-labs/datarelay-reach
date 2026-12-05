@@ -71,6 +71,7 @@ scenarios:
     command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npm test"
     invariants:
       - "canonical HTTPS origin, verified pin format, read-only request allowlist"
+      - "opaque file spool validates ordered staging, hashes, quota, range delivery, isolation and stale-owner cleanup"
       - "offline native certificate policy: exact origin, SPKI and restricted exception classes (not live browser verification)"
       - "no credential input or submission in the surface probe"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
@@ -106,6 +107,7 @@ scenarios:
       - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
       - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
       - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
+      - "UB10 generic download and upload fidelity, ten isolated bindings and chunked MCP HTTP transfer"
       - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
       - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
       - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
@@ -249,6 +251,7 @@ scenarios:
       - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
       - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
       - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and is masked in the original FHD PNG; a credential frame denies observation and capture"
+      - "UB10 generic download and upload fidelity and opaque chunk round trip over the MCP service"
       - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
       - "initialization recovery: one canonical GET before AI hand-back, visible chart, unchanged login count, zero unreviewed effects; ordinary resource/data reads retain exact body and tenant binding"
       - "upstream login resource failure is distinguished from native readiness in the owner-only viewer; no automatic retry or premature hand-back"

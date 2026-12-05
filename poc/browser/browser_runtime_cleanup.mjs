@@ -9,7 +9,7 @@
 import {lstat,readdir,readFile,rm,writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
-const names=/^isoc-(?:playwright|relay)-[A-Za-z0-9]{6}$/;
+const names=/^isoc-(?:playwright|relay|files)-[A-Za-z0-9]{6}$/;
 const settleMs=2*60*1000;
 export const ownerMarker=".isoc-owner";
 
@@ -28,12 +28,12 @@ export async function markBrowserProfile(directory,pid=process.pid){
  await writeFile(join(directory,ownerMarker),pid+" "+start+"\n",{mode:0o600,flag:"wx"});
 }
 
-export async function sweepStaleBrowserProfiles({root="/dev/shm",now=Date.now(),uid=process.getuid()}={}){
+export async function sweepStaleBrowserProfiles({root="/dev/shm",now=Date.now(),uid=process.getuid(),filesOnly=false}={}){
  const removed=[];
  let entries;
  try{entries=await readdir(root);}catch{return removed;}
  for(const name of entries){
-   if(!names.test(name))continue;
+   if(!names.test(name)||(filesOnly&&!name.startsWith("isoc-files-")))continue;
    const directory=join(root,name);
    try{
      const info=await lstat(directory);

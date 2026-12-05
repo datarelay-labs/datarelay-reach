@@ -6,7 +6,7 @@ import http from "node:http";
 import {randomUUID} from "node:crypto";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 import {StreamableHTTPServerTransport} from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-const MAX_BODY=65536;
+const MAX_BODY=65536, MAX_FILE_PUT_BODY=768*1024;
 function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
@@ -44,15 +44,19 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
  const SESSION_GONE="Session not found; send a new initialize request without the old session id";
  const tokenPattern=/^Bearer [A-Za-z0-9._~+\/-]+=*$/;
  const identity=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
- async function body(req){
+ async function body(req,staging){
    if(req.method!=="POST")return undefined;
    if(!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]??""))throw Error("CONTENT");
+   const cap=staging?MAX_FILE_PUT_BODY:MAX_BODY;
    const n=req.headers["content-length"];
-   if(n!==undefined&&(!/^\d+$/.test(n)||Number(n)>MAX_BODY))throw Error("SIZE");
+   if(n!==undefined&&(!/^\d+$/.test(n)||Number(n)>cap))throw Error("SIZE");
    const chunks=[];let size=0;
    // Read bounded body without passing an unbounded request to the SDK.
-   for await(const chunk of req){size+=chunk.length;if(size>MAX_BODY)throw Error("SIZE");chunks.push(chunk);}
-   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+   for await(const chunk of req){size+=chunk.length;if(size>cap)throw Error("SIZE");chunks.push(chunk);}
+   const parsed=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+   if(size>MAX_BODY&&(Array.isArray(parsed)||parsed?.method!=="tools/call"||parsed.params?.name!=="file_put"))
+     throw Error("SIZE");
+   return parsed;
  }
  const listener=http.createServer({maxHeaderSize:8192,headersTimeout:10000,requestTimeout:15000},async(req,res)=>{
    let fresh=null,binding=null,detached=false,phase="authorize";
@@ -89,7 +93,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      if(sid!==undefined&&(!identity(sid)||!entry||entry.owner!==owner))return reject(res,404,"session_not_found",SESSION_GONE);
      let parsed;
      phase="body";
-     try{parsed=await body(req);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
+     try{parsed=await body(req,entry?.staging===true);}catch(e){return reject(res,e.message==="SIZE"?413:e.message==="CONTENT"?415:400);}
      if(closing)return reject(res,503);
      if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
      if(entry){
@@ -167,7 +171,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
            entries.set(id,fresh);owners.add(owner);
          }});
        let disposePromise;
-       fresh={owner,server,gateway,transport,responses:new Set(),dispose:()=>{
+       fresh={owner,server,gateway,transport,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",
+         responses:new Set(),dispose:()=>{
          if(!disposePromise){
            gateway.close();
            if(transport.sessionId)entries.delete(transport.sessionId);

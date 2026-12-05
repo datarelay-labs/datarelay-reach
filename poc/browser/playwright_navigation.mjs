@@ -1,6 +1,7 @@
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {universalRefActions,upstreamDocumentHeader} from "./universal_policy.mjs";
+import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
@@ -34,7 +35,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,policyProfile="reviewed"}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,policyProfile="reviewed"}={}){
   const universal=policyProfile==="universal";
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
@@ -64,12 +65,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
-  const validProfileAction=input=>validAction(input)&&(!universal||universalRefActions.includes(input.kind));
+  const validProfileAction=input=>universal&&input?.kind==="upload"?
+    exact(input,["kind","revision","ref","file_ids"])&&opaque(input.revision)&&opaque(input.ref)&&
+      Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
+    validAction(input)&&(!universal||universalRefActions.includes(input.kind));
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
     observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null,clientGeneration=0;
-  const semantics=createSemanticObserver(page,approvedFrame,universal);
+  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
   function clearClientState(){
     clientGeneration++;
@@ -103,7 +107,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
   }
-  async function run(action,reservation=null){
+  async function run(action,reservation=null,trackFiles=false){
     if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
     const generation=reservation?.generation??clientGeneration;
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
@@ -112,7 +116,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!await authorized())return {status:"AUTH_REQUIRED"};
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
-      const result=await action();
+      const mark=trackFiles?transfer?.mark():undefined;
+      let result=await action();
+      if(mark!==undefined){
+        if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
+        const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
+        const relayFailure=requestFailures().find(item=>item.source==="relay"&&[413,503].includes(item.status));
+        if(relayFailure)failures.unshift(relayFailure.status===413?"FILE_TOO_LARGE":"FILE_QUOTA");
+        if(failures.length||downloads.length)result={...result,
+          status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
+            ...(failures.length?{download_failures:failures}:{})}};
+      }
       return await authorized()?result:{status:"AUTH_REQUIRED"};
     }catch{
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
@@ -174,7 +188,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!reservation||performance.now()<reservation.expires)
         await settleNetwork(budget(3000,reservation));
       const documentFailure=result.data?.request_failures?.[0];
-      const failures=requestFailures().filter(item=>item.source==="upstream"&&
+      const recent=requestFailures();
+      const relayFailure=recent.find(item=>item.source==="relay"&&[413,503].includes(item.status));
+      if(relayFailure)return {...result,status:relayFailure.status===413?"FILE_TOO_LARGE":"FILE_QUOTA"};
+      const failures=recent.filter(item=>item.source==="upstream"&&
         !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
       if(documentFailure)failures.push(documentFailure);
       return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"recent_session"}}:result;
@@ -267,7 +284,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,frame,stillCurrent,matchesLink})=>{
-      if(data.capture_only)return unsupportedAction();
+      if(input.kind==="upload"&&universal){
+        if(!transfer||data.capture_only)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+        if(!data.enabled)return {status:"CONTROL_NOT_READY"};
+        return leased(()=>transfer.attach(page,element,input.file_ids,stillCurrent,actionTimeout()),data,reservation);
+      }
+      if(data.capture_only||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
@@ -309,9 +331,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
         return downloadBrowserLink(destination.href,frame,stillCurrent,data,actionTimeout());
       }
-      if(["click","fill","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
+      if(!universal&&["click","fill","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
         node.matches('input[type="file"], a[download], area[download]')))
         return {status:"FILE_TRANSFER_UNAVAILABLE"};
+      if(universal&&input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))
+        return genericAct({...input,kind:"click"},data,element,frame,stillCurrent,actionTimeout,reservation);
       if(input.kind==="open"){
         if(data.role!=="link"||frame!==page.mainFrame())return unsupportedAction();
         if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
@@ -375,7 +399,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       // redispatch the control or follow an unreviewed address.
       return recoverNavigation(()=>genericAct(input,data,element,frame,stillCurrent,actionTimeout,reservation),
         reservation,true);
-    }):{status:"SURFACE_NOT_OBSERVED"},reservation);
+    }):{status:"SURFACE_NOT_OBSERVED"},reservation,true);
   }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();
@@ -557,7 +581,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const path=navigationTarget(parameters);
     if(!path)return invalid();
     return run(()=>recoverNavigation(()=>leased(()=>followTarget(parameters,path,reservation),
-      {surface:parameters.surface},reservation,true),reservation),reservation);
+      {surface:parameters.surface},reservation,true),reservation),reservation,true);
   }
   async function recoverNavigation(perform,reservation,unapprovedOnly=false){
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;
@@ -625,7 +649,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{batchReservation=null;}
   }
   return Object.freeze({
-    capture,preview,act_ref:actRef,ready,observe,navigate,batch,clearClientState,...objectTool,
+    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,ready,observe,navigate,batch,clearClientState,...objectTool,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

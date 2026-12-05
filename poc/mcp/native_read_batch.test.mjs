@@ -517,3 +517,51 @@ test("a stalled artifact proof cannot hold whole-read slots and requests indefin
    assert.equal(gates.length,2);
  }finally{gates.forEach(resolve=>resolve({status:"ARTIFACT_UNAVAILABLE"}));await client.close();await server.close();}
 });
+
+test("universal file tools stage opaque bytes and deliver authenticated spool ranges",async t=>{
+ const {createBrowserMcpServer}=await import("./browser_mcp_server.mjs");
+ const {createFileSpool}=await import("../browser/file_spool.mjs");
+ const {createSessionArtifacts}=await import("../browser/session_artifacts.mjs");
+ const {mkdtemp,rm}=await import("node:fs/promises");
+ const {join}=await import("node:path");
+ const {tmpdir}=await import("node:os");
+ const {randomUUID,createHash}=await import("node:crypto");
+ const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const spool=await createFileSpool(root);
+ let authenticated=true;
+ const verify=async()=>({authenticated});
+ const store=createSessionArtifacts({spool,verify,origin:"https://example.test"});
+ t.after(()=>store.close());
+ const {server}=createBrowserMcpServer({},{
+   policyProfile:"universal",browserControlAvailable:()=>true,
+   browserUi:{file_put:store.put,artifact_list:store.list},readArtifact:store.read
+ });
+ const client=new Client({name:"file-fixture",version:"1"});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ try{
+   await server.connect(st);await client.connect(ct);
+   const invoke=(name,args)=>client.callTool({name,arguments:args});
+   const chunk=512*1024;
+   const input=Buffer.alloc(chunk+3,255);
+   const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+   const params={upload_id:randomUUID(),name:"binaire résumé.zip",mime_type:"application/x-fixture",total_bytes:input.length,sha256:hash(input)};
+   const put=async(offset,bytes)=>JSON.parse((await invoke("file_put",{...params,offset,data_base64:bytes.toString("base64")})).content[0].text);
+   assert.equal((await put(0,input.subarray(0,chunk))).data.next_offset,chunk);
+   const {data:item}=await put(chunk,input.subarray(chunk));
+   const listed=await invoke("artifact_list",{});
+   assert.deepEqual(JSON.parse(listed.content[0].text).data.artifacts,[item]);
+   authenticated=false;
+   assert.equal((await invoke("artifact_fetch",{id:item.id})).isError,true);
+   authenticated=true;
+   await assert.rejects(client.readResource({uri:item.uri}),/Artifact read busy/);
+   const first=await client.readResource({uri:item.uri+"?offset=0"});
+   assert.deepEqual(Buffer.from(first.contents[0].blob,"base64"),input.subarray(0,chunk));
+   const tail=await invoke("artifact_fetch",{id:item.id,offset:chunk});
+   const summary=JSON.parse(tail.content[1].text);
+   assert.equal(summary.chunk_sha256,hash(input.subarray(chunk)));
+   assert.equal(summary.sha256,params.sha256);
+   assert.equal(summary.complete,true);
+   assert.equal((await invoke("artifact_fetch",{id:item.id})).isError,true);
+ }finally{await client.close();await server.close();}
+});

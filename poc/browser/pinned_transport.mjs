@@ -93,7 +93,7 @@ export function createPinnedTransport(origin,pin,{connectAddress,readPool=false}
   };
   pool.createConnection=connect;
   fresh.createConnection=connect;
-  function request(url,{method,headers,body,signal,maxBytes,reuse=true,allowDeferred=()=>true}){
+  function request(url,{method,headers,body,signal,maxBytes,reuse=true,consumeResponse=null,allowDeferred=()=>true}){
     const destination=new URL(url);
     if(closed||destination.protocol!=="https:"||destination.hash||!verifier.allows(url)||
        !Number.isSafeInteger(maxBytes)||maxBytes<1||!(signal instanceof AbortSignal)||signal.aborted)
@@ -103,6 +103,10 @@ export function createPinnedTransport(origin,pin,{connectAddress,readPool=false}
     const send=()=>new Promise((resolve,reject)=>{
       if(closed||signal.aborted){reject(cancelled());return;}
       const outgoing=https.request(destination,{agent:pooled?pool:fresh,method,headers:forwarded,signal,isocHandshakeSignal:signal},incoming=>{
+        if(consumeResponse){
+          Promise.resolve().then(()=>consumeResponse(incoming)).then(resolve,reject);
+          return;
+        }
         const chunks=[];
         let size=0;
         incoming.on("error",reject);

@@ -1,7 +1,11 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
 import {createHash,randomUUID} from "node:crypto";
-import {validDownloadBytes} from "./download_format.mjs";
+import {createReadStream, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync} from "node:fs";
+import {join} from "node:path";
+import {downloadMime,fileChunk,fileId,fileLimits,mimeValue,safeLeaf} from "./file_spool.mjs";
+
+let globalFileBytes=0,attachmentBytes=0;
 
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
 const maxDimension=3840,maxPixels=3840*2160;
@@ -17,16 +21,38 @@ function dimensions(bytes){
  return width>0&&height>0&&width<=maxDimension&&height<=maxDimension&&width*height<=maxPixels?{width,height}:null;
 }
 
-export function createSessionArtifacts({origin,verify,evictDelivered=false,projectObject=()=>null}){
+function readRange(path,buffer,start=0){
+ const fd=openSync(path,"r");
+ try{
+   for(let copied=0;copied<buffer.length;){
+     const size=readSync(fd,buffer,copied,buffer.length-copied,start+copied);
+     if(!size)throw Error("Incomplete spool read");
+     copied+=size;
+   }
+ }finally{closeSync(fd);}
+}
+
+export function createSessionArtifacts({origin,verify,evictDelivered=false,projectObject=()=>null,validateDownload=()=>false,spool=null,limits=fileLimits}){
   const entries=new Map();
-  let closed=false,total=0,reading=false,generation=0;
+  let closed=false,total=0,fileBytes=0,fileItems=0,reading=false,generation=0;
   function remove(id){
     const entry=entries.get(id);
     if(!entry)return;
     clearTimeout(entry.timer);
     entries.delete(id);
-    total-=entry.data.length;
-    entry.data.fill(0);
+    if(entry.data){
+      total-=entry.data.length;
+      entry.data.fill(0);
+    }
+    if(!entry.uses)removeFile(entry);
+  }
+  function removeFile(entry){
+    const disk=entry.path?entry:entry.attachment;
+    if(!disk)return;
+    rmSync(disk.directory,{recursive:true,force:true});
+    globalFileBytes-=disk.reserved;
+    fileBytes-=disk.reserved;
+    if(entry.path)fileItems--;
   }
   function store(png,surface,masked,visibleObject,expectedSize){
     if(closed)return {status:"AUTH_REQUIRED"};
@@ -40,20 +66,21 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
   }
   function storeDownload(bytes,contract,surface){
     if(closed)return {status:"AUTH_REQUIRED"};
-    if(typeof surface!=="string"||!surface||!validDownloadBytes(bytes,contract))return {status:"INVALID_DOWNLOAD"};
+    if(typeof surface!=="string"||!surface||!validateDownload(bytes,contract))return {status:"INVALID_DOWNLOAD"};
     return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
   }
   function save(bytes,kind,fields){
-    if(entries.size>=maxItems||total+bytes.length>maxStoredBytes){
+    const memory=[...entries].filter(([,entry])=>entry.data);
+    if(memory.length>=maxItems||total+bytes.length>maxStoredBytes){
       const evictions=[];
       let remaining=total;
-      for(const [id,entry] of entries){
+      for(const [id,entry] of memory){
         if(!entry.delivered)continue;
         evictions.push(id);
         remaining-=entry.data.length;
-        if(entries.size-evictions.length<maxItems&&remaining+bytes.length<=maxStoredBytes)break;
+        if(memory.length-evictions.length<maxItems&&remaining+bytes.length<=maxStoredBytes)break;
       }
-      if(entries.size-evictions.length>=maxItems||remaining+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
+      if(memory.length-evictions.length>=maxItems||remaining+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
       for(const id of evictions)remove(id);
     }
     const id=randomUUID(),capturedAt=Date.now();
@@ -70,9 +97,14 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
   // Merge successful response ranges. Receiving the final chunk alone does
   // not make a capture eligible for eviction.
   function recordDelivery(entry,start,length){
+    if(entry.path&&entry.metadata.bytes===0&&start===0&&length===0){
+      remove(entry.id);
+      return;
+    }
+    const size=entry.metadata.bytes;
     let end=start+length;
     if(entry.delivered||!Number.isSafeInteger(start)||!Number.isSafeInteger(length)||
-       start<0||length<1||end>entry.data.length)return;
+       start<0||length<1||end>size)return;
     const ranges=[];
     for(const range of entry.ranges){
       if(range[1]<start||range[0]>end)ranges.push(range);
@@ -81,10 +113,11 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
         end=Math.max(end,range[1]);
       }
     }
-    entry.delivered=start===0&&end===entry.data.length;
+    entry.delivered=start===0&&end===size;
     entry.ranges=entry.delivered?[]:[...ranges,[start,end]].sort(([left],[right])=>left-right);
+    if(entry.path&&entry.delivered)remove(entry.id);
   }
-  async function read(id,{deferDelivery=false}={}){
+  async function read(id,{deferDelivery=false,offset,limit=fileChunk}={}){
     if(typeof id!=="string"||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))return {status:"INVALID_INPUT"};
     if(closed)return {status:"AUTH_REQUIRED"};
     if(reading)return {status:"BROWSER_BUSY"};
@@ -98,6 +131,21 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
         remove(id);
         return {status:"NOT_OBSERVED"};
       }
+      if(!entry.metadata)return {status:"NOT_OBSERVED"};
+      if(entry.path){
+        const start=offset??0, size=entry.metadata.bytes;
+        if(!Number.isSafeInteger(start)||start<0||(start>=size&&start!==0))return {status:"INVALID_OFFSET"};
+        if(offset===undefined&&size>limit)return {status:"ARTIFACT_READ_BUSY"};
+        const bytes=Buffer.alloc(Math.min(limit,size-start));
+        try{readRange(entry.path,bytes,start);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
+        refresh(entry,Math.min(entry.created+limits.lifetime,Date.now()+limits.ttl));
+        const result={status:"OK",data:{metadata:entry.metadata,bytes,range_start:start}};
+        if(deferDelivery)result.acknowledge=(at,length)=>{
+          if(entries.get(id)===entry)recordDelivery(entry,at,length);
+        };
+        else recordDelivery(entry,start,bytes.length);
+        return result;
+      }
       const result={status:"OK",data:{metadata:entry.metadata,bytes:Buffer.from(entry.data)}};
       if(evictDelivered){
         if(deferDelivery){
@@ -110,6 +158,190 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }catch{return {status:"AUTH_REQUIRED"};}
     finally{reading=false;}
   }
+  function refresh(entry,expiresAt){
+    clearTimeout(entry.timer);
+    entry.expiresAt=expiresAt;
+    entry.timer=setTimeout(()=>remove(entry.id),Math.max(0,expiresAt-Date.now()));
+    entry.timer.unref();
+    if(entry.metadata)entry.metadata=Object.freeze({...entry.metadata,expires_at:new Date(expiresAt).toISOString()});
+  }
+  function reserve(entry,bytes){
+    if(bytes+entry.reserved>limits.file)return "FILE_TOO_LARGE";
+    if(fileBytes+bytes>limits.binding||globalFileBytes+bytes>limits.global)return "FILE_QUOTA";
+    entry.reserved+=bytes;
+    fileBytes+=bytes;
+    globalFileBytes+=bytes;
+    return "OK";
+  }
+  function createEntry(id,name){
+    if(fileItems>=limits.items)return {status:"ARTIFACT_LIMIT"};
+    const directory=join(spool.directory,id),leaf=safeLeaf(name),path=join(directory,leaf);
+    mkdirSync(directory,{mode:0o700});
+    const entry={id,directory,path,leaf,reserved:0,created:Date.now(),ranges:[],size:0,hash:createHash("sha256")};
+    fileItems++;
+    entries.set(id,entry);
+    refresh(entry,entry.created+limits.ttl);
+    return {status:"OK",entry};
+  }
+  function append(entry,bytes){
+    const fd=openSync(entry.path,"a",0o600);
+    try{
+      for(let written=0;written<bytes.length;){
+        const size=writeSync(fd,bytes,written,bytes.length-written);
+        if(!size)throw Error("Incomplete spool write");
+        written+=size;
+      }
+    }finally{closeSync(fd);}
+    entry.size+=bytes.length;
+    entry.hash.update(bytes);
+  }
+  function commit(entry,kind,name,mime,sha256){
+    entry.metadata=Object.freeze({id:entry.id,uri:"isoc-artifact://"+kind+"/"+entry.id,kind,name,
+      ...(entry.leaf!==name?{name_adjusted:true}:{}),...mime,bytes:entry.size,sha256,
+      scope:Object.freeze({origin}),captured_at:new Date(entry.created).toISOString(),
+      expires_at:new Date(entry.expiresAt).toISOString()});
+    return {status:"OK",data:entry.metadata};
+  }
+  async function authorized(expected){
+    return !closed&&(await verify()).authenticated===true&&!closed&&expected===generation;
+  }
+  async function list(){
+    const expected=generation;
+    if(!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+    return {status:"OK",data:{artifacts:[...entries.values()]
+      .filter(entry=>entry.metadata&&entry.expiresAt>Date.now()).map(entry=>entry.metadata)}};
+  }
+  async function put(input){
+    const expected=generation;
+    if(!spool||!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+    const {upload_id:id,name,mime_type,total_bytes,sha256,offset,data_base64}=input??{};
+    if(!fileId(id))return {status:"INVALID_INPUT"};
+    // Client IDs identify only a staging transaction. Artifact IDs are server generated.
+    let entry=[...entries.values()].find(candidate=>candidate.uploadId===id&&!candidate.metadata);
+    const reject=status=>{
+      if(entry)remove(entry.id);
+      return {status};
+    };
+    const fields=["upload_id","name","mime_type","total_bytes","sha256","offset","data_base64"];
+    if(Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).length!==fields.length||
+       fields.some(key=>!Object.hasOwn(input,key)))return reject("INVALID_INPUT");
+    if(typeof name!=="string"||!name||name.length>1024||/[\x00-\x1f\x7f]/u.test(name)||
+       !mimeValue(mime_type)||!Number.isSafeInteger(total_bytes)||total_bytes<0||
+       typeof sha256!=="string"||!/^[a-f0-9]{64}$/u.test(sha256)||typeof data_base64!=="string")
+      return reject("INVALID_INPUT");
+    if(total_bytes>limits.file||data_base64.length>Math.ceil(fileChunk/3)*4)return reject("FILE_TOO_LARGE");
+    if(offset!==(entry?.size??0))return reject("INVALID_OFFSET");
+    const bytes=Buffer.from(data_base64,"base64");
+    if(bytes.length>fileChunk||offset+bytes.length>total_bytes)return reject("FILE_TOO_LARGE");
+    if(bytes.toString("base64")!==data_base64||(!bytes.length&&total_bytes!==0))return reject("INVALID_INPUT");
+    const description=JSON.stringify([name,mime_type,total_bytes,sha256]);
+    if(entry&&entry.description!==description)return reject("INVALID_INPUT");
+    try{
+      if(!entry){
+        const created=createEntry(randomUUID(),name);
+        if(!created.entry)return created;
+        entry=created.entry;
+        const status=reserve(entry,total_bytes);
+        if(status!=="OK")return reject(status);
+        Object.assign(entry,{uploadId:id,description});
+      }
+      append(entry,bytes);
+      if(entry.size<total_bytes)return {status:"OK",data:{upload_id:id,next_offset:entry.size,complete:false}};
+      const digest=entry.hash.digest("hex");
+      if(digest!==sha256)return reject("FILE_HASH_MISMATCH");
+      return commit(entry,"upload",name,{mime_type,mime_source:"client"},digest);
+    }catch(error){return reject(error?.code==="ENOSPC"?"FILE_QUOTA":"UPLOAD_FAILED");}
+  }
+  async function ingest(path,name,responseMime){
+    let entry;
+    const expected=generation;
+    try{
+      if(!spool||!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+      const created=createEntry(randomUUID(),name);
+      if(!created.entry)return created;
+      entry=created.entry;
+      const size=statSync(path).size;
+      const status=reserve(entry,size);
+      if(status!=="OK")return {status};
+      for await(const bytes of createReadStream(path)){
+        if(entries.get(entry.id)!==entry)return {status:"DOWNLOAD_CANCELED"};
+        entry.size+=bytes.length;
+        if(entry.size>size)return {status:"DOWNLOAD_FAILED"};
+        entry.hash.update(bytes);
+      }
+      if(entry.size!==size)return {status:"DOWNLOAD_FAILED"};
+      if(!await authorized(expected)||expected!==generation||entries.get(entry.id)!==entry)return {status:"AUTH_REQUIRED"};
+      renameSync(path,entry.path);
+      return commit(entry,"download",name,downloadMime(name,responseMime),entry.hash.digest("hex"));
+    }catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
+    finally{if(entry&&!entry.metadata)remove(entry.id);}
+  }
+  function capturePath(entry){
+    if(entry.attachment)return {status:"OK",path:entry.attachment.path};
+    const {id,bytes}=entry.metadata;
+    const directory=join(spool.directory,id),path=join(directory,id+".png");
+    const disk={directory,path,reserved:0};
+    const status=reserve(disk,bytes);
+    if(status!=="OK")return {status};
+    entry.attachment=disk;
+    try{
+      mkdirSync(directory,{mode:0o700});
+      writeFileSync(path,entry.data,{mode:0o600,flag:"wx"});
+      return {status:"OK",path};
+    }catch(error){
+      removeFile(entry);
+      delete entry.attachment;
+      return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"UPLOAD_FAILED"};
+    }
+  }
+  async function attachments(ids){
+    const expected=generation;
+    if(!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+    const selected=ids.map(id=>entries.get(id));
+    if(selected.some(entry=>!entry?.metadata||entry.expiresAt<=Date.now()))return {status:"NOT_OBSERVED"};
+    const size=selected.reduce((sum,entry)=>sum+entry.metadata.bytes,0);
+    if(size>limits.binding)return {status:"FILE_QUOTA"};
+    const fromPaths=size>=45*1024*1024;
+    if(fromPaths&&!spool)return {status:"UPLOAD_TARGET_UNSUPPORTED"};
+    if(!fromPaths&&attachmentBytes+size>limits.relay)return {status:"FILE_QUOTA"};
+    const files=[];
+    if(fromPaths)for(const entry of selected)entry.uses=(entry.uses??0)+1;
+    else attachmentBytes+=size;
+    let released=false;
+    function release(){
+      if(released)return;
+      released=true;
+      if(fromPaths){
+        for(const entry of selected){
+          entry.uses--;
+          if(!entry.uses&&!entries.has(entry.id))removeFile(entry);
+        }
+      }else{
+        for(const file of files)file.payload.buffer.fill(0);
+        attachmentBytes-=size;
+      }
+    }
+    try{
+      for(const entry of selected){
+        const {id,name=id+".png",mime_type,bytes,sha256}=entry.metadata;
+        const path=fromPaths?(entry.path?{status:"OK",path:entry.path}:capturePath(entry)):null;
+        if(path&&path.status!=="OK"){
+          release();
+          return path;
+        }
+        const payload=path?path.path:{name,mimeType:mime_type,buffer:Buffer.alloc(bytes)};
+        files.push({payload,metadata:{id,name,bytes,sha256,mime_type,mime_source:fromPaths?"browser_path_inference":"artifact",
+          ...(fromPaths&&entry.leaf&&name!==entry.leaf?{attached_name:entry.leaf}:{})}});
+        if(fromPaths)continue;
+        if(entry.path)readRange(entry.path,payload.buffer);
+        else entry.data.copy(payload.buffer);
+      }
+      return {status:"OK",files,release};
+    }catch{
+      release();
+      return {status:"UPLOAD_FAILED"};
+    }
+  }
   function clear(){
     generation++;
     for(const id of entries.keys())remove(id);
@@ -119,5 +351,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeDownload,read,clear,close});
+  return Object.freeze({store,storeDownload,read,list,put,ingest,attachments,clear,close});
 }

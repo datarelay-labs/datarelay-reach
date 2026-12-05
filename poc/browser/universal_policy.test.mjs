@@ -68,13 +68,14 @@ async function adapterDependencies(roots,read=url=>readFile(url,"utf8")){
 
 test("Core modules do not import adapter modules (UB09 ratchet)",async()=>{
  const roots=["./browser_binding.mjs","../cert-verify/browser_controller.mjs","../mcp/browser_gateway.mjs",
-   "../mcp/member_channel.mjs","../mcp/dp_target.mjs"];
+   "../mcp/member_channel.mjs","../mcp/dp_target.mjs","../mcp/browser_http.mjs"];
  assert.deepEqual(await adapterDependencies(roots.map(file=>new URL(file,import.meta.url))),[]);
 });
 
 test("UB09 closure detects planted adapter dependency edges",async()=>{
  const cases=[
    ["  import './dp_adapter.mjs';",{}],
+   ["import './download_format.mjs';",{}],
    ["export {adapter} from './dp_adapter.mjs';",{}],
    ["import('./dp_adapter.mjs');",{}],
    ["import './helper.mjs';",{"helper.mjs":"import './dp_adapter.mjs';"}],

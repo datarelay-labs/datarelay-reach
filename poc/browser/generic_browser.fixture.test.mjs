@@ -534,3 +534,130 @@ test("C06 universal browser operation on a wedged renderer returns OPERATION_TIM
   assert.deepEqual(left,[],"no Chromium process of the binding remains");
  }finally{try{await client?.close();await server?.close();}catch{}try{await binding?.dispose();}catch{}await app.close();}
 });
+
+test("UB10 universal native download variants and upload fidelity on two applications",{timeout:120000},async()=>{
+ for(const revision of ["a","b"]){
+  const app=await startApp(revision);
+  let binding;
+  try{
+   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
+    policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:110000,
+    attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}});
+   assert.equal(await binding.returnControl(),true);
+   const {ui}=binding;
+   const target={surface:"page",path:app.cfg.base+"/transfer"};
+   assert.equal((await ui.navigate(target)).status,"OK");
+   const zipBytes=Buffer.from([0x50,0x4b,3,4,0,255,0,128]);
+   const packetBytes=Buffer.from([0xd4,0xc3,0xb2,0xa1,2,0,4,0,255,0]);
+   for(const [role,name,expected] of [
+     ["link","Attachment",zipBytes],["button","POST attachment",packetBytes],["button","Popup attachment",zipBytes],
+     ["link","Network download",packetBytes],["button","Blob",packetBytes],["button","Fetch blob",packetBytes],
+     ["button","XHR blob",packetBytes],["button","Data URL",zipBytes],["link","Non-renderable",zipBytes],
+     ["link","CSV",Buffer.from("id,name\n1,café\n")],["link","JSON",Buffer.from('{"name":"café"}')],
+     ["link","PDF",Buffer.from("%PDF-1.7\n%fixture\n")]
+   ]){
+    const result=await act(ui,role,name,"click");
+    assert.equal(result.status,"OK",JSON.stringify(result));
+    const downloaded=result.data.downloads?.[0];
+    assert.ok(downloaded,name);
+    const file=await binding.readArtifact(downloaded.id,{offset:0,deferDelivery:true});
+    assert.deepEqual(file.data.bytes,expected,name);
+    assert.equal(createHash("sha256").update(expected).digest("hex"),downloaded.sha256);
+   }
+   const listed=await ui.artifact_list({});
+   const zip=listed.data.artifacts.find(item=>item.name==="résumé report.zip");
+   assert.equal(zip.mime_source,"response");
+   for(const [role,name,ids] of [["file","Visible file",[zip.id]],["file","Hidden file",[zip.id]],
+     ["button","Choose files",[zip.id,zip.id]]]){
+    const before=app.state.receivedCount??0;
+    const outcome=await act(ui,role,name,"upload",{file_ids:ids});
+    assert.equal(app.state.receivedCount,before+1);
+    assert.equal(outcome.status,"OK",JSON.stringify(outcome));
+    assert.deepEqual(app.state.received.map(file=>file.sha256),ids.map(()=>zip.sha256));
+    assert.equal(app.state.received[0].name,zip.name);
+    assert.equal(app.state.received[0].mime_type,zip.mime_type);
+    assert.equal(app.state.received[0].bytes,zip.bytes);
+   }
+   const large=await ui.navigate({surface:"page",path:app.cfg.base+"/transfer/large"});
+   const item=large.data.downloads?.[0];
+   assert.equal(item?.bytes,51*1024*1024);
+   const before=app.state.receivedCount;
+   const outcome=await act(ui,"file","Visible file","upload",{file_ids:[item.id]});
+   assert.equal(outcome.status,"OK",JSON.stringify(outcome));
+   const until=Date.now()+12000;
+   while(app.state.receivedCount===before&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));
+   assert.equal(app.state.receivedCount,before+1);
+   assert.equal(outcome.data.files[0].mime_source,"browser_path_inference");
+   assert.equal(outcome.data.files[0].attached_mime_type,"application/zip");
+   assert.equal(app.state.received[0].mime_type,"application/zip");
+   assert.equal(app.state.received[0].sha256,item.sha256);
+  }finally{try{await binding?.dispose();}finally{await app.close();}}
+ }
+});
+
+test("UB10 ten universal bindings transfer concurrently with isolated spool budgets",{timeout:120000},async t=>{
+ const {readdir,readFile,stat}=await import("node:fs/promises");
+ const {join}=await import("node:path");
+ const app=await startApp("a"),bindings=[];
+ const before=process.memoryUsage().rss;
+ const root=process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm";
+ const owned=async()=>{
+   const dirs=await readdir(root);
+   const mine=[];
+   for(const dir of dirs.filter(name=>name.startsWith("isoc-files-"))){
+     const path=join(root,dir);
+     if((await readFile(join(path,".isoc-owner"),"utf8").catch(()=>"")).startsWith(process.pid+" "))mine.push(path);
+   }
+   return mine;
+ };
+ const initial=await owned();
+ try{
+  for(let index=0;index<10;index++){
+   bindings.push(await openBinding({origin:app.origin,pin:app.pin,generic:true,policyProfile:"universal",
+     loginTtlMs:30000,sessionTtlMs:100000,attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}}));
+  }
+  assert.ok((await Promise.all(bindings.map(binding=>binding.returnControl()))).every(Boolean));
+  const results=await Promise.all(bindings.map(binding=>binding.ui.navigate({surface:"page",path:app.cfg.base+"/transfer/medium"})));
+  const items=results.map(result=>result.data.downloads[0]);
+  assert.equal(new Set(items.map(item=>item.id)).size,10);
+  assert.ok(items.every(item=>item.bytes===2*1024*1024&&item.sha256===items[0].sha256));
+  const directories=(await owned()).filter(path=>!initial.includes(path));
+  assert.equal(directories.length,10);
+  let spoolBytes=0;
+  for(const directory of directories){
+   for(const item of items){
+    spoolBytes+=(await stat(join(directory,item.id,"medium.bin")).catch(()=>null))?.size??0;
+   }
+  }
+  assert.equal(spoolBytes,20*1024*1024);
+  let peakRss=process.memoryUsage().rss;
+  const sample=setInterval(()=>{peakRss=Math.max(peakRss,process.memoryUsage().rss);},20);
+  try{
+   const uploads=await Promise.all(bindings.map(async(binding,index)=>{
+    const {ui}=binding;
+    assert.equal((await ui.navigate({surface:"page",path:app.cfg.base+"/transfer"})).status,"OK");
+    return act(ui,"file","Visible file","upload",{file_ids:[items[index].id]});
+   }));
+   assert.ok(uploads.every(result=>result.status==="OK"));
+   assert.equal(app.state.receivedCount,10);
+   assert.equal(app.state.received[0].sha256,items[0].sha256);
+  }finally{clearInterval(sample);}
+  t.diagnostic(JSON.stringify({bindings:10,spoolBytes,nodeRssBefore:before,nodeRssUploadPeak:peakRss}));
+  const wrong=await Promise.all(bindings.map((binding,index)=>binding.readArtifact(items[(index+1)%10].id,{offset:0})));
+  assert.ok(wrong.every(result=>result.status==="NOT_OBSERVED"));
+  await Promise.all(bindings.map(async(binding,index)=>{
+   const {id,sha256}=items[index];
+   const digest=createHash("sha256");
+   for(let offset=0;offset<items[index].bytes;offset+=512*1024){
+    const file=await binding.readArtifact(id,{offset});
+    assert.equal(file.status,"OK");
+    digest.update(file.data.bytes);
+   }
+   assert.equal(digest.digest("hex"),sha256);
+   assert.deepEqual((await binding.ui.artifact_list({})).data.artifacts,[]);
+  }));
+ }finally{
+  try{await Promise.allSettled(bindings.map(binding=>binding.dispose()));}finally{await app.close();}
+ }
+ assert.deepEqual((await owned()).sort(),initial.sort());
+});

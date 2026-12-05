@@ -18,7 +18,7 @@ import {readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {createHash,randomBytes} from "node:crypto";
+import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mjs";
@@ -40,11 +40,11 @@ async function freePort(){
 }
 const listen=(server,port)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,"127.0.0.1",resolve);});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const owned=async pid=>{
- const names=(await readdir("/dev/shm").catch(()=>[])).filter(name=>/^isoc-playwright-/.test(name));
+const owned=async(pid,{root="/dev/shm",prefix="isoc-playwright-"}={})=>{
+ const names=(await readdir(root).catch(()=>[])).filter(name=>name.startsWith(prefix));
  const mine=[];
  for(const name of names){
-  const marker=await readFile(join("/dev/shm",name,".isoc-owner"),"utf8").catch(()=>"");
+  const marker=await readFile(join(root,name,".isoc-owner"),"utf8").catch(()=>"");
   if(marker.startsWith(pid+" "))mine.push(name);
  }
  return mine;
@@ -71,7 +71,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,profileChange=null}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,transferRoundTrip=false,profileChange=null}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -1291,7 +1291,44 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      assert.equal(whole.length,big.data.bytes);
      assert.equal(createHash("sha256").update(whole).digest("hex"),big.data.sha256);
     }
+    const spoolDirs=()=>owned(pid,{root:process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm",prefix:"isoc-files-"});
+    if(transferRoundTrip){
+     assert.equal((await spoolDirs()).length,1);
+     const bytes=Buffer.alloc(512*1024+17,0xa5);
+     const sha256=createHash("sha256").update(bytes).digest("hex");
+     const staging={upload_id:randomUUID(),name:"résumé packet.pcap",mime_type:"application/x-fixture-packet",
+       total_bytes:bytes.length,sha256};
+     const put=async(offset,chunk)=>parse(await call(a,"file_put",{...staging,offset,data_base64:chunk.toString("base64")}));
+     const size=512*1024;
+     assert.equal((await put(0,bytes.subarray(0,size))).data.next_offset,size);
+     const staged=(await put(size,bytes.subarray(size))).data;
+     assert.equal(staged.kind,"upload");
+     assert.equal((await call(a,"artifact_list",{})).isError,false);
+     const target={surface:"page",path:genericApp.cfg.base+"/transfer"};
+     assert.equal(parse(await call(a,"browser_navigate",target)).status,"OK");
+     const seen=parse(await call(a,"browser_observe",{view:"interactive"})).data;
+     const file=seen.items.find(item=>item.role==="file"&&item.name==="Hidden file");
+     const upload=parse(await call(a,"browser_act_ref",{revision:seen.revision,ref:file.ref,kind:"upload",file_ids:[staged.id]}));
+     assert.equal(upload.status,"OK",JSON.stringify(upload));
+     assert.deepEqual(genericApp.state.received,[{name:staging.name,mime_type:staging.mime_type,bytes:bytes.length,sha256}]);
+     const received=[];
+     for(const offset of [0,size]){
+       const reply=await call(a,"artifact_fetch",{id:staged.id,offset});
+       assert.equal(reply.isError,false);
+       const chunk=Buffer.from(reply.content[0].resource.blob,"base64");
+       const info=JSON.parse(reply.content[1].text);
+       assert.equal(info.chunk_sha256,createHash("sha256").update(chunk).digest("hex"));
+       assert.equal(info.sha256,sha256);
+       assert.equal(info.complete,offset===size);
+       received.push(chunk);
+     }
+     assert.deepEqual(Buffer.concat(received),bytes);
+     assert.equal((await call(a,"artifact_fetch",{id:staged.id})).isError,true);
+     // Leave one partial transaction for logout to clean up.
+     assert.equal((await put(0,bytes.subarray(0,size))).status,"OK");
+    }
     assert.deepEqual(parse(await call(a,"logout",{})),{status:"OK",browser_cleanup_complete:true});
+    if(transferRoundTrip)assert.deepEqual(await spoolDirs(),[]);
     assert.deepEqual(await owned(pid),[]);
     assert.equal((await rpc(a,"tools/list",{})).status(),401);
     const refresh=await a.context.request.post(origin+"/token",{ignoreHTTPSErrors:true,form:{
@@ -2366,3 +2403,6 @@ test("D09 idle real sessions are closed by the inactivity limit with DP logout a
 for(const [direction,genericTarget] of [["DP to generic",false],["generic to DP",true]])
  test("D09 profile changes while approval is pending: "+direction,{timeout:180000},
   t=>runService(t,{authenticate:true,genericTarget,profileChange:direction}));
+
+test("UB10 universal service stages, attaches and fetches opaque chunks over MCP HTTP",
+ {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,transferRoundTrip:true}));

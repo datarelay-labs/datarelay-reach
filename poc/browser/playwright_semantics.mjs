@@ -32,9 +32,12 @@ function changes(previous,next){
  return {start,delete_count:before.length-start-end,items:next.slice(start,next.length-end)};
 }
 
-export function createSemanticObserver(page,approvedFrame=null,universal=false){
+export function createSemanticObserver(page,approvedFrame=null,universal=false,fileTransfer=false){
  let active=null,epoch=0;
- function invalidate(){epoch++;active=null;}
+ function release(state){
+   for(const {handle} of state?.refs.values()??[])if(handle)void handle.dispose().catch(()=>{});
+ }
+ function invalidate(){epoch++;release(active);active=null;}
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
  page.on?.("framenavigated",invalidate);
@@ -48,6 +51,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false){
  async function snapshot({view,since},scope){
    const previous=active;
    active=null;
+   release(previous);
    if(await protectedView())return {status:"FORBIDDEN"};
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
    const comparable=previous?.revision===since&&previous?.view===view&&previous.documentEpoch===documentEpoch&&
@@ -138,6 +142,31 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false){
    }));
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
      return {status:"SURFACE_NOT_OBSERVED"};
+   if(fileTransfer&&!truncated){
+     const inputs=page.locator('input[type="file"]');
+     const count=Math.min(16,await inputs.count());
+     for(let index=0;index<count;index++){
+       if(items.length>=caps.nodes){truncated=true;break;}
+       const handle=await inputs.nth(index).elementHandle({timeout:caps.timeout}).catch(()=>null);
+       if(!handle)continue;
+       const properties=await handle.evaluate(node=>{
+         if(!node.matches('input[type="file"]'))return null;
+         const label=node.getAttribute("aria-label")||[...node.labels??[]].map(item=>item.textContent).join(" ");
+         return {name:label,disabled:node.matches(":disabled"),multiple:node.multiple};
+       }).catch(()=>null);
+       if(!properties){await handle.dispose();continue;}
+       const ref=randomUUID(),name=clean(properties.name);
+       const item={role:"file",depth:0,ref,...(name?{name}:{}),disabled:properties.disabled,multiple:properties.multiple};
+       total+=bytes(item)+1;
+       if(total>caps.bytes){await handle.dispose();truncated=true;break;}
+       items.push(item);
+       refs.set(ref,{handle,name});
+     }
+     if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView()){
+       release({refs});
+       return {status:"SURFACE_NOT_OBSERVED"};
+     }
+   }
    active={revision,observed,documentEpoch,refs,view,items,expires:Date.now()+caps.ttlMs};
    const data={...observed,revision,view,items,truncated};
    if(comparable){
@@ -155,6 +184,15 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false){
    if(!valid())return {status:"STALE_REFERENCE"};
    const selected=current.refs.get(ref);
    if(!selected)return {status:"STALE_REFERENCE"};
+   if(selected.handle){
+     const element=selected.handle;
+     const stillCurrent=async()=>valid()&&!await protectedView()&&
+       await element.evaluate(node=>node.isConnected&&node.matches('input[type="file"]')).catch(()=>false)&&valid();
+     if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+     const enabled=await element.isEnabled();
+     const data={...before,ref,role:"file",...(selected.name?{name:selected.name}:{}),enabled};
+     return useElement?useElement({data,element,frame:page.mainFrame(),stillCurrent}):{status:"OK",data};
+   }
    // A locator-level AI snapshot replaces Playwright's current reference
    // map with just that subtree. Refresh the same page tree so resolving one
    // reference does not invalidate its siblings.

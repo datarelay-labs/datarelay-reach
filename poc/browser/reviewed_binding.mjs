@@ -1,7 +1,7 @@
 import {createDpAdapter} from "./dp_adapter.mjs";
 import {createReviewedEffect} from "./reviewed_effect.mjs";
 import {createReviewedUpload} from "./reviewed_upload.mjs";
-import {createReviewedDownload} from "./reviewed_download.mjs";
+import {createReviewedDownload,isDownloadMarker,validDownloadBytes} from "./reviewed_download.mjs";
 import {createReviewedBrowserScope} from "./reviewed_browser_reads.mjs";
 import {createInitializationRecovery} from "./initialization_recovery.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
@@ -19,7 +19,7 @@ export function createReviewedBinding({target,pin,initializationRead,reviewedRea
  const effects=createReviewedEffect({origin:target.origin,contractFor:reviewedScope.effectContract});
  const labelPath=createRequestPathLabel();
 
- return {recovery,reviewedScope,downloads,uploads,effects,labelPath,createAdapter:createDpAdapter,
+ return {isDownloadMarker,validateDownload:validDownloadBytes,recovery,reviewedScope,downloads,uploads,effects,labelPath,createAdapter:createDpAdapter,
    reviewPath:browserReviewPath,projectObject:projectReviewedObject,
    diagnosticLabels:{validPath:isRequestPathLabel,validShape:isRequestRouteShape,routeShape}};
 }
