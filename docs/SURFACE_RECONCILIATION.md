@@ -2,7 +2,7 @@
 
 > **Rev18 note (Rev18, 2026-12-04):** References to G01 to G06 and to reviewed controls follow the Rev18 meaning: Core adapter-free behavior is required; reviewed-contract gating is Historical. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
-Rev19: hosted Linux first, personal installation later. Reconcile central admission, multi-site workspace, ten-user capacity, independent site/user contexts, valid-session continuity and repeatable live viewer control. Existing authority and all other capabilities remain.
+Rev19: hosted Linux first, personal installation later. Reconcile central admission, multi-site workspace, ten-user capacity, independent site/user contexts, valid-session continuity, real SSO compatibility and initial authentication hand-back to an AI-exclusive context. Existing authority and all other capabilities remain.
 
 Revision 12: reconcile the integrated direct-Playwright surface and owner-bound independent site contexts, including trusted login, exclusive hand-back, generic browser rendering without per-page registration, semantic observation, scoped dynamic references, readiness, verified permitted actions, genuine native-resolution capture and authenticated original-artifact access. Steel and upstream MCP reference tools are not product surfaces. Preserve all existing required capabilities and independent acceptance rules.
 
@@ -28,8 +28,8 @@ Reconcile each capability and every exposed tool/control, installation/configura
 | S10 | Discover supported post-install configuration controls and their version, deployment and permission prerequisites, saved/applied state feedback, and audit outcomes |
 | S11 | Responsive trusted viewer and normal pre-login rendering (G01–G06); adapter-free generic safe control; semantic snapshot and stale-reference handling, accurate browser interaction/readiness, bounded batch and hybrid API/vision, native-resolution viewport/element/region/graph evidence and current identity/object reconciliation (P1-V/P1-A) |
 | S12 | Artifact retrieval and original file access in actual ChatGPT and Claude; correct metadata, authorization, failure/expiry/cleanup, no UI-only preview misrepresented as file |
-| S13 | One AI workspace uses multiple independently authenticated sites/tabs with explicit routing, no cross-user session reuse; Stellar and two other real applications. |
-| S14 | Authenticated live viewer supports repeated human takeover and return, input ordering and session continuity. |
+| S13 | One AI workspace uses multiple independently authenticated sites/tabs, explicit routing, no cross-user session reuse; Stellar and two other real apps, at least one with real federated SSO, legitimate IdP redirects/popups and return to app. |
+| S14 | Temporary trusted native login/MFA/SSO viewer, explicit initial hand-back, ordered input drain and viewer/input closure; AI-exclusive authenticated context, user stop/revoke and native reauthentication as needed. |
 | S15 | Native browser transport compatibility and real original upload/download delivery; AI client owns document creation. |
 
 ## Evidence and convergence

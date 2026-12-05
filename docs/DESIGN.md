@@ -2,7 +2,7 @@
 
 ## Rev19 target design — Native First
 
-Authoritative target architecture for D19-01 through D19-08. Current implementation and older D07–D10 details below are retained as implementation history and regression reference, not instructions to restore single-site, login-only or fixed idle-logout behavior.
+Authoritative target architecture for D19-01 through D19-08. Current implementation and older D07–D10 details below are retained as implementation history and regression reference, not instructions to restore single-site or fixed idle-logout behavior. Owner amendments D19-04/D19-08 govern: login-only viewer, AI-exclusive browser, and real SSO acceptance.
 
 ```text
 ChatGPT / Claude / other MCP client
@@ -13,13 +13,13 @@ ChatGPT / Claude / other MCP client
     |         |         |
   Site A    Site B    Site C    (independent native sessions)
     |         |         |
-  Playwright BrowserContext / Page + control-ownership lease
+  Playwright BrowserContext / Page (AI-exclusive after sign-in)
               |
        Chromium native network/rendering stack
               |
        Authorized web applications
 
-  Shared user-facing live viewer <-> selected context
+  Temporary authentication viewer -> initial hand-back -> AI session
   Original artifacts <-> scoped artifact engine <-> AI client
   Optional API discovery/adapter (separate, later acceleration)
 ```
@@ -28,18 +28,28 @@ ChatGPT / Claude / other MCP client
 
 - Chromium: native TLS/ALPN, HTTP/1.1/2/3 where supported, network connection management, cache, cookies, rendering, JavaScript, browser protocol behavior. Prefer maintained browser behavior rather than custom HTTP reserialization.
 - Playwright: native context/page lifecycle, navigation, locators, accessibility/DOM observation, actionability, input, download/file chooser and screenshots. Reuse existing working primitives.
-- ISOC: standard MCP connection; explicit user/workspace/site/page routing; live viewer and exclusive human/AI lease transfer; compact semantic references and readiness, original artifact materialization, resource accounting and cleanup. User may repeatedly take/return control; input acknowledgements and ownership transitions must be deterministic; retain same native session.
-- Target app: native login, MFA/SSO and RBAC. Site-specific identity or API helpers optional, not necessary for generic rendering. Do not add product endpoint approvals or URL catalogs as browser prerequisites.
+- ISOC: existing MCP/OAuth Gateway; Workspace Manager, Session Manager (initial authentication hand-back, stop/revoke and reauthentication when required), Artifact Manager, thin MCP Tool Adapter, resource accounting and cleanup. The user completes native login/MFA/SSO in the temporary trusted authentication viewer, then explicitly hands the authenticated context to AI. Close human input and the viewer after successful hand-back. AI alone operates that browser for the authorized task/session; the user works in their own separate browser. Reopen the authentication flow only if native reauthentication is genuinely needed. Preserve explicit stop/revoke, ordered input drain at initial hand-back, existing service/user boundaries and no credential export. No separate Control Manager.
+- Target app: native login, MFA/SSO and RBAC. Site-specific identity or API helpers optional, not necessary for generic rendering. Do not add product endpoint approvals or URL catalogs as browser prerequisites. At least one of the two non-Stellar apps must use real federated SSO (SAML 2.0 or OIDC with an external IdP). Normal IdP redirect, callback, popup/tab and required resource origins must work within the same site session and existing validated destination/service boundaries; return to the authorized app before hand-back. A single-authority P1 tunnel is not sufficient evidence of general SSO. Use maintained browser primitives, not custom federation or credential handling; no unrestricted egress or blanket trust exception.
 - Multi-site: one authorized user workspace with independently authenticated site contexts; opaque site/page handles, selected target shown on every result, reference and file bound to proper context. Cross-site workflows use explicit user-authorized data transfers, not shared cookies or credentials. Do not design separate user RBAC for target operations.
 - Session: distinguish client/MCP transport, service admission/grant, browser context and native login expiry. Reattach valid same-user context on reconnect; explicit site logout affects that site. Idle resource policy is measured/configurable, not fixed 30-minute native logout. Keep existing credential protections; durable credential/session storage and restart persistence require separate design decision and are not first-release promises.
 - Artifact: retain UB05/UB10 original bytes, hash, metadata, chunking and cleanup. AI clients create Office/report documents, not ISOC.
 - Capacity: retain ten concurrent user target; measure number of active contexts/tabs, CPU/RSS, latency and spool resources rather than assume ten users equals ten contexts. No new arbitrary limits as acceptance conditions.
+
+## Final technology selection (Rev19 amended, 2026-12-05)
+
+Use installed Chromium and Playwright 1.63.0 with native BrowserContext, Page, Locator/actionability, ARIA, screenshot, download/file chooser, screencast for authentication only, and Playwright/browser regression tests. Keep the existing MCP SDK 1.32.2, Node/Express gateway, artifact engine and Rust core where already useful. CDP is a narrow helper where public Playwright APIs do not cover a required capability. Prefer native networking; P1 CONNECT candidate is not yet qualified. No custom HTTP/2/3 stack.
+
+Playwright MCP is a selective reuse reference, not a second mandatory server or a rewrite milestone. The installed backend yielded 24 tools, 9/9 isolated fixture checks and 4/4 same-context reconnect checks; native goto then MCP snapshot reached real credential-free aio input in 6.669 s, snapshot 162 ms, while upstream browser_navigate and stdio action timed out. This is diagnostic evidence, not real authenticated/client acceptance. Preserve working semantic delta, typed batch, references, capture and file transfer; replace only measured duplication using a maintainable interface. Evidence: Issue #2 comment 7432818628. No blind alpha upgrade or indiscriminate tool exposure.
+
+Do not reopen broad platform selection: Steel/OpenBrowser/Popcorn/Browserless/Browserbase, agent-browser, Stagehand, Browser Use, noVNC/KasmVNC and a separate Browser Fleet are not dependencies; historical research remains reference material. WebRTC, MCP Apps, Chrome DevTools MCP, generic API discovery, personal installation and commercial rollout are later/conditional on an evidenced need, not first-product prerequisites. No always-on viewer, co-browsing or standalone Control Manager. Do not add speculative product-security policy or weaken existing mandatory service safeguards.
 
 ### Immediate transport remediation
 
 Observed at deployed 77cf040: actual login stuck before input; 64 successful upstream resources, one script HTTP 522 after 19.697s. Same-host independent no-credential tests: default Chromium ready ~7.1s (18 h2 and 193 h3 responses); h2-only/h1-only did not show input by ~19.6/19.7s; ISOC relay did not show input by ~21s, one relay 502. Counts are diagnostic, not evidence of loss or exact cause. The custom relay terminates TLS and reissues HTTP/1.1 requests with default no keep-alive and disables QUIC. Prioritize comparison of normal native networking with candidate architecture, preserving existing service boundaries, actual user authority, error reporting and file/session behavior. Do not presume HTTP/2 or HTTP/3 alone solves the failure. Prefer proven native transport primitives; if a custom component is necessary, justify it using measured compatibility and keep it minimal. No new speculative security work. Use credential-free exact-candidate real pre-login verification before asking for another login. Do not change live policy or production from this design document.
 
 ## Existing implementation record (historical D07–D10; not target design)
+
+Where older transport, viewer or site assumptions differ, the current amended target and operative ROADMAP govern; prior implementation/evidence remains for regression. P1 candidate source and reported KIX measurements are uncommitted development evidence until integrated and verified. The actual live 77cf040 code is unchanged.
 
 
 Historical D09 implementation: one Linux Gateway with up to 10 active independent user/DP bindings; user enters approved DP address during trusted enrollment; verify actual DP identity and native permissions before issuing the connection grant. Separate trusted team admission without a second service account, no fixed operator account or shared owner secret. Use existing OAuth transport, Rust/API and direct Playwright in each bound session; same-DP users must be isolated just as mixed-DP users. Capacity counts pending/active resources; 30-minute inactivity cleanup honors earlier DP expiry, background traffic cannot extend it. No raw CDP or arbitrary AI destinations. Personal installation follows central service. Exact implementation and resource budget subject to verification; see D09.

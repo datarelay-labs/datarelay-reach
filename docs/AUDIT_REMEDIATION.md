@@ -1,6 +1,6 @@
 # December 3 audit remediation
 
-> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, login-only viewer, fixed idle logout, product-specific API requirements and transport choices are historical implementation limitations, not future product requirements. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
+> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, fixed idle logout, product-specific API requirements and earlier transport choices are historical implementation limitations, not future product requirements. The authentication-only viewer is retained by owner amendment: one initial hand-back, then AI-exclusive browser; no repeated takeover. First acceptance includes a real external-IdP SSO app among the two non-Stellar apps. Final technology selection is in DESIGN; current commands and past evidence are unchanged. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
 
 
 This tracker links the active findings to implemented behavior and the evidence still required. [Issue #2](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2) and [Draft PR #92](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/pull/92) track the workstream.

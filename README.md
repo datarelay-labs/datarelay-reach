@@ -2,11 +2,11 @@
 
 작성일: 2026-11-29 (KST) | 버전: 1.0 | 상태: 제품 범위 및 Owner 결정 확정; Playwright 직접 통합 확정; 제품 통합 인수 미완료
 
-사용자의 정상 로그인 세션과 Stellar Cyber의 Native Authorization을 이용하는 경량 MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
+사용자의 정상 웹 로그인 세션을 위임받아 AI가 독립적으로 여러 웹 애플리케이션을 사용하는 범용 Browser MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.
 
 ## Current product — Rev19 (2026-12-05)
 
-ISOC Universal Browser MCP connects AI clients to real web applications via Chromium and Playwright. Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Functionality First, API Optimized. Central service first, personal installation later; long-term general commercial users. One user may independently authenticate multiple sites in one workflow, view/take/return control at any time, and retain valid native login sessions across reconnect. AI clients create reports from original screenshots/files; optional generic API discovery is later. First usable product requires Stellar Cyber plus two other real web applications. Existing verified APIs are optional. Current baseline 77cf040 has synthetic file transfer and core evidence; real login failure still open. See [PROJECT_CHARTER](docs/PROJECT_CHARTER.md), [PRODUCT_SPEC](docs/PRODUCT_SPEC.md), [DESIGN](docs/DESIGN.md), [ROADMAP](docs/ROADMAP.md) and [CODEX_IMPLEMENTATION](docs/CODEX_IMPLEMENTATION.md).
+ISOC Universal Browser MCP connects AI clients to real web applications via Chromium and Playwright. Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Functionality First, API Optimized. Central service first, personal installation later; long-term general commercial users. One user may independently authenticate multiple sites in one workflow, explicitly delegate each native login/MFA/SSO session to AI-exclusive operation after a temporary authentication viewer, and retain valid native login sessions across reconnect. AI clients create reports from original screenshots/files; optional generic API discovery is later. First usable product requires Stellar Cyber plus two other real web applications, at least one with real federated SSO. No Control Manager or persistent interactive viewer. Native Chromium/Playwright and existing MCP SDK are the core; selective upstream reuse only when proven. Existing verified APIs are optional. Current baseline 77cf040 has synthetic file transfer and core evidence; real login failure still open. See [PROJECT_CHARTER](docs/PROJECT_CHARTER.md), [PRODUCT_SPEC](docs/PRODUCT_SPEC.md), [DESIGN](docs/DESIGN.md), [ROADMAP](docs/ROADMAP.md) and [CODEX_IMPLEMENTATION](docs/CODEX_IMPLEMENTATION.md).
 
 ## 문서 구성 및 권위
 
@@ -14,7 +14,7 @@ ISOC Universal Browser MCP connects AI clients to real web applications via Chro
 |---|---|
 | [PROJECT_CHARTER](docs/PROJECT_CHARTER.md) | 제품 목적, 범위, 완료 기준 |
 | [PRODUCT_SPEC](docs/PRODUCT_SPEC.md) | 기능·사용자 경험·공개 계약 요구사항 |
-| [UNIVERSAL_BROWSER](docs/UNIVERSAL_BROWSER.md) | Rev18 direction, conflict register, module classification, completion gates |
+| [UNIVERSAL_BROWSER](docs/UNIVERSAL_BROWSER.md) | Current product principles, historical conflict register, module classification, completion gates |
 | [DESIGN](docs/DESIGN.md) | 최소 설계 게이트, 컴포넌트 및 API Catalog 설계 후보 |
 | [SECURITY](docs/SECURITY.md) | 필수 보안 불변조건, 위험 분류 및 실행 정책 |
 | [TECHNICAL_POC](docs/TECHNICAL_POC.md) | 실제 AIO 검증 계획 및 기술 의사결정 게이트 |

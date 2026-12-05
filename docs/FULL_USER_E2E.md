@@ -81,8 +81,8 @@ The formal record remains open until the same exact candidate completes Surface 
 
 | ID | Mandatory actual mission |
 |---|---|
-| U16 | Real Stellar and two other distinct authorized apps using one client workspace, independent native logins and explicit target/tab switching; complete representative multi-app workflow without product-specific core code. |
-| U17 | User views authenticated page, takes control, interacts, hands back, repeats; AI resumes same context without unnecessary login. |
+| U16 | Real Stellar and two distinct other authorized apps in one workspace, at least one real external-IdP SSO application; native redirect/popup/tab/MFA as applicable, return to app, independent sign-ins and explicit site/tab switching. Complete representative multi-app workflow without product-specific core code. |
+| U17 | User completes native sign-in in temporary trusted viewer, explicitly hands back; verify ordered input, viewer revocation, AI uses the same authorized browser exclusively, user can stop/revoke, native reauthentication only when necessary. No recurring takeover requirement. |
 | U18 | Disconnect/reconnect real client and switch contexts; retain valid login and correct target; verify actual logout/expiry and cleanup. |
 | U19 | Real ChatGPT and Claude download/upload original files and produce client-side report with original captured image; no API substitution for browser failures. |
 

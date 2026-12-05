@@ -1,6 +1,6 @@
 # Verification and Acceptance Plan
 
-Rev19 first-service gates target the central service, ten concurrent users, native app login, multiple independently authenticated site contexts and real workflows on Stellar plus two other apps. Older D09 single-site/30-minute assumptions describe historical implementation, not target acceptance. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
+Rev19 first-service gates target the central service, ten concurrent users, native app login, multiple independently authenticated site contexts and real workflows on Stellar plus two other apps, at least one real federated SSO app. Older D09 single-site/30-minute assumptions describe historical implementation, not target acceptance. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
 
 현재 상태: 실제 ChatGPT 로그인/hand-back 및 일부 조회 증거 존재; 전체 제품 인수 미완료. 정확한 후보별 실제 증거 없이 PASS를 주장하지 않는다.
 
@@ -215,8 +215,8 @@ Use the [limited real-DP browser check](FULL_USER_E2E.md#limited-real-dp-browser
 | ID | Requirement and evidence |
 |---|---|
 | T25 / UB11 | Actual credential-free pre-login same-host baseline and exact candidate, default Chromium protocol negotiation, request/response/resource timings, ready-to-input witness; repeated independent runs; distinguish upstream 522, relay 502 and policy denial; no synthetic-only closure. |
-| T26 / UB12 | One real client independently authenticates three actual applications including Stellar, selects explicit context/tab handles and performs a requested multi-site workflow; no product-specific core changes or cross-user credential/file reuse. |
-| T27 / UB13 | Real live viewer after login; human takes control and returns to AI repeatedly, ordered input acknowledgement and no concurrent conflicting operations; existing session and page retained. |
+| T26 / UB12 | Actual client independently authenticates three real applications including Stellar and at least one real federated SSO app; verify IdP redirects, popups/tabs and MFA when used, app return, correct target selection and multi-site workflow. No synthetic IdP-only PASS or product-specific core changes/cross-user credential reuse. |
+| T27 / UB13 | Actual user completes native login/MFA/SSO in temporary viewer; explicitly delegates to AI, ordered input drained and viewer/input revoked, same authorized context used exclusively by AI. Verify user stop/revoke and reauthentication only when native session requires it. |
 | T28 / UB14 | Real client transport reconnect and site switching retain still-valid native login; explicit logout, native expiry and revocation correctly reflected; resource reclaim/restart behavior recorded. |
 | T29 / UB15 | Actual ChatGPT and Claude original PNG and general file download/upload roundtrip; client creates PPTX/DOCX with matching original bytes and visible output. |
 

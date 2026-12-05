@@ -1,10 +1,10 @@
 # ISOC Universal Browser MCP — Direction, Conflict Register and Architecture Classification
 
-Status: Rev19. Current product definition and owner decisions are in [PROJECT_CHARTER](PROJECT_CHARTER.md); target architecture in [DESIGN](DESIGN.md), operative priorities in [ROADMAP](ROADMAP.md). Rev18 evidence/classifications below are historical where the implementation differs from Rev19.
+Status: Rev19 amended (D19-04/D19-08). Current product definition and owner decisions are in [PROJECT_CHARTER](PROJECT_CHARTER.md); target architecture in [DESIGN](DESIGN.md), operative priorities in [ROADMAP](ROADMAP.md). Rev18 evidence/classifications below are historical where the implementation differs from Rev19.
 
 ## Rev19 operating principles
 
-Native First: prefer maintained Chromium/Playwright capabilities and defaults, minimal custom MCP integration, function first. Long-term general commercial audience; hosted first, personal later. One workspace can use multiple independent site contexts; user may view, take control and hand back repeatedly. Retain valid native sessions across reconnect; no fixed 30-minute logout requirement. AI clients create reports; ISOC delivers originals. Generic API discovery is later, optional. First usable product requires real Stellar plus two distinct non-Stellar apps. Preserve existing service/user boundaries; do not create speculative duplicate product policy. Current code is not claimed to satisfy these new requirements.
+Native First: prefer maintained Chromium/Playwright capabilities and defaults, minimal custom MCP integration, function first. Long-term general commercial audience; hosted first, personal later. One workspace can use multiple independent site contexts; user completes native login/MFA/SSO in a temporary viewer and hands back once to AI-exclusive operation. No separate Control Manager, co-browsing or post-login live viewer. Retain valid native sessions across reconnect; no fixed 30-minute logout requirement. AI clients create reports; ISOC delivers originals. Generic API discovery is later, optional. First usable product requires real Stellar plus two distinct non-Stellar apps, at least one with real federated SSO. Preserve existing service/user boundaries; do not create speculative duplicate product policy. Current code is not claimed to satisfy these new requirements.
 
 ## 1. Rev18 product definition (implementation history)
 
@@ -133,8 +133,8 @@ For a generic target, the viewer enables Return control once the approved origin
 | Gate | Observable condition |
 |---|---|
 | UB11 | Native network compatibility: same-host actual pre-login works repeatedly on exact candidate without relay-induced loader failure; compare native Chromium and candidate protocols/latencies/resources. |
-| UB12 | Multi-site workflow: independently authenticate Stellar and two other actual apps, switch explicit site/tab handles and complete a requested workflow without re-login or product-specific core code changes. |
-| UB13 | Repeatable live viewer takeover: human and AI alternate control after login; drain acknowledged input, retain native session/page and resume correctly. |
+| UB12 | Multi-site workflow: independently authenticate Stellar and two distinct other actual apps, at least one real SAML/OIDC app with external IdP; native redirects/popups/MFA when used and return to authorized application. Switch explicit site/tab handles and complete a requested workflow without product-specific core code or unnecessary re-login. |
+| UB13 | Native sign-in and AI-exclusive hand-back: user alone completes required native login/MFA/SSO in temporary viewer, ordered input drain and server-side viewer/input revocation at explicit hand-back, same authenticated context available only to AI for authorized work. User can stop/revoke; reauthenticate only if required. No repeating takeover acceptance. |
 | UB14 | Valid-session reuse: ordinary client disconnect/reconnect and site switching retain authorized native sessions; real expiry/logout/revocation correctly ends relevant session. |
 | UB15 | Client delivery: original capture and real upload/download roundtrip used in actual ChatGPT and Claude; documents made by AI client, no custom report engine. |
 
