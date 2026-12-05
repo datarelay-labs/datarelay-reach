@@ -27,6 +27,7 @@
 | FR-17 | Evidence capture | Genuine native device-pixel PNG (FHD/QHD/4K candidates), bounded viewport/element/region and supported full-page/tiled capture, visible object and readiness verified; restore layout/filter state; original metadata and masking state. |
 | FR-18 | Artifact delivery | Preserve original bytes, MIME type, size, dimensions and SHA-256; authorized scoped retrieval with expiry and cleanup. Verify actual ChatGPT and Claude document environments can use original PNG in both PPTX and DOCX without manual Base64 transcription. |
 | FR-19 | Hybrid correlation and efficiency | Verified API search/aggregation, same authorized object/scope/time in UI, compact/scoped/delta observation and bounded typed batches; validate each step, reject stale refs, stop on failure and never replay uncertain writes. |
+| FR-20 | Generic file transfer (2026-12-05) | Ordinary web download and upload work in the Universal Browser as a Core browser capability with no product code, URL allowlist or per-file-type adapter. Download: `Content-Disposition: attachment`, blob:/`a[download]`, data:, form POST, `window.open`. Upload: `input[type=file]` (visible or hidden, multiple), button-triggered file chooser, files supplied by the AI client in ordered chunks or reused from an existing artifact. Original bytes, file name, MIME type, size and SHA-256 are preserved for CSV, JSON, PDF, ZIP, PCAP and any other type; large files move in ordered chunks with a whole-file SHA-256. Files are scoped to the member's own browser binding, bounded in size, count and lifetime, and deleted on delivery, expiry, logout, disposal, restart and crash. The target application's own authorization decides; its denial is returned as the target's. Reuses the Artifact Engine. Real ChatGPT and Claude file use is verified separately (UB10). |
 
 ## 2. 대표 제품 기능 (검증 후보, 실제 API와 안전한 테스트 대상은 PoC에서 결정)
 
@@ -103,7 +104,7 @@ Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향�
 
 ## 5. 우선순위와 적용 상태
 
-Owner Revision 13 (D09): FR-14 및 FR-01~12,15~19 are first-service acceptance requirements; FR-13 personal installation is a subsequent milestone. Existing requirements and D08 API/browser/capture scope remain. See ROADMAP for priority and ACTIVE Work Packet for current state. Implementation and actual acceptance remain separate.
+Owner Revision 13 (D09): FR-14 및 FR-01~12,15~20 are first-service acceptance requirements; FR-13 personal installation is a subsequent milestone. Existing requirements and D08 API/browser/capture scope remain. See ROADMAP for priority and ACTIVE Work Packet for current state. Implementation and actual acceptance remain separate.
 
 ## Native sign-in user experience refinement (P1-V)
 
