@@ -17,7 +17,9 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
  if(!appPort||(connectAddress!==undefined&&!net.isIP(connectAddress)))throw Error("Invalid TLS destination");
  const appAuthority=app.hostname+":"+appPort;
  const appEntry={hostname:app.hostname.replace(/^\[|\]$/gu,""),port:appPort,
-   verifier:target.pin?createVerifier(target.origin,pin):null,approvedUntil:0};
+   // A CA-admitted app (no Chromium SPKI exception) is verified by Chromium's own CA and hostname checks.
+   // Edge servers behind one name can present different leaf keys, so a leaf pin would only add false failures.
+   verifier:target.pin&&nativeCertificateException!==false?createVerifier(target.origin,pin):null,approvedUntil:0};
  const entries=new Map([[appAuthority,appEntry]]);
  const username="isoc",password=randomBytes(32).toString("base64url");
  const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));

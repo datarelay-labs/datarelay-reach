@@ -10,6 +10,7 @@ async function once(openPlaywrightBinding,origin,pin,run,timeout){
  const t0=performance.now();
  try{
   binding=await openPlaywrightBinding({origin,pin,generic:true,policyProfile:"universal",
+   ...(process.env.ISOC_PROBE_CA==="1"?{nativeCertificateException:false}:{}),
    loginTtlMs:timeout+10000,sessionTtlMs:60000,
    onDiagnostic:event=>{const key=[event?.kind,event?.phase,event?.reason].filter(Boolean).join("/")||"other";out.diagnostics[key]=(out.diagnostics[key]??0)+1;},
    attachHuman:async input=>{

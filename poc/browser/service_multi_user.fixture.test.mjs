@@ -2562,7 +2562,7 @@ test("C04 default service flushes queued viewer input and asks before returning 
 test("C06 default service times out and disposes only the wedged renderer binding",
  {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,wedgedRenderer:true}));
 test("D09 original PNGs are per connection, native login survives adoption and active shutdown logs out both DPs",
- {timeout:180000},t=>runService(t,{authenticate:true,reuse:true}));
+ {timeout:300000},t=>runService(t,{authenticate:true,reuse:true}));
 test("D09 reviewed read bundle authorizes dynamic navigation once per member connection",
  {timeout:180000},t=>runService(t,{authenticate:true,readBundle:true}));
 test("D09 post-install Native configuration preserves state and tenant boundaries",

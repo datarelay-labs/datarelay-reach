@@ -205,6 +205,28 @@ test("UB11 stalled TLS preflight returns 403 without a Chromium dial",{timeout:1
  }
 });
 
+test("UB11 a CA-admitted app is left to Chromium's own certificate verification",{timeout:15000},async()=>{
+ const sockets=new Set(),diagnostics=[];
+ let tunnel;
+ const server=net.createServer(socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));});
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ try{
+   const authority="fixture.invalid:"+server.address().port;
+   // No handshake runs in the tunnel, so a leaf pin that edge servers could rotate cannot fail the app.
+   tunnel=await openNativeTunnelProxy({origin:"https://"+authority,connectAddress:"127.0.0.1",
+     pin:"sha256//"+Buffer.alloc(32).toString("base64"),nativeCertificateException:false,
+     onDiagnostic:event=>diagnostics.push(event.reason)});
+   assert.equal(await connectStatus(tunnel,authority),200);
+   assert.deepEqual(diagnostics,[]);
+   assert.ok(!tunnel.args.some(arg=>arg.startsWith("--ignore-certificate-errors-spki-list")));
+ }finally{
+   await tunnel?.close();
+   for(const socket of sockets)socket.destroy();
+   await new Promise(resolve=>server.close(resolve));
+ }
+});
+
 test("UB12 dynamic CONNECT bounds authorities and shares validated numeric resolutions",{timeout:10000},async t=>{
  const backend=net.createServer(socket=>socket.end());
  await new Promise(resolve=>backend.listen(0,"127.0.0.1",resolve));
