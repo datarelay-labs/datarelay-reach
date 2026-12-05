@@ -18,6 +18,15 @@ import {startApp} from "./generic_fixture_app.mjs";
 import {readdirSync,readFileSync} from "node:fs";
 import {createReadMcpServer} from "../mcp/native_read_batch.mjs";
 import {Client} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
+
+// Other test files run in parallel processes and create profile directories in the same tmpfs.
+// Pick the new profile whose owner marker names this process, never another test's directory.
+function ownProfile(before){
+  return readdirSync("/dev/shm").find(name=>{
+    if(!name.startsWith("isoc-playwright-")||before.has(name))return false;
+    try{return readFileSync("/dev/shm/"+name+"/.isoc-owner","utf8").startsWith(process.pid+" ");}catch{return false;}
+  });
+}
 import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
 
 const openBinding=async options=>(await import("./playwright_binding.mjs")).openPlaywrightBinding(options);
@@ -482,7 +491,7 @@ test("D2 universal dispose after a Chromium crash during an operation resolves a
    attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
   await page.locator("#list li").first().waitFor({timeout:20000});
   assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
-  const profile=readdirSync("/dev/shm").find(name=>name.startsWith("isoc-playwright-")&&!before.has(name));
+  const profile=ownProfile(before);
   assert.ok(profile,"binding profile directory");
   const main=readdirSync("/proc").filter(name=>/^\d+$/u.test(name)).find(pid=>{
    try{const args=readFileSync("/proc/"+pid+"/cmdline","utf8");return args.includes("--user-data-dir=/dev/shm/"+profile)&&!args.includes("--type=");}catch{return false;}
@@ -506,7 +515,7 @@ test("C06 universal browser operation on a wedged renderer returns OPERATION_TIM
    attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
   await page.locator("#list li").first().waitFor({timeout:20000});
   assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
-  const profile=readdirSync("/dev/shm").find(name=>name.startsWith("isoc-playwright-")&&!before.has(name));
+  const profile=ownProfile(before);
   assert.ok(profile,"binding profile directory");
   const invalidations=[];
   const unexpected=()=>assert.fail("native proof consulted");

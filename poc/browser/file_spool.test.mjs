@@ -137,4 +137,3 @@ test("native download failures and cancellation surface typed results and delete
  assert.equal(canceled,2);
  assert.equal(deleted,2);
 });
-
