@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {createServer} from "node:https";
+import {test} from "node:test";
+import {chromium} from "playwright";
+import {openBrowserBinding} from "./browser_binding.mjs";
+import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
+
+async function fixture(t){
+ const {key,cert,pin}=await createRelayCertificate();
+ const requests=[],identityRequests=[];
+ const server=createServer({key,cert},(req,res)=>{
+  const cookie=req.headers.cookie??"";
+  if(req.url==="/")requests.push(cookie);
+  const json=value=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(value));
+  if(req.url==="/auth/getcurrentuser"){
+   identityRequests.push(cookie.includes("sid=fixture"));
+   return json({authenticated:cookie.includes("sid=fixture"),name:"wrong-user"});
+  }
+  if(req.url==="/login"){
+   res.setHeader("set-cookie",["sid=fixture; Secure; Path=/","private=fixture; Secure; HttpOnly; Path=/"]);
+  }
+  res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/login"?
+   '<!doctype html><script>localStorage.setItem("token","fixture")</script><main>Signed in</main>':
+   '<!doctype html><script>window.initialToken=localStorage.getItem("token")</script><main>Fixture</main>');
+ });
+ t.after(async()=>{
+  server.closeAllConnections();
+  if(server.listening)await new Promise(resolve=>server.close(resolve));
+ });
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ const origin="https://127.0.0.1:"+server.address().port;
+ const open=async options=>{
+  let page,revocations=0;
+  const outcomes=[];
+  const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,generic:true,policyProfile:"universal",allowRequest:()=>true,
+   loginTtlMs:20000,sessionTtlMs:20000,
+   attachHuman:async attached=>{
+    page=attached.page;
+    return {revoke:async()=>{revocations++;return true;},close:async()=>{}};
+   },
+   onRestoreResult:result=>outcomes.push(result),...options});
+  t.after(()=>binding.dispose());
+  return {binding,page,outcomes,get revocations(){return revocations;}};
+ };
+ return {origin,pin,requests,identityRequests,open};
+}
+
+test("persistent binding captures and restores cookies and localStorage before generic automatic hand-back",{timeout:60000},async t=>{
+ const {open,origin,pin,requests}=await fixture(t);
+ const launch=chromium.launchPersistentContext.bind(chromium);
+ const calls=t.mock.method(chromium,"launchPersistentContext",launch);
+ const first=await open();
+ assert.equal(first.binding.browserControlAvailable(),false);
+ assert.equal(await first.binding.captureState(),null);
+ assert.deepEqual(first.outcomes,[]);
+ assert.equal(first.revocations,0);
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ assert.deepEqual(restoreState.cookies.map(({name,expires,httpOnly})=>({name,expires,httpOnly})).sort((a,b)=>a.name.localeCompare(b.name)),
+  [{name:"private",expires:-1,httpOnly:true},{name:"sid",expires:-1,httpOnly:false}]);
+ assert.deepEqual(restoreState.origins,[{origin,localStorage:[{name:"token",value:"fixture"}]}]);
+ await first.binding.dispose();
+ const restored=await open({restoreState});
+ assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
+ assert.equal(restored.revocations,1);
+ assert.equal(restored.binding.browserControlAvailable(),true);
+ assert.equal(await restored.page.evaluate(()=>window.initialToken),"fixture");
+ assert.equal(await restored.page.evaluate(()=>localStorage.getItem("token")),"fixture");
+ assert.equal(await restored.page.evaluate(()=>document.cookie.includes("private=")),false);
+ assert.deepEqual(requests.at(-1).split("; ").sort(),["private=fixture","sid=fixture"]);
+
+ const launches=calls.mock.calls.map(({arguments:[profile,options]})=>{
+  assert.match(profile,/^\/dev\/shm\/isoc-playwright-/u);
+  assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/u);
+  assert.equal(/^[A-Za-z0-9_-]{43}$/u.test(options.proxy.password),true);
+  assert.match(options.downloadsPath,/\/browser$/u);
+  return {...options,proxy:{...options.proxy,server:"dynamic",password:"dynamic"},downloadsPath:"dynamic"};
+ });
+ assert.equal(launches.length,2);
+ assert.deepEqual(launches[0],{headless:true,chromiumSandbox:true,
+  proxy:{server:"dynamic",username:"isoc",password:"dynamic"},
+  handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,args:[
+   "--proxy-bypass-list=<-loopback>","--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+   "--ignore-certificate-errors-spki-list="+pin,acceptCHFrameSwitch],
+  serviceWorkers:"block",acceptDownloads:true,downloadsPath:"dynamic",timeout:15000});
+ assert.deepEqual(launches[1],launches[0]);
+});
+
+test("persistent binding discards cookies and localStorage from a foreign site",{timeout:30000},async t=>{
+ const {open,requests}=await fixture(t);
+ const restoreState={
+  cookies:[{domain:"other.invalid",name:"foreign",value:"fixture",path:"/",expires:-1,httpOnly:false,secure:true,sameSite:"Lax"}],
+  origins:[{origin:"https://other.invalid",localStorage:[{name:"token",value:"fixture"}]}]
+ };
+ const {page}=await open({restoreState});
+ assert.equal(requests.at(-1),"");
+ assert.equal((await page.context().cookies()).length,0);
+ assert.equal(await page.evaluate(()=>localStorage.getItem("token")),null);
+});
+
+test("persistent DP binding reports failed identity proof and preserves the human viewer",{timeout:30000},async t=>{
+ const {open,requests,identityRequests}=await fixture(t);
+ const restoreState={
+  cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
+  origins:[]
+ };
+ const opened=await open({generic:false,account:"approved-user",restoreState,createSessionAuth:({page,account})=>{
+  const identity=async()=>{
+   const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
+   return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
+  };
+  return {humanIdentity:identity,identity};
+ }});
+ assert.equal(requests.at(-1),"sid=fixture");
+ assert.deepEqual(identityRequests,[true]);
+ assert.deepEqual(opened.outcomes,[{outcome:"FAILED"}]);
+ assert.equal(opened.revocations,0);
+ assert.equal(opened.page.isClosed(),false);
+ assert.equal(await opened.binding.captureState(),null);
+});

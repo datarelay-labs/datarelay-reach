@@ -431,3 +431,52 @@ test("registered generic site detects existing credential controls before browse
    assert.deepEqual(await binding.ui.observe({view:"compact"}),{status:"AUTH_REQUIRED",native_sign_in:true});
  }finally{await binding.dispose();}
 });
+
+test("restored DP session keeps human control when the initial identity proof fails",async()=>{
+ let revocations=0,proofs=0,ready=false;
+ const identity={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const {binding}=fixture({
+  createAdapter:null,
+  effectGate:createEffectGate(),
+  createSessionAuth:()=>({
+   humanIdentity:async()=>{proofs++;return {...identity,identity_match:ready};},
+   identity:async()=>identity,
+   logout:async()=>({})
+  }),
+  revokeHuman:async()=>{revocations++;return true;}
+ });
+ try{
+  assert.equal(await binding.restoreSession(),false);
+  assert.equal(proofs,1);
+  assert.equal(revocations,0);
+  assert.equal(await binding.captureState(),null);
+  ready=true;
+  assert.equal(await binding.humanReady(),true);
+  assert.equal(await binding.returnControl(),true);
+  assert.equal(revocations,1);
+ }finally{await binding.dispose();}
+});
+
+test("capture reads scoped storage only in AI phase and tolerates snapshot failures",async()=>{
+ let reads=0,stateError=false;
+ const cookie={name:"sid",value:"synthetic",domain:"fixture.invalid",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"};
+ const storage={origin,localStorage:[{name:"token",value:"synthetic"}]};
+ const {binding,state}=fixture({context:{storageState:async()=>{
+  reads++;
+  if(stateError)throw Error("synthetic");
+  return {cookies:[cookie,{...cookie,domain:"foreign.invalid"}],
+   origins:[storage,{...storage,origin:"https://foreign.invalid"}]};
+ }}});
+ try{
+  assert.equal(await binding.captureState(),null);
+  assert.equal(reads,0);
+  assert.equal(await binding.returnControl(),true);
+  const evaluations=state.evaluations.length;
+  assert.deepEqual(await binding.captureState(),{cookies:[cookie],origins:[storage]});
+  stateError=true;
+  assert.equal(await binding.captureState(),null);
+  assert.equal(reads,2);
+  assert.equal(state.evaluations.length,evaluations);
+ }finally{await binding.dispose();}
+ assert.equal(await binding.captureState(),null);
+});

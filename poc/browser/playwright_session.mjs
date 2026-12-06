@@ -7,6 +7,7 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
+import {prepareRestore} from "./session_restore.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
@@ -343,6 +344,24 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     })();
     return handBack;
   }
+  async function restoreSession(){
+    return await humanReady(page)&&await returnControl(page);
+  }
+  async function captureState(){
+    if(phase!=="AI")return null;
+    const epoch=clientEpoch;
+    try{
+      const state=await context.storageState();
+      if(phase!=="AI"||epoch!==clientEpoch)return null;
+      const {cookies,items}=prepareRestore(state,siteMatcher,origin);
+      const origins=new Map();
+      for(const {origin,name,value} of items){
+        if(!origins.has(origin))origins.set(origin,[]);
+        origins.get(origin).push({name,value});
+      }
+      return {cookies,origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))};
+    }catch{return null;}
+  }
   function clearClientState(){
     if(phase!=="AI")return false;
     clientEpoch++;
@@ -427,7 +446,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    returnControl,dispose,logoutCurrent:async()=>{
+    returnControl,restoreSession,captureState,dispose,logoutCurrent:async()=>{
     await dispose();
     return logoutResult??unknown();
   }});

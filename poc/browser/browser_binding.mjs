@@ -17,9 +17,11 @@ import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
+import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions}){
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions,
+  restoreState,onRestoreResult}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
@@ -122,11 +124,19 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
      args:[...proxy.args],serviceWorkers:"block",acceptDownloads:universal,...(spool?{downloadsPath:spool.downloads}:{}),timeout:15000});
    requireActive();
+   const siteMatcher=generic?createSiteMatcher(target.origin):createExactOriginMatcher(target.origin);
+   if(restoreState!==undefined){
+     const {cookies,items}=prepareRestore(restoreState,siteMatcher,target.origin);
+     try{
+       if(cookies.length)await context.addCookies(cookies);
+       if(items.length)await context.addInitScript(restoreLocalStorage,items);
+     }catch{throw Error("Browser session state could not be applied");}
+     requireActive();
+   }
    note("browser_started");
    const nativeEvents={origin:target.origin,mode:()=>mode,labelPath,downloadResponses,
      onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:()=>{loginResourceFailed=true;}};
    if(universal)observeNativeBrowser(context,nativeEvents);
-   const siteMatcher=generic?createSiteMatcher(target.origin):createExactOriginMatcher(target.origin);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
    if(universal){
@@ -191,6 +201,16 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(typeof human?.revoke!=="function"||typeof human.close!=="function")
      throw Error("Authenticated human control lease required");
    note("viewer_attached");
+   if(restoreState!==undefined){
+     let restored=false;
+     try{
+       await page.waitForLoadState("domcontentloaded",{timeout:15000});
+       requireActive();
+       restored=await binding.restoreSession();
+     }catch{}
+     try{await onRestoreResult?.({outcome:restored?"RESTORED":"FAILED"});}catch{}
+     requireActive();
+   }
    const reauthenticate=async verify=>{
    requireActive();
    if(!binding.beginReauthentication())throw Error("Native reauthentication unavailable");
