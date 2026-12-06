@@ -6,7 +6,7 @@ Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed d
 | Decision | Disposition |
 |---|---|
 | D01 / D05 / D08 | Browser-native search and content access first. Reuse design and interface of the existing Web MCP (text pagination, references, original-byte fetch, MadCap index search) after the DESIGN experiment; no independent crawler or index; existing verified API adapters stay optional. |
-| D02 / D10 | A→B→C order. Real Docs and DP reports are the first representative qualification; other applications and real external SSO are follow-up. |
+| D02 / D10 | A→B→C order. The owner-confirmed E2E-01 Technical Research Report (Docs), E2E-02 Security Investigation Report (DP Alert/Case) and E2E-03 Operational Status Report (DP Dashboard/Sensor/Connector/System) are the first representative qualification; other applications and real external SSO are follow-up. |
 | D03 | The AI client alone plans, analyzes and writes reports. Reports demonstrate that supplied evidence is sufficient, not an internal report feature. |
 | D04 / D07 | Semantic access, visual preview, geometry and native pointer and keyboard, with adaptive views and explicit outcome facts. No internal inference engine, no AI-supplied script execution. |
 | D06 | Registry, native profile, live context and connector are separate. Public use needs no registration. Native authentication only; no password replay; restore a session only where the chosen mechanism and the target allow. |
@@ -16,7 +16,7 @@ Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed d
 ## Owner decisions needed
 | ID | Question | Needed before |
 |---|---|---|
-| O-01 | Report requests for A-DOC and A-DP: the actual requested reports, templates, time window, required fields. These cannot be invented. | A1 case freeze |
+| O-01 (partially resolved) | Owner confirmed all three representative E2E workflows on 2026-12-06; see TEST_PLAN. The concrete report requests, templates where supplied, time windows, available records and required witnesses/fields remain to be frozen before measurement. Do not invent them. | A1 case freeze |
 | O-02 | Public destination boundary: is "public" any public-IP HTTPS site (private and internal addresses refused), are plain-HTTP sites allowed, and do private-network sites require registration? Current binding permits one site and its registrable domain only. | A2 |
 | O-03 | Credential exclusion scope: whole-view exclusion (current: any password or one-time-code input blocks observe, act and capture of the page) or field-level exclusion (observe the page, omit the field). Field-level is needed for ordinary settings forms and for Stage B. | A1 for observation, B for forms |
 | O-04 | At-rest storage of browser session state (encrypted profile or `storageState`) on the service host so sessions survive a restart, with a lifetime. Without approval, only re-authentication is possible after restart. | A2 |

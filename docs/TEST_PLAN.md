@@ -3,11 +3,19 @@
 Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP.
 
 ## Case freezing
-Before any measurement the Owner-supplied report requests, expected fields, time window and data availability are written to a committed case file (CS-A1, CS-A3, A-DOC, A-DP). Each case lists required witnesses (control, state, field, row, label). The baseline is normal Chromium on the same host, role, data, viewport and filters. Thresholds below are proposed and are adopted or changed by the Owner after the first baseline review; none is a performance guarantee. No case may use invented events.
+Before any measurement the Owner-supplied report requests, expected fields, time window and data availability are written to a committed case file (CS-A1, CS-A3, E2E-01, E2E-02, E2E-03). Each case lists required witnesses (control, state, field, row, label). The baseline is normal Chromium on the same host, role, data, viewport and filters. Thresholds below are proposed and are adopted or changed by the Owner after the first baseline review; none is a performance guarantee. No case may use invented events.
 
-## Stage A representative missions
-A-DOC: actual Stellar Cyber Docs (docs.stellarcyber.ai) for a user-requested technical question or report. The site requires email-OTP sign-in in the existing Web MCP, so the mission includes native human sign-in and hand-back, then navigation and search, exact text and section extraction, original images and PDF where present, page and section citation, and delivery of originals.
-A-DP: authorized DP (lab example aio.isoc.ooo) for a user-requested security report: Dashboard, time window and filters, Alerts and Cases, distinct available details, rows and cells, timeline, graph and observables, targeted original evidence. Run in ChatGPT and Claude. No API substitution for a failed browser step. The client builds the report; rendered evidence is inspected and model analysis or formatting errors are separated from gateway errors.
+## Stage A representative missions — owner-confirmed 2026-12-06
+
+All three workflows below are required representative Stage A qualifications, using actual Stellar Cyber Docs and an authorized Stellar Cyber DP Web UI (lab example aio.isoc.ooo). Run each in ChatGPT and Claude. They are read/search/navigation/capture/download tasks; the AI client writes the report, not the gateway. The mission types are confirmed; exact requested topics, templates, time windows, required fields and available records are not yet frozen.
+
+| ID | Report / target | Required browser capabilities and evidence |
+|---|---|---|
+| E2E-01 (A-DOC) | Technical Research Report — Stellar Cyber Docs (docs.stellarcyber.ai) | Native human sign-in and hand-back when required (including email OTP); navigate/search, identify the requested documentation version, extract exact sections and source links, retrieve relevant original images and PDF when available, deliver readable evidence and original files. |
+| E2E-02 (A-DP security) | Security Investigation Report — DP Alerts and Cases | Navigate Dashboard/Alerts/Cases, set the requested time window and filters, select actual matching records, inspect distinct detail views, table rows/cells, Timeline, graph and observables where present; obtain targeted original captures and source identifiers. |
+| E2E-03 (A-DP operations) | Operational Status Report — DP Dashboard, Sensor, Connector, System | Navigate the four relevant UI areas, inspect visible system/cluster and sensor/connector status and other requested available metrics, retain actual status/time/scope and relevant table rows, capture readable original evidence; report missing or inaccessible values as such. No configuration changes. |
+
+A-DP in existing regression references denotes the two DP workflows collectively; A-DOC denotes E2E-01. The case freeze specifies the exact native witnesses and report deliverables without inventing data or requiring unsupported UI fields. Compare required data and images against normal Chromium with the same role, context, time and filters. No API substitution for failed browser steps. Inspect client-rendered reports and original file hashes where applicable. Classify AI reasoning/formatting errors separately from browser observation, action, extraction and delivery failures. The three workflows do not replace formal release gates.
 
 ## Quantitative quality (proposed)
 Record counts and denominators, first-pass and recovered results, p50/p95, tool calls, response bytes and estimated tokens (UTF-8 bytes of tool results divided by 4, reported as an estimate), on the exact candidate and on normal Chromium.
@@ -17,7 +25,7 @@ Record counts and denominators, first-pass and recovered results, p50/p95, tool 
 | Observation and extraction | 100% of required control, state, field and row witnesses present compared with the native view; pagination completeness stated; optional omissions listed. |
 | Outcome accuracy | Reported outcome matches the observed page in 100% of frozen actions, including single-page route changes; every `unknown` is justified by a failed re-observation. |
 | Evidence | 100% of required captures readable and correct; zero blanket masks of ordinary UI, clipping of required content or upscaling; 100% original SHA-256 match. |
-| Real client workflow | Both report tasks in both clients, all required browser steps, no invented results. |
+| Real client workflow | All three E2E report workflows in both clients (six workflow/client combinations), all required browser steps, no invented results. |
 | Efficiency | Report baseline versus candidate p50/p95, calls, bytes and tokens; budgets are set after the baseline review. |
 | Continuity and capacity | Registry persists; valid sessions reused or restored where supported; ten concurrent mixed workloads with CPU, RSS per context, contexts, latency, errors and cleanup recorded. |
 

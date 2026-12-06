@@ -3,7 +3,7 @@
 Status: owner-confirmed requirements, 2026-12-06. Implementation and acceptance are separately measured.
 
 ## Purpose
-One normally connected MCP enables an external AI client to use a real browser for public information discovery and authenticated web applications. Its primary value is accurate screen representation and precise navigation, not autonomous business reasoning. Representative use: search Stellar Cyber documentation, examine DP Alerts/Cases and obtain original evidence for a user-requested report. Future use includes EDR, asset systems and TI; these are applications of the browser, not built-in investigation modules.
+One normally connected MCP enables an external AI client to use a real browser for public information discovery and authenticated web applications. Its primary value is accurate screen representation and precise navigation, not autonomous business reasoning. Representative use: technical research in Stellar Cyber Docs, security investigation in DP Alerts/Cases and DP operational status review, obtaining original evidence for user-requested reports. Future use includes EDR, asset systems and TI; these are applications of the browser, not built-in investigation modules.
 
 ## Owner decisions
 | ID | Requirement |
@@ -25,6 +25,6 @@ Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Fu
 The user authenticates in the temporary native viewer and hands back once per necessary authentication; AI exclusively operates the resulting browser. No routine human takeover or separate Control Manager. The user uses a separate browser for manual work and can stop/revoke delegated sessions. This paragraph carries forward earlier decisions that the Rev20 interview did not restate; DECISIONS O-06 asks the Owner to confirm it.
 
 ## Completion
-Stage A actual Docs and DP reports in ChatGPT and Claude with accurate navigation, extraction, original evidence and measured quality; B and C follow. Preserve formal engineering gates and existing optional API regression. Broader non-Stellar/SSO compatibility, dynamic API discovery, personal installation and commercial launch are follow-up, not extra Stage A prerequisites. No release or deployment authorization is implied.
+Stage A qualifies the three owner-confirmed representative E2E workflows defined in TEST_PLAN (E2E-01 Technical Research Report, E2E-02 Security Investigation Report, E2E-03 Operational Status Report) in actual ChatGPT and Claude, with accurate navigation, extraction, original evidence and measured quality; B and C follow. Preserve formal engineering gates and existing optional API regression. Broader non-Stellar/SSO compatibility, dynamic API discovery, personal installation and commercial launch are follow-up, not extra Stage A prerequisites. No release or deployment authorization is implied.
 
 Requirements: [PRODUCT_SPEC](PRODUCT_SPEC.md). Design: [DESIGN](DESIGN.md). Sequence: [ROADMAP](ROADMAP.md). Acceptance: [TEST_PLAN](TEST_PLAN.md).
