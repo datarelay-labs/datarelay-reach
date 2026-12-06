@@ -9,6 +9,8 @@
 
 4. O-04에 따라 유효한 사이트별 인증 상태는 MCP 재연결·사이트 전환·브라우저 종료·서비스 재시작 이후 가능한 범위에서 복원하는 것이 목표다. 서비스 호스트의 암호화된 Native Profile/Session State 저장은 허용하되, 실제 인증 만료·MFA 요구 시에는 사용자 Native Login을 수행한다. 명시적 로그아웃 또는 권한 철회 이후 기존 상태를 복원해서는 안 된다. 구현 및 실제 복원 범위는 후보 버전에서 검증한다.
 
+5. O-06 확정: Return control 이후 AI는 중앙 서비스 호스트의 전용 브라우저를 이용한다. 사용자는 자신의 로컬 브라우저에서 독립적으로 업무를 수행하며 AI가 로컬 마우스·키보드 제어를 가져가지 않는지 확인한다. 공동 조작이나 별도 Control Manager는 개발 대상이 아니다. 중지·권한 철회 및 필요한 경우의 임시 Native Login은 유지한다.
+
 ## 대표 검증
 - **E2E-01 — Technical Research Report:** Docs (https://docs.stellarcyber.ai)에서 실제 기술 조사 보고서를 요청한다. 이메일 OTP 등 인증이 필요하면 Native Login 후 진행하고, 문서 버전·출처·관련 원문·원본 이미지/PDF를 확인한다.
 - **E2E-02 — Security Investigation Report:** 승인된 DP Lab(예: https://aio.isoc.ooo)에서 실제 Alert/Case 분석 보고서를 요청한다. 검색·기간·필터·상세 화면·테이블·Timeline·Graph·Observable 및 관련 원본 증적을 확인한다.

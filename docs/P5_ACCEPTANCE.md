@@ -4,7 +4,7 @@ Authority: run order and evidence checklist for Stage A only. Cases, thresholds 
 
 | Run | Content | TEST_PLAN reference | Evidence to record |
 |---|---|---|---|
-| R1 | Connect once, sign in natively when required, Member Console input over 3/10/30 s, batch registry, independent site selection. | T01, T02, T03 | Inputs stable, pending update, hand-back, correct site. |
+| R1 | Connect once, sign in natively when required, Member Console input over 3/10/30 s, batch registry, independent site selection. | T01, T02, T03 | Inputs stable, pending update, hand-back, correct site; O-06 AI continues in the hosted context while local browser/input remain independently usable; stop/revoke and temporary reauthentication verified. |
 | R2 | Docs mission with sign-in, search, source text, original images and PDF. | E2E-01, T08 | Exact source, extracted content, original files. |
 | R3a | DP security investigation: Dashboard, Alerts, Cases, filters, details, tables, timeline, graph, observables. | E2E-02, T05 | Selected controls, rows, transitions, source metadata. |
 | R3b | DP operational status: Dashboard, Sensor, Connector, System. | E2E-03, T05, T08 | Actual visible status and metrics, source scope/time, rows, captures; no configuration changes. |

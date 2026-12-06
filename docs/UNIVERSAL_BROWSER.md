@@ -8,7 +8,7 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 |---|---|---|---|
 | Connect and discover | One MCP; registered sites and live page handles listed separately; no site needed to connect. | A2 | PARTIAL (first connection still asks for a site; site tools exist) |
 | Public access | Public HTTP/HTTPS and cross-domain links without per-site registration; private sites within existing authorized network scope (O-02 confirmed). | A2 | NEW (bindings are single-site) |
-| Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive hand-back; reuse of a valid session; O-04 encrypted native state persistence and supported restoration across process close/restart, native expiry and logout/revocation respected. | A2 | PARTIAL (live reuse implemented; restart restoration NEW, VERIFY) |
+| Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive central hosted browser, independent of local user input (O-06); no co-browsing or separate Control Manager; reuse of a valid session; O-04 encrypted native state persistence and supported restoration across process close/restart, native expiry and logout/revocation respected. | A2 | PARTIAL (live reuse implemented; restart restoration NEW, VERIFY) |
 | Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists) |
 | Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |
 | Navigate and act | Native page, tab and element interaction by ref or coordinate; readiness; outcome facts. | A1 (B, C) | PARTIAL |

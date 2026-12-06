@@ -24,7 +24,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | FR-18 | Artifact delivery | Original bytes, MIME, filename, size/dimensions/hash, scoped retrieval; real client materialization and embedding. |
 | FR-19 | Adaptive observation | Overview, interactive, content/region/element, delta with fallback, visual preview, bounded batch; avoid unnecessary full snapshots. |
 | FR-20 | Files | Native downloads and uploads (including ordinary chooser/drop where supported), ordered chunking, hash, lifetime and ownership; no file-type/product adapter prerequisite. |
-| FR-21 | Delegation | AI-exclusive context after native hand-back; no permanent co-browsing; stop/revoke and needed reauthentication. |
+| FR-21 | Delegation | O-06: central hosted AI-exclusive context after native hand-back, independent of the user's local browser/input; no permanent co-browsing or separate Control Manager; stop/revoke and temporary human reauthentication when needed. |
 | FR-22 | Native compatibility | Chromium transport/rendering, normal app and legitimate IdP/resource behavior within existing service boundaries; distinguish upstream errors. |
 | FR-23 | Representative qualification | Three owner-confirmed workflows (E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status) in real clients, A→B→C; exact-candidate measured gates. |
 | FR-24 | Multi-site registry | Batch add, list, alias, edit, delete; distinct same-URL accounts when needed; persist across restart, separate from active context. |
