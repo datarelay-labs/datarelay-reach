@@ -1,5 +1,25 @@
 # Owner Decisions and PoC-dependent Decisions
 
+## Rev20 — owner interview decisions (2026-12-06)
+
+These ten decisions (R20-D01–D10) govern current product scope, architecture and staged acceptance. They supersede conflicting earlier Rev19 product targets, not historical evidence, applicable engineering gates or service/platform authorization. The first representative acceptance sites are Stellar Cyber Docs (https://docs.stellarcyber.ai) and the authorized Stellar Cyber DP Web UI (current lab example https://aio.isoc.ooo). Other products, EDR/CMDB/TI and external-IdP SSO remain compatibility/future workflow targets, not additional prerequisites to the first representative browser-quality milestone. No product-specific investigation or reporting engine.
+
+| Decision | Owner-confirmed requirement |
+|---|---|
+| R20-D01 | One normally connected MCP for document search, public browsing, authenticated application browsing, data/files and evidence. Reuse proven Web MCP techniques where feasible; no separate search engine. |
+| R20-D02 | Ultimate goal C: general browser user operations, including complex visual interactions. Validate in order A (search/read/navigation/capture/download), B (input/upload/ordinary authorized changes), C (complex UI manipulation). Do not expand later-stage implementation before the current stage exit. |
+| R20-D03 | Gateway supplies browser access, observations, control, extraction, sessions and artifacts. AI client owns planning, target selection, business decisions, correlation and report authoring; these are use-case evidence, not gateway features. |
+| R20-D04 | Hybrid browser: semantic DOM/ARIA/text/state and visual pixels/geometry, with native element- and coordinate-based input. No internal LLM or vision inference engine. |
+| R20-D05 | Ultimate content access: page/region text, original images and attachments, structured table rows/columns, pagination, dynamic search/filter results and optional native API optimization. Preserve original file bytes. |
+| R20-D06 | Multiple pre-registered sites in one member registry, durable registration across service restart; public pages without per-site registration within existing service destination boundaries; request registration/native human authentication only when access genuinely requires it. Retain/restore valid native profile state where supported across reconnect, resource shutdown and restart; do not promise indefinite login or store passwords for replay. |
+| R20-D07 | Adaptive observation: overview, interactive elements, content/region detail, delta and visual preview on demand. Optimize latency, calls and tokens without sacrificing fidelity. |
+| R20-D08 | Browser first; selectively reuse existing verified Web MCP/API capabilities as acceleration. Dynamic API discovery is later, not an initial gate. |
+| R20-D09 | Hosted service first, ten concurrent users; registration and active resource limits separated; measure workload, memory, latency, profile restore and isolation before choosing process/context topology. |
+| R20-D10 | First representative qualification uses actual Stellar Cyber Docs and DP UI to support owner-requested reports. Define measured, finite browser-function quality criteria; no universal all-sites promise. Actual AI client workflows and readable evidence, not merely successful tool calls. |
+
+D19-09 continues: no invented ordinary-UI masking or duplicate product policies. Native authentication, existing credential exclusions, service isolation, authorized destination boundaries and applicable user-action requirements remain. This is a requirements/design update, not runtime enforcement change.
+
+
 상태: D01~D09 확정; P1-V/P1-A 기술 개선 및 검증 계획 반영 | 2026-12-02 (KST)
 
 ## 1. 확정된 Owner 결정

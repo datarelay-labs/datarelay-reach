@@ -1,5 +1,10 @@
 # ISOC Universal Browser MCP — Direction, Conflict Register and Architecture Classification
 
+> **Current scope: Rev20 (2026-12-06).** See [PROJECT_CHARTER](PROJECT_CHARTER.md) and [DECISIONS](DECISIONS.md) R20-D01–D10. First representative browser-quality acceptance is Stellar Cyber Docs + authorized DP Web UI, with A→B→C staged scope and measurable browser fidelity. Earlier three-app/external-IdP SSO product milestone language below is retained only as broader compatibility history/follow-up; it is not a prerequisite for this initial milestone. Do not waive applicable Engineering System gates. AI planning, analysis and report composition are outside gateway implementation scope.
+
+Hybrid and adaptive observation is the central product capability. Maintain existing generic browser core; prioritize source-backed missing interaction/data/visual primitives and real Docs/DP fidelity before optional API work. Registered site, native profile, live context and MCP connection are distinct lifecycles. See DESIGN Rev20.
+
+
 Status: Rev19 amended (D19-04/D19-08). Current product definition and owner decisions are in [PROJECT_CHARTER](PROJECT_CHARTER.md); target architecture in [DESIGN](DESIGN.md), operative priorities in [ROADMAP](ROADMAP.md). Rev18 evidence/classifications below are historical where the implementation differs from Rev19.
 
 ## Rev19 operating principles

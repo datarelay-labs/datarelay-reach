@@ -1,6 +1,24 @@
 # Development Roadmap
 
-## Operative roadmap (Rev19 — 2026-12-05)
+> **Current scope: Rev20 (2026-12-06).** See [PROJECT_CHARTER](PROJECT_CHARTER.md) and [DECISIONS](DECISIONS.md) R20-D01–D10. First representative browser-quality acceptance is Stellar Cyber Docs + authorized DP Web UI, with A→B→C staged scope and measurable browser fidelity. Earlier three-app/external-IdP SSO product milestone language below is retained only as broader compatibility history/follow-up; it is not a prerequisite for this initial milestone. Do not waive applicable Engineering System gates. AI planning, analysis and report composition are outside gateway implementation scope.
+
+## Current execution order — Rev20 (supersedes earlier operative ordering)
+
+| Step | Bounded work / exit |
+|---|---|
+| R20-0 | Documentation alignment only; verify 903bf49 fixes and current CI/runtime before coding. No duplicate packet/PR. |
+| R20-A1 | Stage A core fidelity: real Docs/DP read/navigation, search, adaptive semantic/visual observations, action/readiness and refs; reproduce and correct missing controls and layout issues. |
+| R20-A2 | Single MCP: reusable content extraction and native search, public access without per-site registration, durable multi-site registry, existing workspace/native auth and session restoration feasibility. Keep working paths; measure before changing process topology. |
+| R20-A3 | Original evidence and files: readable targeted screenshots, original images/documents, structured tables/pagination, byte-identical real-client transfer. Compare actual native browser and client-rendered output. |
+| R20-A4 | First representative acceptance: owner-requested Docs and DP reports via real ChatGPT/Claude; actual browser capability metrics in TEST_PLAN. Ten-user workload qualification; record genuine external/client limits. No API substitution for failed browser checks. |
+| R20-B | After A exit, validate ordinary authorized input/upload/changes with DP run-owned reversible objects and native readback; retain existing applicable approvals. |
+| R20-C | After B exit, validate complex visual interactions (e.g. dashboard/graph/control manipulation) on representative authorized DP UI. No exhaustive universal site catalog. |
+| Later | Broader multi-application/SSO compatibility (including EDR/CMDB/TI example when available), additional public apps and dynamic API discovery; personal install/commercial release separately scoped. |
+
+Use existing P1–P5 findings and tests as implementation evidence, not parallel workstreams. Baseline metrics first; fix demonstrated common gaps and stop once the finite milestone exits are satisfied. Product-side reports, planning, security analysis and workflow orchestration are excluded.
+
+
+## Historical operative roadmap (Rev19 — superseded by Rev20 order above)
 
 Owner confirmed eight product decisions in PROJECT_CHARTER.md. Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Functionality First, API Optimized. Hosted first for initial invited users, long-term general commercial service; personal installation later. Ten concurrent users remains the initial capacity target. One user can delegate multiple independently authenticated sites to an AI-exclusive workspace after native login/MFA/SSO and initial hand-back. No separate Control Manager or recurring takeover. Keep valid native sessions when practical. AI clients generate documents; ISOC delivers originals. Existing verified product APIs retained; generic API discovery/use later. Stellar and two distinct non-Stellar apps are required; at least one of the two must use real federated SSO.
 

@@ -1,5 +1,10 @@
 # Rev19 execution brief — Claude supervises, Codex implements
 
+> **Current scope: Rev20 (2026-12-06).** See [PROJECT_CHARTER](PROJECT_CHARTER.md) and [DECISIONS](DECISIONS.md) R20-D01–D10. First representative browser-quality acceptance is Stellar Cyber Docs + authorized DP Web UI, with A→B→C staged scope and measurable browser fidelity. Earlier three-app/external-IdP SSO product milestone language below is retained only as broader compatibility history/follow-up; it is not a prerequisite for this initial milestone. Do not waive applicable Engineering System gates. AI planning, analysis and report composition are outside gateway implementation scope.
+
+Do not start implementation from an old prompt. Read the Rev20 charter, design delta, roadmap order and metrics. Reconcile baseline and actual runtime; 903bf49 already contains refresh/masking fixes. This document batch does not authorize a new implementation lane. No unrelated features, model engine, product-specific report generator or new speculative protection work. Actual implementation follows the owner instruction and existing work packet.
+
+
 ## Mandatory owner instruction — product scope
 
 D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
