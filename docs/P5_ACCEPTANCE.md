@@ -16,7 +16,7 @@ The service is the dev `isoc-mcp-dev.service` on dev-atlas. Deploy a new revisio
 |---|---|---|
 | Members | Roster ids `rick`, `tester2`, `tester3`; invitation codes live in `/home/aella/isoc-mcp-dev/invitations.txt` (mode 0600). Rotate with `members_cli.mjs rotate <id>` then `systemctl reload isoc-mcp-dev`. | Ready |
 | Stellar Cyber | DP `remote.isoc.ooo:6002` is approved with its SPKI pin. | Ready |
-| Other apps | Each real app origin goes into the roster `genericTargets` (exact HTTPS origin, port when not 443). A CA-valid certificate needs no pin. Restart the service at zero occupancy to apply. Without an entry the member page offers only the DP form. | Needs the owner's app list |
+| GitHub, Azure Portal | No operator action. Both are added by the member through `site_add`; the site consent validates the HTTPS origin by public CA certificate and address policy and does not read `genericTargets`. Checked 2026-12-06 against the live roster: `https://github.com`, `https://portal.azure.com` and `https://login.microsoftonline.com` are accepted with an empty `genericTargets`. | Ready |
 | Accounts | Real accounts and MFA belong to the owner. The engineer never holds credentials. | Owner |
 
 ## 3. Run order
@@ -30,7 +30,7 @@ Each step names the gate it serves, what to do, and what counts as PASS. A step 
 | R3 | UB15, P4-B | `browser_capture` viewport at `fhd`, `qhd`, `uhd`. Fetch each original with `artifact_fetch` in ordered chunks. | Actual pixel size matches the preset; every chunk hash, the size and the whole-file SHA-256 match what the service reported. |
 | R4 | UB15, P4 | Create a PPTX and a DOCX from the owner's template with the original PNG, using the client's own tools. | The PNG extracted from the Office package has the same SHA-256 as the capture. A rewrite by the document generator is recorded, not hidden. |
 | R5 | FT5, UB10 | Download a real file from a real application, materialize it in the client, then upload a real file back (`file_put` then `browser_act_ref` upload). | Download hash equals the file the application serves; the application accepts the upload; readback hash matches when the application offers one. |
-| R6 | UB12 | `site_add` for a second and a third real app; open the returned link; confirm only the app origin; sign in natively, including real federated SSO with an external IdP and MFA when the app uses them; Return control. | Each site reaches `ready` with no pre-registered IdP or CDN domain. A redirect or popup returns to the application. |
+| R6 | UB12 | `site_add` for GitHub and for Azure Portal (Microsoft Entra ID SSO and MFA); open the returned link; confirm only the app origin; sign in natively, including real federated SSO with an external IdP and MFA when the app uses them; Return control. | Each site reaches `ready` with no pre-registered IdP or CDN domain. A redirect or popup returns to the application. |
 | R7 | UB12 | Use two or more sites in one conversation: read in one, act in another, switch with `site_id` and `page_id`. | Results identify the right site; no re-login is asked. |
 | R8 | UB14 | Disconnect and Reconnect the connector; wait through at least one OAuth refresh; keep working. | The same sites stay `ready` without DP or app re-login while their own sessions are valid. |
 | R9 | UB14 | Close one site (`site_close`), log out of one (`logout({site_id})`), and let the application's own session expire if the application allows. Use `authenticate({site_id, signed_out:true})` to sign in again. | Only the affected site changes state; the others keep working; re-sign-in is per site. |
@@ -52,3 +52,4 @@ Keep one row per step and client in the project doc `claude/isoc-p5-results-<dat
 ## 6. Known limits carried into P5
 
 `showOpenFilePicker`, `showSaveFilePicker` and directory upload are follow-up roadmap items (ROADMAP, "Follow-up roadmap"). The configured private-certificate app pin uses a separate pre-connect check that is not the Chromium connection (DESIGN, UB11). Cloudflare KIX 522 on `aio.isoc.ooo` is an external fault.
+The first connection (primary site) must be a DP or a `genericTargets` app because admission needs a saved member target. Every later site is added with `site_add` and needs no operator action. A member with no DP and no listed app cannot start a connection; P5 is not affected because Stellar is the first connection. Whether to open that path is an owner decision, not a change made in this kit.

@@ -6,11 +6,11 @@
 
 대표님:
 - Stellar Cyber DP 계정(MFA 포함). 승인된 DP 주소는 `remote.isoc.ooo:6002`.
-- 다른 실제 앱 2개의 로그인. 최소 1개는 외부 IdP를 쓰는 실제 SSO 앱(Google, Microsoft, Okta 등으로 로그인되는 앱).
+- GitHub 계정(필요하면 2단계 인증 포함)과 Azure Portal의 Microsoft Entra ID 계정(MFA 포함). 두 앱 모두 사이트 추가로 넣습니다. Azure Portal이 Microsoft 로그인 화면으로 넘어가는 실제 SSO 경로가 이 검증의 SSO 대상입니다.
 - PPTX 또는 DOCX 템플릿 1개, 내려받을 실제 파일이 있는 앱 1개, 올려도 되는 테스트용 업로드 위치.
 - 회원 ID와 초대코드. 초대코드는 채팅에 붙여넣지 마세요. 새로 받으려면 저에게 말씀해 주세요(회전 후 전달합니다).
 
-운영자(저): 실제 앱의 HTTPS 주소(origin)를 서비스 목록(`genericTargets`)에 넣고 점유 0에서 재시작해야 합니다. 이 목록에 없으면 회원 화면에는 DP 입력만 나옵니다. 대표님이 쓰실 앱 2개의 주소(예: `https://app.example.com`, 포트가 443이 아니면 `:포트` 포함)를 알려 주시면 등록하고 알려 드리겠습니다. IdP, CDN, API 도메인은 등록하지 않습니다.
+운영자(저): 이번 대상에는 서비스 설정 변경도 재시작도 필요 없습니다. Stellar는 승인된 DP 주소로 처음 연결하고, GitHub와 Azure Portal은 연결 뒤 `site_add`로 추가합니다. `site_add`는 대표님이 확인하신 HTTPS 주소를 공개 CA 인증서와 주소 정책으로 검증하며 운영자 목록(`genericTargets`)을 보지 않습니다. 실제 서비스 정책에 GitHub, Azure Portal, login.microsoftonline.com 주소를 넣어 통과하는 것을 확인했습니다(2026-12-06). IdP, CDN, API 도메인은 등록하지 않습니다.
 
 ## 1. MCP 연결 방법
 
@@ -24,12 +24,12 @@ ChatGPT (웹): Settings > Apps(또는 Connectors) > Advanced에서 Developer mod
 
 처음 한 번(사이트마다 반복):
 1. 연결을 누르면 브라우저 창이 열리고 "team sign-in page"가 보입니다. 회원 ID와 초대코드를 입력합니다. 비밀번호는 여기에 입력하지 않습니다.
-2. 앱을 고릅니다. Stellar: DP 주소 `remote.isoc.ooo:6002`와 DP 계정명 입력 후 Save. 다른 앱: "Your web application"에서 승인된 HTTPS origin을 고르고 Save web application.
+2. 처음 연결은 Stellar입니다. DP 주소 `remote.isoc.ooo:6002`와 DP 계정명을 입력하고 Save. GitHub와 Azure Portal은 여기서 고르지 않고 연결한 뒤 사이트 추가로 넣습니다.
 3. 승인 화면에서 Continue.
 4. 같은 탭에 나타나는 로그인 화면에서 본인이 직접 로그인합니다. 칸을 클릭한 뒤 입력하고 Enter 또는 Next, 비밀번호, MFA, SSO의 외부 로그인 화면(리다이렉트나 팝업 포함)까지 이 화면에서 끝냅니다. AI는 이 화면을 보지 못합니다.
 5. 앱의 첫 화면이 보이면 Return control을 누릅니다. "Sign-in complete"가 나오고 클라이언트로 돌아옵니다. 이 시점부터 AI만 그 브라우저를 조작합니다.
 
-사이트 추가(두 번째, 세 번째 앱): AI에게 "사이트를 추가해 줘"라고 하면 링크가 나옵니다. 링크를 열어 앱 주소(origin)가 맞는지만 확인하고 Confirm and open sign-in을 누른 뒤 위 4~5를 반복합니다. 링크는 한 번만, 짧은 시간만 유효합니다.
+사이트 추가(두 번째, 세 번째 앱): AI에게 "사이트를 추가해 줘"라고 하면 링크가 나옵니다. 링크를 열면 "App HTTPS origin" 입력란이 나옵니다. 여기에 직접 주소를 입력합니다(GitHub는 `https://github.com`, Azure Portal은 `https://portal.azure.com`). 경로나 쿼리 없이 origin만 입력하고, 확인 화면에서 주소가 맞는지만 보고 Confirm and open sign-in을 누른 뒤 위 4~5를 반복합니다. 링크는 한 번만, 짧은 시간만 유효합니다.
 
 ## 3. 대화 시작 시 한 번 붙여넣을 공통 지시
 
@@ -93,7 +93,7 @@ S8 사이트 추가와 SSO
 ```
 사이트를 하나 추가해 줘. 나온 링크를 알려 주면 내가 열어서 로그인할게. 내가 Return control을 누르면 site_list로 상태가 ready인지 확인해 줘.
 ```
-(앱 주소만 확인하고 외부 IdP, 팝업, MFA를 지나 앱으로 돌아와 ready가 되면 PASS. 다른 앱 2개 모두 반복. 이 단계에서 IdP 도메인을 등록하라는 요구가 나오면 결함입니다.)
+(앱 주소만 확인하고 외부 IdP, 팝업, MFA를 지나 앱으로 돌아와 ready가 되면 PASS. GitHub와 Azure Portal 두 번 반복. Azure Portal은 Microsoft Entra ID 로그인과 MFA를 거쳐 포털 첫 화면이 보이면 PASS. 이 단계에서 IdP 도메인을 등록하라는 요구가 나오면 결함입니다.)
 
 S9 사이트 간 사용
 ```
@@ -144,3 +144,4 @@ S12 마무리
 - `showOpenFilePicker`, `showSaveFilePicker`, 폴더(디렉터리) 업로드는 현재 지원하지 않으며 후속 로드맵입니다. 실제 앱에서 이 때문에 막히는 경우에만 해당 앱, 컨트롤, 결과를 적어 주세요.
 - 개인 인증서 앱의 인증서 고정 확인은 Chromium 연결과 같은 연결에서 하는 검증이 아닙니다(공개 CA 인증서 앱은 Chromium 검증을 그대로 씁니다).
 - 실제 사용자 10명 동시 검증(P3 실측)은 별도 일정이 필요합니다.
+- 첫 연결(primary)은 DP 주소 또는 운영자 목록(`genericTargets`)에 있는 앱이어야 합니다. 이후 사이트는 모두 `site_add`로 운영자 작업 없이 추가됩니다. DP나 목록 앱 없이 처음부터 임의 사이트로만 시작하는 경로는 현재 없습니다. 이번 검증은 Stellar가 첫 연결이라 해당하지 않으며, 제품 쪽 처리는 별도 판단 사항으로 기록했습니다.
