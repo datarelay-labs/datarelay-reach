@@ -5,15 +5,29 @@ export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
 
-function hasOrdinaryControl(fields){
+function outsideControls(fields,selector){
  const credentials=new Set(fields);
  const forms=new Set(fields.map(field=>field.form).filter(Boolean));
- const controls="a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link]";
+ const controls='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
+   '[contenteditable]:not([contenteditable=false]), [role~=button], [role~=link], [role~=tab], [role~=menuitem], '+
+   '[role~=menuitemcheckbox], [role~=menuitemradio], [role~=treeitem], [role~=checkbox], [role~=radio], '+
+   '[role~=combobox], [role~=listbox], [role~=option], [role~=textbox], [role~=searchbox], [role~=switch], '+
+   '[role~=slider], [role~=spinbutton]';
+ function excluded(node){
+   for(let current=node;current;current=current.parentElement??current.getRootNode().host){
+     if(credentials.has(current)||current.matches(selector)||forms.has(current)||forms.has(current.form))return true;
+   }
+   return false;
+ }
  function find(root){
-   return [...root.querySelectorAll(controls)].some(node=>
-     !credentials.has(node)&&!forms.has(node.form??node.closest("form"))&&
-     node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")||
-     [...root.querySelectorAll("*")].some(node=>node.shadowRoot&&find(node.shadowRoot));
+   let count=0;
+   for(const node of root.querySelectorAll("*")){
+     if(node.matches(controls)&&!excluded(node)&&
+        (node.checkVisibility?.({visibilityProperty:true})??
+         (node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")))count++;
+     if(node.shadowRoot)count+=find(node.shadowRoot);
+   }
+   return count;
  }
  return find(document);
 }
@@ -21,7 +35,7 @@ function hasOrdinaryControl(fields){
 export async function protectedBrowserView(page,options){
  // Initialization recovery retains its existing conservative reload guard.
  if(!options)return Boolean(await page.locator("iframe, frame, frameset, "+credentialFields).count());
- const {approvedFrame,universal}=options;
+ const {approvedFrame,universal,overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
  try{
    const main=page.mainFrame?.()??page;
    const entries=[];
@@ -56,11 +70,17 @@ export async function protectedBrowserView(page,options){
    }
    const count=entries.reduce((total,entry)=>total+entry.count,0);
    const [top]=entries;
-   // Keep the existing refusal for a possible sign-in page. Mixed documents
-   // have visible ordinary controls outside the top-document credential form.
    if(!universal&&count)return {denial:{status:"FORBIDDEN"}};
-   if(universal&&top.count&&top.locator.evaluateAll&&!await top.locator.evaluateAll(hasOrdinaryControl))
-     return {count,denial:{status:"FORBIDDEN"}};
-   return {entries,mask:entries.map(({locator})=>locator),count};
+   let loginPage=false;
+   if(universal){
+     const status=mainStatus?.();
+     const outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
+       await top.locator.evaluateAll(outsideControls,credentialFields):0;
+     if((top.count&&!top.locator.evaluateAll)||!Number.isSafeInteger(outside)||outside<0)return {denial:isolationUnavailable()};
+     onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
+     loginPage=status===401||top.count>0&&outside<=loginDominanceK;
+   }
+   const result={entries,mask:entries.map(({locator})=>locator),count,loginPage};
+   return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;
  }catch{return {denial:isolationUnavailable()};}
 }

@@ -1,6 +1,6 @@
 import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
-import {createSemanticObserver} from "./playwright_semantics.mjs";
+import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
 import {universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher} from "./same_site.mjs";
@@ -55,7 +55,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",.
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -95,14 +95,26 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
     observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
-  let busy=false,batchReservation=null,clientGeneration=0;
-  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,{snapshotBudgetMs,denseNodeThreshold});
+  if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
+    throw Error("Invalid loginDominanceK");
+  let busy=false,batchReservation=null,clientGeneration=0,mainDocumentStatus;
+  if(universal)page.on?.("response",response=>{
+    try{
+      const request=response.request();
+      if(request.isNavigationRequest()&&request.resourceType()==="document"&&request.frame()===page.mainFrame())
+        mainDocumentStatus=response.status();
+    }catch{/* Playwright may not have a frame for an early navigation request. */}
+  });
+  const mainStatus=()=>mainDocumentStatus;
+  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,
+    {snapshotBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,mainStatus});
   const tracker=typeof page.on==="function"?createOutcomeTracker(page):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
   async function nativeSignIn(){
-    const {count,denial}=await protectedView();
-    return count>0?{status:"AUTH_REQUIRED",native_sign_in:true}:denial;
+    const {loginPage,denial}=await protectedBrowserView(page,{approvedFrame,universal,loginDominanceK,mainStatus,
+      overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
+    return denial??(loginPage?{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
   function clearClientState(){
     clientGeneration++;
@@ -136,7 +148,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
   }
-  async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false){
+  async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false,overview=false){
     if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
     const generation=reservation?.generation??clientGeneration;
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
@@ -144,7 +156,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const ready=await authorized();
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
-      if(registeredSite&&universal&&ready){
+      if(registeredSite&&universal&&ready&&!overview){
         const denial=await nativeSignIn();
         if(denial)return denial;
       }
@@ -164,7 +176,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const page_ids=openedPages().filter(entry=>!prior.has(entry.id)).map(entry=>entry.id);
         if(page_ids.length)result={...result,data:{...result.data,page_ids}};
       }
-      if(registeredSite&&universal){
+      if(registeredSite&&universal&&!overview){
         const denial=await nativeSignIn();
         if(denial)return denial;
       }
@@ -685,7 +697,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(result.status!=="OK")return result;
       const effects=reviewedEffects?.(page.url())??[];
       return effects.length?{...result,data:{...result.data,reviewed_effects:effects}}:result;
-    },reservation);
+    },reservation,false,false,input.view==="overview");
   }
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);

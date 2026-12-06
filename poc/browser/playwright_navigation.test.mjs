@@ -1,6 +1,7 @@
 import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
@@ -14,7 +15,7 @@ test("universal snapshot projects a mixed page and refuses unavailable frame iso
  const box={x:1,y:1,width:120,height:25};
  const page={url:()=>origin+"/preferences",evaluate:async()=>12,mainFrame:()=>main,frames:()=>[main],
   locator:selector=>selector==="iframe, frame"?{count:async()=>Number(!enumerable)}:
-   {count:async()=>Number(credential),evaluateAll:async(_fn,limit)=>limit?[box]:true},
+   {count:async()=>Number(credential),evaluateAll:async(_fn,limit)=>typeof limit==="number"?[box]:4},
   ariaSnapshotJSON:async()=>[{role:"heading",name:"Preferences"},...(credential?
    [{role:"textbox",name:"private label",text:"private value",box}]:[])]};
  const main={childFrames:()=>[]};
@@ -128,7 +129,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
  const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
  const page={url:()=>origin+"/report",evaluate:async()=>12,mainFrame:()=>mainFrame,
    locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector)),
-     evaluateAll:async(_fn,limit)=>limit?[box]:true},
+     evaluateAll:async(_fn,limit)=>typeof limit==="number"?[box]:4},
    ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",text:value,box}]};
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
  const observed=await browser.observe({view:"interactive"});
@@ -184,7 +185,7 @@ test("capture applies only credential masks to reviewed surfaces and stores only
  credential=true;
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
  const universal=createDpNavigation(page,origin,verify,{policyProfile:"universal",captureAllowed:()=>true,artifacts});
- secretControls.evaluateAll=async()=>true;
+ secretControls.evaluateAll=async()=>4;
  assert.equal((await universal.capture({kind:"viewport"})).status,"OK");
  assert.deepEqual(calls.at(-1)[1].mask,[secretControls,frameMask]);
  credential=false;
@@ -740,4 +741,159 @@ test("adaptive row pages expose only extracted cells and reject foreign or expir
  const expiring=(await ui.observe({view:"rows",limit:1})).data;
  Date.now.mock.mockImplementation(()=>now+120000);
  assert.deepEqual(await ui.observe({view:"rows",row_cursor:expiring.row_cursor}),stale);
+});
+
+function resolutionFixture(){
+ const box={x:1,y:2,width:80,height:24};
+ const controls=[
+   {ref:"e3",role:"button",name:"Main",tag:"button"},
+   {ref:"f1e2",role:"link",name:"Frame link",tag:"a",href:adaptiveOrigin+"/target"}
+ ];
+ let nodes=499,snapshots=0;
+ const makeFrame=(refs,children=[])=>({
+   childFrames:()=>children,
+   locator(selector){
+     if(selector==="iframe, frame")return {count:async()=>children.length};
+     if(selector==="aria-ref=e1")return {elementHandle:async()=>({
+       contentFrame:async()=>children[0],dispose:async()=>{}
+     })};
+     const control=refs.find(entry=>selector==="aria-ref="+entry.ref);
+     if(!control)return {count:async()=>0};
+     const element={
+       evaluate:async(fn,args)=>fn({
+         localName:control.tag,href:control.href,isConnected:true,
+         matches:()=>control.credential===true,closest:()=>null,getAttribute:()=>null,
+         hasAttribute:()=>false,getRootNode:()=>({})
+       },args),
+       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,dispose:async()=>{}
+     };
+     return {
+       count:async()=>control.matches??1,isVisible:async()=>true,elementHandle:async()=>element,
+       evaluate:async(fn,arg)=>typeof arg?.selector==="string"?element.evaluate(fn,arg):fn(element,arg),
+       locator:()=>({count:async()=>1,getByRole:(role,{name,exact})=>({role,name,exact})}),
+       and:({role,name,exact})=>({count:async()=>Number(exact&&role===control.role&&name===control.name)})
+     };
+   }
+ });
+ const child=makeFrame([controls[1]]),main=makeFrame([controls[0]],[child]);
+ // Main-frame locators belong to Page, but their handles belong to Frame.
+ const page={
+   url:()=>adaptiveOrigin+"/home",mainFrame:()=>main,frames:()=>[main,child],
+   locator:main.locator.bind(main),evaluate:async()=>nodes,
+   async ariaSnapshotJSON(){
+     snapshots++;
+     const toNode=control=>({role:control.role,name:control.name,ref:control.ref,box,url:control.href});
+     return [toNode(controls[0]),{role:"iframe",ref:"e1",children:[toNode(controls[1])]}];
+   }
+ };
+ return {page,controls,resize:value=>{nodes=value;},snapshots:()=>snapshots};
+}
+
+test("resolveMode validates options and selects snapshot or fast at the live dense boundary",async()=>{
+ for(const mode of ["auto","fast","snapshot"]){
+   for(const dense of [false,true]){
+     const {page,resize,snapshots}=resolutionFixture();
+     const ui=adaptiveUi(page,{resolveMode:mode,denseNodeThreshold:500});
+     const {data:{revision,items}}=await ui.observe({view:"interactive"});
+     if(dense)resize(500);
+     for(const item of [...items].reverse().concat(items)){
+       const result=await ui.inspect_ref({revision,ref:item.ref});
+       assert.equal(result.status,"OK",item.name);
+       assert.equal(result.data.name,item.name);
+       assert.deepEqual(result.data.frame,item.frame);
+     }
+     const actual=mode==="auto"?(dense?"fast":"snapshot"):mode;
+     assert.equal(snapshots(),actual==="fast"?1:5);
+     const diagnostics=browserDiagnosticsFor(page);
+     assert.ok(Number.isInteger(diagnostics[0].snapshot_ms));
+     assert.equal(diagnostics.slice(1).length,4);
+     assert.ok(diagnostics.slice(1).every(event=>event.resolve_mode===actual&&
+       Number.isInteger(event.resolve_ms)&&event.resolve_ms>=0));
+     assert.doesNotMatch(JSON.stringify(diagnostics),/Frame link|\/target/u);
+   }
+ }
+ for(const value of [null,"legacy",0,{},["fast"]])
+   assert.throws(()=>adaptiveUi(resolutionFixture().page,{resolveMode:value}),/resolveMode/u);
+});
+
+test("fast resolve rejects a changed role, name, href, tag, credential, or non-unique reference",async()=>{
+ for(const [property,value] of [
+   ["role","button"],["name","Different link"],["href",adaptiveOrigin+"/different"],["tag","span"],
+   ["credential",true],["matches",0],["matches",2]
+ ]){
+   const {page,controls,snapshots}=resolutionFixture();
+   const ui=adaptiveUi(page,{resolveMode:"fast"});
+   const {data:{revision,items}}=await ui.observe({view:"interactive"});
+   controls[1][property]=value;
+   assert.deepEqual(await ui.inspect_ref({revision,ref:items[1].ref}),{status:"STALE_REFERENCE"},property);
+   assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
+   assert.equal(snapshots(),1);
+ }
+});
+
+test("registered login detection uses only main navigation status or top credential dominance",async()=>{
+ const page=new EventEmitter(),main={},child={};
+ let fields=0,outside=0,unavailable=false;
+ const box={x:1,y:1,width:20,height:20};
+ Object.assign(page,{url:()=>adaptiveOrigin+"/home",mainFrame:()=>main,evaluate:async()=>10,
+   ariaSnapshotJSON:async()=>[{role:"heading",name:"Settings"}],
+   locator:()=>({count:async()=>{
+     if(unavailable)throw Error("fixture-credential-canary");
+     return fields;
+   },evaluateAll:async(_fn,arg)=>typeof arg==="number"?[box]:outside})
+ });
+ const ui=adaptiveUi(page,{registeredSite:true});
+ const probe=()=>ui.observe({view:"interactive"});
+ const response=(status,frame=main,nav=true,type="document")=>page.emit("response",{
+   status:()=>status,request:()=>({isNavigationRequest:()=>nav,resourceType:()=>type,frame:()=>frame})
+ });
+ const auth={status:"AUTH_REQUIRED",native_sign_in:true};
+ assert.equal((await probe()).status,"OK");
+ for(const ignored of [[401,child],[401,main,false],[401,main,true,"fetch"]]){
+   response(...ignored);
+   assert.equal((await probe()).status,"OK");
+ }
+ response(401);
+ assert.deepEqual(await probe(),auth);
+ response(200);
+ fields=1;
+ outside=3;
+ assert.deepEqual(await probe(),auth);
+ outside=4;
+ assert.equal((await probe()).status,"OK","mixed page remains observable");
+ assert.deepEqual(browserDiagnosticsFor(page).at(-1),{login_dominance:{credential_fields:1,outside_controls:4}});
+ for(const [key,count,expected] of [[0,0,"AUTH_REQUIRED"],[0,1,"OK"],[50,50,"AUTH_REQUIRED"],[50,51,"OK"]]){
+   outside=count;
+   assert.equal((await adaptiveUi(page,{registeredSite:true,loginDominanceK:key}).observe({view:"compact"})).status,expected);
+ }
+ for(const value of [-1,51,0.5,"3",null])
+   assert.throws(()=>adaptiveUi(page,{loginDominanceK:value}),/loginDominanceK/u);
+ unavailable=true;
+ response(401);
+ assert.deepEqual(await probe(),{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+ assert.doesNotMatch(JSON.stringify(browserDiagnosticsFor(page)),/fixture-credential-canary/u);
+});
+
+test("auto resolves without a snapshot when observed cost projects over the budget",async t=>{
+ const {page,resize,snapshots}=resolutionFixture();
+ const snapshot=page.ariaSnapshotJSON;
+ let time=0;
+ t.mock.method(performance,"now",()=>time);
+ page.ariaSnapshotJSON=async()=>{
+   time+=900;
+   return snapshot();
+ };
+ const ui=adaptiveUi(page,{snapshotBudgetMs:1000,denseNodeThreshold:2000});
+ const {data:{revision,items}}=await ui.observe({view:"interactive"});
+ resize(600);
+ const ref={revision,ref:items[0].ref};
+ assert.equal((await ui.inspect_ref(ref)).status,"OK");
+ assert.equal(snapshots(),1);
+ assert.equal(browserDiagnosticsFor(page).at(-1).resolve_mode,"fast");
+ for(let attempt=0;attempt<129;attempt++)
+   assert.equal((await ui.inspect_ref(ref)).status,"OK");
+ const diagnostics=browserDiagnosticsFor(page);
+ assert.equal(diagnostics.length,128);
+ diagnostics[0].resolve_mode="modified";
+ assert.equal(browserDiagnosticsFor(page)[0].resolve_mode,"fast");
 });

@@ -193,6 +193,16 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
  app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));
  app.get("/login",(_q,r)=>r.type("html").send('<!doctype html><h1>Sign in</h1><input type="password" aria-label="Password">'));
+ const credentialFixture=(canary,ordinary=0)=>
+   '<!doctype html><h1>Account</h1><form id="account"><input type="password" value="'+canary+
+   '"><button type="button">Inside form</button></form>'+
+   '<button form="account" type="button">Associated with form</button>'+
+   '<button hidden>Hidden control</button>'+
+   Array.from({length:ordinary},(_,index)=>'<button onclick="this.dataset.clicked=1">Setting '+index+'</button>').join("");
+ app.get("/b4-credential-only",(_q,r)=>r.type("html").send(credentialFixture("b4-only-canary")));
+ app.get("/b4-dominant",(_q,r)=>r.type("html").send(credentialFixture("b4-dominant-canary",3)));
+ app.get("/b4-settings",(_q,r)=>r.type("html").send(credentialFixture("b4-settings-canary",5)));
+ app.get("/b4-401",(_q,r)=>r.status(401).type("html").send(credentialFixture("b4-401-canary",5)));
  app.get("/preferences",(_q,r)=>r.type("html").send(
   '<h1>Preferences</h1><form action="/preferences" method="post"><button>Save preferences</button></form>'));
  // A page of incompressible pixels: its screenshot is far above the 512 KiB chunk size.

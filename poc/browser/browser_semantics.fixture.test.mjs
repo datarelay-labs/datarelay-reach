@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {once} from "node:events";
 import {chromium} from "playwright";
+import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
@@ -441,7 +442,7 @@ test("T05 mixed credential canaries stay out of semantics, inspection, extractio
      `<!doctype html><main><h1>Account settings</h1>
        <button onclick="this.textContent='Refreshed'">Refresh</button>
        <input aria-label="Filter" value="ordinary filter value">
-       <a href="#details">Details</a><h2 id="details">Report details</h2>
+       <a href="#details">Details</a><button>Show history</button><h2 id="details">Report details</h2>
        <section aria-label="Settings table"><table><tr><th>Setting</th></tr><tr><td>Enabled <form>${input(canaries[0],'type="password" aria-busy="true"')}</form></td></tr></table></section>
        <div id="opened"></div><div id="closed"></div><iframe src="/pane"></iframe>
        <script>
@@ -534,7 +535,7 @@ test("T05 clickable generics and icon controls remain discoverable with stable o
        <button aria-label="ARIA icon"><svg aria-hidden="true" width="18" height="18"></svg></button></main>`}));
    await page.goto(origin);
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate()});
    const first=await ui.observe({view:"interactive"}),second=await ui.observe({view:"interactive"});
    assert.equal(first.status,"OK");
    assert.equal(second.status,"OK");
@@ -585,7 +586,7 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
    const page=await browser.newPage();
    await page.goto(site);
    const ui=createBrowserNavigation(page,site,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
+     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
    const first=await ui.observe({view:"interactive"});
    assert.equal(first.status,"OK");
    for(const [name,path] of [["Same-origin control",[0]],["Cross-origin control",[1]],["Nested control",[1,0]]]){
@@ -695,5 +696,56 @@ test("UB01 interactive cursor pages preserve refs across the revision",{timeout:
      assert.equal(inspected.status,"OK");
      assert.equal(inspected.data.name,item.name);
    }
+ }finally{await browser.close();}
+});
+
+test("T05 E-RESOLVE fast resolves first, middle and last controls in a 3000-row table",{timeout:60000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const targets=[0,1499,2999];
+   // The AI snapshot still lists aria-hidden rows, so filler rows are display:none: they count as DOM nodes
+   // (dense page) but stay out of the bounded AX projection that must contain all three action rows.
+   const rows=Array.from({length:3000},(_,index)=>targets.includes(index)?
+     `<tr><td><button onclick="this.dataset.clicked='yes'">Open sensor ${index}</button></td></tr>`:
+     `<tr style="display:none"><td>Sensor ${index}</td></tr>`).join("");
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     "<!doctype html><table><tbody>"+rows+"</tbody></table>"}));
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+     policyProfile:"universal",effectGate:createEffectGate(),resolveMode:"fast",denseNodeThreshold:10000
+   });
+   await page.goto(origin+"/sensors");
+   assert.equal(await page.locator("tr").count(),3000);
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK");
+   const {revision,items,counts}=observed.data;
+   assert.ok(counts.dom_nodes>6000);
+   const refFor=index=>{
+     const ref=items.find(item=>item.name==="Open sensor "+index)?.ref;
+     assert.ok(ref,"missing ref for row "+index);
+     return {revision,ref};
+   };
+   for(const index of targets){
+     assert.equal((await ui.act_ref({kind:"click",...refFor(index)})).status,"OK");
+     assert.equal(await page.locator("tr").nth(index).locator("button").getAttribute("data-clicked"),"yes");
+   }
+   assert.equal(await page.locator("button[data-clicked=yes]").count(),3);
+   assert.equal((await ui.inspect_ref(refFor(0))).status,"OK");
+   await page.locator("tr").nth(1499).locator("button").evaluate(button=>{
+     const replacement=button.cloneNode();
+     replacement.textContent="Different sensor";
+     replacement.removeAttribute("data-clicked");
+     button.replaceWith(replacement);
+   });
+   assert.deepEqual(await ui.act_ref({kind:"click",...refFor(1499)}),{status:"STALE_REFERENCE"});
+   assert.equal(await page.getByRole("button",{name:"Different sensor"}).getAttribute("data-clicked"),null);
+   assert.equal((await ui.inspect_ref(refFor(2999))).status,"OK");
+   // Same element and accessible name, different role: the pinned reference must not resolve.
+   await page.locator("tr").nth(2999).locator("button").evaluate(button=>button.setAttribute("role","link"));
+   assert.deepEqual(await ui.inspect_ref(refFor(2999)),{status:"STALE_REFERENCE"});
+   const diagnostics=browserDiagnosticsFor(page);
+   assert.equal(diagnostics.filter(event=>Object.hasOwn(event,"snapshot_ms")).length,1);
+   assert.equal(diagnostics.filter(event=>event.resolve_mode==="fast").length,7);
+   t.diagnostic(JSON.stringify(diagnostics));
  }finally{await browser.close();}
 });

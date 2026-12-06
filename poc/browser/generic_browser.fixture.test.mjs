@@ -18,6 +18,7 @@ import {chromium} from "playwright";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {fixtureBrowserCa} from "./fixture_browser_ca.mjs";
@@ -389,11 +390,11 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
  }
 });
 
-async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,resolveDestination,inspectViewer,nativeCertificateException}={}){
+async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,resolveDestination,inspectViewer,nativeCertificateException,registeredSite=false}={}){
  let binding,viewer;
  try{
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:resolveDestination?undefined:new URL(app.origin).hostname,
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,nativeCertificateException,
+   generic:true,registeredSite,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,nativeCertificateException,
    attachHuman:async input=>{
     viewer=input;
     inspectViewer?.();
@@ -451,10 +452,14 @@ test("UB02 universal navigation and link open preserve upstream documents and vi
    assert.equal(opened.data.outcome_facts.url_after,app.origin+"/denied-403");
    for(const [path,status,message] of [
     ["/denied-403",403,"Only owners can view this report"],
-    ["/denied-401",401,"Sign in to view this report"],
     ["/missing-404",404,"This report does not exist"],
     ["/failed-500",500,"The report could not be generated"]
    ])await verifyDenial(await ui.navigate({surface:"page",path}),status,message);
+   const unauthorized=await ui.navigate({surface:"page",path:"/denied-401"});
+   assert.equal(unauthorized.status,"OK");
+   assert.ok(unauthorized.data.request_failures.some(item=>item.source==="upstream"&&item.status===401));
+   assert.deepEqual(await ui.snapshot(),{status:"FORBIDDEN"});
+
   });
  }finally{await app.close();}
 });
@@ -1442,5 +1447,70 @@ test("UB01 dense and virtualized tables stay readable through the universal bind
      assert.equal(window.data.truncated,true);
      assert.equal(window.data.row_cursor,null);
    });
+ }finally{await app.close();}
+});
+
+test("G02 T05 credential-only observation is refused except for overview",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+   await withUniversalBinding(app,async({ui},viewer)=>{
+     assert.equal(await viewer.returnControl(),true);
+     const outputs=[await ui.navigate({surface:"page",path:"/b4-credential-only"})];
+     assert.equal(outputs[0].status,"OK");
+     const opaque="a".repeat(36);
+     for(const view of ["interactive","compact","rows","content","region"]){
+       const result=await ui.observe({view,...(view==="region"?{revision:opaque,ref:opaque}:{})});
+       outputs.push(result);
+       assert.deepEqual(result,{status:"FORBIDDEN"},view);
+     }
+     const overview=await ui.observe({view:"overview"});
+     outputs.push(overview);
+     assert.equal(overview.status,"OK");
+     assert.equal(overview.data.counts.credential_fields,1);
+     assert.doesNotMatch(JSON.stringify(outputs),/b4-only-canary/u);
+   });
+ }finally{await app.close();}
+});
+
+test("G02 T07 registered binding distinguishes mixed settings, dominant login and 401",{timeout:60000},async t=>{
+ const app=await startApp("a");
+ try{
+   await withUniversalBinding(app,async({ui},viewer)=>{
+     assert.equal(await viewer.returnControl(),true);
+     const outputs=[];
+     const navigate=async path=>{
+       const result=await ui.navigate({surface:"page",path});
+       outputs.push(result);
+       return result;
+     };
+     assert.equal((await navigate("/b4-settings")).status,"OK");
+     const observed=await ui.observe({view:"interactive"});
+     outputs.push(observed);
+     assert.equal(observed.status,"OK");
+     assert.equal(observed.data.credential_fields,1);
+     const item=observed.data.items.find(entry=>entry.name==="Setting 4");
+     assert.ok(item?.ref);
+     const acted=await ui.act_ref({kind:"click",revision:observed.data.revision,ref:item.ref});
+     outputs.push(acted);
+     assert.equal(acted.status,"OK");
+     assert.equal(await viewer.page.getByRole("button",{name:"Setting 4"}).getAttribute("data-clicked"),"1");
+     const captured=await ui.capture({kind:"viewport"});
+     outputs.push(captured);
+     assert.equal(captured.status,"OK");
+     const auth={status:"AUTH_REQUIRED",native_sign_in:true};
+     assert.deepEqual(await navigate("/b4-dominant"),auth);
+     const overview=await ui.observe({view:"overview"});
+     outputs.push(overview);
+     assert.equal(overview.status,"OK");
+     assert.equal(overview.data.counts.credential_fields,1);
+     // Emulate the human moving away from the login surface before the next AI call.
+     await viewer.page.goto(app.origin+"/b4-settings");
+     assert.deepEqual(await navigate("/b4-401"),auth);
+     const diagnostics=browserDiagnosticsFor(viewer.page);
+     assert.ok(diagnostics.some(event=>event.login_dominance?.credential_fields===1&&event.login_dominance.outside_controls===3));
+     assert.ok(diagnostics.some(event=>event.login_dominance?.credential_fields===1&&event.login_dominance.outside_controls===5));
+     assert.doesNotMatch(JSON.stringify({outputs,diagnostics}),/b4-(?:dominant|settings|401)-canary/u);
+     t.diagnostic(JSON.stringify(diagnostics));
+   },{registeredSite:true});
  }finally{await app.close();}
 });

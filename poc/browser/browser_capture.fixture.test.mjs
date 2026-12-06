@@ -186,7 +186,7 @@ test("T07 masks main, iframe and open-shadow credentials on each capture path",{
      `<!doctype html><body style="margin:0">${field(canaries[1],'autocomplete="one-time-code"')}</body>`:
      `<!doctype html><style>body{margin:0;background:white}figure{margin:0;width:400px;height:360px;background:#00ff00}
        iframe{display:block;width:260px;height:65px;border:0}</style>
-       <figure aria-label="Settings"><button>Refresh</button>${field(canaries[0])}
+       <figure aria-label="Settings"><button>Refresh</button><button>Save</button><button>Reset</button><button>Export</button>${field(canaries[0])}
          <iframe src="/pane"></iframe><div id="opened"></div><div id="closed"></div>
          <input aria-label="Ordinary input" value="ordinary value">
        </figure><script>

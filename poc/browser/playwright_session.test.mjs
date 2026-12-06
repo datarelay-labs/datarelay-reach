@@ -419,11 +419,11 @@ test("UB14 a native session requires a fresh viewer revocation for reauthenticat
  }finally{await binding.dispose();}
 });
 
-test("registered generic site detects existing credential controls before browser observation",async()=>{
+test("registered generic site detects a dominant credential form before browser observation",async()=>{
  const page=new EventEmitter();
  page.url=()=>origin;
  page.evaluate=async()=>true;
- page.locator=()=>({count:async()=>1});
+ page.locator=()=>({count:async()=>1,evaluateAll:async()=>0});
  const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,policyProfile:"universal",effectGate:createEffectGate(),
    revokeHuman:async()=>true,closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000});
  try{

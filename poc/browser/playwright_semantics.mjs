@@ -121,14 +121,41 @@ function changes(previous,next){
 const stale=()=>({status:"STALE_REFERENCE"});
 const adaptiveHint="use overview, rows, content or region";
 const domNodeCount=()=>document.querySelectorAll("*").length;
+const browserDiagnostics=new WeakMap();
+export function browserDiagnosticsFor(page){
+ return structuredClone(browserDiagnostics.get(page)??[]);
+}
+export function recordBrowserDiagnostic(page,event){
+ let samples=browserDiagnostics.get(page);
+ if(!samples)browserDiagnostics.set(page,samples=[]);
+ if(samples.length===128)samples.shift();
+ samples.push(event);
+}
+
+function fastElementIdentity(element,{selector,generic,link=false}){
+ for(let node=element;node;node=node.assignedSlot??node.parentElement??node.getRootNode().host){
+   if(node.matches(selector)||node.getAttribute("aria-hidden")==="true"||node.hasAttribute("hidden"))return null;
+ }
+ if(!element.isConnected)return null;
+ return {tag:element.localName,...(link?{href:element.href}:{}),
+   ...(generic?{
+     attributes:["role","aria-label","aria-labelledby","title","tabindex","contenteditable","type","href"]
+       .map(name=>name==="href"?element.hasAttribute(name):element.getAttribute(name)),
+     landmarkContext:element.closest("article, aside, main, nav, section, [role=article], [role=complementary], [role=main], [role=navigation], [role=region]")!==null,
+     cursor:getComputedStyle(element).cursor
+   }:{})};
+}
+
 const sameMutation=(left,right)=>left&&right&&left.origin===right.origin&&left.count===right.count;
 
 export function createSemanticObserver(page,approvedFrame=null,universal=false,fileTransfer=false,
- {snapshotBudgetMs=8000,denseNodeThreshold=6000}={}){
+ {snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,mainStatus}={}){
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
    throw Error("Invalid snapshotBudgetMs");
  if(!Number.isInteger(denseNodeThreshold)||denseNodeThreshold<500||denseNodeThreshold>200000)
    throw Error("Invalid denseNodeThreshold");
+ if(!["auto","fast","snapshot"].includes(resolveMode))throw Error("Invalid resolveMode");
+ const configuredMode=!universal&&resolveMode==="auto"?"snapshot":resolveMode;
  let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null;
  function release(state){
    for(const {handle} of (state?.pendingRefs??state?.refs)?.values()??[])if(handle)void handle.dispose().catch(()=>{});
@@ -143,7 +170,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  page.on?.("framenavigated",invalidate);
  page.on?.("frameattached",invalidate);
  page.on?.("framedetached",invalidate);
- const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
+ const protectedView=(overview=false)=>protectedBrowserView(page,{approvedFrame,universal,overview,loginDominanceK,mainStatus});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
  const refKey=(ref,path)=>path.join(".")+"/"+ref;
  const refLocator=(ref,frame)=>(frame===page.mainFrame?.()?page:frame).locator("aria-ref="+ref);
@@ -181,10 +208,10 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    if((view==="compact"||view==="interactive")&&cursor===undefined)
      return snapshot(input,scope,mutationProbe);
    const context={observed:scope(),documentEpoch:epoch,expires:Date.now()+caps.ttlMs};
-   const isolation=await protectedView();
+   const isolation=await protectedView(view==="overview");
    if(isolation.denial)return isolation.denial;
    const finish=async()=>{
-     const after=await protectedView();
+     const after=await protectedView(view==="overview");
      if(after.denial)return after.denial;
      if(!inScope(context,scope))return {status:"SURFACE_NOT_OBSERVED"};
      if(!stableIsolation(isolation,after))return isolationUnavailable();
@@ -290,6 +317,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const counts=universal?{dom_nodes:await page.evaluate(domNodeCount),credential_fields:count}:null;
    let snapshotMs=0;
    const fallback=async reason=>{
+     recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
      const after=await protectedView();
      if(after.denial)return after.denial;
      if(!current())return {status:"SURFACE_NOT_OBSERVED"};
@@ -312,6 +340,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    }
    snapshotMs=Math.ceil(performance.now()-started);
    if(universal&&snapshotMs>snapshotBudgetMs)return fallback("snapshot_budget");
+   recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
    if(!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(!current())return {status:"SURFACE_NOT_OBSERVED"};
    const items=[],refs=new Map(),seen=new Set(),generics=[];
@@ -396,7 +425,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
              item.ref=prior?.frame===frame&&prior.role===role&&prior.nameDigest===nameDigest&&prior.link===link?
                prior.opaque:randomUUID();
              if(!actionable)item.capture_only=true;
-             selected={ref,frame,path,role,nameDigest,link,clickable:generic,name};
+             const identity=configuredMode!=="snapshot"?
+               await locator.evaluate?.(fastElementIdentity,{selector:credentialFields,generic},
+                 {timeout:caps.timeout}).catch(()=>null):null;
+             selected={ref,frame,path,role,nameDigest,link,clickable:generic,name,identity,
+               ...(identity&&safeRaw?{expectedName:rawName}:{}),
+               ...(identity&&generic?{textDigest:digest(text)}:{})};
              seen.add(key);
            }
            if(generic){
@@ -446,7 +480,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        return verified.denial??{status:"SURFACE_NOT_OBSERVED"};
      }
    }
-   const state={revision,observed,documentEpoch,refs,view,items,frameRefs,expires:Date.now()+caps.ttlMs};
+   const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,expires:Date.now()+caps.ttlMs};
    let pageData={items,truncated};
    if(paged){
      state.pendingRefs=new Map(refs);
@@ -470,7 +504,66 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    return {status:"OK",data:since===undefined?data:{...data,format:"full"}};
  }
 
- async function resolve({revision,ref},scope,useElement=null){
+ async function resolve(input,scope,useElement=null){
+   const started=performance.now();
+   let mode=configuredMode==="auto"?"snapshot":configuredMode;
+   try{
+     return await resolveCurrent(input,scope,useElement,async current=>{
+       if(configuredMode==="auto"){
+         const nodes=await page.evaluate(domNodeCount);
+         const estimatedMs=current.snapshotMs*Math.max(1,nodes/Math.max(1,current.domNodes));
+         if(nodes>=denseNodeThreshold||estimatedMs>=Math.min(snapshotBudgetMs,caps.timeout))mode="fast";
+       }
+       return mode;
+     });
+   }finally{
+     recordBrowserDiagnostic(page,{resolve_ms:Math.ceil(performance.now()-started),resolve_mode:mode});
+   }
+ }
+
+ async function resolveFast(selected,verified,valid){
+   const locator=refLocator(selected.ref,selected.frame);
+   if(!selected.identity||selected.expectedName===undefined||
+      await locator.count()!==1||!await locator.isVisible())return null;
+   const element=await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
+   if(!element)return null;
+   const frame=await element.ownerFrame().catch(()=>null);
+   const sameElement=async()=>{
+     if(!valid()||await locator.count()!==1||!await locator.isVisible())return false;
+     const matches=await locator.evaluate((node,pinned)=>node===pinned,element,{timeout:caps.timeout});
+     if(!matches)return false;
+     const identity=await element.evaluate(fastElementIdentity,{
+       selector:credentialFields,generic:selected.clickable,link:selected.role==="link"
+     });
+     if(!identity||identity.tag!==selected.identity.tag||
+        selected.role==="link"&&(selected.link===null||linkDigest(identity.href)!==selected.link))return false;
+     if(selected.clickable){
+       if(identity.cursor!=="pointer"||identity.landmarkContext!==selected.identity.landmarkContext||
+          !sameScope(identity.attributes,selected.identity.attributes))return false;
+       const detail=await element.evaluate(readProjection,{selector:credentialFields,generic:true,
+         mixed:true,limit:caps.visited,depth:caps.depth});
+       return detail.safeName&&digest(clean(detail.text))===selected.textDigest;
+     }
+     // Use the same role and accessible-name implementation as the projection.
+     // Start at the parent to keep role queries bounded on large tables.
+     const parent=locator.locator("xpath=..");
+     const root=await parent.count()===1?parent:(selected.path.length?frame:page);
+     return await locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true})).count()===1;
+   };
+   const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+     await sameElement().catch(()=>false)&&valid();
+   try{
+     if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame&&sameScope(entry.path,selected.path))&&
+        await stillCurrent())return {element,frame,locator,stillCurrent};
+   }catch(error){
+     await element.dispose();
+     throw error;
+   }
+   await element.dispose();
+   return null;
+ }
+
+ async function resolveCurrent({revision,ref},scope,useElement,selectMode){
    const current=active,before=scope();
    const valid=()=>active===current&&current?.revision===revision&&Date.now()<current.expires&&
      epoch===current.documentEpoch&&sameScope(scope(),current.observed)&&sameScope(before,current.observed);
@@ -488,6 +581,27 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      const enabled=await element.isEnabled();
      const data={...before,ref,role:"file",...(selected.name?{name:selected.name}:{}),enabled};
      return useElement?useElement({data,element,frame:page.mainFrame(),stillCurrent}):{status:"OK",data};
+   }
+   if(await selectMode(current)==="fast"){
+     const target=await resolveFast(selected,isolation,valid);
+     if(!target)return stale();
+     const {element,stillCurrent}=target;
+     try{
+       const box=geometry(await element.boundingBox({timeout:caps.timeout}));
+       if(!box||!await stillCurrent())return stale();
+       const {role,name,clickable,path}=selected;
+       const data={...before,ref,role,...frameField(path),...(clickable?{clickable:true}:{}),
+         ...(!formFields.has(role)&&name?{name}:{}),box,enabled:await element.isEnabled(),
+         ...(!clickable&&!interactive.has(role)?{capture_only:true}:{})};
+       const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
+       if(useElement)return await useElement({...target,data,matchesLink});
+       if(formFields.has(role)){
+         const detail=await element.evaluate(readControl,controlValueOptions).catch(()=>null);
+         if(!await stillCurrent())return stale();
+         if(detail?.value!=null)data.value=clean(detail.value);
+       }
+       return {status:"OK",data};
+     }finally{await element.dispose();}
    }
    // A locator-level AI snapshot replaces Playwright's current reference
    // map with just that subtree. Refresh the same page tree so resolving one
