@@ -2,6 +2,8 @@
 
 Status: prepared 2026-12-06. No P5 step has been run. This document adds no feature, policy or constraint. It fixes the order, the evidence and the pass rules for the real verification that the roadmap already requires (ROADMAP P5, UB11 to UB15, FT5). Synthetic fixtures never count as PASS here.
 
+Owner guide in Korean (connector setup, sign-in, step prompts S0 to S12): [P5_OWNER_GUIDE_KO](P5_OWNER_GUIDE_KO.md).
+
 ## 1. Candidate and environment
 
 Record these first and repeat them in every result: the dev revision (`source_revision` in the service start log), the date, the client (ChatGPT or Claude, surface and version), the MCP URL `https://dp.isoc.ooo/mcp`, and the document environment each client uses for files.
