@@ -15,6 +15,8 @@ const maxItems=8;
 export const captureArtifactLimits=Object.freeze({maxBytes,maxStoredBytes,maxItems});
 const artifactTtlMs=5*60*1000;
 
+export const originalDownloadLimit=(kind,limits=fileLimits)=>kind==="image"?Math.min(maxBytes,limits.file):limits.file;
+
 function dimensions(bytes){
  if(!Buffer.isBuffer(bytes)||bytes.length<33||bytes.length>maxBytes||!bytes.subarray(0,8).equals(signature)||
     bytes.readUInt32BE(8)!==13||bytes.toString("ascii",12,16)!=="IHDR")return null;
@@ -96,10 +98,41 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
   function store(png,surface,masked,visibleObject,expected,render,tile){
     return storeCaptures([{bytes:png,expected,tile}],surface,masked,visibleObject,render);
   }
-  function storeDownload(bytes,contract,surface){
+  function storeDownload(bytes,contract,surface,{original=false}={}){
     if(closed)return {status:"AUTH_REQUIRED"};
+    if(original)return storeOriginalDownload(bytes,contract,surface);
     if(typeof surface!=="string"||!surface||!validateDownload(bytes,contract))return {status:"INVALID_DOWNLOAD"};
     return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
+  }
+  function storeOriginalDownload(chunks,{url,kind,mime_type,bytes,sha256},surface){
+    if(!spool||!Number.isSafeInteger(bytes)||bytes<0||bytes>originalDownloadLimit(kind,limits)||
+       !mimeValue(mime_type)||!["image","link"].includes(kind)||typeof surface!=="string"||!surface)
+      return {status:"INVALID_DOWNLOAD"};
+    const destination=new URL(url);
+    const source=destination.origin+destination.pathname;
+    const leaf=destination.pathname.split("/").at(-1);
+    let name=leaf;
+    try{name=decodeURIComponent(leaf);}catch{}
+    name=safeLeaf(name);
+    let entry;
+    try{
+      const created=createEntry(randomUUID(),name);
+      if(!created.entry)return created;
+      entry=created.entry;
+      const status=reserve(entry,bytes);
+      if(status!=="OK")return {status};
+      if(!chunks.length)append(entry,Buffer.alloc(0));
+      for(const chunk of chunks){
+        if(!Buffer.isBuffer(chunk)||entry.size+chunk.length>bytes)return {status:"DOWNLOAD_FAILED"};
+        append(entry,chunk);
+      }
+      if(entry.size!==bytes)return {status:"DOWNLOAD_FAILED"};
+      const digest=entry.hash.digest("hex");
+      if(digest!==sha256)return {status:"FILE_HASH_MISMATCH"};
+      return commit(entry,"download",name,{mime_type,mime_source:"response",source,source_kind:kind,complete:true},
+        digest,Object.freeze({origin,surface}));
+    }catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
+    finally{if(entry&&!entry.metadata)remove(entry.id);}
   }
   function reserveMemory(count,bytes){
     const memory=[...entries].filter(([,entry])=>entry.data);
@@ -233,10 +266,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     entry.size+=bytes.length;
     entry.hash.update(bytes);
   }
-  function commit(entry,kind,name,mime,sha256){
+  function commit(entry,kind,name,mime,sha256,scope=Object.freeze({origin})){
     entry.metadata=Object.freeze({id:entry.id,uri:"isoc-artifact://"+kind+"/"+entry.id,kind,name,
       ...(entry.leaf!==name?{name_adjusted:true}:{}),...mime,bytes:entry.size,sha256,
-      scope:Object.freeze({origin}),captured_at:new Date(entry.created).toISOString(),
+      scope,captured_at:new Date(entry.created).toISOString(),
       expires_at:new Date(entry.expiresAt).toISOString()});
     return {status:"OK",data:entry.metadata};
   }

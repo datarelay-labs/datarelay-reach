@@ -487,7 +487,7 @@ test("UB04 readiness after hand-back reports stalled content and waits for delay
  }finally{await app.close();}
 });
 
-test("UB02 universal direct and batched actions reject download on a valid link reference",{timeout:60000},async()=>{
+test("UB02 universal direct and batched download on a link reference is valid input and needs a signed-in session",{timeout:60000},async()=>{
  const app=await startApp("a");
  try{
   await withUniversalBinding(app,async({ui,proof,browserControlAvailable},viewer)=>{
@@ -502,8 +502,9 @@ test("UB02 universal direct and batched actions reject download on a valid link 
     await client.connect(clientTransport);
     for(const [name,input] of [["browser_act_ref",args],["browser_batch",{steps:[{op:"act_ref",args}]}]]){
      const result=await client.callTool({name,arguments:input});
+     // Retrieval of original files is part of the universal action set (A3); the unauthenticated binding is refused.
      assert.equal(result.isError,true);
-     assert.deepEqual(JSON.parse(result.content[0].text),{status:"INVALID_INPUT"});
+     assert.deepEqual(JSON.parse(result.content[0].text),{status:"AUTH_REQUIRED"});
     }
    }finally{await client.close();await server.close();}
   });
@@ -647,6 +648,124 @@ test("UB10 universal native download variants and upload fidelity on two applica
    assert.equal(app.state.received[0].sha256,item.sha256);
   }finally{try{await binding?.dispose();}finally{await app.close();}}
  }
+});
+
+test("UB10 original image and PDF refs preserve bytes across ten private bindings",{timeout:180000},async t=>{
+ const root="127.0.0.1",foreign="cdn.original-fixture.test";
+ const credentials=await createRelayCertificate();
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64");
+ const jpeg=Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD//gAYb3JpZ2luYWwgZml4dHVyZSBieXRlc//bAEMABgQFBgUEBgYFBgcHBggKEAoKCQkKFA4PDBAXFBgYFxQWFhodJR8aGyMcFhYgLCAjJicpKikZHy0wLSgwJSgpKP/bAEMBBwcHCggKEwoKEygaFhooKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKP/AABEIAAIAAwMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AOYooorE+AP/2Q==","base64");
+ const pdf=Buffer.from("%PDF-1.7\n%original fixture\n%%EOF\n");
+ const uniquePdfs=Array.from({length:10},(_,index)=>Buffer.concat([pdf,Buffer.from("% binding "+index)]));
+ const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+ let cdnHits=0,redirectHits=0,port;
+ const server=await startPartner(root,credentials,0,(req,res)=>{
+   const url=new URL(req.url,"https://"+req.headers.host);
+   const send=(mime,bytes)=>res.writeHead(200,{"Content-Type":mime,"Content-Length":bytes.length}).end(bytes);
+   if(url.hostname===foreign){cdnHits++;return send("image/png",png);}
+   if(url.pathname==="/"){
+     res.setHeader("Set-Cookie","original_fixture=authorized; Secure; HttpOnly; SameSite=Strict; Path=/");
+     return send("text/html",Buffer.from(`<!doctype html><h1>Original resources</h1>
+       <img width="40" height="30" alt="Original PNG" src="/original.png">
+       <img width="40" height="30" alt="Original JPEG" src="/original.png" srcset="/original.jpg?v=version-canary 1x">
+       <figure aria-label="Single image figure"><img width="40" height="30" alt="Figure source" src="/original.png"></figure>
+       <img width="40" height="30" alt="Inline image" src="data:image/png;base64,${png.toString("base64")}">
+       <img width="40" height="30" alt="Foreign image" src="https://${foreign}:${port}/external.png">
+       <a href="/original.pdf">Inline PDF</a><a href="/html">HTML file</a>
+       <a href="/truncated.pdf">Truncated PDF</a><a href="/redirect.pdf">Redirect PDF</a>
+       <a href="/original.pdf#page">Hash PDF</a>
+       ${uniquePdfs.map((_,index)=>`<a href="/original-${index}.pdf">PDF ${index}</a>`).join("")}`));
+   }
+   if(url.pathname==="/login")return send("text/html",Buffer.from(
+     '<h1>Sign in</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label><button>Sign in</button></form>'));
+   if(!req.headers.cookie?.includes("original_fixture=authorized"))return res.writeHead(401).end();
+   if(url.pathname==="/original.png")return send("image/png",png);
+   if(url.pathname==="/original.jpg"&&url.search==="?v=version-canary")return send("image/jpeg",jpeg);
+   if(url.pathname==="/original.pdf")return send("application/pdf",pdf);
+   const selected=/^\/original-(\d)\.pdf$/u.exec(url.pathname);
+   if(selected)return send("application/pdf",uniquePdfs[Number(selected[1])]);
+   if(url.pathname==="/html")return send("text/html",Buffer.from("<h1>HTML must be refused</h1>"));
+   if(url.pathname==="/truncated.pdf")return res.writeHead(200,
+     {"Content-Type":"application/pdf","Content-Length":pdf.length+4096,"Connection":"close"}).end(pdf);
+   if(url.pathname==="/redirect.pdf")return res.writeHead(302,{"Location":"/redirect-target.pdf"}).end();
+   if(url.pathname==="/redirect-target.pdf"){redirectHits++;return send("application/pdf",pdf);}
+   res.writeHead(404).end();
+ });
+ port=new URL(server.url).port;
+ const origin="https://"+root+":"+port;
+ const policy=createDpTargetPolicy({allowCidrs:["127.0.0.0/8"],resolve:async name=>name===foreign?[root]:[]});
+ const bindings=[];
+ t.after(async()=>{
+   try{await Promise.all(bindings.map(({binding})=>binding.dispose()));}
+   finally{await server.close();}
+ });
+ for(let index=0;index<10;index++){
+   let page;
+   const binding=await openBinding({origin,pin:"sha256//"+credentials.pin,generic:true,registeredSite:true,
+     policyProfile:"universal",resolveDestination:policy.resolveDestination,
+     loginTtlMs:30000,sessionTtlMs:170000,attachHuman:async viewer=>{
+       page=viewer.page;
+       await page.waitForLoadState("load");
+       return {revoke:async()=>true,close:async()=>{}};
+     }});
+   bindings.push({binding,page});
+ }
+ assert.ok((await Promise.all(bindings.map(({binding})=>binding.returnControl()))).every(Boolean));
+ const originals=[
+   ["img","Original PNG",png,"image/png","/original.png"],
+   ["img","Original JPEG",jpeg,"image/jpeg","/original.jpg"],
+   ["link","Inline PDF",pdf,"application/pdf","/original.pdf"],
+   ["figure","Single image figure",png,"image/png","/original.png"]
+ ];
+ async function reference(ui,role,name){
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK",JSON.stringify(observed));
+   const item=observed.data.items.find(entry=>entry.role===role&&entry.name===name);
+   assert.ok(item?.ref,name);
+   return {revision:observed.data.revision,ref:item.ref,kind:"download"};
+ }
+ async function retrieve(binding,[role,name,bytes,mime,path]){
+   const ref=await reference(binding.ui,role,name);
+   const result=await binding.ui.act_ref(ref);
+   assert.equal(result.status,"OK",JSON.stringify(result));
+   const item=result.data;
+   assert.equal(item.sha256,digest(bytes));
+   assert.equal(item.complete,true);
+   assert.equal(item.mime_type,mime);
+   assert.equal(item.source,origin+path);
+   assert.equal(item.source_kind,role==="link"?"link":"image");
+   assert.doesNotMatch(JSON.stringify(item),/version-canary|original_fixture|authorized/u);
+   assert.equal(item.bytes,bytes.length);
+   const first=await binding.readArtifact(item.id,{offset:0,limit:8});
+   const last=await binding.readArtifact(item.id,{offset:8});
+   assert.deepEqual(Buffer.concat([first.data.bytes,last.data.bytes]),bytes);
+   return item.id;
+ }
+ const ids=await Promise.all(bindings.map(({binding},index)=>
+   retrieve(binding,["link","PDF "+index,uniquePdfs[index],"application/pdf","/original-"+index+".pdf"])));
+ assert.equal(new Set(ids).size,10);
+ const {binding,page}=bindings[0],{ui}=binding;
+ for(const original of originals)await retrieve(binding,original);
+ assert.equal((await binding.readArtifact(ids[1],{offset:0})).status,"NOT_OBSERVED");
+ assert.deepEqual(await ui.act_ref(await reference(ui,"img","Inline image")),
+   {status:"FILE_TRANSFER_UNAVAILABLE",data:{source_kind:"data"}});
+ assert.equal(await page.locator('img[alt="Foreign image"]').evaluate(img=>img.naturalWidth>0),true);
+ const loadedCdnHits=cdnHits;
+ assert.deepEqual(await ui.act_ref(await reference(ui,"img","Foreign image")),
+   {status:"FILE_TRANSFER_UNAVAILABLE",data:{reason:"origin_not_approved"}});
+ assert.equal(cdnHits,loadedCdnHits);
+ assert.equal((await ui.act_ref(await reference(ui,"link","Hash PDF"))).status,"FILE_TRANSFER_UNAVAILABLE");
+ for(const name of ["HTML file","Truncated PDF","Redirect PDF"])
+   assert.equal((await ui.act_ref(await reference(ui,"link",name))).status,"DOWNLOAD_FAILED",name);
+ assert.equal(redirectHits,0);
+ const stale=await reference(ui,"img","Original PNG");
+ await page.locator('img[alt="Original PNG"]').evaluate(img=>img.replaceWith(img.cloneNode()));
+ assert.equal((await ui.act_ref(stale)).status,"STALE_REFERENCE");
+ const signedOut=await reference(ui,"link","Inline PDF");
+ await page.context().clearCookies();
+ assert.equal((await ui.act_ref(signedOut)).status,"AUTH_REQUIRED");
+ await page.goto(origin+"/login");
+ assert.equal((await ui.act_ref(signedOut)).status,"AUTH_REQUIRED");
 });
 
 test("UB10 registered popup downloads and explicit file drops preserve original bytes",{timeout:60000},async t=>{

@@ -2,7 +2,7 @@ import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
-import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createBrowserNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
@@ -429,7 +429,7 @@ test("universal action validation rejects unlisted kinds before direct or batche
  const origin="https://fixture.invalid";
  const ui=createBrowserNavigation({url:()=>origin+"/"},origin,async()=>({authenticated:true}),
    {policyProfile:"universal",effectGate:createEffectGate()});
- for(const kind of ["download","upload","request_upload","request_effect","execute_effect","unknown"]){
+ for(const kind of ["upload","request_upload","request_effect","execute_effect","unknown"]){
   const args={kind,ref:"a".repeat(36),revision:"b".repeat(36),
     ...(["request_effect","execute_effect"].includes(kind)?{effect_id:"fixture"}:{})};
   assert.deepEqual(await ui.act_ref(args),{status:"INVALID_INPUT"},kind);
@@ -896,4 +896,19 @@ test("auto resolves without a snapshot when observed cost projects over the budg
  assert.equal(diagnostics.length,128);
  diagnostics[0].resolve_mode="modified";
  assert.equal(browserDiagnosticsFor(page)[0].resolve_mode,"fast");
+});
+
+test("original download destinations use the exact site approval and only images allow queries",()=>{
+ const origin="https://fixture.test";
+ const target=(url,kind="image",document=origin)=>originalDownloadTarget(url,kind,origin,document);
+ assert.deepEqual(target(origin+"/image.png?v=version"),{url:origin+"/image.png?v=version",kind:"image"});
+ assert.deepEqual(target(origin+"/file.pdf","link"),{url:origin+"/file.pdf",kind:"link"});
+ for(const url of [origin+"/image.png#part",origin+"/image.png#","https://user:secret@fixture.test/image.png"])
+   assert.deepEqual(target(url),{status:"FILE_TRANSFER_UNAVAILABLE"});
+ assert.deepEqual(target(origin+"/file.pdf?version","link"),{status:"FILE_TRANSFER_UNAVAILABLE"});
+ assert.deepEqual(target(origin+"/file.pdf","link","https://sibling.fixture.test"),{status:"FILE_TRANSFER_UNAVAILABLE"});
+ for(const url of ["https://cdn.fixture.test/image.png","https://other.test/image.png"])
+   assert.deepEqual(target(url),{status:"FILE_TRANSFER_UNAVAILABLE",data:{reason:"origin_not_approved"}});
+ for(const [url,source_kind] of [["data:image/png;base64,AAAA","data"],["blob:"+origin+"/secret","blob"]])
+   assert.deepEqual(target(url),{status:"FILE_TRANSFER_UNAVAILABLE",data:{source_kind}});
 });

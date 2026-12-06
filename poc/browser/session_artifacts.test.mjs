@@ -2,6 +2,9 @@ import {projectReviewedObject} from "./reviewed_artifact_scope.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
@@ -140,4 +143,26 @@ test("tile artifacts commit together and project only bounded render and tile fi
    assert.deepEqual(store.storeCaptures(captures,"page",true,undefined,render),{status:"ARTIFACT_LIMIT"});
    assert.equal((await store.list()).data.artifacts.length,7);
  }finally{store.close();}
+});
+
+test("original downloads are complete, digest-checked and scoped with a query-free source",async t=>{
+ const spool=await mkdtemp(join(tmpdir(),"isoc-original-artifact-"));
+ t.after(()=>rm(spool,{recursive:true,force:true}));
+ const artifacts=createSessionArtifacts({origin,spool:{directory:spool,usage:()=>({binding:0,global:0})},verify:async()=>({authenticated:true})});
+ const other=createSessionArtifacts({origin,spool:{directory:spool,usage:()=>({binding:0,global:0})},verify:async()=>({authenticated:true})});
+ t.after(()=>{artifacts.close();other.close();});
+ const sha256=createHash("sha256").update(png).digest("hex");
+ const contract={url:origin+"/a.png?private=query",kind:"image",mime_type:"image/png",bytes:png.length,sha256};
+ assert.equal(artifacts.storeDownload([png.subarray(0,-1)],contract,"page",{original:true}).status,"DOWNLOAD_FAILED");
+ assert.equal(artifacts.storeDownload([png],{...contract,sha256:"a".repeat(64)},"page",{original:true}).status,"FILE_HASH_MISMATCH");
+ assert.deepEqual((await artifacts.list()).data.artifacts,[]);
+ const {status,data}=artifacts.storeDownload([png.subarray(0,16),png.subarray(16)],contract,"page",{original:true});
+ assert.equal(status,"OK");
+ assert.deepEqual([data.name,data.bytes,data.sha256,data.mime_type,data.source,data.source_kind,data.complete],
+   ["a.png",png.length,sha256,"image/png",origin+"/a.png","image",true]);
+ assert.doesNotMatch(JSON.stringify(data),/private|query/u);
+ assert.equal((await other.read(data.id,{offset:0})).status,"NOT_OBSERVED");
+ const first=await artifacts.read(data.id,{offset:0,limit:16});
+ const last=await artifacts.read(data.id,{offset:16});
+ assert.deepEqual(Buffer.concat([first.data.bytes,last.data.bytes]),png);
 });

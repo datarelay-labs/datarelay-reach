@@ -450,3 +450,20 @@ test("a hidden external tab can be routed back to the approved site with its ori
    assert.equal((await api.call("browser_snapshot",route)).status,"OK");
  }
 });
+
+test("browser_act_ref advertises and dispatches download for an observed image",async t=>{
+ const f=fixture(t);
+ const revision=randomUUID(),ref=randomUUID();
+ f.primaryBinding.ui.observe=()=>({status:"OK",data:{revision,items:[{role:"img",ref}]}});
+ f.primaryBinding.ui.act_ref=args=>{
+   assert.deepEqual(args,{kind:"download",revision,ref});
+   return {status:"OK",data:{source_kind:"image",complete:true}};
+ };
+ const api=await f.connect();
+ const {tools}=await api.client.listTools();
+ const action=tools.find(tool=>tool.name==="browser_act_ref");
+ assert.ok(action.inputSchema.properties.kind.enum.includes("download"));
+ const observed=await api.call("browser_observe",{view:"compact"});
+ assert.equal(observed.data.items[0].role,"img");
+ assert.equal((await api.call("browser_act_ref",{kind:"download",revision,ref})).status,"OK");
+});

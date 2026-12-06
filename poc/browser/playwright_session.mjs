@@ -1,10 +1,11 @@
 // Private lifecycle for a pinned Playwright page. The opener supplies transport,
 // the human input channel and deployment-specific authentication hooks.
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createBrowserFileTransfer} from "./file_transfer.mjs";
-import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {createSessionArtifacts,originalDownloadLimit} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
+import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
@@ -12,6 +13,111 @@ import {prepareRestore} from "./session_restore.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+
+// The universal tunnel leaves HTTPS opaque. Intercept only the marked browser
+// request and stream its response to the private binding via Chromium.
+export async function readOriginalDownload(context,frame,{url,kind},timeout,authorize){
+  const marker="application/x-isoc-"+randomUUID();
+  const chunks=[],hash=createHash("sha256");
+  const failed={status:"DOWNLOAD_FAILED"};
+  let cdp,timer,markedRequest,requestSettled=false,finished=false,resolveResult;
+  const result=new Promise(resolve=>{resolveResult=resolve;});
+  function finish(value){
+    if(finished)return;
+    finished=true;
+    resolveResult(value);
+  }
+  try{
+    cdp=await context.newCDPSession(frame.page());
+    cdp.on("Fetch.requestPaused",event=>{
+      void handle(event).catch(()=>finish(failed));
+    });
+    async function handle({requestId,request,resourceType,responseStatusCode,responseErrorReason,responseHeaders}){
+      const send=(method,fields={})=>cdp.send("Fetch."+method,{requestId,...fields});
+      if(responseStatusCode===undefined&&responseErrorReason===undefined){
+        const headers=Object.entries(request.headers);
+        const marked=request.url===url&&request.method==="GET"&&["Fetch","XHR"].includes(resourceType)&&
+          headers.some(([key,value])=>key.toLowerCase()==="accept"&&value===marker);
+        if(!marked){await send("continueRequest");return;}
+        if(markedRequest){await send("failRequest",{errorReason:"Aborted"});return;}
+        markedRequest=requestId;
+        const denial=await authorize();
+        if(finished||denial){
+          await send("failRequest",{errorReason:"Aborted"});
+          requestSettled=true;
+          finish(denial??failed);
+          return;
+        }
+        const accept=kind==="image"?"image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8":"*/*";
+        await send("continueRequest",{interceptResponse:true,headers:headers.map(([name,value])=>
+          ({name,value:name.toLowerCase()==="accept"?accept:value}))});
+        return;
+      }
+      if(finished||requestId!==markedRequest||request.url!==url){
+        await send("failRequest",{errorReason:"Aborted"});
+        return;
+      }
+      let stream,value=failed;
+      try{
+        if(responseStatusCode===401||responseStatusCode===403){value={status:"AUTH_REQUIRED"};return;}
+        if(responseStatusCode!==200)return;
+        const headers=new Map((responseHeaders??[]).map(({name,value})=>[name.toLowerCase(),value]));
+        const mime_type=headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+        if(!mimeValue(mime_type)||["text/html","application/xhtml+xml"].includes(mime_type)||
+           kind==="image"&&!mime_type.startsWith("image/")||headers.has("content-range"))return;
+        const encoding=headers.get("content-encoding")?.toLowerCase();
+        const length=headers.get("content-length");
+        const expected=length!==undefined&&(!encoding||encoding==="identity")?Number(length):null;
+        const limit=originalDownloadLimit(kind);
+        if(expected!==null&&(!/^\d+$/u.test(length)||!Number.isSafeInteger(expected)))return;
+        if(expected>limit){value={status:"FILE_TOO_LARGE"};return;}
+        ({stream}=await send("takeResponseBodyAsStream"));
+        let bytes=0;
+        while(!finished){
+          const {data,base64Encoded,eof}=await cdp.send("IO.read",{handle:stream,size:64*1024});
+          if(finished)break;
+          const chunk=Buffer.from(data,base64Encoded?"base64":"utf8");
+          chunks.push(chunk);
+          bytes+=chunk.length;
+          if(bytes>limit){value={status:"FILE_TOO_LARGE"};return;}
+          if(expected!==null&&bytes>expected)return;
+          hash.update(chunk);
+          if(eof){
+            if(expected===null||bytes===expected)
+              value={chunks,contract:{url,kind,mime_type,bytes,sha256:hash.digest("hex")}};
+            return;
+          }
+        }
+      }finally{
+        if(stream)await cdp.send("IO.close",{handle:stream}).catch(()=>{});
+        if(value.contract)await send("fulfillRequest",{responseCode:204,responseHeaders:[],body:""});
+        else await send("failRequest",{errorReason:"Aborted"}).catch(()=>{});
+        requestSettled=true;
+        finish(value);
+      }
+    }
+    const pattern=url.replace(/[\\*?]/gu,character=>"\\"+character);
+    await cdp.send("Fetch.enable",{patterns:[{urlPattern:pattern,resourceType:"Fetch",requestStage:"Request"}]});
+    timer=setTimeout(()=>finish(failed),timeout);
+    void frame.evaluate(async({url,marker,timeout})=>{
+      try{
+        await fetch(url,{method:"GET",credentials:"include",redirect:"error",cache:"no-store",referrerPolicy:"no-referrer",
+          headers:{accept:marker},signal:AbortSignal.timeout(timeout)});
+      }catch{/* The private stream settles the result, including intercepted denials. */}
+    },{url,marker,timeout}).catch(()=>finish(failed));
+    const outcome=await result;
+    if(!outcome.contract)for(const chunk of chunks)chunk.fill(0);
+    return outcome;
+  }catch{
+    finish(failed);
+    for(const chunk of chunks)chunk.fill(0);
+    return failed;
+  }finally{
+    clearTimeout(timer);
+    if(markedRequest&&!requestSettled)await cdp.send("Fetch.failRequest",{requestId:markedRequest,errorReason:"Aborted"}).catch(()=>{});
+    await cdp?.detach().catch(()=>{});
+  }
+}
 
 export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
@@ -179,6 +285,21 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     }catch{return {status:"DOWNLOAD_FAILED"};}
     finally{permit.close();}
   }
+  async function downloadBrowserOriginal(target,frame,stillCurrent,surface,timeout,checkSignIn){
+    const epoch=clientEpoch;
+    const authorize=async()=>{
+      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true)return {status:"AUTH_REQUIRED"};
+      if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+      return checkSignIn();
+    };
+    const denial=await authorize();
+    if(denial)return denial;
+    const result=await readOriginalDownload(context,frame,target,timeout,authorize);
+    if(!result.contract)return result;
+    try{
+      return await authorize()??artifacts.storeDownload(result.chunks,result.contract,surface,{original:true});
+    }finally{for(const chunk of result.chunks)chunk.fill(0);}
+  }
   async function requestBrowserUpload(target,stillCurrent){
     if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
     const pending=uploads.request({...target,account:fingerprint});
@@ -302,6 +423,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
      {captureAllowed,artifacts,transfer,registeredSite,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
      ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
+     downloadBrowserOriginal:policyProfile==="universal"&&spool&&context?downloadBrowserOriginal:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      openedPages:tabs?()=>tabs.app().filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});

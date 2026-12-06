@@ -13,7 +13,7 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set([...universalRefActions,"download","request_upload","upload","request_effect","execute_effect"]);
+const genericRefActions=new Set([...universalRefActions,"request_upload","upload","request_effect","execute_effect"]);
 const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
@@ -55,7 +55,22 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",.
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
+// Registration binds the browser to one exact origin. Navigation to same-site
+// siblings and the tunnel's subresource admission do not confer file access.
+export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin){
+  const unavailable={status:"FILE_TRANSFER_UNAVAILABLE"};
+  let url;
+  try{url=new URL(value);}catch{return unavailable;}
+  if(kind==="image"&&["blob:","data:"].includes(url.protocol))
+    return {...unavailable,data:{source_kind:url.protocol.slice(0,-1)}};
+  if(!["https:","http:"].includes(url.protocol)||url.username||url.password||url.href.includes("#")||
+     kind==="link"&&url.href.includes("?"))return unavailable;
+  if(url.origin!==approvedOrigin)return {...unavailable,data:{reason:"origin_not_approved"}};
+  if(kind==="link"&&url.origin!==documentOrigin)return unavailable;
+  return {url:url.href,kind};
+}
+
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -377,6 +392,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
+      if(universal&&input.kind==="download"){
+        if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
+           !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
+        const readSource=()=>element.evaluate((node,role)=>{
+          if(role==="link")return node instanceof HTMLAnchorElement&&node.getAttribute("href")?
+            {href:node.getAttribute("href"),url:node.href}:null;
+          const images=role==="figure"?node.querySelectorAll("img"):null;
+          const image=node instanceof HTMLImageElement?node:images?.length===1?images[0]:null;
+          return image&&(image.currentSrc||image.src)?{url:image.currentSrc||image.src}:null;
+        },data.role);
+        const source=await readSource();
+        const kind=data.role==="link"?"link":"image";
+        if(!source)return {status:"FILE_TRANSFER_UNAVAILABLE"};
+        if(kind==="link"&&!matchesLink(source.href))return {status:"STALE_REFERENCE"};
+        const checked=originalDownloadTarget(source.url,kind,origin,new URL(frame.url()).origin);
+        if(checked.status)return checked;
+        const current=async()=>{
+          if(!await stillCurrent())return false;
+          const latest=await readSource().catch(()=>null);
+          return latest?.url===source.url&&latest.href===source.href&&await stillCurrent();
+        };
+        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        return downloadBrowserOriginal(checked,frame,current,data.surface,actionTimeout(),
+          registeredSite?nativeSignIn:async()=>null);
+      }
       if(data.clickable&&!["click","hover"].includes(input.kind))return unsupportedAction();
       if(input.kind==="upload"&&universal){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
@@ -495,7 +535,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!universal&&!effectGate)return unsupportedAction();
       return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation),reservation,{unapprovedOnly:true});
-    }):{status:"SURFACE_NOT_OBSERVED"},reservation,true);
+    }):{status:"SURFACE_NOT_OBSERVED"},reservation,!universal||input.kind!=="download");
   }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();

@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter,once} from "node:events";
-import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {bindPlaywrightSession,readOriginalDownload} from "./playwright_session.mjs";
 import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {createDpSessionAuth} from "./dp_session_auth.mjs";
 import {createDpAdapter} from "./dp_adapter.mjs";
@@ -519,4 +519,42 @@ test("restore of a snapshot without a native expiry is not treated as expired",a
  try{
    assert.equal(await unlimited.binding.restoreSession(),true);
  }finally{await unlimited.binding.dispose();}
+});
+
+test("original file streaming keeps the marked response private and refuses truncation and redirects",async()=>{
+ const url=origin+"/image.png?v=opaque";
+ const body=Buffer.from([0,255,42,128]);
+ for(const [status,length,outcome] of [[200,4,"OK"],[200,5,"DOWNLOAD_FAILED"],
+   [302,4,"DOWNLOAD_FAILED"],[401,4,"AUTH_REQUIRED"]]){
+   const cdp=new EventEmitter(),calls=[];
+   let request;
+   cdp.send=async(method,args)=>{
+     calls.push({method,args});
+     if(method==="Fetch.continueRequest")queueMicrotask(()=>cdp.emit("Fetch.requestPaused",{
+       requestId:"file",request,responseStatusCode:status,
+       responseHeaders:[{name:"Content-Type",value:"image/png"},{name:"Content-Length",value:String(length)}]
+     }));
+     if(method==="Fetch.takeResponseBodyAsStream")return {stream:"response"};
+     if(method==="IO.read")return {data:body.toString("base64"),base64Encoded:true,eof:true};
+   };
+   cdp.detach=async()=>{};
+   const frame={page:()=>({}),evaluate:async(_callback,{marker})=>{
+     request={url,method:"GET",headers:{Accept:marker}};
+     cdp.emit("Fetch.requestPaused",{requestId:"file",request,resourceType:"XHR"});
+   }};
+   const result=await readOriginalDownload({newCDPSession:async()=>cdp},frame,{url,kind:"image"},500,async()=>null);
+   assert.equal(result.status??"OK",outcome);
+   const continued=calls.find(call=>call.method==="Fetch.continueRequest");
+   assert.equal(continued.args.interceptResponse,true);
+   assert.notEqual(continued.args.headers[0].value,request.headers.Accept);
+   const fulfilled=calls.find(call=>call.method==="Fetch.fulfillRequest");
+   if(outcome==="OK"){
+     assert.deepEqual(Buffer.concat(result.chunks),body);
+     assert.equal(fulfilled.args.responseCode,204);
+     assert.equal(fulfilled.args.body,"");
+   }else{
+     assert.equal(fulfilled,undefined);
+     assert.ok(calls.some(call=>call.method==="Fetch.failRequest"));
+   }
+ }
 });
