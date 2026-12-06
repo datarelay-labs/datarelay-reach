@@ -27,14 +27,14 @@ Record counts and denominators, first-pass and recovered results, p50/p95, tool 
 | Evidence | 100% of required captures readable and correct; zero blanket masks of ordinary UI, clipping of required content or upscaling; 100% original SHA-256 match. |
 | Real client workflow | All three E2E report workflows in both clients (six workflow/client combinations), all required browser steps, no invented results. |
 | Efficiency | Report baseline versus candidate p50/p95, calls, bytes and tokens; budgets are set after the baseline review. |
-| Continuity and capacity | Registry persists; valid sessions reused or restored where supported; ten concurrent mixed workloads with CPU, RSS per context, contexts, latency, errors and cleanup recorded. |
+| Continuity and capacity | Registry persists; valid sessions reused or restored where supported across reconnect, switch, process close and restart; O-04 encrypted state and logout/revocation invalidation verified; ten concurrent mixed workloads with CPU, RSS per context, contexts, latency, errors and cleanup recorded. |
 
 ## Regression matrix
 | ID | Contract |
 |---|---|
 | T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
 | T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
-| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). |
+| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect/switch/idle-close/process-close/service-restart matrix on Docs and DP, verify encrypted retained native state, identity isolation, native expiry/MFA, explicit logout/revocation invalidation, cleanup and no password replay. Record retention and supported restoration limits. |
 | T04 | Public HTTP/HTTPS access without registration; links between public domains without additional enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination/redirect/TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Verify only within approved test destinations and service boundaries. |
 | T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers and virtualized lists, iframes, shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; mixed ordinary settings pages with password/OTP fields: non-credential controls and text remain available, authentication secrets excluded across observation/extraction and interaction (O-03). |
 | T06 | Delta and ref lifecycle, route-change and document-change outcome, loading and errors, capture followed by action; no stale guessed effect or uncertain replay. |

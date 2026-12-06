@@ -13,7 +13,7 @@ One normally connected MCP enables an external AI client to use a real browser f
 | R20-D03 | External AI owns planning, selection, interpretation, correlation and report authoring. Gateway provides browser primitives and evidence only. |
 | R20-D04 | Hybrid DOM/ARIA/text/state and actual viewport pixels/geometry, element and coordinate input; no internal LLM. |
 | R20-D05 | Page/region content, original images and files, structured rows/cells, pagination and dynamic search/filter; optional verified API optimization. |
-| R20-D06 | Durable multi-site batch registry, public HTTP/HTTPS browsing and cross-domain link navigation without individual registration within existing service boundaries; private-network sites subject to existing network and authorization scope; native human login only when genuinely required; supported native profile restoration including restart. |
+| R20-D06 | Durable multi-site batch registry, public HTTP/HTTPS browsing and cross-domain link navigation without individual registration within existing service boundaries; private-network sites subject to existing network and authorization scope; native human login only when genuinely required; supported native profile/session restoration including restart, with encrypted at-rest persistence permitted on the service host (O-04); native expiry and explicit logout/revocation remain authoritative. |
 | R20-D07 | Adaptive overview, interactive, content/region/element, delta and visual observation; accuracy before latency/token optimization. |
 | R20-D08 | Browser first; reuse proven Web MCP/API selectively; dynamic API discovery deferred. |
 | R20-D09 | Central Linux first; ten concurrent users; measure resource topology; separate registered sites, profiles and active contexts. |

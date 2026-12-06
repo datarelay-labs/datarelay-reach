@@ -5,7 +5,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | ID | Requirement | Observable behavior |
 |---|---|---|
 | FR-01 | Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. O-03: ordinary authorized pages with credential fields remain usable; actual credential input and values are excluded from AI access. |
-| FR-02 | Session lifecycle | Reconnect, switch, idle/reopen and supported restart restoration without needless login; native expiry, logout and revocation distinct. |
+| FR-02 | Session lifecycle | Reuse valid independent site sessions across reconnect and switch; preserve and restore supported native state after idle/process close and service restart via encrypted at-rest profile/session persistence (O-04). Request native human reauthentication when required; explicit logout/revocation invalidates retained state. No password replay or artificial lifetime extension. |
 | FR-03 | Workspace | One connector, independently authenticated sites, explicit stable target/tab handles, correct identity. |
 | FR-04 | Client compatibility | Actual ChatGPT and Claude discovery, invocation and result consumption. |
 | FR-05 | API optimization | Preserve supported verified optional adapters; dynamic discovery later. |

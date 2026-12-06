@@ -11,7 +11,7 @@ Authority: run order and evidence checklist for Stage A only. Cases, thresholds 
 | R4 | Adaptive observations and hybrid actions against the native view. | T05, T06 | Denominators, first and final success, false success, latency, calls, bytes; ordinary-page access with credential-field protection (O-03). |
 | R5 | Captures at FHD, QHD, UHD where supported; original bytes. | T07 | Readable labels, chart geometry, hashes; no blanket ordinary UI masking, protected credential fields on mixed pages. |
 | R6 | Clients materialize originals and build all three requested reports. | T08 | Rendered pages, embedded media hashes, model errors classified. |
-| R7 | Registered site reuse, public HTTP/HTTPS and cross-domain access without registration, authorized private-network boundary, reconnect, idle reopen, restart restoration. | T02, T03, T04 | Registry retained, session state, independent contexts. |
+| R7 | Registered site reuse, public HTTP/HTTPS and cross-domain access without registration, authorized private-network boundary, reconnect, idle reopen, restart restoration. | T02, T03, T04 | Registry retained, session state, independent contexts; O-04 encrypted state, supported restore and logout/revocation invalidation per T03. |
 | R8 | Ten simultaneous authorized users on the mixed workload. | T10 | CPU, RSS per context, contexts, calls, latency, errors, cleanup. |
 | R9 | Exact-candidate CI and findings reconciliation. | AUDIT_REMEDIATION | No unresolved blocking defect; Stage A result only, B and C follow. |
 
