@@ -4,7 +4,7 @@
 
 For screenshot qualification, compare actual normal authorized app view and captured image at the same layout, verify charts are complete and labels, time/filter values, table rows and control states are readable. Include meaningful element/region evidence in the actual PPTX/DOCX. Hash/size success alone is not visual acceptance. Existing runtime defect remains open until fixed and tested.
 
-Status: prepared 2026-12-06. No P5 step has been run. This document adds no feature, policy or constraint. It fixes the order, the evidence and the pass rules for the real verification that the roadmap already requires (ROADMAP P5, UB11 to UB15, FT5). Synthetic fixtures never count as PASS here.
+Status: prepared 2026-12-06. Subsequent live Stellar Cyber checks were partial (Dashboard, Cases, original PNG delivery); full formal P5 remains incomplete. The live report exposed an ordinary-UI fidelity defect; see D19-09. This document adds no feature, policy or constraint. It fixes the order, the evidence and the pass rules for the real verification that the roadmap already requires (ROADMAP P5, UB11 to UB15, FT5). Synthetic fixtures never count as PASS here.
 
 Owner guide in Korean (connector setup, sign-in, step prompts S0 to S12): [P5_OWNER_GUIDE_KO](P5_OWNER_GUIDE_KO.md).
 
