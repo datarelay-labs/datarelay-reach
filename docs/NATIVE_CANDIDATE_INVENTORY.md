@@ -1,26 +1,25 @@
-# Private Native candidate inventory
+# Optional native operation inventory — Rev20
 
-> Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, fixed idle logout, product-specific API requirements and earlier transport choices are historical implementation limitations, not future product requirements. The authentication-only viewer is retained by owner amendment: one initial hand-back, then AI-exclusive browser; no repeated takeover. First acceptance includes a real external-IdP SSO app among the two non-Stellar apps. Final technology selection is in DESIGN; current commands and past evidence are unchanged. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
+The generic browser does not depend on a product-specific API catalog. Current optional Stellar Cyber operations are exposed only when supported by runtime discovery and native authorization. Source of truth: poc/mcp/public_native_operations.mjs and catalog_registry.mjs. poc/mcp/discovered_catalog.json is discovery evidence only; poc/browser/operation_catalog.json is PoC metadata, not production exposure authority. Do not promote private candidates or enumerate new routes for Stage A.
 
-
-This snapshot lists the operation guards in the Node browser proof. A listed candidate is not a public operation or proof of live support. Each promotion requires a reviewed product version, exact input and output, authorization and effect checks, native readback, timeout handling, and evidence in the central dispatcher. The public [Native operations matrix](NATIVE_OPERATIONS.md) records the promoted contracts. The other guarded callbacks remain private.
+The following inventory describes retained source-backed operation groups; exact availability, schema, scope and verification status must be checked against current code and actual discovery. No claim of real-DP PASS from existence.
 
 | Trusted guard | Browser proof callback | Central exposure |
 |---|---|---|
-| `allowSystemTimezoneUpdate` | `updateSystemTimezone` | Private candidate |
-| `allowOrganizationAiSettings` | `updateOrganizationAiSetting` | Private candidate |
+| `allowSystemTimezoneUpdate` | `updateSystemTimezone` | Not publicly exposed (candidate only) |
+| `allowOrganizationAiSettings` | `updateOrganizationAiSetting` | Not publicly exposed (candidate only) |
 | `allowDhcpUpdate` | `updateDhcpLease` | `system.dhcp_lease_period.update` |
 | `allowSavedQueryRename` | `renameSavedQuery` | `query.saved.rename` |
 | `allowSavedQueryCreate` | `createSavedQuery` | `query.saved.create` |
 | `allowDashboardCreate` | `createDashboard` | `dashboard.custom.create` |
 | `allowDashboardRename` | `renameDashboard` | `dashboard.custom.rename` |
-| `allowDashboardMove` | `moveDashboardChart` | Private candidate |
+| `allowDashboardMove` | `moveDashboardChart` | Not publicly exposed (candidate only) |
 | `allowCounterChartCreate` | `createCounterChart` | `chart.counter.create` |
 | `allowTextChartCreate` | `createTextChart` | `chart.text.create` |
 | `allowViewFilterClone` | `cloneViewFilter` | `alert.view_filter.clone` |
 | `allowViewFilterRename` | `renameViewFilter` | `alert.view_filter.rename` |
 | `allowAthCreate` | `createAthDefinition` | `ath.definition.create` |
-| `allowAthManualRun` | `runAthManual` | Private candidate |
+| `allowAthManualRun` | `runAthManual` | Not publicly exposed (candidate only) |
 | `allowAthSchedule` | `updateAthSchedule` | `ath.definition.schedule` |
 | `allowSensorAssignment` | `assignSensorProfile` | `sensor.profile.assign` |
 | `allowSensorProfileCreate` | `createSensorProfile` | `sensor.profile.create` |
@@ -28,24 +27,24 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowWatchlistCreate` | `createWatchlist` | `watchlist.create` |
 | `allowWatchlistRename` | `renameWatchlist` | `watchlist.rename` |
 | `allowWatchlistValuesUpdate` | `updateWatchlistValues` | `watchlist.values.add`, `watchlist.values.remove` (delta form; the full-replace form stays private) |
-| `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Private candidate |
-| `allowReceiverCreate` | `createReceiver` | Private candidate |
+| `allowReceiverEndpointUpdate` | `updateReceiverEndpoint` | Not publicly exposed (candidate only) |
+| `allowReceiverCreate` | `createReceiver` | Not publicly exposed (candidate only) |
 | `allowLogSourceCreate` | `createLogSource` | `log_source.create` |
-| `allowTipFeedEnable` | `enableTipFeed` | Private candidate |
+| `allowTipFeedEnable` | `enableTipFeed` | Not publicly exposed (candidate only) |
 | `allowAssetTagsUpdate` | `updateAssetTags` | `asset.tags.update` |
-| `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Private candidate |
-| `allowLogSourceAddressesAdd` | `addLogSourceAddresses` | Private candidate |
+| `allowLogSourceMetadataUpdate` | `updateLogSourceMetadata` | Not publicly exposed (candidate only) |
+| `allowLogSourceAddressesAdd` | `addLogSourceAddresses` | Not publicly exposed (candidate only) |
 | `allowLogSourceParserUpdate` | `updateLogSourceParser` | `log_source.parser.update` |
-| `allowRecipientTimezoneUpdate` | `updateRecipientTimezone` | Private candidate |
-| `allowEmailRecipientCreate` | `createEmailRecipient` | Private candidate |
-| `allowSensorLogFiltersUpdate` | `updateSensorLogFilters` | Private candidate |
-| `allowSensorBufferUpdate` | `updateSensorBuffers` | Private candidate |
-| `allowSensorTrafficFilter` | `updateSensorTrafficFilter` | Private candidate |
-| `allowSensorNetworkTuning` | `updateSensorNetworkTuning` | Private candidate |
-| `allowSensorLogForwarderUpdate` | `updateSensorLogForwarder` | Private candidate |
+| `allowRecipientTimezoneUpdate` | `updateRecipientTimezone` | Not publicly exposed (candidate only) |
+| `allowEmailRecipientCreate` | `createEmailRecipient` | Not publicly exposed (candidate only) |
+| `allowSensorLogFiltersUpdate` | `updateSensorLogFilters` | Not publicly exposed (candidate only) |
+| `allowSensorBufferUpdate` | `updateSensorBuffers` | Not publicly exposed (candidate only) |
+| `allowSensorTrafficFilter` | `updateSensorTrafficFilter` | Not publicly exposed (candidate only) |
+| `allowSensorNetworkTuning` | `updateSensorNetworkTuning` | Not publicly exposed (candidate only) |
+| `allowSensorLogForwarderUpdate` | `updateSensorLogForwarder` | Not publicly exposed (candidate only) |
 | `allowSensorIdsNetworks` | `updateSensorIdsNetworks` | `sensor.ids.networks.update` |
-| `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Private candidate |
-| `allowDetectionTenantAssignment` | `assignDetectionProfile` | Private candidate |
+| `allowAlertSuppressionUpdate` | `updateAlertSuppression` | Not publicly exposed (candidate only) |
+| `allowDetectionTenantAssignment` | `assignDetectionProfile` | Not publicly exposed (candidate only) |
 | `allowDetectionProfileCreate` | `createDetectionProfile` | `detection.profile.create` |
 | `allowDetectionProfileRename` | `renameDetectionProfile` | `detection.profile.rename` |
 | `allowDetectionPreferenceUpdate` | `updateDetectionPreference` | `detection.preference.update` |
@@ -53,31 +52,33 @@ This snapshot lists the operation guards in the Node browser proof. A listed can
 | `allowTrafficGroupUpdate` | `updateTrafficGroup` | `traffic.group.update` |
 | `allowTrafficApplicationUpdate` | `updateTrafficApplication` | `traffic.application.update` |
 | `allowTrafficApplicationCreate` | `createTrafficApplication` | `traffic.application.create` |
-| `allowApprovedParserActivate` | `activateApprovedParser` | Private candidate |
+| `allowApprovedParserActivate` | `activateApprovedParser` | Not publicly exposed (candidate only) |
 | `allowBuiltinParserActivate` | `activateBuiltinParser` | `parser.builtin.activate` |
 | `allowAutoTriageRename` | `renameAutoTriage` | `auto_triage.rename` |
-| `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Private candidate |
-| `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Private candidate |
+| `allowSystemRuleDescriptionUpdate` | `updateSystemRuleDescription` | Not publicly exposed (candidate only) |
+| `allowClusterHealthRuleCreate` | `createClusterHealthRule` | Not publicly exposed (candidate only) |
 | `allowLogFilterRename` | `renameLogFilter` | `log_filter.rename` |
 | `allowLogFilterCreate` | `createLogFilter` | `log_filter.create` |
-| `allowAdConnectorTest` | `testAdConnector` | Private candidate |
+| `allowAdConnectorTest` | `testAdConnector` | Not publicly exposed (candidate only) |
 | `allowCaseCreate` | `createCase` | `case.create` |
 | `allowCaseCommentUpdate` | `updateCaseComment` | `case.comment.update` |
 | `allowCaseCommentCreate` | `createCaseComment` | `case.comment.create` |
 | `allowCaseStatusUpdate` | `updateCaseStatus` | `case.status.update` |
 | `allowCaseRename` | `renameCase` | `case.rename` |
 | `allowAdIntervalUpdate` | `updateAdInterval` | `connector.ad.interval.update` |
-| `allowConnectorFiltersUpdate` | `updateConnectorFilters` | Private candidate |
-| `allowConnectorActivate` | `activateConnector` | Private candidate |
-| `allowNotificationFlagUpdate` | `updateNotificationFlag` | Private candidate |
-| `allowNotificationRecipientsUpdate` | `updateNotificationRecipients` | Private candidate |
+| `allowConnectorFiltersUpdate` | `updateConnectorFilters` | Not publicly exposed (candidate only) |
+| `allowConnectorActivate` | `activateConnector` | Not publicly exposed (candidate only) |
+| `allowNotificationFlagUpdate` | `updateNotificationFlag` | Not publicly exposed (candidate only) |
+| `allowNotificationRecipientsUpdate` | `updateNotificationRecipients` | Not publicly exposed (candidate only) |
 | `allowPrivateIpAdd` | `addPrivateIpRanges` | `enrichment.private_ip.add` |
 | `allowDnsTrackingAdd` | `addDnsTrackingDomains` | `enrichment.dns_tracking.add` |
 | `allowCustomGeoCreate` | `createCustomGeoOverride` | `enrichment.custom_geo.create` |
 | `allowCustomGeoUpdate` | `updateCustomGeoCoordinates` | `enrichment.custom_geo.coordinates.update` |
-| `reportDestinations.length` | `changeReportScheduleDay` | Private candidate |
-| `reportDestinations.length` | `rescheduleReport` | Private candidate |
-| `reportDestinations.length` | `createReportSchedule` | Private candidate |
-| `packetReceivers.length` | `updateSensorForwarding` | Private candidate |
-| `parserDraftApprovals.length` | `saveParserDraft` | Private candidate |
-| `parserDraftApprovals.length` | `finalizeParserDraft` | Private candidate |
+| `reportDestinations.length` | `changeReportScheduleDay` | Not publicly exposed (candidate only) |
+| `reportDestinations.length` | `rescheduleReport` | Not publicly exposed (candidate only) |
+| `reportDestinations.length` | `createReportSchedule` | Not publicly exposed (candidate only) |
+| `packetReceivers.length` | `updateSensorForwarding` | Not publicly exposed (candidate only) |
+| `parserDraftApprovals.length` | `saveParserDraft` | Not publicly exposed (candidate only) |
+| `parserDraftApprovals.length` | `finalizeParserDraft` | Not publicly exposed (candidate only) |
+
+Existing private candidates remain out of scope unless later explicitly promoted. Verify existing supported API behavior through affected regression and applicable actual gates.

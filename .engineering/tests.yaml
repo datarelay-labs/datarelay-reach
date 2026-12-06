@@ -1,6 +1,8 @@
 version: 1
 
-# D19-09 (2026-12-06): preserve native business UI and exclude authentication fields.
+# Rev20: registered checks are executable regressions for the current source, not independent product requirements.
+# Ordinary UI fidelity is required; adapter-specific policy tests cover existing optional paths only.
+# Keep actual test commands, paths, IDs and assertions; adjust with corresponding implementation and review.
 
 setup_command: ""
 

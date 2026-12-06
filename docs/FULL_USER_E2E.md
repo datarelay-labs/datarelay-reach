@@ -1,98 +1,33 @@
-# Full User E2E — release user-gate contract
-
-> **Current scope: Rev20 (2026-12-06).** See [PROJECT_CHARTER](PROJECT_CHARTER.md) and [DECISIONS](DECISIONS.md) R20-D01–D10. First representative browser-quality acceptance is Stellar Cyber Docs + authorized DP Web UI, with A→B→C staged scope and measurable browser fidelity. Earlier three-app/external-IdP SSO product milestone language below is retained only as broader compatibility history/follow-up; it is not a prerequisite for this initial milestone. Do not waive applicable Engineering System gates. AI planning, analysis and report composition are outside gateway implementation scope.
-
-For current Stage A, use the Docs/DP scenarios and metrics in TEST_PLAN and the owner-requested report templates; preserve exact-candidate, actual-client evidence and gate authority. Existing write/complex UI missions are Stage B/C; U16 wider non-Stellar/SSO scope is broader follow-up, not first Stage A acceptance. Do not declare a formal release gate PASS from a Stage A result.
-
-
-> D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. For capture fidelity, compare the original PNG with the native browser at the same viewport, filter and control state, including embedded application content. Confirm that ordinary control values are visible in semantic observation when those controls are exposed. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
-
-U14/P4 evidence must also pass visual comparison with the normal authorized native view; capture useful elements/regions, verify full chart/labels/filter states, and inspect actual rendered report pages. Existing acceptance authority and all other gates remain unchanged.
-
-> **Rev18 note (Rev18, 2026-12-04):** The limited real-DP check's prerequisites about provisioned browser scopes and a known reviewed surface are superseded. Real E2E includes UB01–UB15 under Rev19. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
-
-Rev19 first service release: U01/U07 cover central service, ten users, same/mixed independently authenticated site contexts, valid session reuse, expiry and recovery. Personal installation later. Preserve all other missions, exact-candidate evidence and authority; add U16–U19 below.
-
-Revision 12: execute against the integrated direct-Playwright product, not Steel or the temporary PoC. U14 still requires actual original-file materialization in both AI clients, user templates, visible rendered output and embedded SHA-256 equality. Reference results do not satisfy any exact-candidate gate; the authenticated Steel MCP test is not required. Keep all missions and existing gate authority unchanged.
-
-Scope: actual supported MCP clients, trusted login UI and Linux deployment, realistic SE/partner missions. Normative behavior: PRODUCT_SPEC.md and SECURITY.md. No authorization for high-risk actions or deployment. Surface Reconciliation alone does not authorize state-changing E2E.
+# Full User E2E — release user-gate contract, Rev20
 
 ## Execution and identity
 Before any scenario, wrapper, source/test or CI inspection, read this entire committed contract and bind exact clean candidate HEAD/build, committed contract digest, run ID, actual client/runtime and browser version, authorized lab DP/version, role and run-owned resources. Default AI_DIRECT: execution-profile runtime directly acts as the applicable persona and final auditor on the actual supported public surface; real Chrome/Chromium for browser UI. Scripts, API-only tests, CI and alternate AI runtimes are supplemental, never substitutes or PASS authority. HUMAN_OWNER_WITH_CHATGPT_AUDIT only with explicit live authenticated owner opt-in for the exact candidate/gate under canonical USER_ACCEPTANCE.md; independently verified provenance and ChatGPT audit required, otherwise BLOCKED. Discover through public UX without source/test answer keys; freeze observations before post-hoc auditor comparison. No production, actual destructive operation, credentials in evidence, authorization bypass or unapproved traffic. Only run-owned state may be modified/cleaned. Missing required capabilities are findings, not N/A.
-Start from known clean or namespaced state. Use actual supported ChatGPT and Claude paths and real lab effects.
 
 ## Mission-first inventory
+Use actual supported public surfaces. Stage A Docs/DP browser work first; B ordinary authorized writes and C complex visual UI later. All required full-release missions and existing applicable verification authority remain. Stage A is not full-release PASS. Broader non-Stellar/SSO compatibility is a separate follow-up product milestone; test native authentication applicable to the representative sites.
+
 | ID | Mandatory mission |
 |---|---|
-| U01 | Linux central service installation/start, connect client, native login, discover and query without API key; logout/expiry/restart and legitimate reauthentication |
-| U02 | Investigate system/sensor/connector and security events; same scoped UI result; empty/invalid query recovery |
-| U03 | Admin reversible designated lab setting, readback and restoration; read-only denied and state unchanged; scoped account sees only authorized scope |
-| U04 | Representative data/detection/case/parser/IDS operations; product state/results, invalid artifact and cleanup |
-| U05 | Normal operation no repeat confirmation; safe confirmation/cancel/expiry/replay/wrong target; AI cannot self-approve |
-| U06 | Reject unregistered operation, wrong DP and untrusted input; secret protection and safe errors |
-| U07 | Central ten authorized users simultaneously (same DP and mixed DPs), native roles/tenants, isolated login/API/browser/artifact access, valid session retention/native expiry, capacity saturation and recovery, logout/restart, resource measurement and cleanup |
-| U08 | Authorized audit metadata shows outcomes/failures/policy decisions without secrets or unrestricted payloads; cleanup/offboarding |
-| U09 | Create a lab ATH definition with query or correlation, conditions, schedule and supported options; read it back, verify approved test results where supported, check native role/scope denial and clean up |
-| U10 | Create a lab custom dashboard, configure supported charts/widgets and layout, verify saved configuration and native UI render, check native role/scope denial and clean up |
-| U11 | Configure supported IDS Home/External Network modes and custom CIDRs on a lab sensor profile, verify saved and applied settings, native denial and restoration |
-| U12 | Manage Private IP Enrichment and Custom Geo overrides, verify saved settings and effects on new lab events, native denial and cleanup; verify built-in GeoIP settings separately where the product supports management |
-| U13 | Audit a lab installation against secret-free customer YAML or JSON, apply approved supported settings through the client, verify readback and applicable propagation and ingestion/detection/notification effects, report unsupported or blocked items, check denial and clean up |
-| U14 | User-supplied document template and prompt: actual client investigates approved lab period using API or browser, opens matching Alert and Case/related Alert/Timeline, captures actual permitted screen, inserts original PNG in both PPTX and DOCX, verifies visible object and archive media SHA-256. Repeat in ChatGPT and Claude; do not require a gateway report engine. |
-| U15 | Concurrent browser sessions: role/tenant isolation, stale reference, prohibited mutation, destination and secret handling, foreign artifact denial, expiry/logout and cleanup. |
-
-Map capability -> persona goal -> public actions -> transitions -> real effect/readback -> negative/recovery -> final visible state -> evidence. Include invalid input, stale context, cancellation, duplicate action and recovery. Repeat risky/stateful/concurrent journeys across different order/start/retry conditions as applicable. Measure performance without invented SLOs. Destructive/external containment only in safe isolated fixtures; fixtures never substitute for required real product effects. Mark unavailable required effects BLOCKED.
+| U01 | Central service install/start, connect client, native login, discovery without API key; logout/expiry/restart and legitimate reauthentication. |
+| U02 | Investigate DP system/sensor/connector and security events; same scoped UI result; empty/invalid search recovery. |
+| U03 | B: reversible run-owned lab setting, native readback/restoration; read-only denied and state unchanged; native scope. |
+| U04 | B: representative supported data/detection/case/parser/IDS operations, actual results, invalid artifact and cleanup. |
+| U05 | B/C: no repeat ordinary-task approval; existing applicable confirmation/cancel/expiry/replay/wrong target; AI cannot self-approve. |
+| U06 | Invalid/unregistered optional API operation, unauthorized target and untrusted input rejected; correct errors. Public browsing is not an unregistered API operation. |
+| U07 | Ten authorized simultaneous users, same/mixed contexts, roles/tenants, isolated browser/API/artifacts; valid session/expiry, saturation/recovery, restart, resource measurement and cleanup. |
+| U08 | Authorized diagnostics show result/failure/decision metadata without secrets; cleanup/offboarding. |
+| U09 | B/C: run-owned ATH definition, query/correlation, conditions/schedule/options, saved and approved test result, native scope and cleanup. |
+| U10 | C: run-owned dashboard, charts/widgets/layout, saved configuration and native render, native scope and cleanup. |
+| U11 | B: run-owned sensor profile supported HOME/EXTERNAL modes/CIDR, saved/applied verification, native denial/restoration. |
+| U12 | B: Private IP Enrichment/Custom Geo, saved state and available event effects; native denial/cleanup; built-in GeoIP only as supported. |
+| U13 | B: audit lab against secret-free customer YAML/JSON, authorized supported changes, saved/applied/observed propagation, unsupported or blocked results, cleanup. |
+| U14 | A: owner-requested DP report; actual browser navigation, matching Alert/Case/detail/Timeline, targeted faithful captures, original PNG in PPTX and DOCX; verify rendered readability and embedded media SHA-256 in both ChatGPT and Claude. No API substitution or gateway report engine. |
+| U15 | Independent sessions, role/tenant isolation, stale references, prohibited mutation, destination/auth handling, foreign artifact denial, expiry/logout/cleanup. |
+| U16 | A: actual Docs and DP within one workspace, Docs question/report and DP report, registry and public access as applicable, correct site/page routing; no core product exception. |
+| U17 | Temporary native login/MFA/SSO as applicable; explicit initial hand-back, ordered input and viewer closure, same AI-exclusive context, stop/revoke, native reauthentication only when needed. |
+| U18 | Actual disconnect/reconnect, switch, durable site registration and supported profile restore; verify native expiry/logout and cleanup. |
+| U19 | A original file download/materialization and client evidence; B authorized upload with native readback when supported. Both actual clients. |
 
 ## Evidence and convergence
 Maintain private candidate-bound machine-readable scenario/finding ledgers, timestamps, role, screenshots/readback, actual outcomes and run-owned session/process/resource registry. Continue every safe independent scenario, freeze complete findings before remediation, final report/readback/offboarding, then bounded batched fixes. Rebind changed candidate/contract and rerun affected scenarios until all frozen findings are targeted-clean; then one brand-new complete confirmation with new run identity. New findings return to targeted convergence; no fixed pass ceiling. Zero mandatory FAIL/PARTIAL/BLOCKED or unresolved blocking findings; prove cleanup/orphan truth. Evidence JSON follows canonical schema; structural validation is not execution PASS. Both gates must PASS at same exact HEAD before candidate freeze; release authority remains separate.
 PASS additionally requires use_case_coverage_pct=100, real_effect_coverage_pct=100 and cleanup PASS. Requalify Surface Reconciliation if remediation changes its contract.
-
-## Viewer and AI control usability supplement (P1-V; extends U01/U07/U15)
-
-On the exact candidate, the real user must complete one coherent trusted login journey in actual ChatGPT and Claude: visible pointer, accurate clicks, responsive typing and paste, MFA as applicable, clear verified-ready state, explicit exclusive hand-back, successful client return and subsequent authorized tool reads. Verify sustained use and legitimate reconnect without unnecessary native login; cancellation, actual expiry and revocation must remain effective. Capture secret-free latency/resource evidence and user-observed usability, not login recordings. Include the existing 10-user same/mixed-DP isolation matrix. The actual DP pre-login page must fully render and be usable before asking for user authentication; applicable native compatibility and G01–G05 regressions plus UB11 pre-login must be verified before involving the user. Login-only Dashboard loading is not a valid success requirement; after hand-back verify ordinary approved AI UI/API data loads. All existing missions, original PNG U14 and exact-candidate gates remain mandatory.
-
-P1-A supplements U02/U14/U15: actual clients discover semantic controls and execute an authorized DP workflow using API search, exact-object navigation, dynamic references, readiness, filter/readback and graph/vision as needed. Verify accurate targets, stale/foreign rejection, partial/error handling and original device-pixel PNG evidence (FHD/QHD/4K as qualified); render user-template PPTX and DOCX and compare embedded bytes. Record tool calls, latency distributions and resource measurements in 1/10-user workload. No synthetic fixture or reference-tool result substitutes for actual client/DP acceptance.
-
-For each U14 output, run `python3 tools/verify_client_png.py --document <client-output.docx-or-pptx> --original <materialized-original.png> --sha256 <native-capture-sha256>`. It compares capture metadata with the materialized original and verifies that a document image relationship references matching embedded bytes. Record rendered visibility separately for the same file.
-
-G06 adds independent generic-core compatibility evidence to the existing real-client DP missions. Adapter-free fixtures do not replace real product effects, native identity, actual client files or the exact-candidate gates. A failed initial login is a mandatory finding, not NOT_RUN or PASS.
-
-## One guided browser and original-file run per client
-
-This runbook exercises the browser and U14 path on the bound candidate. The full mission matrix and acceptance authority above still apply.
-
-1. **Prepare before involving the user.** Run G01–G05 under the existing gate. Bind the actual ChatGPT and Claude client surfaces, the approved lab DP/version, role, run-owned Alert and Case with a related Alert and Timeline, and the two user-supplied `.pptx` and `.docx` templates. Confirm the templates and outputs stay within the approved data scope. Use a fresh conversation per client and the same exact Gateway candidate. When qualifying generic browsing, choose two authorized objects observed in the live UI; no reviewed route registration prerequisite. Record the document and rendered data witnesses and the native denial verdict for a run-owned object outside the actor's tenant.
-2. **Operator step in each client.** Connect the existing product connector and open its trusted sign-in link. Confirm that first paint occurs and the expected native site responds to input. Enter credentials and MFA only in that viewer and explicitly return control. Supply the templates through the client. If the named user gate is using human-assisted mode, bind explicit owner opt-in and let ChatGPT independently audit the evidence.
-3. **Single workflow request.** Ask the client to discover the authorized Alert and Case with Generic Browser, open the related Alert and Timeline, inspect live controls and confirm visible identifiers. Include Dashboard when the workflow calls for it. Have it capture the permitted view as an original PNG, save that original as a client-visible file, and insert the same bytes into each template at the designated location. Have it return all three downloadable files and the capture metadata. Use a run-owned reversible setting only if explicitly authorized and verify its readback.
-4. **Check the delivery path.** In ChatGPT use the file shown by the client and record whether it came from the scoped MCP original or another documented in-client path. In Claude check whether the custom connector's MCP resource or byte retrieval can reach the file-creation runtime and produce an actual downloadable PNG. Claude's connector File Transfers feature does not cover custom MCP connectors. In either client use the original scoped resource; try the ordered chunk path only if the client can reassemble and save it itself. If the client can only display a preview, expose Base64 as text, or cannot pass original bytes to the document tool, record the failing step. Keep any operator-assisted transfer diagnostic separate from U14 evidence. [ChatGPT plugin file APIs](https://developers.openai.com/plugins/reference#file-apis) · [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [Claude file creation](https://support.claude.com/en/articles/12111783-create-and-edit-files-with-claude)
-5. **Verify independently.** Download the original and both outputs from the client. Compare the PNG byte count and SHA-256 with capture metadata and run the U14 verifier above on each document. Open the final rendered presentation and document and check the picture and template placement. Exercise ordinary reconnect in the same authorized run, then verify logout or revocation removes access to the capture. Record only the private run evidence, candidate and client labels, timings, verifier results and rendered visibility. Exclude credentials, tokens, cookies, login recordings and DP payloads from the work packet.
-
-Current audited candidate status for these real-client steps is **NOT_RUN**. The service's Chromium-backed synthetic fixture establishes scoped PNG delivery, and the local rendering fixture establishes archive and render verification. These are separate evidence from the guided real session.
-
-## Limited real-DP browser check on dev
-
-**December 4 update:** dev candidate 62489ca passed affected CI and credential-free viewer probes. The actual owner login then showed persistent Dashboard loaders, a software-version GET 403 and a browser-review 404. Limited readiness is FAIL; full authenticated workflow remains incomplete. The [immediate roadmap remediation](ROADMAP.md) and affected regression must be addressed before asking the owner to repeat login. Do not interpret confirmed native sign-in alone as completed application rendering.
-
-After the December 4 defects are addressed and the affected candidate is verified and deployed, this read-only check can run. It covers one real sign-in and a short Generic Browser workflow. Record `NOT_RUN`, `PARTIAL`, `FAIL` or `PASS_LIMITED_BROWSER` for each client and candidate.
-
-1. Before the user connects, record the exact pushed and running dev revision, affected CI, loopback transport probe, credential-free ready-to-input result and actual target identity. Use a live observed authorized page as baseline, without reviewed route registration. Keep the full gate statuses separate.
-2. In a fresh conversation, connect the dev MCP connector and submit the single request below. When the native viewer opens, the user completes normal sign-in and MFA there and returns control. Continue in the same conversation. The request needs no DP credentials, file uploads, template or a second prompt.
-3. Check that the assistant returned an observed baseline and at least one further live UI surface using live references, evidence that the further page or its data rendered, and the result of original PNG capture. Missing permitted data or incomplete rendering is `PARTIAL`. An authenticated denial or loader failure remains an observed finding. Navigation may return OK with diagnostic_status=EFFECT_BLOCKED when the permitted document opened but a separate request was denied; continue to observe that document and check visible readiness. Incomplete readiness may report recent-session blocked descriptors; they are diagnostic evidence, not proof of the cause. Check two authorized objects when available and record actual rendering; do not require extra route contracts. The assistant should end the run-owned native session after collecting evidence.
-
-Copy once into a connected ChatGPT or Claude conversation:
-
-> 승인된 dev 서비스에서 현재 DP에 대한 읽기 전용 Generic Browser 점검을 시작해 주세요. 신뢰 로그인 화면이 열리면 제가 로그인과 MFA를 하고 **Return control**을 누릅니다. 그 뒤 같은 대화에서 계속하세요. 브라우저 도구로 Dashboard를 관찰하고 현재 화면에서 찾은 링크 또는 버튼으로 Alerts나 Cases를 열어 주세요. 가능한 경우 관련 화면이나 Timeline 탭을 열고, 화면에서 직접 확인한 제목·탭 상태·데이터 표시 여부를 기록하세요. 허용된 보기에 대해 FHD 원본 PNG를 캡처하고 크기·바이트 수·SHA-256을 기록하세요. 읽기 요청이 차단되면 각 단계의 상태와 `EFFECT_BLOCKED`에 있는 `method`, 마스킹된 `path`, `class`, `destination`만 기록하세요. 쿼리 값, 원본 URL, 로그인 링크나 비밀은 기록하지 마세요. 정책에 걸린 동작을 API로 대신 실행하거나 쓰기 작업을 시도하지 마세요. 승인된 화면에서 계속할 수 있으면 결과를 모은 뒤 이 점검 세션을 종료하세요.
-
-### Formal acceptance still required
-
-The formal record remains open until the same exact candidate completes Surface Reconciliation (including S13–S15), U01–U19, applicable G01–G06 regressions, UB01–UB15 and independent R09 review. This includes real role and tenant isolation, ten-user same/mixed-DP load, host egress and lifecycle evidence, and actual ChatGPT and Claude materialization of the original PNG, both user-supplied Office templates, rendered placement and embedded hash equality. A limited browser check does not satisfy those gates. The historical actual-client loader finding stays open until reproduced and explained or formally disposed with real evidence.
-
-## Rev19 first usable product missions
-
-| ID | Mandatory actual mission |
-|---|---|
-| U16 | Real Stellar and two distinct other authorized apps in one workspace, at least one real external-IdP SSO application; native redirect/popup/tab/MFA as applicable, return to app, independent sign-ins and explicit site/tab switching. Complete representative multi-app workflow without product-specific core code. |
-| U17 | User completes native sign-in in temporary trusted viewer, explicitly hands back; verify ordered input, viewer revocation, AI uses the same authorized browser exclusively, user can stop/revoke, native reauthentication only when necessary. No recurring takeover requirement. |
-| U18 | Disconnect/reconnect real client and switch contexts; retain valid login and correct target; verify actual logout/expiry and cleanup. |
-| U19 | Real ChatGPT and Claude download/upload original files and produce client-side report with original captured image; no API substitution for browser failures. |
-
-Pre-login 77cf040 is actual FAIL, not ready: one upstream script 522. Run UB11 before another login. Existing U01–U15 and Surface Reconciliation acceptance, independent evidence and cleanup remain; synthetic runs are not actual acceptance.
