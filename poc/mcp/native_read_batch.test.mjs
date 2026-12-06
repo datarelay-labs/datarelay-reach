@@ -328,6 +328,22 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
     ])assert.equal(validate(input).valid,false,JSON.stringify(input));
     assert.doesNotMatch(observe.description,/Form values are hidden/u);
     assert.match(observe.description,/guarded reader.*Credential values and labels are withheld.*untrusted data/u);
+    const validateAction=new AjvJsonSchemaValidator().getValidator(tool("act_ref").inputSchema);
+    const ref={revision:token,ref:token};
+    for(const action of [
+      {kind:"type",text:"a"},{kind:"type",text:"😀".repeat(1000)},
+      {kind:"press",key:"Enter"},{kind:"press",key:"Tab",modifiers:["Shift"]},
+      {kind:"press",key:"a",modifiers:["Control"]},{kind:"press",key:"c",modifiers:["Shift","Alt"]}
+    ])assert.equal(validateAction({...ref,...action}).valid,true,action.kind);
+    for(const action of [
+      {kind:"type"},{kind:"type",text:""},{kind:"type",text:"a".repeat(1001)},
+      {kind:"press",key:"a"},{kind:"press",key:"a",modifiers:[]},
+      {kind:"press",key:"F1",modifiers:["Alt"]},{kind:"press",key:"Enter",modifiers:["Shift","Shift"]},
+      {kind:"press",key:"Enter",modifiers:["Control","Shift","Alt","Meta"]},
+      {kind:"press",key:"Enter",modifiers:["Super"]},
+      ...["c","x","v"].map(key=>({kind:"press",key,modifiers:["Control"]})),
+      {kind:"press",key:"v",modifiers:["Meta","Shift"]}
+    ])assert.equal(validateAction({...ref,...action}).valid,false,JSON.stringify(action));
     assert.match(tool("act_ref").description,/outcome_facts.*legacy outcome/u);
     assert.match(tool("ready").description,/quiet_ms.*matched witnesses.*busy regions/u);
     assert.match(tool("navigate").description,/url_after.*reloads only if/u);

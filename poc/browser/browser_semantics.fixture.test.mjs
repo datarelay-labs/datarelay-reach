@@ -749,3 +749,95 @@ test("T05 E-RESOLVE fast resolves first, middle and last controls in a 3000-row 
    t.diagnostic(JSON.stringify(diagnostics));
  }finally{await browser.close();}
 });
+
+test("T11 type and chords use native input in a mixed settings form",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const canary="r20-b-password-canary";
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     `<!doctype html><main><h1>Settings</h1>
+       <input id="search" type="search" aria-label="Search" value="existing">
+       <textarea id="notes" aria-label="Notes">first</textarea>
+       <input id="former" aria-label="Former plain field" value="ordinary">
+       <div contenteditable="true" role="textbox" aria-label="Editor">rich</div>
+       <button>Save</button><button>Reset</button><button>Export</button>
+       <form onsubmit="return false"><input id="secret" aria-label="Private field" type="password" value="${canary}"></form>
+       </main><script>
+       window.keys=[];
+       window.submitShortcut=0;
+       document.querySelector("#search").addEventListener("keydown",event=>{
+         keys.push({key:event.key,ctrl:event.ctrlKey,shift:event.shiftKey});
+         if(event.ctrlKey&&event.key==="Enter")submitShortcut++;
+       });
+       document.querySelector("#secret").addEventListener("input",()=>window.secretEdited=true);
+       </script>`}));
+   await page.goto(origin+"/settings");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK");
+   const results=[observed];
+   const target=name=>{
+     const item=observed.data.items.find(item=>item.name===name);
+     assert.ok(item?.ref,name);
+     return {revision:observed.data.revision,ref:item.ref};
+   };
+   const act=async(name,action)=>{
+     const result=await ui.act_ref({...target(name),...action});
+     results.push(result);
+     return result;
+   };
+   const search=page.locator("#search");
+   await search.evaluate(node=>{node.focus();node.setSelectionRange(0,3);});
+   const appended=await act("Search",{kind:"type",text:"xyz"});
+   assert.equal(appended.status,"OK");
+   assert.equal(appended.data.outcome,"VALUE_CONFIRMED");
+   assert.equal(appended.data.outcome_facts.value_confirmed,true);
+   assert.equal(await search.inputValue(),"existingxyz");
+   assert.equal(await search.evaluate(node=>node.selectionStart),11);
+   assert.deepEqual(await page.evaluate(()=>keys.map(entry=>entry.key)),["x","y","z"]);
+
+   const selectAll=await act("Search",{kind:"press",key:"a",modifiers:["Control"]});
+   assert.equal(selectAll.status,"OK");
+   assert.equal(selectAll.data.outcome_facts.dispatched,true);
+   assert.equal(selectAll.data.outcome_facts.document_changed,false);
+   assert.equal(selectAll.data.outcome_facts.route_changed,false);
+   assert.deepEqual(await search.evaluate(node=>[node.selectionStart,node.selectionEnd]),[0,11]);
+   assert.equal((await act("Search",{kind:"type",text:"replacement"})).status,"OK");
+   assert.equal(await search.inputValue(),"replacement");
+   assert.equal((await act("Notes",{kind:"type",text:" second"})).status,"OK");
+   assert.equal(await page.locator("#notes").inputValue(),"first second");
+   assert.equal((await act("Notes",{kind:"press",key:"Tab",modifiers:["Shift"]})).status,"OK");
+   assert.equal(await page.evaluate(()=>document.activeElement.id),"search");
+   assert.equal((await act("Search",{kind:"press",key:"Enter"})).status,"OK");
+   assert.equal(await page.evaluate(()=>submitShortcut),0);
+   assert.equal((await act("Search",{kind:"press",key:"Enter",modifiers:["Control"]})).status,"OK");
+   assert.equal(await page.evaluate(()=>submitShortcut),1);
+
+   const rich=await act("Editor",{kind:"type",text:"more"});
+   assert.equal(rich.status,"OUTCOME_UNVERIFIED");
+   assert.equal(rich.data.outcome_facts.value_confirmed,"unknown");
+   assert.equal(await page.getByRole("textbox",{name:"Editor"}).textContent(),"richmore");
+
+   const press=page.keyboard.press.bind(page.keyboard);
+   page.keyboard.press=async()=>{throw Error("fixture press failure after modifiers go down");};
+   try{
+     assert.equal((await act("Search",{kind:"press",key:"Enter",modifiers:["Control","Shift"]})).status,"OUTCOME_UNVERIFIED");
+   }finally{page.keyboard.press=press;}
+   await search.focus();
+   await page.keyboard.press("q");
+   assert.deepEqual(await page.evaluate(()=>keys.at(-1)),{key:"q",ctrl:false,shift:false});
+
+   assert.equal(observed.data.items.some(item=>item.name==="Private field"),false);
+   await page.locator("#former").evaluate((node,value)=>{node.type="password";node.value=value;},canary);
+   for(const action of [{kind:"fill",text:"refused"},{kind:"type",text:"refused"},
+                        {kind:"press",key:"a",modifiers:["Control"]}]){
+     assert.deepEqual(await act("Former plain field",action),{status:"STALE_REFERENCE"});
+   }
+   assert.equal(await page.locator("#former").inputValue(),canary);
+   assert.equal(await page.locator("#secret").inputValue(),canary);
+   assert.equal(await page.evaluate(()=>Boolean(window.secretEdited)),false);
+   assert.equal(JSON.stringify(results).includes(canary),false);
+ }finally{await browser.close();}
+});

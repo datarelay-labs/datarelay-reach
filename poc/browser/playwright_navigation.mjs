@@ -1,7 +1,7 @@
 import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
-import {universalRefActions} from "./universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
@@ -14,16 +14,25 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
 const genericRefActions=new Set([...universalRefActions,"request_upload","upload","request_effect","execute_effect"]);
-const pressKeys=new Set(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
+function validPress({key,modifiers=[]}){
+  if(!Array.isArray(modifiers)||modifiers.length>3||new Set(modifiers).size!==modifiers.length||
+     !Array.from(modifiers).every(modifier=>refPressModifiers.includes(modifier)))return false;
+  if(refPressKeys.includes(key))return true;
+  return modifiers.length>0&&typeof key==="string"&&key.length===1&&/[a-z0-9]/u.test(key)&&
+    (!/[cxv]/u.test(key)||!modifiers.some(modifier=>modifier==="Control"||modifier==="Meta"));
+}
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
-const actionFields={fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
+const actionFields={type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
-  exact(input,["kind","revision","ref",...(actionFields[input.kind]??[])])&&
+  exact(input,["kind","revision","ref",...(actionFields[input.kind]??[]),
+    ...(input.kind==="press"&&Object.hasOwn(input,"modifiers")?["modifiers"]:[])])&&
   opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
-  (input.kind!=="press"||pressKeys.has(input.key))&&(input.kind!=="check"||typeof input.checked==="boolean");
+  (input.kind!=="type"||typeof input.text==="string"&&input.text.length>0&&
+    input.text.length<=2*refTypeMaxLength&&Array.from(input.text).length<=refTypeMaxLength)&&
+  (input.kind!=="press"||validPress(input))&&(input.kind!=="check"||typeof input.checked==="boolean");
 // An approved document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
 const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&input.surface==="page"&&
@@ -328,10 +337,71 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(failure)throw failure;
     return outcome;
   }
+  // An explicit Select All chord permits replacement only on its same observed target.
+  let selectAllTarget=null;
+  // Recheck focus after native focus events and between keystrokes. A handler may move focus
+  // away from the pinned node or turn it into a protected field.
+  const hasKeyboardFocus=element=>element.evaluate((node,selector)=>
+    node.isConnected&&!node.closest(selector)&&node.getRootNode().activeElement===node&&node.ownerDocument.hasFocus(),
+    credentialFields);
+  async function pressChord(input,element,stillCurrent,actionTimeout){
+    const deadline=performance.now()+actionTimeout();
+    await element.focus();
+    if(!await stillCurrent()||!await hasKeyboardFocus(element))throw Error("Keyboard target changed");
+    const held=[];
+    try{
+      for(const modifier of input.modifiers){
+        if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
+        held.push(modifier);
+        await page.keyboard.down(modifier);
+      }
+      if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)
+        throw Error("Keyboard target unavailable");
+      await page.keyboard.press(input.key==="Space"?" ":input.key);
+    }finally{
+      let releaseError;
+      for(const modifier of held.reverse()){
+        try{await page.keyboard.up(modifier);}catch(error){releaseError=error;}
+      }
+      if(releaseError)throw releaseError;
+    }
+  }
+  async function typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection){
+    const deadline=performance.now()+actionTimeout();
+    await element.focus();
+    if(!await stillCurrent())return null;
+    const before=await element.evaluate((node,{selector,replaceSelection})=>{
+      if(node.closest(selector)||node.getRootNode().activeElement!==node)return null;
+      if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement){
+        if(node.selectionStart===null)return null;
+        const value=node.value;
+        if(replaceSelection&&node.selectionStart===0&&node.selectionEnd===value.length)return "";
+        node.setSelectionRange(value.length,value.length);
+        return value;
+      }
+      if(!node.isContentEditable)return null;
+      const range=node.ownerDocument.createRange();
+      range.selectNodeContents(node);
+      range.collapse(false);
+      const selection=node.ownerDocument.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return false;
+    },{selector:credentialFields,replaceSelection});
+    if(before===null)return null;
+    for(const character of input.text){
+      if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
+      await page.keyboard.type(character,{delay:0});
+    }
+    return {expected:before===false?null:before+input.text};
+  }
   async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation){
     const role=data.role,kind=input.kind;
+    const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
+    selectAllTarget=null;
     const applicable=["hover","scroll"].includes(kind)||(
-      kind==="click"?clickable.has(role)||data.clickable===true:kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
+      kind==="click"?clickable.has(role)||data.clickable===true:kind==="fill"?fillable.has(role):
+      kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
     if(!applicable)return unsupportedAction();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
@@ -348,18 +418,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true}}}:{status:"STALE_REFERENCE"};
-        if(kind==="fill"&&!await element.isEditable())return {status:"CONTROL_NOT_READY"};
+        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"CONTROL_NOT_READY"};
         const mark=await tracker?.begin();
-        let chosen;
+        let chosen,typed;
         if(kind==="click"||kind==="select")await element.click({timeout:actionTimeout()});
         else if(kind==="hover")await element.hover({timeout:actionTimeout()});
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
         else if(kind==="fill")await element.fill(input.text,{timeout:actionTimeout()});
-        else if(kind==="check")await element.setChecked(input.checked,{timeout:actionTimeout()});
+        else if(kind==="type"){
+          typed=await typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection);
+          if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
+        }else if(kind==="check")await element.setChecked(input.checked,{timeout:actionTimeout()});
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
+        else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
         else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
         const facts=await settleOutcome(mark,reservation);
+        if(kind==="press"&&input.modifiers?.length)facts.dispatched=true;
         if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
+        if(kind==="type"){
+          const confirmed=typed.expected===null||!await stillCurrent()?"unknown":
+            await element.evaluate((node,{selector,expected})=>
+              !node.isConnected||node.closest(selector)?"unknown":node.value===expected,
+            {selector:credentialFields,expected:typed.expected}).catch(()=>"unknown");
+          facts.value_confirmed=confirmed;
+          if(confirmed!==true)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:facts}};
+        }
         if(selection||kind==="choose"){
           const confirmed=selection?await readSelection().catch(()=>false):
             chosen.length===1&&await element.evaluate((node,label)=>node.isConnected&&node.selectedOptions.length===1&&
@@ -377,15 +460,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         },input.text)||!await stillCurrent()))return {status:"OUTCOME_UNVERIFIED"};
         if(kind==="check"&&await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};
         const outcome=(["click","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
-          kind==="scroll"?"IN_VIEW":kind==="fill"?"VALUE_CONFIRMED":kind==="check"?"STATE_CONFIRMED":
+          kind==="scroll"?"IN_VIEW":(kind==="fill"||kind==="type")?"VALUE_CONFIRMED":kind==="check"?"STATE_CONFIRMED":
           kind==="choose"?"OPTION_CONFIRMED":tab?"TAB_SELECTED":"SELECTED";
         const shownAfter=scope();
         if(!shownAfter)return {status:"SURFACE_NOT_OBSERVED"};
         const changed=facts.document_changed||facts.route_changed;
+        if(!changed&&kind==="press"&&input.key==="a"&&input.modifiers?.length===1&&
+           ["Control","Meta"].includes(input.modifiers[0]))
+          selectAllTarget={revision:input.revision,ref:input.ref};
         return {status:"OK",data:{...shown,...(universal&&changed?shownAfter:{}),
           outcome,
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
-      }catch{return {status:"OUTCOME_UNVERIFIED"};}
+      }catch{
+        return {status:"OUTCOME_UNVERIFIED",...(kind==="type"?{data:{outcome_facts:{value_confirmed:"unknown"}}}:{})};
+      }
     },shown,reservation);
   }
   async function actRef(input,reservation=null){
@@ -465,7 +553,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
         return downloadBrowserLink(destination.href,frame,stillCurrent,data,actionTimeout());
       }
-      if(!universal&&["click","fill","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
+      if(!universal&&["click","fill","type","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
         node.matches('input[type="file"], a[download], area[download]')))
         return {status:"FILE_TRANSFER_UNAVAILABLE"};
       if(universal&&input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))

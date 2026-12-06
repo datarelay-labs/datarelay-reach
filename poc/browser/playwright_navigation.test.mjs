@@ -912,3 +912,76 @@ test("original download destinations use the exact site approval and only images
  for(const [url,source_kind] of [["data:image/png;base64,AAAA","data"],["blob:"+origin+"/secret","blob"]])
    assert.deepEqual(target(url),{status:"FILE_TRANSFER_UNAVAILABLE",data:{source_kind}});
 });
+
+test("type and chords validate before dispatch, refuse credential targets and never replay",async()=>{
+ const origin="https://fixture.invalid",page=new EventEmitter(),frame={};
+ const box={x:1,y:1,width:100,height:24},held=new Set(),typed=[];
+ let credential=false,failPress=true,dropInput=true,protectOnInput=false;
+ const node={isConnected:true,closest:()=>credential?node:null,
+   getRootNode:()=>({activeElement:node}),ownerDocument:{hasFocus:()=>true},value:"prefix"};
+ const element={
+   ownerFrame:async()=>frame,dispose:async()=>{},isEnabled:async()=>true,isEditable:async()=>true,focus:async()=>{},
+   evaluate:async(fn,arg)=>Object.hasOwn(arg??{},"replaceSelection")?node.value:fn(node,arg)
+ };
+ const locator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null};
+ Object.assign(page,{
+   url:()=>origin+"/",mainFrame:()=>frame,evaluate:async()=>({origin:1,count:0,idle:1000,loading:false}),
+   ariaSnapshotJSON:async()=>[{role:"textbox",name:"Fixture input",ref:"e1",box}],
+   locator:selector=>selector==="aria-ref=e1"?locator:{count:async()=>0},
+   keyboard:{
+     down:async modifier=>held.add(modifier),
+     up:async modifier=>held.delete(modifier),
+     press:async()=>{
+       assert.deepEqual([...held],["Control","Shift"]);
+       if(failPress)throw Error("fixture key failure");
+     },
+     type:async(character,options)=>{
+       assert.equal(held.size,0);
+       assert.equal(options.delay,0);
+       typed.push(character);
+       if(!dropInput)node.value+=character;
+       if(protectOnInput)credential=true;
+     }
+   }
+ });
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ const observed=await ui.observe({view:"interactive"});
+ const target={revision:observed.data.revision,ref:observed.data.items[0].ref};
+ const type={...target,kind:"type",text:"!"};
+ const chord={...target,kind:"press",key:"Enter",modifiers:["Control","Shift"]};
+ for(const input of [
+   {...type,text:""},{...type,text:"x".repeat(1001)},
+   {...chord,key:"F1"},{...chord,key:"a",modifiers:[]},{...chord,modifiers:["Control","Control"]},
+   {...chord,modifiers:["Control","Shift","Alt","Meta"]},{...chord,modifiers:["Super"]},
+   ...["c","x","v"].map(key=>({...chord,key}))
+ ]){
+   assert.deepEqual(await ui.act_ref(input),{status:"INVALID_INPUT"});
+   assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args:input}]}),{status:"INVALID_INPUT"});
+ }
+ credential=true;
+ node.value="credential-canary";
+ for(const input of [{...type,kind:"fill"},type,chord])
+   assert.deepEqual(await ui.act_ref(input),{status:"STALE_REFERENCE"});
+ assert.deepEqual(typed,[]);
+ assert.deepEqual([...held],[]);
+ credential=false;
+ node.value="prefix";
+ assert.equal((await ui.act_ref(chord)).status,"OUTCOME_UNVERIFIED");
+ assert.deepEqual([...held],[]);
+ const unverified=await ui.act_ref(type);
+ assert.equal(unverified.status,"OUTCOME_UNVERIFIED");
+ assert.equal(unverified.data.outcome_facts.value_confirmed,false);
+ assert.deepEqual(typed,["!"]);
+ dropInput=false;
+ failPress=false;
+ const batch=await ui.batch({steps:[{op:"act_ref",args:chord},{op:"act_ref",args:type}]});
+ assert.equal(batch.status,"OK");
+ assert.equal(node.value,"prefix!");
+ assert.deepEqual([...held],[]);
+ protectOnInput=true;
+ const interrupted=await ui.act_ref({...type,text:"ab"});
+ assert.equal(interrupted.status,"OUTCOME_UNVERIFIED");
+ assert.equal(interrupted.data.outcome_facts.value_confirmed,"unknown");
+ assert.deepEqual(typed,["!","!","a"]);
+});
