@@ -651,8 +651,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       });
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
-      output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status,...(output.data?{data:output.data}:{})};
+    if(output.status!=="OK")return {status:output.status,...(output.data?{data:output.data}:{})};
+    const {surface,object}=output.shown;
+    const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
+    if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
+      ({...capture,expected:expected(capture.expected)})),surface,true,object,output.render);
+    return artifacts.store(output.bytes,surface,true,object,expected(output.expected),output.render,output.tile);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();

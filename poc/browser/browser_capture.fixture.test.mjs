@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {renderOriginalPng} from "./playwright_capture.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
@@ -42,6 +43,8 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
      const result=await ui.capture(input);
      assert.equal(result.status,"OK",JSON.stringify(result));
      const {data}=result;
+     assert.equal(data.render.method,input.resolution?"C0":input.kind==="tile"?"scroll_clip":"native");
+     assert.equal(data.render.layout_changed,!!input.resolution);
      assert.deepEqual([data.width,data.height,data.masked],[width,height,true]);
      const downloaded=await artifacts.read(data.id);
      assert.equal(downloaded.status,"OK");
@@ -70,13 +73,19 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await capture({kind:"region",rect:{x:120,y:80,width:120,height:70}},240,140);
    await capture({kind:"element",control:"search"},240,64);
    assert.equal(await page.evaluate(()=>scrollY),50);
-   const full=await capture({kind:"full_page"},1600,1300);
-   const native=await page.screenshot({type:"png",scale:"device",animations:"disabled",fullPage:true});
-   assert.ok(full.equals(native),"business controls and their values match the native full-page render");
+   const full=await ui.capture({kind:"full_page"});
+   assert.equal(full.status,"OK");
+   assert.equal(full.data.render.method,"scroll_clip");
+   assert.deepEqual(full.data.tiles.map(({width,height,tile})=>[width,height,tile.y,tile.overlap_y]),
+     [[1600,1000,0,0],[1600,428,436,64]]);
+   for(const item of full.data.tiles){
+     const {data}=await artifacts.read(item.id);
+     assert.deepEqual(await pixel(data.bytes,700,100),[0,255,0,255]);
+   }
    await capture({kind:"tile",rect:{x:0,y:550,width:300,height:100}},600,200);
    assert.deepEqual(await ui.capture({kind:"region",rect:{x:790,y:0,width:11,height:10}}),{status:"CAPTURE_LIMIT"});
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"arbitrary"}),{status:"INVALID_INPUT"});
-   await page.locator("main").evaluate(node=>{node.style.height="2800px";});
+   await page.locator("main").evaluate(node=>{node.style.height="6100px";});
    assert.deepEqual(await ui.capture({kind:"full_page"}),{status:"CAPTURE_LIMIT"});
    await page.locator("input").first().evaluate(node=>node.type="password");
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"uhd"}),{status:"FORBIDDEN"});
@@ -260,4 +269,122 @@ test("T07 masks main, iframe and open-shadow credentials on each capture path",{
      assert.equal(initial.includes(canary),false);
    }
  }finally{artifacts?.close();await browser.close();}
+});
+
+test("T06/T07 ordered masked scroll clips keep refs and publish no tiles after navigation",{timeout:45000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const verify=async()=>({authenticated:true});
+ const artifacts=createSessionArtifacts({origin,verify});
+ try{
+   const page=await browser.newPage({viewport:{width:640,height:480}});
+   const fields=[120,550,990].map((y,index)=>
+     `<input type="password" value="scroll-canary-${index}" style="position:absolute;left:24px;top:${y}px;width:120px;height:24px">`);
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+     <style>body,figure{margin:0}figure{position:relative;height:1100px}button{margin-top:60px}</style>
+     <figure aria-label="Long chart"><button>Refresh chart</button><button>Zoom</button><button>Export</button><button>Share</button><button>Print</button>${fields.join("")}</figure>
+     <script>window.resizes=0;addEventListener("resize",()=>window.resizes++);</script>`}));
+   await page.goto(origin+"/chart");
+   await page.evaluate(()=>scrollTo(0,37));
+   const ui=createBrowserNavigation(page,origin,verify,
+     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK");
+   const {items,revision}=observed.data;
+   const button=items.find(item=>item.name==="Refresh chart");
+   const figure=items.find(item=>item.role==="figure");
+   assert.ok(button?.ref&&figure?.ref);
+   const render={css_viewport:{width:640,height:480},dpr:1,scale:1,method:"scroll_clip",
+     upscaled:false,layout_changed:false};
+   async function checkTiles(input){
+     const result=await ui.capture(input);
+     assert.equal(result.status,"OK",JSON.stringify(result));
+     assert.deepEqual(result.data.render,render);
+     assert.deepEqual(result.data.tiles.map(({width,height,tile})=>
+       [tile.index,tile.x,tile.y,width,height,tile.overlap_y]),
+       [[0,0,0,640,480,0],[1,0,416,640,480,64],[2,0,832,640,268,64]]);
+     for(const [index,tile] of result.data.tiles.entries()){
+       assert.deepEqual(tile.render,render);
+       const {data}=await artifacts.read(tile.id);
+       assert.equal(data.bytes.includes("scroll-canary-"),false);
+       const pixel=await page.evaluate(async({encoded,y})=>{
+         const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0))],
+           {type:"image/png"}));
+         const ctx=new OffscreenCanvas(1,1).getContext("2d");
+         ctx.drawImage(image,30,y,1,1,0,0,1,1);
+         image.close();
+         return [...ctx.getImageData(0,0,1,1).data];
+       },{encoded:data.bytes.toString("base64"),y:[132,562,1002][index]-tile.tile.y});
+       assert.deepEqual(pixel,[255,0,255,255]);
+     }
+     assert.deepEqual(await page.evaluate(()=>[scrollY,window.resizes]),[37,0]);
+     assert.equal((await ui.inspect_ref({revision,ref:button.ref})).status,"OK");
+     artifacts.clear();
+   }
+   await checkTiles({kind:"full_page"});
+   await checkTiles({kind:"element",revision,ref:figure.ref});
+   await checkTiles({kind:"tile",rect:{x:0,y:0,width:640,height:1100}});
+
+   const original=page.screenshot.bind(page);
+   const hook=t.mock.method(page,"screenshot",async options=>{
+     const bytes=await original(options);
+     await page.goto(origin+"/replacement");
+     return bytes;
+   });
+   assert.equal((await ui.capture({kind:"full_page"})).status,"FORBIDDEN");
+   assert.equal(hook.mock.callCount(),1);
+   assert.deepEqual((await artifacts.list()).data.artifacts,[]);
+ }finally{artifacts.close();await browser.close();}
+});
+
+test("T07 C0 marks a change of width separately from a height-only resize",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const verify=async()=>({authenticated:true});
+ const artifacts=createSessionArtifacts({origin,verify});
+ try{
+   const page=await browser.newPage({viewport:{width:960,height:480},deviceScaleFactor:2});
+   await page.route(origin+"/home",route=>route.fulfill({contentType:"text/html",body:"<!doctype html><main>Chart</main>"}));
+   await page.goto(origin+"/home");
+   const ui=createDpNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
+   const heightOnly=await ui.capture({kind:"viewport",resolution:"fhd"});
+   assert.equal(heightOnly.status,"OK");
+   assert.deepEqual(heightOnly.data.render,{css_viewport:{width:960,height:540},dpr:2,scale:2,
+     method:"C0",upscaled:false,layout_changed:false});
+   assert.deepEqual(page.viewportSize(),{width:960,height:480});
+   const widthChanged=await ui.capture({kind:"viewport",resolution:"qhd"});
+   assert.equal(widthChanged.status,"OK");
+   assert.equal(widthChanged.data.render.layout_changed,true);
+ }finally{artifacts.close();await browser.close();}
+});
+
+test("T07 large elements tile across a nested scrollport and restore both axes",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage({viewport:{width:320,height:240}});
+   await page.route(origin+"/nested",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+     <style>body{margin:0}main{margin:10px;width:240px;height:160px;overflow:auto;scrollbar-width:none}
+     figure{margin:0;position:relative;width:480px;height:320px;background:linear-gradient(120deg,red,blue)}</style>
+     <main><figure><input type="password" value="tile-canary-0" style="position:absolute;left:100px;top:30px;width:60px;height:20px"><input type="password" value="tile-canary-3" style="position:absolute;left:300px;top:200px;width:60px;height:20px"></figure></main>
+     <script>window.resizes=0;addEventListener("resize",()=>window.resizes++);</script>`}));
+   await page.goto(origin+"/nested");
+   const port=page.locator("main");
+   await port.evaluate(node=>node.scrollTo(13,17));
+   const result=await renderOriginalPng(page,{kind:"element"},{locator:page.locator("figure"),
+     mask:[page.locator('input[type="password"]')],dpr:1,stillCurrent:async()=>true,timeout:5000});
+   assert.equal(result.status,"OK");
+   assert.deepEqual(result.captures.map(({tile,bytes})=>
+     [tile.index,tile.x,tile.y,tile.overlap_x,tile.overlap_y,bytes.readUInt32BE(16),bytes.readUInt32BE(20)]),
+     [[0,0,0,0,0,240,160],[1,240,0,0,0,240,160],[2,0,160,0,0,240,160],[3,240,160,0,0,240,160]]);
+   // The default Playwright mask color must cover each credential field in the tile that contains it.
+   const pixel=(bytes,x,y)=>page.evaluate(async({encoded,x,y})=>{
+     const raw=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
+     const image=await createImageBitmap(new Blob([raw],{type:"image/png"}));
+     const canvas=new OffscreenCanvas(image.width,image.height),context=canvas.getContext("2d");
+     context.drawImage(image,0,0);
+     image.close();
+     return Array.from(context.getImageData(x,y,1,1).data).slice(0,3);
+   },{encoded:bytes.toString("base64"),x,y});
+   assert.deepEqual(await pixel(result.captures[0].bytes,130,40),[255,0,255]);
+   assert.deepEqual(await pixel(result.captures[3].bytes,90,50),[255,0,255]);
+   assert.deepEqual(await port.evaluate(node=>[node.scrollLeft,node.scrollTop,window.resizes]),[13,17,0]);
+ }finally{await browser.close();}
 });

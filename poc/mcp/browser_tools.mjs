@@ -43,7 +43,7 @@ const tools=[
    quiet_ms:{type:"integer",minimum:0,maximum:2000}},["target","witnesses","wait_ms"])],
  ["preview","View a masked image of the current browser viewport",model()],
  ["scroll","Scroll the current browser viewport",model({pixels:{type:"integer",minimum:-2000,maximum:2000}})],
- ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as an original device-pixel PNG. For element capture, supply its current observation revision and reference.",
+ ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference.",
    model({kind:choice("viewport","element","region","full_page","tile"),resolution:choice("fhd","qhd","uhd"),...reference,
      rect:model({x:{type:"integer",minimum:0},y:{type:"integer",minimum:0},
        width:{type:"integer",minimum:1},height:{type:"integer",minimum:1}})},["kind"])]

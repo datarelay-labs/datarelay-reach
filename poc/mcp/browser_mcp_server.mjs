@@ -336,7 +336,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        const transfers=browserTool.operation==="batch"?
          result.data?.results?.flatMap(step=>step.data?.downloads??[])??[]:
          result.data?.downloads??(browserTool.operation==="file_put"?[result.data]:[]);
-       for(const item of [...captures,...transfers]){
+       for(const item of [...captures.flatMap(capture=>capture?.tiles??[capture]),...transfers]){
          const descriptor=artifactDescriptor(item);
          if(!descriptor||item.uri!==descriptor.uri)continue;
          content.push({type:"resource_link",uri:descriptor.uri,name:descriptor.name,mimeType:descriptor.mimeType,size:item.bytes});
@@ -454,10 +454,12 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    }
    function data(value){
      artifact(value);
+     if(Array.isArray(value?.tiles))value.tiles.forEach(artifact);
      if(Array.isArray(value?.artifacts))value.artifacts.forEach(artifact);
      if(Array.isArray(value?.downloads))value.downloads.forEach(artifact);
      if(Array.isArray(value?.results))for(const step of value.results){
        artifact(step.data);
+       if(Array.isArray(step.data?.tiles))step.data.tiles.forEach(artifact);
        if(Array.isArray(step.data?.downloads))step.data.downloads.forEach(artifact);
      }
    }

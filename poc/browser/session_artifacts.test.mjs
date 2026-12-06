@@ -117,3 +117,27 @@ test("capture byte capacity reclaims delivered bytes and keeps accurate accounti
    assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
  }finally{store.close();}
 });
+
+test("tile artifacts commit together and project only bounded render and tile fields",async()=>{
+ const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
+ const render={css_viewport:{width:640,height:480,url:"private"},dpr:1,scale:1,method:"scroll_clip",
+   upscaled:false,layout_changed:false,text:"private"};
+ const tile=index=>({index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0,text:"private"});
+ const captures=[0,1].map(index=>({bytes:png,expected:{width:1,height:1},tile:tile(index)}));
+ try{
+   assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",true,undefined,render),
+     {status:"INVALID_CAPTURE"});
+   assert.deepEqual((await store.list()).data.artifacts,[]);
+   const result=store.storeCaptures(captures,"page",true,undefined,render);
+   assert.equal(result.status,"OK");
+   const {tiles}=result.data;
+   assert.equal(tiles.length,2);
+   assert.deepEqual(tiles.map(item=>item.tile.index),[0,1]);
+   assert.match(tiles[0].uri,/^isoc-artifact:\/\/capture\//);
+   assert.equal(JSON.stringify(result).includes("private"),false);
+   assert.deepEqual((await store.list()).data.artifacts,tiles);
+   for(let i=0;i<5;i++)assert.equal(store.store(png,"page",true).status,"OK");
+   assert.deepEqual(store.storeCaptures(captures,"page",true,undefined,render),{status:"ARTIFACT_LIMIT"});
+   assert.equal((await store.list()).data.artifacts.length,7);
+ }finally{store.close();}
+});

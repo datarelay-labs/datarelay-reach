@@ -9,6 +9,8 @@ import {createBrowserWorkspace} from "./browser_workspace.mjs";
 function fakeBinding(label){
  const revision=randomUUID(),ref=randomUUID(),id=randomUUID(),uri="isoc-artifact://capture/"+id;
  const metadata={id,uri,mime_type:"image/png",bytes:3};
+ const tileId=randomUUID();
+ const tiles=[metadata,{...metadata,id:tileId,uri:"isoc-artifact://capture/"+tileId}];
  const binding={
    policyProfile:"universal",ready:true,closed:0,
    async dispose(){binding.closed++;},
@@ -23,11 +25,11 @@ function fakeBinding(label){
        return {status:args.ref===ref&&args.revision===revision?"OK":"STALE_REFERENCE"};
      },
      act_ref:args=>({status:args.file_ids[0]===id?"OK":"ARTIFACT_UNAVAILABLE"}),
-     capture:()=>({status:"OK",data:metadata}),
+     capture:({kind})=>({status:"OK",data:kind==="full_page"?{tiles}:metadata}),
      artifact_list:()=>({status:"OK",data:{artifacts:[metadata]}})
    },
-   readArtifact:async requested=>requested===id?
-     {status:"OK",data:{metadata,bytes:Buffer.from(label)}}:{status:"ARTIFACT_UNAVAILABLE"}
+   readArtifact:async requested=>tiles.some(item=>item.id===requested)?
+     {status:"OK",data:{metadata:tiles.find(item=>item.id===requested),bytes:Buffer.from(label)}}:{status:"ARTIFACT_UNAVAILABLE"}
  };
  return binding;
 }
@@ -148,6 +150,7 @@ test("UB12 legacy resource and tool compatibility, qualified artifact ownership 
  const {tools}=await api.client.listTools();
  assert.ok(tools.find(tool=>tool.name==="browser_snapshot").inputSchema.properties.page_id);
  assert.ok(tools.find(tool=>tool.name==="site_add"));
+ assert.match(tools.find(tool=>tool.name==="browser_capture").description,/render metadata.*ordered tiles/u);
  const capture=await api.call("browser_capture",{kind:"viewport"});
  assert.equal(capture.site_id,undefined);
  assert.match(capture.data.uri,/^isoc-artifact:\/\/capture\/[^/]+$/u);
@@ -159,6 +162,14 @@ test("UB12 legacy resource and tool compatibility, qualified artifact ownership 
  assert.equal(b.data.site_id,second.site_id);
  assert.equal(b.data.page_id,second.page_id);
  assert.equal(b.data.uri,"isoc-artifact://capture/"+second.site_id+"/"+b.data.id);
+ const multi=await api.call("browser_capture",{...second,kind:"full_page"});
+ assert.equal(multi.status,"OK");
+ assert.equal(multi.data.tiles.length,2);
+ for(const tile of multi.data.tiles){
+   assert.equal(tile.uri,"isoc-artifact://capture/"+second.site_id+"/"+tile.id);
+   assert.equal(tile.page_id,second.page_id);
+   assert.equal((await api.client.readResource({uri:tile.uri})).contents[0].blob,Buffer.from("two").toString("base64"));
+ }
  const foreign=b.data.uri.replace(second.site_id,f.primary.id);
  await assert.rejects(api.client.readResource({uri:foreign}),/Artifact unavailable/);
  await assert.rejects(api.client.readResource({uri:capture.data.uri}),/Artifact unavailable/);

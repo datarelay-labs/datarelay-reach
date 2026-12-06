@@ -12,6 +12,7 @@ const maxDimension=3840,maxPixels=3840*2160;
 const maxBytes=8*1024*1024;
 const maxStoredBytes=24*1024*1024;
 const maxItems=8;
+export const captureArtifactLimits=Object.freeze({maxBytes,maxStoredBytes,maxItems});
 const artifactTtlMs=5*60*1000;
 
 function dimensions(bytes){
@@ -19,6 +20,15 @@ function dimensions(bytes){
     bytes.readUInt32BE(8)!==13||bytes.toString("ascii",12,16)!=="IHDR")return null;
  const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
  return width>0&&height>0&&width<=maxDimension&&height<=maxDimension&&width*height<=maxPixels?{width,height}:null;
+}
+
+function projectRender({css_viewport,dpr,scale,method,upscaled,layout_changed}){
+ const {width,height}=css_viewport??{};
+ if(![width,height].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647)||
+    ![dpr,scale].every(value=>Number.isFinite(value)&&value>0&&value<=3840)||
+    !["native","scroll_clip","C0"].includes(method)||typeof upscaled!=="boolean"||
+    typeof layout_changed!=="boolean")return null;
+ return Object.freeze({css_viewport:Object.freeze({width,height}),dpr,scale,method,upscaled,layout_changed});
 }
 
 function readRange(path,buffer,start=0){
@@ -54,35 +64,61 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     fileBytes-=disk.reserved;
     if(entry.path)fileItems--;
   }
-  function store(png,surface,masked,visibleObject,expectedSize){
+  function captureFields({bytes,expected,tile},scope,masked,render){
+    const size=dimensions(bytes);
+    if(!size||(expected&&(size.width!==expected.width||size.height!==expected.height)))return null;
+    const fields={mime_type:"image/png",...size,scope,masked,...(render?{render}:{})};
+    if(tile){
+      const {index,x,y,width,height,overlap_x,overlap_y}=tile;
+      if(![index,x,y,width,height,overlap_x,overlap_y].every(value=>
+        Number.isSafeInteger(value)&&value>=0&&value<=2147483647)||
+        index>=12||width<1||height<1||overlap_x>=width||overlap_y>=height)return null;
+      fields.tile=Object.freeze({index,x,y,width,height,overlap_x,overlap_y});
+    }
+    return fields;
+  }
+  function storeCaptures(captures,surface,masked,visibleObject,render){
     if(closed)return {status:"AUTH_REQUIRED"};
-    const size=dimensions(png);
-    if(!size||typeof surface!=="string"||!surface||typeof masked!=="boolean"||
-       (expectedSize&&(size.width!==expectedSize.width||size.height!==expectedSize.height)))return {status:"INVALID_CAPTURE"};
+    if(captures.length>maxItems)return {status:"ARTIFACT_LIMIT"};
+    if(!captures.length||typeof surface!=="string"||!surface||typeof masked!=="boolean")return {status:"INVALID_CAPTURE"};
     const object=visibleObject===undefined?null:projectObject(visibleObject);
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
-    return save(png,"capture",{mime_type:"image/png",...size,
-      scope:Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})}),masked});
+    const safeRender=render&&projectRender(render);
+    if(render&&!safeRender)return {status:"INVALID_CAPTURE"};
+    const scope=Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})});
+    const fields=captures.map(capture=>captureFields(capture,scope,masked,safeRender));
+    if(fields.some(value=>!value))return {status:"INVALID_CAPTURE"};
+    const bytes=captures.reduce((sum,capture)=>sum+capture.bytes.length,0);
+    if(!reserveMemory(captures.length,bytes))return {status:"ARTIFACT_LIMIT"};
+    const stored=captures.map((capture,index)=>saveMemory(capture.bytes,"capture",fields[index]).data);
+    return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,tiles:stored}};
+  }
+  function store(png,surface,masked,visibleObject,expected,render,tile){
+    return storeCaptures([{bytes:png,expected,tile}],surface,masked,visibleObject,render);
   }
   function storeDownload(bytes,contract,surface){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(typeof surface!=="string"||!surface||!validateDownload(bytes,contract))return {status:"INVALID_DOWNLOAD"};
     return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
   }
-  function save(bytes,kind,fields){
+  function reserveMemory(count,bytes){
     const memory=[...entries].filter(([,entry])=>entry.data);
-    if(memory.length>=maxItems||total+bytes.length>maxStoredBytes){
-      const evictions=[];
-      let remaining=total;
-      for(const [id,entry] of memory){
-        if(!entry.delivered)continue;
-        evictions.push(id);
-        remaining-=entry.data.length;
-        if(memory.length-evictions.length<maxItems&&remaining+bytes.length<=maxStoredBytes)break;
-      }
-      if(memory.length-evictions.length>=maxItems||remaining+bytes.length>maxStoredBytes)return {status:"ARTIFACT_LIMIT"};
-      for(const id of evictions)remove(id);
+    let remaining=total;
+    const evictions=[];
+    for(const [id,entry] of memory){
+      if(memory.length-evictions.length+count<=maxItems&&remaining+bytes<=maxStoredBytes)break;
+      if(!entry.delivered)continue;
+      evictions.push(id);
+      remaining-=entry.data.length;
     }
+    if(memory.length-evictions.length+count>maxItems||remaining+bytes>maxStoredBytes)return false;
+    for(const id of evictions)remove(id);
+    return true;
+  }
+  function save(bytes,kind,fields){
+    return reserveMemory(1,bytes.length)?saveMemory(bytes,kind,fields):{status:"ARTIFACT_LIMIT"};
+  }
+  function saveMemory(bytes,kind,fields){
     const id=randomUUID(),capturedAt=Date.now();
     const data=Buffer.from(bytes);
     const metadata=Object.freeze({id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
@@ -357,5 +393,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeDownload,read,list,put,ingest,attachments,clear,close,fileUsage});
+  return Object.freeze({store,storeCaptures,storeDownload,read,list,put,ingest,attachments,clear,close,fileUsage});
 }
