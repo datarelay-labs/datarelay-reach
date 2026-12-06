@@ -110,8 +110,11 @@ test("UB02 universal browser dispatches an unseen control and shows the native d
  try{
   await withUniversalBinding(app,async({ui},viewer)=>{
    assert.equal(await viewer.returnControl(),true);
-   assert.deepEqual(await ui.navigate(target),{status:"OK",data:{surface:"page"}});
-   assert.equal((await ui.ready({target,witnesses:[{role:"heading",name:"Preferences"}],wait_ms:0})).data?.state,"READY");
+   const opened=await ui.navigate(target);
+   assert.equal(opened.status,"OK");
+   assert.equal(opened.data.surface,"page");
+   assert.equal(opened.data.outcome_facts.document_changed,true);
+   assert.equal((await ui.ready({target,witnesses:[{role:"heading",name:"Preferences"}],wait_ms:5000})).data?.state,"READY");
    const snapshot=await ui.snapshot();
    assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
    assert.ok(snapshot.data.items.some(item=>item.name==="Save preferences"));
@@ -404,7 +407,7 @@ test("UB01 top-document controls work beside a plain frame and credential frames
    assert.equal(await viewer.returnControl(),true);
    const target={surface:"page"};
    const witness={role:"button",name:"Refresh report"};
-   assert.equal((await ui.ready({target,witnesses:[witness],wait_ms:0})).data?.state,"READY");
+   assert.equal((await ui.ready({target,witnesses:[witness],wait_ms:5000})).data?.state,"READY");
    assert.equal((await act(ui,witness.role,witness.name,"click")).status,"OK");
    assert.ok((await ui.snapshot()).data?.items.some(item=>item.name==="Report refreshed"));
    const captured=await ui.capture({kind:"viewport"});
@@ -431,7 +434,10 @@ test("UB02 universal navigation and link open preserve upstream documents and vi
     assert.ok(result.data.request_failures.some(item=>item.source==="upstream"&&item.status===status&&item.message===message),JSON.stringify(result));
     assert.ok((await ui.snapshot()).data?.items.some(item=>item.name===message));
    };
-   await verifyDenial(await act(ui,"link","Owner report","open"),403,"Only owners can view this report");
+   const opened=await act(ui,"link","Owner report","open");
+   await verifyDenial(opened,403,"Only owners can view this report");
+   assert.equal(opened.data.outcome_facts.document_changed,true);
+   assert.equal(opened.data.outcome_facts.url_after,app.origin+"/denied-403");
    for(const [path,status,message] of [
     ["/denied-403",403,"Only owners can view this report"],
     ["/denied-401",401,"Sign in to view this report"],
@@ -458,7 +464,7 @@ test("UB04 readiness after hand-back reports stalled content and waits for delay
     assert.ok(partial.data.elapsed_ms>=150);
    }
    assert.equal((await ui.navigate({surface:"page",path:"/delayed"})).status,"OK");
-   const ready=await ui.ready({target:{surface:"page"},witnesses:[shell,data],wait_ms:3500});
+   const ready=await ui.ready({target:{surface:"page"},witnesses:[shell,data],wait_ms:5000});
    assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
    assert.deepEqual(ready.data.busy_regions,[]);
   });
@@ -1179,4 +1185,107 @@ test("UB14 Chromium sessions survive repeated reconnect, with site-local logout,
  assert.equal((await api.call("logout",{site_id:firstSite})).status,"OK");
  assert.equal((await api.call("auth_status",{site_id:firstSite})).state,"closed_logout");
  assert.equal(existsSync(first.profile),false);
+});
+
+test("UB01 A01–A05 action outcomes distinguish routes, documents, no-ops and selection readback",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   const page=viewer.page;
+   await page.goto(app.origin+"/document-links");
+   await page.evaluate(()=>{
+    document.body.insertAdjacentHTML("beforeend",`
+      <button id="noop">Do nothing</button>
+      <button id="navigate">New document</button>
+      <button id="spa" role="tab" aria-selected="false">SPA tab</button>
+      <select aria-label="Reverting option"><option>First</option><option>Second</option></select>`);
+    document.querySelector("#navigate").onclick=()=>location.assign("/preferences");
+    document.querySelector("#spa").onclick=event=>{
+     history.pushState({}, "", "/same-document");
+     event.currentTarget.setAttribute("aria-selected","true");
+    };
+    document.querySelector("select").onchange=event=>{
+     const select=event.currentTarget;
+     setTimeout(()=>{select.selectedIndex=0;},25);
+    };
+   });
+   assert.equal(await viewer.returnControl(),true);
+   const noop=await act(ui,"button","Do nothing","click");
+   assert.equal(noop.status,"OK");
+   assert.equal(noop.data.outcome,"DISPATCHED");
+   for(const key of ["document_changed","route_changed","dom_changed","loading"])
+    assert.equal(noop.data.outcome_facts[key],false,key);
+   const option=await act(ui,"combobox","Reverting option","choose",{text:"Second"});
+   assert.equal(option.status,"OUTCOME_UNVERIFIED");
+   assert.equal(option.data.outcome_facts.selected_confirmed,false);
+   const route=await act(ui,"tab","SPA tab","select");
+   assert.equal(route.status,"OK",JSON.stringify(route));
+   assert.equal(route.data.outcome_facts.route_changed,true);
+   assert.equal(route.data.outcome_facts.document_changed,false);
+   assert.equal(route.data.outcome_facts.selected_confirmed,true);
+   const full=await act(ui,"button","New document","click");
+   assert.equal(full.status,"OK",JSON.stringify(full));
+   assert.equal(full.data.outcome_facts.document_changed,true);
+  });
+ }finally{await app.close();}
+});
+
+test("UB02 policy-blocked click and refused open preserve the page without reloading the source",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  const session=await openSession(app);
+  try{
+   const {page,ui,gate}=session;
+   await page.addInitScript(()=>{
+    if(location.pathname==="/document-links")sessionStorage.loads=Number(sessionStorage.loads??0)+1;
+   });
+   await page.goto(app.origin+"/document-links");
+   gate.permitReads(["/document-links"]);
+   session.setPhase("AI");
+   await page.evaluate(()=>{
+    const button=document.createElement("button");
+    button.textContent="Save draft";
+    button.onclick=()=>{
+     history.pushState({}, "", "/document-links?draft=1");
+     void fetch("/unreviewed",{method:"POST"}).catch(()=>{});
+    };
+    document.body.append(button);
+   });
+   const blocked=await act(ui,"button","Save draft","click");
+   assert.equal(blocked.status,"EFFECT_BLOCKED");
+   assert.equal(blocked.data.url_after,app.origin+"/document-links?draft=1");
+   assert.equal(await page.evaluate(()=>sessionStorage.loads),"1");
+   await page.route("**/denied-403",async route=>{
+    assert.equal(gate.allow({method:"POST",url:new URL(app.origin+"/unreviewed"),fetchDest:"empty",fetchSite:"same-origin"}),false);
+    await route.fulfill({status:403,body:"Denied"});
+   });
+   const result=await act(ui,"link","Owner report","open");
+   assert.equal(result.status,"EFFECT_BLOCKED");
+   assert.equal(result.data.url_after,app.origin+"/denied-403");
+   assert.equal(page.url(),result.data.url_after);
+   assert.equal(await page.evaluate(()=>sessionStorage.loads),"1");
+  }finally{await session.close();}
+ }finally{await app.close();}
+});
+
+test("UB04 readiness stays loading through a 1.5 second mutation burst",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({ui},viewer)=>{
+   const page=viewer.page;
+   await page.goto(app.origin+"/preferences");
+   assert.equal(await viewer.returnControl(),true);
+   await page.evaluate(()=>{
+    let changes=0;
+    const timer=setInterval(()=>{
+     document.body.dataset.changes=++changes;
+     if(changes===30)clearInterval(timer);
+    },50);
+   });
+   const args={target:{surface:"page"},witnesses:[{role:"heading",name:"Preferences"}]};
+   assert.equal((await ui.ready({...args,wait_ms:600})).data.state,"STILL_LOADING");
+   assert.equal((await ui.ready({...args,wait_ms:5000})).data.state,"READY");
+   assert.equal(await page.locator("body").getAttribute("data-changes"),"30");
+  });
+ }finally{await app.close();}
 });

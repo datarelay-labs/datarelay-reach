@@ -21,7 +21,8 @@ const tools=[
  ["ready","Check whether the current page contains the requested visible elements",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
      role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),
-     name:text,selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000}})],
+     name:text,selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000},
+   quiet_ms:{type:"integer",minimum:0,maximum:2000}},["target","witnesses","wait_ms"])],
  ["preview","View a masked image of the current browser viewport",model()],
  ["scroll","Scroll the current browser viewport",model({pixels:{type:"integer",minimum:-2000,maximum:2000}})],
  ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as an original device-pixel PNG. For element capture, supply its current observation revision and reference.",

@@ -14,7 +14,17 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  const pending=new Map();
  const onRequest=request=>{if(!ignoredTypes.has(request.resourceType()))pending.set(request,now());};
  const onDone=request=>{pending.delete(request);};
- page.on("request",onRequest);page.on("requestfinished",onDone);page.on("requestfailed",onDone);
+ // A navigating frame abandons its own subresource requests; Chromium does not always report them as finished or
+// failed, so they would otherwise count as in flight until the stale cutoff.
+const onNavigated=frame=>{
+  for(const request of [...pending.keys()]){
+   if(request.resourceType()==="document")continue;
+   let owner=null;
+   try{owner=request.frame();}catch{}
+   if(owner===null||owner===frame)pending.delete(request);
+  }
+ };
+ page.on("request",onRequest);page.on("requestfinished",onDone);page.on("requestfailed",onDone);page.on("framenavigated",onNavigated);
  const inFlight=()=>{
   const cutoff=now()-staleRequestMs;
   let count=0;
@@ -67,7 +77,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  }
 
  function dispose(){
-  page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onDone);
+  page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onDone);page.off("framenavigated",onNavigated);
   pending.clear();
  }
  return Object.freeze({begin,settle,inFlight,dispose});

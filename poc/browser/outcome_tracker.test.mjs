@@ -97,3 +97,21 @@ test("dispose detaches the listeners", async()=>{
   assert.equal(tracker.inFlight(),0);
  });
 });
+
+test("a navigating frame abandons its own unfinished subresource requests", async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter(),main={},other={};
+ page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false});
+ page.url=()=>"https://fixture.invalid/";
+ const request=(type,frame)=>({resourceType:()=>type,frame:()=>frame});
+ const tracker=createOutcomeTracker(page);
+ const image=request("image",main),font=request("font",main),foreign=request("fetch",other),document=request("document",main);
+ for(const item of [image,font,foreign,document])page.emit("request",item);
+ assert.equal(tracker.inFlight(),4);
+ page.emit("framenavigated",main);
+ assert.equal(tracker.inFlight(),2,"only the navigating frame's subresources are dropped");
+ page.emit("requestfinished",foreign);page.emit("requestfinished",document);
+ assert.equal(tracker.inFlight(),0);
+ tracker.dispose();
+ assert.equal(page.listenerCount("framenavigated"),0);
+});
