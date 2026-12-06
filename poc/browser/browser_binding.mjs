@@ -21,7 +21,7 @@ import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions,
-  restoreState,onRestoreResult}){
+  restoreState,onRestoreResult,beforeIdleClose}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
@@ -130,7 +130,10 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      try{
        if(cookies.length)await context.addCookies(cookies);
        if(items.length)await context.addInitScript(restoreLocalStorage,items);
-     }catch{throw Error("Browser session state could not be applied");}
+     }catch{
+       await onRestoreResult?.({outcome:"FAILED"});
+       throw Object.assign(Error("Browser session state could not be applied"),{code:"SESSION_STATE_APPLY_FAILED"});
+     }
      requireActive();
    }
    note("browser_started");
@@ -146,7 +149,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    if(!tabs)for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,
+   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,validateDownload,context,tabs,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
@@ -209,7 +212,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        restored=await binding.restoreSession();
      }catch{}
      try{await onRestoreResult?.({outcome:restored?"RESTORED":"FAILED"});}catch{}
-     requireActive();
+     if(restored||signal?.aborted)requireActive();
    }
    const reauthenticate=async verify=>{
    requireActive();

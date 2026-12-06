@@ -6,7 +6,7 @@ export const registeredSiteLimit=50;
 export const siteAliasLimit=300;
 const invalid=()=>({status:"INVALID_INPUT"});
 
-export function createSiteRegistry({directory,dpPolicy,identity,clock=Date.now}){
+export function createSiteRegistry({directory,dpPolicy,identity,clock=Date.now,removeState}){
  mkdirSync(directory,{recursive:true,mode:0o700});
  const info=lstatSync(directory);
  if(!info.isDirectory()||(info.mode&0o077)!==0)throw Error("Invalid site registry directory permissions");
@@ -89,6 +89,10 @@ export function createSiteRegistry({directory,dpPolicy,identity,clock=Date.now})
    try{
      if(changing.has(site.site_id)&&!await close(site.site_id))return {status:"OUTCOME_UNKNOWN"};
      if(identity(member)!==key||!current()||!unchanged())return {status:"SITE_UNAVAILABLE"};
+     if(changing.has(site.site_id)&&removeState){
+       try{await removeState(member,site.site_id);}catch{return {status:"OUTCOME_UNKNOWN"};}
+       if(identity(member)!==key||!current()||!unchanged())return {status:"SITE_UNAVAILABLE"};
+     }
      save(member,list(member).flatMap(row=>row.site_id===site.site_id?(next?[next]:[]):[row]));
      return next?{status:"OK",site:next}:{status:"OK",site_id:site.site_id};
    }finally{changing.delete(site.site_id);}

@@ -4,6 +4,11 @@ import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 // sources contain no route, label or control registration for either. Server-side counters prove effects; tool
 // results alone are never the evidence. Not a real DP: real product effects stay separate (G06).
 import {test} from "node:test";
+import {mkdtemp,readdir,rm} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {createSiteRegistry} from "../mcp/site_registry.mjs";
+import {openSessionPersistence} from "../mcp/browser_mcp_server.mjs";
 import assert from "node:assert/strict";
 import https from "node:https";
 import express from "../mcp/node_modules/express/index.js";
@@ -1191,6 +1196,94 @@ test("UB14 Chromium sessions survive repeated reconnect, with site-local logout,
  assert.equal((await api.call("logout",{site_id:firstSite})).status,"OK");
  assert.equal((await api.call("auth_status",{site_id:firstSite})).state,"closed_logout");
  assert.equal(existsSync(first.profile),false);
+});
+
+test("UB14 registered native login survives idle and workspace restart and native logout deletes the snapshot",{timeout:90000},async t=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-session-fixture-"));
+ const app=await startApp("a",undefined,{signIn:true});
+ const member="fixture",resource="https://service.test/mcp",owner="fixture-connection";
+ const validateSite=async origin=>({origin,pin:app.pin,connectAddress:"127.0.0.1",source:"ca"});
+ const registry=createSiteRegistry({directory:join(directory,"registry"),dpPolicy:{validateSite},identity:()=>member});
+ const {sites:[record]}=await registry.add(member,[{kind:"generic",origin:app.origin}]);
+ const stateDirectory=join(directory,"state");
+ let workspace,viewer,client,server,primary;
+ t.after(async()=>{
+   await client?.close();
+   await server?.close();
+   await workspace?.close();
+   await app.close();
+   await rm(directory,{recursive:true,force:true});
+ });
+ const files=()=>readdir(join(stateDirectory,createHash("sha256").update(member).digest("hex")));
+ const prepare=async({profile,signal,onEnded,beforeIdleClose,restoreState,onRestoreResult,onViewer})=>{
+   return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
+     generic:true,registeredSite:true,policyProfile:"universal",signal,loginTtlMs:20000,sessionTtlMs:null,
+     idleTtlMs:4000,onClosed:onEnded,beforeIdleClose,restoreState,onRestoreResult,
+     attachHuman:async lease=>{
+       viewer=lease;
+       onViewer?.(new URL("/native-login/"+randomUUID()+"/",resource).href);
+       return {revoke:async()=>true,close:async()=>{}};
+     }});
+ };
+ async function freshWorkspace(){
+   const sessionPersistence=await openSessionPersistence({directory:stateDirectory,registry,memberIds:()=>[member],
+     periodicMs:30000,maxAgeMs:60000});
+   workspace=createBrowserWorkspace({owner,member,resource,registry,sessionPersistence,prepareRegistered:prepare,siteLifecycle:true});
+ }
+ await freshWorkspace();
+ const activation=await workspace.registered.activate(record.site_id);
+ const opened=workspace.beginSite({connection:owner,member,request:new URL(activation.login_url).searchParams.get("request"),
+   profile:await registry.prepare(record),prepare});
+ assert.ok(await opened.binding);
+ await viewer.page.locator('input[name="answer"]').fill("fixture-password");
+ await viewer.page.getByRole("button",{name:"Continue"}).click();
+ await viewer.page.getByRole("heading",{name:"Verification code"}).waitFor();
+ await viewer.page.locator('input[name="answer"]').fill("314159");
+ await viewer.page.getByRole("button",{name:"Continue"}).click();
+ await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
+ assert.equal(await opened.verify(()=>viewer.returnControl()),true);
+ primary=workspace.resolve(record.site_id,undefined,false).site;
+ assert.deepEqual(await files(),[record.site_id+".enc"]);
+ async function reconnect(){
+   await client?.close();
+   await server?.close();
+   const binding=await primary.binding;
+   ({server}=await createReadMcpServer(binding.proof,{workspace,primarySite:primary,browserUi:binding.ui,
+     policyProfile:"universal",browserControlAvailable:binding.browserControlAvailable}));
+   const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+   client=new Client({name:"ub14-session-state",version:"1"});
+   await server.connect(serverTransport);
+   await client.connect(clientTransport);
+ }
+ const call=async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+ await reconnect();
+ const firstPage=viewer.page;
+ const end=Date.now()+10000;
+ while(!firstPage.isClosed()&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,50));
+ assert.equal(firstPage.isClosed(),true);
+ await reconnect();
+ const restored=await call("browser_navigate",{site_id:record.site_id,surface:"page",path:"/inventory"});
+ assert.equal(restored.status,"OK");
+ await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
+ assert.equal(app.state.completedSignIns,1);
+
+ await client.close();
+ await server.close();
+ await workspace.close();
+ await freshWorkspace();
+ assert.equal((await workspace.registered.activate(record.site_id)).auth_state,"ready");
+ await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
+ assert.equal(app.state.completedSignIns,1);
+
+ primary=workspace.resolve(record.site_id,undefined,false).site;
+ await reconnect();
+ assert.equal(await viewer.page.evaluate(async()=> (await fetch("/fixture-logout",{method:"POST"})).status),204);
+ assert.equal((await call("logout",{site_id:record.site_id})).status,"OK");
+ assert.deepEqual(await files(),[]);
+ const signedOut=await call("browser_navigate",{site_id:record.site_id,surface:"page",path:"/inventory"});
+ assert.equal(signedOut.status,"AUTH_REQUIRED");
+ assert.ok(signedOut.login_url);
+ assert.deepEqual(await files(),[]);
 });
 
 test("UB01 A01–A05 action outcomes distinguish routes, documents, no-ops and selection readback",{timeout:60000},async()=>{

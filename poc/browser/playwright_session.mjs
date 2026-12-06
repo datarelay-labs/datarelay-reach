@@ -7,13 +7,14 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
+import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
@@ -23,6 +24,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
+  let preserve=false;
   let reviewGeneration=randomUUID();
   let clientEpoch=0,initializationRecovery="SKIPPED";
   let stopTracking;
@@ -36,7 +38,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     // A verified human sign-in can also be logged out when the member
     // cancels before hand-back. A late proof cannot publish a binding.
     try{
-      if(fingerprint||humanFingerprint)await logoutOnce();
+      if(!preserve&&(fingerprint||humanFingerprint))await logoutOnce();
     }finally{
       await closeBrowser();
     }
@@ -57,16 +59,26 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }
   function deadline(ms,reason="error"){
     clearTimeout(timer);
-    timer=setTimeout(()=>browserClosed(reason),ms);
+    const scheduled=setTimeout(async()=>{
+      if(reason==="idle"&&beforeIdleClose&&phase==="AI"){
+        let saved=false;
+        try{saved=await beforeIdleClose({captureState,sessionExpiresAt});}catch{}
+        if(timer!==scheduled||phase!=="AI")return;
+        preserve=saved===true&&absoluteEnd>Date.now();
+      }
+      browserClosed(reason);
+    },ms);
+    timer=scheduled;
     timer.unref?.();
   }
   // Inactivity limit (service mode): only real tool use counts. Background proof
   // polling (`status`) never extends a session. Optional absolute limits and
   // native/OAuth revocation still end the binding.
+  const expiryReason=beforeIdleClose?"expired":"error";
   function touch(){
     if(idleTtlMs===null||phase!=="AI")return;
     const remaining=absoluteEnd-Date.now();
-    deadline(Math.max(1,Math.min(idleTtlMs,remaining)),idleTtlMs<remaining?"idle":"error");
+    deadline(Math.max(1,Math.min(idleTtlMs,remaining)),idleTtlMs<remaining?"idle":expiryReason);
   }
   const markActivity=fn=>async(...args)=>{
     const result=await fn(...args);
@@ -333,11 +345,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
           }
           reviewedScope?.enableOrdinary(result.tenant_digest);
         }
+        if(restoredExpiresAt!==undefined&&restoredExpiresAt<=Date.now())return false;
         onControlVerified();
         phase="AI";
-        if(!absoluteEnd)absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
+        if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();
-        deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":"error");
+        deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
         return true;
       }catch{return false;}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
@@ -345,8 +358,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return handBack;
   }
   async function restoreSession(){
+    if(restoredExpiresAt!==undefined&&restoredExpiresAt<=Date.now())return false;
+    if(generic){
+      const {count,denial}=await protectedBrowserView(page,{universal:true});
+      if(denial||count!==0)return false;
+    }
     return await humanReady(page)&&await returnControl(page);
   }
+  const sessionExpiresAt=()=>absoluteEnd;
   async function captureState(){
     if(phase!=="AI")return null;
     const epoch=clientEpoch;
@@ -446,7 +465,10 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    returnControl,restoreSession,captureState,dispose,logoutCurrent:async()=>{
+    returnControl,restoreSession,captureState,dispose,
+    ...(beforeIdleClose?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
+    logoutCurrent:async()=>{
+    preserve=false;
     await dispose();
     return logoutResult??unknown();
   }});

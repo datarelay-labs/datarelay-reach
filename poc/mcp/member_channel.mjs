@@ -71,7 +71,9 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     !captureSurfaces.every(value=>typeof value==="string"&&/^[a-z_]{1,32}$/u.test(value)))throw bad();
  try{const base=new URL(origin);if(base.protocol!=="https:"||base.origin!==origin)throw bad();}catch{throw bad();}
  let roster=parseRoster(members);
- const registry=registryDirectory&&createSiteRegistry({directory:registryDirectory,dpPolicy,identity:member=>roster.get(member),clock});
+ let persistence;
+ const registry=registryDirectory&&createSiteRegistry({directory:registryDirectory,dpPolicy,identity:member=>roster.get(member),clock,
+  removeState:(member,siteId)=>persistence?.store.remove({member,siteId})});
  let workingSites;
  const primary=member=>registry?.list(member)[0];
  const decoy=digest("not-a-member");
@@ -269,7 +271,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
 
  return Object.freeze({
   ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,registry,...options})}:{}),
-  ...(registry?{registry,attachWorkingSites:sites=>{workingSites=sites;}}:{}),
+  ...(registry?{registry,registryDirectory,attachSessionPersistence:value=>{persistence=value;},
+    revokeSessionState:member=>persistence?.store.removeMember(member),attachWorkingSites:sites=>{workingSites=sites;}}:{}),
   resolveDestination:dpPolicy.resolveDestination,
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,

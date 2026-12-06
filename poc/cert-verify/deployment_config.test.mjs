@@ -23,7 +23,7 @@ test("configuration loader rejects nonregular, oversized and malformed files",as
  const d=await mkdtemp(join(tmpdir(),"isoc-config-"));
  try{
   const p=join(d,"valid.json");await writeFile(p,JSON.stringify(base));
-  assert.deepEqual(await readDeploymentConfig(p),base);
+  assert.deepEqual(await readDeploymentConfig(p),validateDeploymentConfig(base));
   const link=join(d,"link.json");await symlink(p,link);
   await assert.rejects(readDeploymentConfig(link),{code:"INVALID_DEPLOYMENT_CONFIG"});
   await assert.rejects(readDeploymentConfig(d),{code:"INVALID_DEPLOYMENT_CONFIG"});
@@ -111,4 +111,28 @@ test("configured Playwright preflight reports prerequisites without opening an o
    await assert.rejects(openConfiguredPlaywrightRuntime({...base,port}),/Trusted Playwright controller configuration required/);
    assert.equal(s.listening,true);
  }finally{await new Promise(r=>s.close(r));}
+});
+
+
+test("session state settings default off and validate independent paths and intervals",()=>{
+ assert.deepEqual(validateDeploymentConfig(base).sessionState,{enabled:false,maxAgeMs:86400000,periodicMs:60000});
+ const sessionState={enabled:true,directory:"/var/lib/isoc/session-state",maxAgeMs:1000,periodicMs:100};
+ assert.deepEqual(validateDeploymentConfig({...base,sessionState}).sessionState,sessionState);
+ for(const state of [null,[],{enabled:1},{directory:"relative"},{directory:""},{directory:12},
+   {directory:"/bad\u0000dir"},{periodicMs:0},{periodicMs:2147483648},{maxAgeMs:-1},{maxAgeMs:1.5},{key:"reserved"}])
+   assert.throws(()=>validateDeploymentConfig({...base,sessionState:state}),{code:"INVALID_DEPLOYMENT_CONFIG"});
+});
+
+test("enabled session state fails before runtime start when its directory or key is unusable",async()=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-state-config-"));
+ try{
+   const ownerChannel={registry:{list:()=>[]},memberIds:()=>[]};
+   const file=join(directory,"not-a-directory");
+   await writeFile(file,"");
+   const start=path=>openConfiguredPlaywrightRuntime({...base,sessionState:{enabled:true,directory:path}},{ownerChannel});
+   await assert.rejects(start(file),{code:"INVALID_SESSION_STATE_CONFIG"});
+   await rm(file);
+   await writeFile(join(directory,"state.key"),randomBytes(32),{mode:0o644});
+   await assert.rejects(start(directory),{code:"INVALID_SESSION_STATE_CONFIG"});
+ }finally{await rm(directory,{recursive:true,force:true});}
 });

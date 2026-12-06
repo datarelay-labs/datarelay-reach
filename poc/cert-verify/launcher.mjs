@@ -92,6 +92,11 @@ export function diagnosticLogger(write){
    write(JSON.stringify({event:event.kind,reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,code:typeof event.code==="string"?event.code.slice(0,64):undefined}));
    return;
  }
+  if(event?.kind==="session_state"){
+   if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
+     write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id}));
+   return;
+  }
   if(event?.kind==="viewer"){
    // Viewer lifecycle: a fixed reason and numeric counters only.
    const record={event:"viewer",reason:typeof event.reason==="string"?event.reason.slice(0,32):undefined};

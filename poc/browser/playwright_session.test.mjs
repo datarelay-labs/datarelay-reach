@@ -480,3 +480,36 @@ test("capture reads scoped storage only in AI phase and tolerates snapshot failu
  }finally{await binding.dispose();}
  assert.equal(await binding.captureState(),null);
 });
+
+test("DP idle persistence captures before teardown and preserves the upstream login",async()=>{
+ const cookie={name:"sid",value:"synthetic",domain:"fixture.invalid",path:"/",expires:-1};
+ let captured;
+ const {binding,state}=fixture({idleTtlMs:20,context:{storageState:async()=>({cookies:[cookie],origins:[]})},
+   beforeIdleClose:async handle=>{captured=await handle.captureState();return !!captured;}});
+ const cleanup=once(state.notifications,"cleanup");
+ const keepAlive=setTimeout(()=>{},1000);
+ try{
+   assert.equal(await binding.returnControl(),true);
+   await cleanup;
+   assert.equal(captured.cookies.length,1);
+   assert.equal(state.auth,true);
+   assert.equal(state.evaluations.includes("logout"),false);
+ }finally{clearTimeout(keepAlive);await binding.dispose();}
+});
+
+test("DP restore retains the earlier absolute deadline and explicit logout still reaches the native session",async()=>{
+ const restoredExpiresAt=Date.now()+10000;
+ const {binding,state}=fixture({restoredExpiresAt,beforeIdleClose:async()=>false});
+ try{
+   assert.equal(await binding.restoreSession(),true);
+   assert.equal(binding.sessionExpiresAt(),restoredExpiresAt);
+   binding.preserveSession();
+   assert.equal((await binding.logoutCurrent()).native_logout_verified,true);
+   assert.equal(state.auth,false);
+ }finally{await binding.dispose();}
+ const expired=fixture({restoredExpiresAt:Date.now()-1});
+ try{
+   assert.equal(await expired.binding.restoreSession(),false);
+   assert.deepEqual(expired.state.evaluations,[]);
+ }finally{await expired.binding.dispose();}
+});

@@ -1,5 +1,7 @@
 // Shared deployment candidate: operator-owned, secret-free configuration.
 // No authentication fallback, product endpoint, public bind or dynamic code.
+import {isAbsolute,join} from "node:path";
+import {openSessionPersistence} from "../mcp/browser_mcp_server.mjs";
 import {createServer} from "node:net";
 import {access,open,statfs,constants} from "node:fs/promises";
 import {createRequire} from "node:module";
@@ -15,7 +17,7 @@ const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection","sessionState"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if((Object.hasOwn(raw,"idleTtlMs")&&(!Number.isSafeInteger(raw.idleTtlMs)||raw.idleTtlMs<1||raw.idleTtlMs>2147483647))||
     (["maxSitesPerConnection","maxActiveSitesPerConnection"].some(key=>Object.hasOwn(raw,key)&&(!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>20)))||
     (Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
@@ -27,7 +29,15 @@ export function validateDeploymentConfig(raw){
    if(u.href!==raw.resource||u.protocol!=="https:"||u.username||u.password||u.search||u.hash||/[?#]/u.test(raw.resource)||u.pathname!=="/mcp")throw invalid();
    createRedirectPolicy(raw.redirects);
  }catch{throw invalid();}
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+ const state=Object.hasOwn(raw,"sessionState")?raw.sessionState:{};
+ if(!state||Object.getPrototypeOf(state)!==Object.prototype||
+    Object.keys(state).some(key=>!["enabled","directory","maxAgeMs","periodicMs"].includes(key)))throw invalid();
+ const {enabled=false,directory,maxAgeMs=24*60*60*1000,periodicMs=60000}=state;
+ if(typeof enabled!=="boolean"||
+    (directory!==undefined&&(typeof directory!=="string"||!isAbsolute(directory)||/[\x00-\x1f\x7f]/u.test(directory)))||
+    ![maxAgeMs,periodicMs].every(ms=>Number.isSafeInteger(ms)&&ms>0&&ms<=2147483647))throw invalid();
+ const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"idleTtlMs")?{idleTtlMs:raw.idleTtlMs}:{}),
    ...Object.fromEntries(["maxSitesPerConnection","maxActiveSitesPerConnection"].filter(key=>Object.hasOwn(raw,key)).map(key=>[key,raw[key]]))});
 }
@@ -85,7 +95,13 @@ export async function playwrightDeploymentPreflight(raw){
 
 export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs}={}){
  const c=validateDeploymentConfig(raw);
- return openPlaywrightRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
+ const parent=process.env.STATE_DIRECTORY||ownerChannel?.registryDirectory;
+ const persistence=c.sessionState.enabled?await openSessionPersistence({
+   ...c.sessionState,directory:c.sessionState.directory??(parent?join(parent,"session-state"):undefined),
+   registry:ownerChannel?.registry,memberIds:ownerChannel?.memberIds,onDiagnostic
+ }):null;
+ ownerChannel?.attachSessionPersistence?.(persistence);
+ return openPlaywrightRuntime({sessionPersistence:persistence,resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
      ...(c.idleTtlMs===undefined?{}:{idleTtlMs:c.idleTtlMs})},

@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {mkdtemp,readdir,rm,stat,copyFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {test} from "node:test";
+import {setTimeout as delay} from "node:timers/promises";
+import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createBrowserMcpServer,openSessionPersistence} from "./browser_mcp_server.mjs";
+import {createMemberChannel} from "./member_channel.mjs";
+
+const member="alice",resource="https://gateway.example.test/mcp",origin="https://app.example.test";
+const options={owner:"connection",member,resource};
+const secret="fixture-value-that-must-never-be-logged";
+const state=value=>({cookies:[{name:"sid",value,domain:"app.example.test",path:"/",expires:-1}],origins:[]});
+const key=(site,owner=member)=>({member:owner,siteId:site.site_id,origin:site.origin});
+const memberPath=(directory,owner)=>join(directory,createHash("sha256").update(owner).digest("hex"));
+
+async function setup(t,{periodicMs=60000,clock=Date.now,maxAgeMs=60000}={}){
+ const root=await mkdtemp(join(tmpdir(),"isoc-wiring-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const roster=[{id:member,codeHash:"a".repeat(64)},{id:"bob",codeHash:"b".repeat(64)}];
+ const validated=async origin=>({origin,pin:"fixture-pin",source:"ca"});
+ const channel=createMemberChannel({origin:new URL(resource).origin,members:roster,
+   dpPolicy:{validate:validated,validateSite:validated},loginTtlMs:60000,maxSessions:2,
+   genericEnabled:true,registryDirectory:join(root,"registry")});
+ const {registry}=channel;
+ const {sites:[first,second]}=await registry.add(member,[
+   {origin,kind:"dp",alias:"first",account:"a"},{origin,kind:"dp",alias:"second",account:"b"}
+ ]);
+ const {sites:[other]}=await registry.add("bob",[{origin,kind:"dp",account:"a"}]);
+ const directory=join(root,"state"),diagnostics=[];
+ const settings={directory,registry,memberIds:channel.memberIds,maxAgeMs,periodicMs,onDiagnostic:event=>diagnostics.push(event)};
+ const persistence=await openSessionPersistence(settings);
+ const saves=[];
+ const store={...persistence.store,save:async data=>{const result=await persistence.store.save(data);saves.push(data.siteId);return result;}};
+ channel.attachSessionPersistence(persistence);
+ const build=extra=>createBrowserWorkspace({...options,registry,now:clock,
+   sessionPersistence:{...persistence,store},...extra});
+ const files=async(owner=member)=>(await readdir(memberPath(directory,owner)).catch(error=>{
+   if(error.code==="ENOENT")return [];
+   throw error;
+ })).sort();
+ const seed=(site,owner=member)=>persistence.store.save({...key(site,owner),state:state(secret)});
+ return {channel,registry,first,second,other,store,directory,build,files,seed,saves,diagnostics,settings,roster};
+}
+
+function fake(initialPhase="human"){
+ let phase=initialPhase,value=secret,captures=0;
+ const status=async()=>({authenticated:phase==="ai",current_user_read:phase==="ai"});
+ return {
+   policyProfile:"universal",proof:{status,compareVisibleIdentifier:status},
+   dispose:async()=>{phase="closed";}, captureState:async()=>{captures++;return phase==="ai"?state(value):null;},
+   captures:()=>captures, phase:next=>{phase=next;}, rotate:next=>{value=next;}
+ };
+}
+async function begin(f,workspace,record,handle){
+ const activated=await workspace.registered.activate(record.site_id);
+ assert.ok(activated.login_url);
+ const profile=await f.registry.prepare(record);
+ let wiring;
+ const begun=workspace.beginSite({connection:options.owner,member,request:new URL(activated.login_url).searchParams.get("request"),profile,
+   prepare:async value=>{wiring=value;return handle;}});
+ assert.ok(begun);
+ await begun.binding;
+ return {...begun,wiring,handBack:()=>begun.verify(async()=>{handle.phase("ai");return true;})};
+}
+
+test("restore uses the registered binding and failed proof drops only its file and reports a login link",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);await f.seed(f.second);await f.seed(f.other,"bob");
+ const handles=[];
+ let outcome="RESTORED";
+ const workspace=f.build({prepareRegistered:async({restoreState,onRestoreResult,onViewer})=>{
+   assert.equal(restoreState.cookies[0].value===secret,true);
+   await onRestoreResult({outcome});
+   const handle=fake(outcome==="RESTORED"?"ai":"human");
+   handles.push(handle);
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return handle;
+ }});
+ const before=await f.files(),bob=await f.files("bob");
+ assert.equal(before.length,2);
+ assert.equal((await workspace.registered.activate(f.first.site_id)).auth_state,"ready");
+ assert.equal(workspace.resolve(f.first.site_id,undefined,false)?.site.phase,"ai");
+ assert.equal(await workspace.closeSite(f.first.site_id,"closed_idle"),true);
+ assert.deepEqual(await f.files(),before);
+ outcome="FAILED";
+ const result=await workspace.registered.activate(f.first.site_id);
+ assert.equal(result.status,"AUTH_REQUIRED");
+ assert.match(result.login_url,/^https:\/\/gateway\.example\.test\/native-login\//u);
+ assert.equal(workspace.resolve(f.first.site_id,undefined,false),null);
+ assert.deepEqual(await f.files(),[f.second.site_id+".enc"]);
+ assert.deepEqual(await f.files("bob"),bob);
+ assert.equal(handles.at(-1).captures(),0);
+ await workspace.close();
+});
+
+test("hand-back, periodic cookie change, native idle, eviction and shutdown save once per trigger",async t=>{
+ const f=await setup(t,{periodicMs:20});
+ const workspace=f.build({capacity:1});
+ const handle=fake();
+ const first=await begin(f,workspace,f.first,handle);
+ await delay(50);
+ assert.equal(handle.captures(),0);
+ assert.equal(await first.handBack(),true);
+ assert.deepEqual(f.saves,[f.first.site_id]);
+ await delay(60);
+ assert.deepEqual(f.saves,[f.first.site_id]);
+ handle.rotate("rotated");
+ for(let attempt=0;f.saves.length<2&&attempt<50;attempt++)await delay(10);
+ assert.deepEqual(f.saves,[f.first.site_id,f.first.site_id]);
+ await delay(60);
+ assert.equal(f.saves.length,2);
+ assert.equal(await first.wiring.beforeIdleClose(handle),true);
+ await workspace.nativeEnded(workspace.resolve(f.first.site_id,undefined,false).site,"idle");
+ assert.equal(f.saves.length,3);
+ const reconnect=await begin(f,workspace,f.first,fake());
+ assert.equal(reconnect.wiring.restoreState.cookies[0].value,"rotated");
+ assert.equal(await reconnect.handBack(),true);
+ const second=await begin(f,workspace,f.second,fake());
+ assert.deepEqual(f.saves.slice(3),[f.first.site_id,f.first.site_id]);
+ assert.equal(await second.handBack(),true);
+ await workspace.close();
+ assert.deepEqual(f.saves.slice(5),[f.second.site_id,f.second.site_id]);
+});
+
+test("human phase cannot write even if a handle returns data, null after AI preserves the existing file",async t=>{
+ const f=await setup(t,{periodicMs:10});
+ await f.seed(f.first);
+ const workspace=f.build();
+ const handle=fake("ai");
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.wiring.beforeIdleClose(handle),false);
+ await delay(30);
+ assert.deepEqual(f.saves,[]);
+ assert.equal(handle.captures(),0);
+ assert.equal(await site.handBack(),true);
+ handle.phase("human");
+ await delay(35);
+ await workspace.close();
+ assert.deepEqual(f.saves,[f.first.site_id]);
+ assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
+});
+
+test("native logout, offline revoke, site removal and roster removal isolate files",async t=>{
+ const f=await setup(t);
+ for(const [record,owner] of [[f.first,member],[f.second,member],[f.other,"bob"]])await f.seed(record,owner);
+ let workspace=f.build();
+ const first=await begin(f,workspace,f.first,fake());
+ await first.handBack();
+ const primary=workspace.resolve(f.first.site_id,undefined,false).site;
+ const api=createBrowserMcpServer(null,{workspace,primarySite:primary,browserControlAvailable:()=>true,policyProfile:"universal"});
+ const bob=await f.files("bob");
+ assert.equal((await f.files()).length,2);
+ const result=await api.handlers.callTool({params:{name:"logout",arguments:{site_id:f.first.site_id}}});
+ assert.equal(JSON.parse(result.content[0].text).status,"OK");
+ assert.deepEqual(await f.files(),[f.second.site_id+".enc"]);
+ await workspace.close();
+ workspace=f.build();
+ assert.equal(await workspace.registered.close(f.second.site_id),true);
+ assert.deepEqual(await f.files(),[]);
+ await f.seed(f.first);await f.seed(f.second);
+ assert.equal((await f.registry.change(member,f.first.site_id,null)).status,"OK");
+ assert.deepEqual(await f.files(),[f.second.site_id+".enc"]);
+ assert.deepEqual(f.channel.reload([f.roster[1]]).ended,[member]);
+ await f.channel.revokeSessionState(member);
+ assert.deepEqual(await f.files(),[]);
+ assert.deepEqual(await f.files("bob"),bob);
+ await workspace.close();
+});
+
+test("activation deletes stale or expired snapshots and never restores a blob copied across identity scope",async t=>{
+ let now=Date.now();
+ const f=await setup(t,{clock:()=>now,maxAgeMs:100});
+ await f.seed(f.first);await f.seed(f.second);await f.seed(f.other,"bob");
+ const source=join(memberPath(f.directory,member),f.first.site_id+".enc");
+ const wrongSite=join(memberPath(f.directory,member),f.second.site_id+".enc");
+ const wrongOwner=join(memberPath(f.directory,"bob"),f.other.site_id+".enc");
+ await copyFile(source,wrongSite);
+ await copyFile(source,wrongOwner);
+ assert.equal(await f.store.load(key(f.second)),null);
+ assert.equal(await f.store.load(key(f.other,"bob")),null);
+ assert.equal(await f.store.load({...key(f.first),origin:"https://wrong.example.test"}),null);
+ assert.deepEqual(await f.files(),[]);
+ assert.deepEqual(await f.files("bob"),[]);
+ await f.store.save({...key(f.first),state:{...state(secret),nativeExpiresAt:now-1}});
+ const workspace=f.build();
+ const expired=await begin(f,workspace,f.first,fake());
+ assert.equal(expired.wiring.restoreState,undefined);
+ await expired.cancel();
+ await f.seed(f.first);
+ const reopened=f.build({sessionPersistence:{store:f.store,maxAgeMs:1,periodicMs:60000}});
+ await delay(10);
+ assert.equal((await begin(f,reopened,f.first,fake())).wiring.restoreState,undefined);
+ assert.deepEqual(await f.files(),[]);
+ await reopened.close();
+ await workspace.close();
+});
+
+test("startup enforces modes and removes snapshots of members missing on restart",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);await f.seed(f.other,"bob");
+ const mode=async path=>(await stat(path)).mode&0o777;
+ assert.equal(await mode(f.directory),0o700);
+ assert.equal(await mode(join(f.directory,"state.key")),0o600);
+ assert.equal(await mode(memberPath(f.directory,member)),0o700);
+ assert.equal(await mode(join(memberPath(f.directory,member),f.first.site_id+".enc")),0o600);
+ f.channel.reload([f.roster[0]]);
+ await openSessionPersistence(f.settings);
+ assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
+ assert.deepEqual(await f.files("bob"),[]);
+});
+
+test("capture and storage failures report fixed diagnostics, and public contexts never capture",async t=>{
+ const f=await setup(t);
+ const handle=fake("ai");
+ const publicSite=f.build();
+ publicSite.addPrimary({origin},Promise.resolve(handle),null,"ai");
+ await publicSite.close();
+ assert.equal(handle.captures(),0);
+ const workspace=f.build({sessionPersistence:{...f.settings,store:{...f.store,save:async()=>{throw Error(secret);}}}});
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.handBack(),true);
+ assert.deepEqual(f.diagnostics,[{kind:"session_state",outcome:"SAVE_FAILED",site_id:f.first.site_id}]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
+ await workspace.close();
+});
+
+test("a registered route reporting AUTH_REQUIRED stops later snapshots even while the binding can capture",async t=>{
+ const f=await setup(t,{periodicMs:10});
+ const workspace=f.build();
+ const handle=fake();
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.handBack(),true);
+ const route=workspace.resolve(f.first.site_id,undefined,false);
+ await workspace.track(route,()=>({isError:true,content:[{type:"text",text:'{"status":"AUTH_REQUIRED"}'}]}));
+ handle.rotate("changed-after-auth-required");
+ await delay(40);
+ await workspace.close();
+ assert.deepEqual(f.saves,[f.first.site_id]);
+ assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
+});

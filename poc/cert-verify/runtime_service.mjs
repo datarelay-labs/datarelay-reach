@@ -4,7 +4,7 @@
 import {openRemoteGateway} from "../mcp/remote_gateway.mjs";
 import {checkRustExecution,openRustExecution} from "./native_execution.mjs";
 function unavailable(code){const e=Error(code);e.code=code;return e;}
-export async function openNativeRuntime({resource,redirects,controller,port=0,maxSessions=1,maxSitesPerConnection,maxActiveSitesPerConnection,
+export async function openNativeRuntime({resource,redirects,controller,port=0,maxSessions=1,maxSitesPerConnection,maxActiveSitesPerConnection,sessionPersistence,
  approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,browserOperationTimeoutMs,
  nativeLoginWaitMs=30000,nativeLoginPollMs=500,consentResumeTtlMs=600000,browserConsent=false,rustProfile="debug",onDiagnostic=null}={}){
  if(!controller||["ready","approve","prepareNativeBinding","close"].some(k=>typeof controller[k]!=="function")||
@@ -38,10 +38,11 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    // ready only attests controller availability. Actual native identity is
    // independently checked before issuing a code and again before token.
    gateway=await openRemoteGateway({resource,redirects,port,maxSessions,maxSitesPerConnection,maxActiveSitesPerConnection,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,browserOperationTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
+     sessionPersistence,prepareRegistered:controller.prepareRegistered??null,revokeSessionState:controller.revokeSessionState,
      consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,siteConsentRouter:controller.siteConsentRouter??null,registry:controller.registry??null,attachWorkingSites:controller.attachWorkingSites??null,
      consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,approvedProfileKey:controller.approvedProfileKey??null,matchSiteProfile:controller.matchSiteProfile??null,
      approve:(request,context)=>controller.approve(request,context),
-     prepareNativeBinding:(request,onClosed)=>controller.prepareNativeBinding(request,onClosed),
+     prepareNativeBinding:(request,onClosed,options)=>controller.prepareNativeBinding(request,onClosed,options),
      createExecutionBackend:(binding,options)=>{runtimeStarts++;return openRustExecution(binding,{...options,profile:rustProfile});}});
    state="RUNNING";
    return Object.freeze({url:gateway.url,audit:()=>gateway.audit(),revokeMember:member=>gateway.revokeMember(member),stats:()=>Object.freeze({runtimeStarts}),

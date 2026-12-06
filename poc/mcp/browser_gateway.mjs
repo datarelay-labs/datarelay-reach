@@ -6,9 +6,9 @@ import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/serve
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
-import {createBrowserWorkspace,nativeSiteEndState} from "./browser_workspace.mjs";
+import {createBrowserWorkspace} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
@@ -33,7 +33,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  function attachWorkspace(entry,member,phase){
-   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxActiveSitesPerConnection,registry:typeof member==="string"?registry:null,requestTtlMs:siteRequestTtlMs,waitCleanup,
+   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxActiveSitesPerConnection,registry:typeof member==="string"?registry:null,requestTtlMs:siteRequestTtlMs,waitCleanup,sessionPersistence,prepareRegistered,
      siteLifecycle:!!siteConsentRouter&&typeof member==="string",
      onNoReady:()=>{if(entry.detached)void disposeNative(entry.owner);},
      reserve:()=>{if(closed||additionalSites>=maxAdditionalSites)return false;additionalSites++;return true;},
@@ -60,17 +60,17 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  function siteLifecycle(entry){return entry.workspace.siteLifecycle||entry.workspace.qualified();}
  function endPrimary(entry,reason){
-   if(siteLifecycle(entry))void entry.workspace.closeBinding(entry.primary,nativeSiteEndState(reason));
+   if(siteLifecycle(entry))void entry.workspace.nativeEnded(entry.primary,reason);
    else{
      void enrollment.revokeConnection(entry.owner).catch(()=>{});
      void disposeNative(entry.owner).catch(()=>{});
    }
  }
- async function disposeNative(owner){
+ async function disposeNative(owner,reason=closed?"shutdown":"disconnected"){
    const entry=native.get(owner);if(!entry)return;
    {const member=memberOf.get(owner);if(member!==undefined&&detached.get(member)===owner)detached.delete(member);}
    memberOf.delete(owner);entry.detached=false;
-   if(!entry.disposal)entry.disposal=entry.workspace.close().then(clean=>{
+   if(!entry.disposal)entry.disposal=entry.workspace.close(reason).then(clean=>{
      if(clean&&native.get(owner)===entry){
        native.delete(owner);
        if(terminalOwners.has(owner))void enrollment.revokeConnection(owner).catch(()=>{});
@@ -138,13 +138,13 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      if(!current())return false;
      if(waitForLogin&&signal&&nativeLoginWaitMs>0){
        const ready=await waitBindingReady(()=>current()?bindingReadiness(binding):null,{signal,timeoutMs:nativeLoginWaitMs,pollMs:nativeLoginPollMs});
-       if(ready&&current()){entry.primary.phase="ai";return true;}
+       if(ready&&current()){if(entry.primary.phase!=="ai")await entry.workspace.markReady(entry.primary);return current();}
        return false;
      }
      if(entry.primary.phase!=="ai")entry.primary.phase="verifying";
      const ready=await bindingReadiness(binding);
      const ok=current()&&ready===true;
-     if(ok){entry.adopted=false;entry.primary.phase="ai";}
+     if(ok){entry.adopted=false;if(entry.primary.phase!=="ai")await entry.workspace.markReady(entry.primary);}
      return ok;
    }catch{note("binding_failed");return false;}
  }
@@ -187,7 +187,8 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      try{profileKey=approvedProfileKey===null?adoptionKey(context.member):approvedProfileKey(request);}
      catch{profileKey=undefined;}
    }
-   const entry={owner,profileKey,binding:Promise.resolve().then(()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason)))};
+   const entry={owner,profileKey,binding:Promise.resolve().then(async()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason),
+     await entry.workspace.primaryOptions(entry.primary)))};
    attachWorkspace(entry,context.member,"human_login");
    native.set(owner,entry);preparing.add(owner);
    if(typeof context.member==="string")memberOf.set(owner,context.member);
@@ -205,7 +206,13 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    onRevoke:async(id,reason)=>{
      const entry=native.get(id);
      const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id)&&detach(id);
-     const cleanup=keep?null:disposeNative(id);
+     const revokeState=!closed&&!SOFT_REVOCATIONS.has(reason);
+     const member=memberOf.get(id);
+     const cleanup=keep?null:(async()=>{
+       await disposeNative(id,revokeState?"closed_revoked":undefined);
+       if(revokeState&&member&&sessionPersistence&&!terminalOwners.has(id))
+         await revokeSessionState(member);
+     })();
      const drain=http?.revokeOwner(id,{drainResponses:terminalOwners.has(id)});
      if(keep)entry.detachDrain=Promise.resolve(drain).catch(()=>{});
      try{await drain;}
@@ -324,6 +331,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        const owner=entry.owner;
        if(native.get(owner)!==entry)return;
        if(siteLifecycle(entry)){
+         if(reason==="LOGOUT_START"&&sessionPersistence){void entry.workspace.discardBindingState(entry.primary);return;}
          void entry.workspace.closeBinding(entry.primary,reason==="LOGOUT"?"closed_logout":"closed_error");
          return;
        }
@@ -357,7 +365,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
            if(native.get(owner)!==entry||entry.disposal||invalidOwners.has(owner))return false;
            terminalOwners.add(owner);
            invalidate("LOGOUT_START");
-           entry.browserLogout=disposeNative(owner).then(()=>{
+           entry.browserLogout=disposeNative(owner,"closed_logout").then(()=>{
              // Drain the terminal response even when cleanup could not be confirmed.
              void enrollment.revokeConnection(owner).catch(()=>{});
              return native.get(owner)!==entry;
@@ -366,7 +374,11 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
          return entry.browserLogout;
        }:undefined,
        logoutCurrent:typeof b.logoutCurrent==="function"?async()=>{
-         try{return await b.logoutCurrent();}finally{invalidate("DISPOSED");}
+         try{
+           const deleted=await entry.workspace.discardBindingState(entry.primary);
+           const result=await b.logoutCurrent();
+           return deleted?result:null;
+         }finally{invalidate("DISPOSED");}
        }:undefined,dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
@@ -395,6 +407,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      await Promise.allSettled(owners.map(async owner=>{
        try{await enrollment.revokeConnection(owner);}finally{await disposeNative(owner);}
      }));
+     if(sessionPersistence)await revokeSessionState(member);
      return owners.length;
    },
    close:async()=>{

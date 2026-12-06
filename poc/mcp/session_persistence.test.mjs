@@ -2,6 +2,7 @@
 // DP native session (the trusted browser signed in to the DP). Token refresh, parallel calls, a reconnect or a
 // lost grant must not end the DP session; only a real DP-session end, explicit logout, idle limit, removal of the
 // member, shutdown or a replayed refresh token (a security event) does.
+import "./session_persistence_wiring.test.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";

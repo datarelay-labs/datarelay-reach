@@ -182,3 +182,33 @@ test("UB12 trusted site allocation forwards the destination policy and opens an 
  assert.match(viewerUrl,/^https:\/\/fixture\.invalid\/native-login\/[0-9a-f-]{36}\/$/u);
  assert.equal(await binding.dispose(),true);
 });
+
+test("failed session restoration disposes the attempted browser and reopens a fresh trusted login",async t=>{
+ const resource="https://fixture.invalid/mcp",owner="fixture";
+ const profile={origin:"https://app.example",pin:"sha256//"+Buffer.alloc(32).toString("base64"),
+   connectAddress:"93.184.216.34",source:"ca",site_id:"fixture"};
+ const saved={cookies:[],origins:[]};
+ const opened=[],events=[];
+ const controller=createPlaywrightController({resource,policyProfile:"universal",loginTtlMs:5000,sessionTtlMs:30000,
+   authorizeOwner:async()=>owner,ownerChannelReady:async()=>true,admit:async()=>null,publishLogin:async()=>true,
+   siteConsent:()=>()=>{},
+   openBinding:async options=>{
+     opened.push(options);
+     if(options.restoreState){
+       assert.equal(options.restoreState,saved);
+       await options.onRestoreResult({outcome:"FAILED"});
+       return {dispose:async()=>{events.push("closed");}};
+     }
+     events.push("fresh");
+     return {dispose:async()=>{}};
+   }});
+ t.after(()=>controller.close());
+ const result=await controller.prepareRegistered({profile,owner,signal:new AbortController().signal,restoreState:saved,
+   onRestoreResult:async({outcome})=>{assert.equal(outcome,"FAILED");events.push("deleted");},
+   beforeIdleClose:async()=>false,verify:async()=>true,onEnded:()=>{},onViewer:()=>{}});
+ assert.ok(result);
+ assert.equal(opened.length,2);
+ assert.equal(opened[1].restoreState,undefined);
+ assert.equal(opened[1].beforeIdleClose,opened[0].beforeIdleClose);
+ assert.deepEqual(events,["deleted","closed","fresh"]);
+});

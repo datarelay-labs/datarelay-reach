@@ -25,6 +25,11 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+# Optional central.json setting for registered sites (disabled by default).
+# "sessionState": {"enabled": true, "maxAgeMs": 86400000, "periodicMs": 60000}
+# The default directory is $STATE_DIRECTORY/session-state. An optional absolute
+# "directory" must be writable by the service and private (0700).
+# The service creates and reuses a 0600 state.key in that directory.
 StateDirectory=isoc-mcp
 StateDirectoryMode=0700
 ReadWritePaths=/dev/shm

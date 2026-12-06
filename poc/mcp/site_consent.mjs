@@ -74,6 +74,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
      await site.cancel();
      return res.sendStatus(401);
     }
+    if((await site.restoration)===true)return res.redirect(303,"/native-login/member/");
     return res.redirect(303,viewerUrl);
    }catch{return page(res,"<h1>Site could not be opened</h1><p>Check the HTTPS origin and certificate.</p>",400);}
   }

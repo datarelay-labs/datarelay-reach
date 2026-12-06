@@ -1,3 +1,6 @@
+import {lstat,readdir} from "node:fs/promises";
+import {join} from "node:path";
+import {createSessionStateStore} from "../browser/session_state.mjs";
 import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/file_spool.mjs";
 // Private in-process SDK feasibility probe. No listener or session export.
 import {createHash,randomUUID} from "node:crypto";
@@ -8,6 +11,38 @@ import {siteAliasLimit} from "./site_registry.mjs";
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
+export async function openSessionPersistence({directory,registry,memberIds,maxAgeMs,periodicMs,onDiagnostic}){
+ try{
+   if(!directory||!registry||typeof memberIds!=="function")throw Error();
+   async function check(path,test,missing=false){
+     const info=await lstat(path).catch(error=>{
+       if(missing&&error.code==="ENOENT")return null;
+       throw error;
+     });
+     if(info&&!test(info))throw Error();
+   }
+   const key=join(directory,"state.key");
+   const privateDirectory=info=>info.isDirectory()&&(info.mode&0o777)===0o700;
+   const privateKey=info=>info.isFile()&&(info.mode&0o777)===0o600&&info.size===32;
+   await check(directory,privateDirectory,true);
+   await check(key,privateKey,true);
+   const store=await createSessionStateStore({directory});
+   await check(key,privateKey);
+   for(const entry of await readdir(directory,{withFileTypes:true})){
+     if(entry.name==="state.key")continue;
+     if(!/^[a-f0-9]{64}$/u.test(entry.name))throw Error();
+     await check(join(directory,entry.name),privateDirectory);
+   }
+   const registered=new Map(memberIds().map(member=>[
+     createHash("sha256").update(member).digest("hex"),new Set(registry.list(member).map(site=>site.site_id))
+   ]));
+   await store.sweep(hash=>registered.get(hash)??new Set());
+   return Object.freeze({store,maxAgeMs,periodicMs,onDiagnostic});
+ }catch{
+   throw Object.assign(Error("Invalid deployment configuration: session state directory or key is unusable"),
+     {code:"INVALID_SESSION_STATE_CONFIG"});
+ }
+}
 export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
@@ -363,7 +398,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    createSiteServer:async(binding,site)=>createBrowserMcpServer(binding.proof,{
      browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
      browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
-     ...(typeof binding.browserControlAvailable==="function"?{logoutBrowser:()=>workspace.closeBinding(site)}:{}),
+     ...(typeof binding.browserControlAvailable==="function"?{logoutBrowser:()=>workspace.closeBinding(site,"closed_logout")}:{}),
      initiallyAuthenticated:true,
      onInvalidated:()=>void workspace.closeBinding(site),onAudit:event=>onAudit({...event,site_id:site.id})
    },typeof binding.browserControlAvailable==="function"?null:adapter??null).handlers}):local;
@@ -402,12 +437,12 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    return children.get(site).child;
  }
  const stillLive=route=>!closed&&workspace.live(route);
- async function closeSite(id,reason){
+ async function closeSite(id,reason,implicit=false){
    const cleanup=workspace.closeSite(id,reason);
    if(!cleanup)return toolResult({status:"SITE_UNAVAILABLE"});
-   workspace.qualify();
+   if(!implicit)workspace.qualify();
    const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
-   return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",site_id:id});
+   return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
  }
  function annotate(result,{site,page},name){
    const scope={site_id:site.id,...(page===undefined?{}:{page_id:page})};
@@ -473,27 +508,40 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      return toolResult(result.site?{status:"OK",...registered.status(id)}:result);
    }
    if(["site_close","site_login","auth_status","authenticate","logout"].includes(name)){
-     if(site_id===undefined&&page_id===undefined&&id===primarySite.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id))return null;
+     if(site_id===undefined&&page_id===undefined&&id===primarySite.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id)&&(!workspace.canRestore||workspace.resolve(id,undefined,false)?.site===primarySite))return null;
      if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
        return toolResult({status:"INVALID_INPUT"});
      if(name==="site_close"||name==="logout"){
-       const clean=await (closeWorkspaceSite?closeWorkspaceSite(registered.close(id)):registered.close(id));
-       return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",site_id:id});
+       const cleanup=registered.close(id,name==="logout"?"closed_logout":"closed_revoked");
+       const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
+       return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
      }
-     if(name==="auth_status")return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
+     if(name==="auth_status"){
+       if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready"});
+       return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
+     }
      const result=await registered.activate(id,input.signed_out===true?"expired":name==="site_login"?"redo":undefined);
+     if(implicit&&workspace.canRestore){
+       const {site_id:_siteId,...output}=result;
+       if(output.status==="OK"&&output.auth_state!=="ready")output.login_url??=registered.loginLink(id);
+       return toolResult(output);
+     }
      return toolResult(result.status==="OK"&&result.auth_state!=="ready"&&!result.login_url?
        {...result,login_url:registered.loginLink(id)}:result);
    }
    async function requiresLogin(expired=false){
      const result=await registered.activate(id,expired?"expired":undefined);
-     return toolResult(result.status==="OK"?{status:"AUTH_REQUIRED",site_id:id,login_url:result.login_url??registered.loginLink(id)}:result);
+     return toolResult(["OK","AUTH_REQUIRED"].includes(result.status)?{status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:result.login_url??registered.loginLink(id)}:result);
    }
    const unavailable=()=>toolResult(implicit?{status:"ROUTE_UNAVAILABLE"}:{status:"ROUTE_UNAVAILABLE",site_id:id});
    if(current.auth_state!=="ready"){
-     if(kind!=="page"||implicit&&primarySite.reason&&primarySite.reason!=="closed_expired")
+     if(kind!=="page"||implicit&&primarySite.reason&&primarySite.reason!=="closed_expired"&&
+        !(workspace.canRestore&&primarySite.reason==="closed_idle"))
        return unavailable();
-     return requiresLogin();
+     const activated=await registered.activate(id);
+     if(activated.status!=="OK"||activated.auth_state!=="ready")
+       return toolResult(activated.status==="OK"||activated.status==="AUTH_REQUIRED"?
+         {status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:activated.login_url??registered.loginLink(id)}:activated);
    }
    const route=workspace.resolve(id,page_id,kind==="page",true);
    if(!route)return unavailable();
@@ -546,7 +594,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      if(name==="site_close"||name==="logout"&&(Object.hasOwn(args,"site_id")||workspace.siteLifecycle&&!workspace.qualified())){
        const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite.id);
        if(typeof id!=="string"||Object.keys(args).some(key=>key!=="site_id"))return toolResult({status:"INVALID_INPUT"});
-       return closeSite(id,name==="logout"?"closed_logout":"closed_revoked");
+       return closeSite(id,name==="logout"?"closed_logout":"closed_revoked",!!registered&&args.site_id===undefined);
      }
      const kind=browserRoute(name);
      const explicit=Object.hasOwn(args,"site_id")||Object.hasOwn(args,"page_id");
