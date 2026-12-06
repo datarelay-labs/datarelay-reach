@@ -110,6 +110,12 @@ $("panel").textContent="Overview of the application";load();`;
     '<button onclick="window.open()">Open blank tab</button><input aria-label="Opener text">'));
   app.get("/fixture-tab",(_req,res)=>res.type("html").send('<h1>Fixture popup</h1><input aria-label="Popup text">'));
  }
+ app.get("/adaptive-table",(_req,res)=>res.type("html").send(
+   '<!doctype html><title>Sensors</title><main><h1>Sensor inventory</h1><table><tr><th>Sensor</th></tr>'+
+   Array.from({length:3000},(_,index)=>`<tr><td>sensor-${index}</td></tr>`).join("")+"</table></main>"));
+ app.get("/adaptive-window",(_req,res)=>res.type("html").send(
+   '<!doctype html><title>Windowed sensors</title><div role="grid" aria-rowcount="1000">'+
+   Array.from({length:8},(_,index)=>`<div role="row" aria-rowindex="${index+401}"><span role="gridcell">sensor-${index+400}</span></div>`).join("")+"</div>"));
  const transfer=cfg.base+"/transfer";
  const zip=Buffer.from([0x50,0x4b,3,4,0,255,0,128]);
  const pcap=Buffer.from([0xd4,0xc3,0xb2,0xa1,2,0,4,0,255,0]);

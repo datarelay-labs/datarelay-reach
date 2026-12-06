@@ -1295,3 +1295,59 @@ test("UB04 readiness stays loading through a 1.5 second mutation burst",{timeout
   });
  }finally{await app.close();}
 });
+
+test("UB01 dense and virtualized tables stay readable through the universal binding",{timeout:60000},async t=>{
+ const app=await startApp("a");
+ try{
+   await withUniversalBinding(app,async({ui},viewer)=>{
+     assert.equal(await viewer.returnControl(),true);
+     assert.equal((await ui.navigate({surface:"page",path:"/adaptive-table"})).status,"OK");
+     for(const view of ["compact","interactive"]){
+       const observed=await ui.observe({view});
+       assert.equal(observed.status,"OK");
+       assert.deepEqual(observed.data.items,[]);
+       assert.equal(observed.data.truncated,true);
+       assert.equal(observed.data.reason,"dense_page");
+       assert.ok(observed.data.counts.dom_nodes>6000);
+       t.diagnostic(JSON.stringify({view,dom_nodes:observed.data.counts.dom_nodes,snapshot_ms:observed.data.snapshot_ms}));
+     }
+     const overview=await ui.observe({view:"overview"});
+     assert.equal(overview.status,"OK");
+     assert.equal(overview.data.counts.tables,1);
+     assert.ok(overview.data.headings.some(heading=>heading.text==="Sensor inventory"));
+     let result=await ui.observe({view:"rows"});
+     assert.equal(result.status,"OK");
+     assert.equal(result.data.rows.length,50);
+     assert.deepEqual(result.data.columns,["Sensor"]);
+     let index=0;
+     for(;;){
+       const {rows,row_cursor,total_rows,truncated,complete}=result.data;
+       assert.equal(total_rows,3000);
+       assert.equal(truncated,!complete);
+       for(const row of rows){
+         assert.deepEqual(row,{row_index:index,cells:[`sensor-${index}`]});
+         index++;
+       }
+       if(complete){
+         assert.equal(row_cursor,null);
+         break;
+       }
+       assert.ok(row_cursor);
+       result=await ui.observe({view:"rows",row_cursor,limit:200});
+       assert.equal(result.status,"OK");
+     }
+     assert.equal(index,3000);
+     const old=(await ui.observe({view:"rows"})).data.row_cursor;
+     assert.equal((await ui.navigate({surface:"page",path:"/adaptive-window"})).status,"OK");
+     assert.deepEqual(await ui.observe({view:"rows",row_cursor:old}),{status:"STALE_REFERENCE"});
+     const window=await ui.observe({view:"rows"});
+     assert.equal(window.status,"OK");
+     assert.equal(window.data.total_rows,1000);
+     assert.equal(window.data.rows.length,8);
+     assert.equal(window.data.virtualized,true);
+     assert.equal(window.data.complete,false);
+     assert.equal(window.data.truncated,true);
+     assert.equal(window.data.row_cursor,null);
+   });
+ }finally{await app.close();}
+});

@@ -12,7 +12,7 @@ test("universal snapshot projects a mixed page and refuses unavailable frame iso
  const origin="https://fixture.invalid";
  let credential=false,enumerable=true;
  const box={x:1,y:1,width:120,height:25};
- const page={url:()=>origin+"/preferences",mainFrame:()=>main,frames:()=>[main],
+ const page={url:()=>origin+"/preferences",evaluate:async()=>12,mainFrame:()=>main,frames:()=>[main],
   locator:selector=>selector==="iframe, frame"?{count:async()=>Number(!enumerable)}:
    {count:async()=>Number(credential),evaluateAll:async(_fn,limit)=>limit?[box]:true},
   ariaSnapshotJSON:async()=>[{role:"heading",name:"Preferences"},...(credential?
@@ -126,7 +126,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
  };
  const element={evaluate:async(fn,options)=>fn(control,options),ownerFrame:async()=>mainFrame,dispose:async()=>{}};
  const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
- const page={url:()=>origin+"/report",mainFrame:()=>mainFrame,
+ const page={url:()=>origin+"/report",evaluate:async()=>12,mainFrame:()=>mainFrame,
    locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector)),
      evaluateAll:async(_fn,limit)=>limit?[box]:true},
    ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",text:value,box}]};
@@ -550,7 +550,7 @@ test("generic actions report route, document and no-op facts and verify selectio
 test("unnamed semantic controls retain state and get bounded DOM hints",async()=>{
  const origin="https://fixture.invalid",box={x:1,y:2,width:35,height:22};
  const titles=["Title control "+"x".repeat(130),"ARIA control","SVG control"];
- const page={url:()=>origin+"/preferences",locator:selector=>{
+ const page={url:()=>origin+"/preferences",evaluate:async()=>12,locator:selector=>{
    const match=/^aria-ref=e([1-3])$/u.exec(selector);
    if(!match)return {count:async()=>0};
    const index=Number(match[1])-1;
@@ -567,4 +567,177 @@ test("unnamed semantic controls retain state and get bounded DOM hints",async()=
  assert.ok(result.data.items.every(item=>item.ref&&item.name===undefined));
  assert.deepEqual(result.data.items[0].box,box);
  assert.equal(result.data.items[0].disabled,true);
+});
+
+const adaptiveOrigin="https://fixture.invalid";
+const opaqueToken="12345678-1234-1234-1234-123456789abc";
+const adaptiveUi=(page,options={})=>createBrowserNavigation(page,adaptiveOrigin,async()=>({authenticated:true}),
+ {policyProfile:"universal",effectGate:createEffectGate(),...options});
+
+test("adaptive observe validates view-specific inputs before dispatch and preserves reviewed validation",async()=>{
+ const page={url:()=>adaptiveOrigin+"/home"};
+ const refuse=async()=>({authenticated:false});
+ const reviewed=createDpNavigation(page,adaptiveOrigin,refuse);
+ const universal=adaptiveUi(page);
+ const valid=[
+   {view:"compact"},{view:"interactive",since:opaqueToken},{view:"interactive",cursor:opaqueToken},
+   {view:"overview"},{view:"content"},{view:"content",revision:opaqueToken,offset:0},
+   {view:"rows"},{view:"rows",table:2,row_cursor:opaqueToken,limit:200},
+   {view:"region",ref:opaqueToken,revision:opaqueToken}
+ ];
+ const rejected=[
+   null,{},{view:["overview"]},{view:"detail"},{view:"compact",cursor:opaqueToken},{view:"interactive",since:opaqueToken,cursor:opaqueToken},
+   {view:"interactive",cursor:"bad"},{view:"overview",since:opaqueToken},{view:"content",offset:0},
+   {view:"content",offset:-1,revision:opaqueToken},{view:"content",limit:200},{view:"content",revision:null},
+   {view:"rows",table:0.5},{view:"rows",table:-1},{view:"rows",row_cursor:50},{view:"rows",limit:0},
+   {view:"rows",limit:201},{view:"rows",revision:opaqueToken},{view:"region",ref:opaqueToken},
+   {view:"region",ref:opaqueToken,revision:opaqueToken,offset:0},{view:"region",revision:opaqueToken},
+   {view:"overview",unknown:true},{view:"__proto__"}
+ ];
+ for(const input of rejected)assert.deepEqual(await universal.observe(input),{status:"INVALID_INPUT"},JSON.stringify(input));
+ const unauthenticated=createBrowserNavigation(page,adaptiveOrigin,refuse,
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ for(const input of valid)assert.deepEqual(await unauthenticated.observe(input),{status:"AUTH_REQUIRED"},JSON.stringify(input));
+ for(const input of valid.slice(2))assert.deepEqual(await reviewed.observe(input),{status:"INVALID_INPUT"});
+ for(const input of valid.slice(0,2))assert.deepEqual(await reviewed.observe(input),{status:"AUTH_REQUIRED"});
+});
+
+test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
+ let nodes=501,snapshots=0,budget,timeout=true;
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),evaluate:async()=>nodes,
+   async ariaSnapshotJSON(options){
+     snapshots++;
+     budget=options.timeout;
+     if(timeout)throw Object.assign(new Error("fixture canary error"),{name:"TimeoutError"});
+     return [{role:"heading",name:"Fixture"}];
+   }};
+ for(const [key,values] of Object.entries({snapshotBudgetMs:[999,30001,1000.5,null],denseNodeThreshold:[499,200001,500.5,null]}))
+   for(const value of values)assert.throws(()=>adaptiveUi(page,{[key]:value}),new RegExp(key));
+ const ui=adaptiveUi(page,{denseNodeThreshold:500,snapshotBudgetMs:1000});
+ for(const view of ["interactive","compact"]){
+   const dense=await ui.observe({view});
+   assert.equal(dense.status,"OK");
+   assert.deepEqual(dense.data.items,[]);
+   assert.equal(dense.data.reason,"dense_page");
+   assert.equal(dense.data.truncated,true);
+   assert.equal(dense.data.next_cursor,null);
+   assert.equal(dense.data.snapshot_ms,0);
+   assert.equal(dense.data.counts.dom_nodes,501);
+   assert.equal(dense.data.hint,"use overview, rows, content or region");
+ }
+ assert.equal(snapshots,0);
+ nodes=500;
+ const timed=await ui.observe({view:"interactive",since:opaqueToken});
+ assert.equal(timed.status,"OK");
+ assert.equal(timed.data.reason,"snapshot_budget");
+ assert.equal(timed.data.truncated,true);
+ assert.equal(timed.data.format,"full");
+ assert.ok(Number.isInteger(timed.data.snapshot_ms));
+ assert.doesNotMatch(JSON.stringify(timed),/fixture canary error/u);
+ assert.equal(snapshots,1);
+ assert.equal(budget,1000);
+ nodes=6001;
+ const defaultUi=adaptiveUi(page);
+ assert.equal((await defaultUi.observe({view:"compact"})).data.reason,"dense_page");
+ nodes=6000;
+ timeout=false;
+ const observed=await defaultUi.observe({view:"compact"});
+ assert.equal(observed.data.truncated,false);
+ assert.equal(observed.data.items[0].name,"Fixture");
+ assert.equal(budget,8000);
+ const reviewed=createDpNavigation(page,adaptiveOrigin,async()=>({authenticated:true}));
+ const reviewedResult=await reviewed.observe({view:"compact"});
+ assert.equal(reviewedResult.status,"OK");
+ assert.equal(budget,2000);
+ assert.equal(Object.hasOwn(reviewedResult.data,"counts"),false);
+});
+
+test("interactive cursor preserves one revision and references until replaced or expired",async t=>{
+ t.mock.method(Date,"now");
+ const now=Date.now();
+ const box={x:1,y:2,width:30,height:20};
+ const tree=Array.from({length:250},(_,i)=>({role:"button",ref:"e"+(i+1),name:"B"+i,box}));
+ const page={url:()=>adaptiveOrigin+"/home",evaluate:async()=>tree.length,ariaSnapshotJSON:async()=>tree,
+   locator:selector=>selector.startsWith("aria-ref=")?{count:async()=>1,isVisible:async()=>true,
+     elementHandle:async()=>({ownerFrame:async()=>page,dispose:async()=>{},
+       evaluate:async fn=>fn({isConnected:true,closest:()=>null})})}:{count:async()=>0}};
+ const ui=adaptiveUi(page);
+ const first=(await ui.observe({view:"interactive"})).data;
+ assert.equal(first.truncated,true);
+ assert.ok(first.next_cursor);
+ assert.ok(first.items.length<=160);
+ assert.equal(first.counts.items,250);
+ const items=[...first.items];
+ let cursor=first.next_cursor;
+ while(cursor){
+   const next=(await ui.observe({view:"interactive",cursor})).data;
+   assert.equal(next.revision,first.revision);
+   assert.equal(next.truncated,next.next_cursor!==null);
+   items.push(...next.items);
+   cursor=next.next_cursor;
+ }
+ assert.deepEqual(items.map(item=>item.name),tree.map(item=>item.name));
+ for(const item of [items.at(0),items.at(-1)]){
+   const inspected=await ui.inspect_ref({revision:first.revision,ref:item.ref});
+   assert.equal(inspected.status,"OK");
+   assert.equal(inspected.data.name,item.name);
+ }
+ const stale={status:"STALE_REFERENCE"};
+ assert.deepEqual(await ui.observe({view:"interactive",cursor:opaqueToken}),stale);
+ const replaced=(await ui.observe({view:"interactive"})).data;
+ await ui.observe({view:"compact"});
+ assert.deepEqual(await ui.observe({view:"interactive",cursor:replaced.next_cursor}),stale);
+ const expired=(await ui.observe({view:"interactive"})).data;
+ Date.now.mock.mockImplementation(()=>now+120000);
+ assert.deepEqual(await ui.observe({view:"interactive",cursor:expired.next_cursor}),stale);
+});
+
+test("adaptive content exposes capped pages and rejects mismatched, changed and expired revisions",async t=>{
+ t.mock.method(Date,"now");
+ const now=Date.now(),stale={status:"STALE_REFERENCE"};
+ let text="x".repeat(20000)+"end";
+ const page={url:()=>adaptiveOrigin+"/home",locator:selector=>selector==="body"?
+   {evaluate:async()=>({text,links:[]})}:{count:async()=>0}};
+ const ui=adaptiveUi(page);
+ const first=(await ui.observe({view:"content"})).data;
+ assert.equal(first.text.length,20000);
+ assert.equal(first.truncated,true);
+ assert.equal(first.next_offset,20000);
+ assert.equal(first.counts.characters,20003);
+ const params={view:"content",revision:first.revision,offset:first.next_offset};
+ const second=(await ui.observe(params)).data;
+ assert.equal(second.text,"end");
+ assert.equal(second.truncated,false);
+ assert.equal(second.next_offset,null);
+ assert.deepEqual(await ui.observe({...params,revision:opaqueToken}),stale);
+ text+="!";
+ assert.deepEqual(await ui.observe(params),stale);
+ text=text.slice(0,-1);
+ Date.now.mock.mockImplementation(()=>now+120000);
+ assert.deepEqual(await ui.observe(params),stale);
+});
+
+test("adaptive row pages expose only extracted cells and reject foreign or expired cursors",async t=>{
+ t.mock.method(Date,"now");
+ const now=Date.now(),stale={status:"STALE_REFERENCE"};
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),
+   async evaluate(_extract,[,,{index,start,count}]){
+     const rows=[{row_index:0,cells:["ordinary"]},{row_index:1,cells:["second"]}].slice(start,start+count);
+     return {status:"OK",table_index:index,tables:2,rows,rendered_rows:2,total_rows:2,virtualized:false};
+   }};
+ const ui=adaptiveUi(page);
+ const first=await ui.observe({view:"rows",table:1,limit:1});
+ assert.equal(first.status,"OK");
+ assert.doesNotMatch(JSON.stringify(first),/main-canary-A/u);
+ assert.deepEqual(first.data.rows,[{row_index:0,cells:["ordinary"]}]);
+ assert.equal(first.data.truncated,true);
+ assert.deepEqual(await ui.observe({view:"rows",row_cursor:first.data.row_cursor,table:0}),stale);
+ const last=(await ui.observe({view:"rows",row_cursor:first.data.row_cursor})).data;
+ assert.equal(last.table_index,1);
+ assert.equal(last.rows[0].row_index,1);
+ assert.equal(last.complete,true);
+ assert.equal(last.row_cursor,null);
+ const expiring=(await ui.observe({view:"rows",limit:1})).data;
+ Date.now.mock.mockImplementation(()=>now+120000);
+ assert.deepEqual(await ui.observe({view:"rows",row_cursor:expiring.row_cursor}),stale);
 });

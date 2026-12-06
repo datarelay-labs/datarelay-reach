@@ -438,11 +438,11 @@ test("T05 mixed credential canaries stay out of semantics, inspection, extractio
    const input=(value,attributes='type="password"')=>`<input ${attributes} value="${value}" aria-label="${canaries[4]}">`;
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:route.request().url().endsWith("/pane")?
      `<!doctype html><main>${input(canaries[1],'autocomplete="one-time-code" id="code"')}<button aria-labelledby="code">Frame action</button></main>`:
-     `<!doctype html><main><h1>Account settings</h1><form>${input(canaries[0],'type="password" aria-busy="true"')}</form>
+     `<!doctype html><main><h1>Account settings</h1>
        <button onclick="this.textContent='Refreshed'">Refresh</button>
        <input aria-label="Filter" value="ordinary filter value">
        <a href="#details">Details</a><h2 id="details">Report details</h2>
-       <table><tr><th>Setting</th></tr><tr><td>Enabled</td></tr></table>
+       <section aria-label="Settings table"><table><tr><th>Setting</th></tr><tr><td>Enabled <form>${input(canaries[0],'type="password" aria-busy="true"')}</form></td></tr></table></section>
        <div id="opened"></div><div id="closed"></div><iframe src="/pane"></iframe>
        <script>
          document.querySelector('#opened').attachShadow({mode:'open'}).innerHTML=${JSON.stringify(input(canaries[2]))};
@@ -466,6 +466,15 @@ test("T05 mixed credential canaries stay out of semantics, inspection, extractio
        assert.ok(item.box.width>0);
        assert.ok(Object.keys(item).every(key=>["role","credential","box","frame"].includes(key)));
      }
+     if(view==="compact"){
+       const region=items.find(item=>item.role==="region"&&item.ref);
+       assert.ok(region?.ref);
+       const scoped=await ui.observe({view:"region",ref:region.ref,revision});
+       output.push(scoped);
+       assert.equal(scoped.status,"OK");
+       assert.match(scoped.data.text,/Enabled/u);
+       assert.doesNotMatch(scoped.data.text,/Account settings|Report details/u);
+     }
      const textbox=items.find(item=>item.name==="Filter");
      assert.equal(textbox.value,"ordinary filter value");
      assert.equal(Object.hasOwn(textbox,"text"),false,"ordinary values come only from the control reader");
@@ -479,6 +488,16 @@ test("T05 mixed credential canaries stay out of semantics, inspection, extractio
    output.push(action);
    assert.equal(action.status,"OK");
    assert.equal(await page.getByRole("button",{name:"Refreshed"}).count(),1);
+   const overview=await ui.observe({view:"overview"});
+   const content=await ui.observe({view:"content"});
+   const rows=await ui.observe({view:"rows"});
+   output.push(overview,content,rows);
+   assert.equal(overview.status,"OK");
+   assert.equal(overview.data.counts.credential_fields,3);
+   assert.equal(content.status,"OK");
+   assert.match(content.data.text,/Report details/u);
+   assert.equal(rows.status,"OK");
+   assert.equal(rows.data.rows[0].cells[0],"Enabled");
    for(const frame of page.frames()){
      output.push(await extractOverview(frame),await extractContent(frame),await extractRows(frame));
    }
@@ -588,8 +607,93 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
    child.locator=()=>{throw new Error("fixture canary unavailable");};
    try{
      const denied={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
-     assert.deepEqual(await ui.observe({view:"interactive"}),denied);
+     for(const view of ["interactive","overview","content","rows"])assert.deepEqual(await ui.observe({view}),denied);
+     assert.deepEqual(await ui.observe({view:"region",revision:next.data.revision,ref:next.data.items[0].ref}),denied);
      assert.deepEqual(await ui.capture({kind:"viewport"}),denied);
    }finally{child.locator=locate;}
+ }finally{await browser.close();}
+});
+
+test("T05 adaptive document and region text page across revision-checked offsets",{timeout:30000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const paragraphs=Array.from({length:310},(_,index)=>`<p>Paragraph ${index} ${"x".repeat(130)}</p>`).join("");
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     '<!doctype html><title>Installation guide</title><main><h1>Manual</h1>'+
+     '<section aria-label="Appendix">'+paragraphs+'</section><p>Outside the appendix</p></main>'}));
+   await page.goto(origin+"/manual?ignored=1#fragment");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const overview=(await ui.observe({view:"overview"})).data;
+   assert.equal(overview.title,"Installation guide");
+   assert.equal(overview.origin,origin);
+   assert.equal(overview.path,"/manual");
+   assert.match(overview.document_epoch,/^[a-f0-9-]{36}$/u);
+   const compact=(await ui.observe({view:"compact"})).data;
+   const appendix=compact.items.find(item=>item.role==="region"&&item.name==="Appendix");
+   assert.ok(appendix?.ref);
+   t.diagnostic(JSON.stringify({dom_nodes:compact.counts.dom_nodes,snapshot_ms:compact.snapshot_ms}));
+   // Make the page dense after issuing the reference. Region reads only that subtree.
+   await page.locator("main").evaluate(node=>node.insertAdjacentHTML("beforeend","<span></span>".repeat(6000)));
+   const region=await ui.observe({view:"region",ref:appendix.ref,revision:compact.revision});
+   assert.equal(region.status,"OK");
+   assert.equal(region.data.truncated,true);
+   assert.equal(region.data.next_offset,20000);
+   const readRemaining=async first=>{
+     let page=first,joined=first.text;
+     while(page.next_offset!==null){
+       const next=await ui.observe({view:"content",revision:first.revision,offset:page.next_offset});
+       assert.equal(next.status,"OK");
+       page=next.data;
+       joined+=page.text;
+     }
+     assert.equal(page.complete,true);
+     assert.equal(page.truncated,false);
+     assert.equal(joined.length,first.total_chars);
+     return joined;
+   };
+   const scoped=await readRemaining(region.data);
+   assert.match(scoped,/Paragraph 309/u);
+   assert.doesNotMatch(scoped,/Outside the appendix|Manual/u);
+   const first=(await ui.observe({view:"content"})).data;
+   assert.equal(first.truncated,true);
+   assert.equal(first.next_offset,20000);
+   assert.match(await readRemaining(first),/Outside the appendix/u);
+   await page.locator("h1").evaluate(node=>node.textContent="Edited");
+   assert.deepEqual(await ui.observe({view:"content",revision:first.revision,offset:first.next_offset}),
+     {status:"STALE_REFERENCE"});
+   await page.reload();
+   assert.deepEqual(await ui.observe({view:"region",ref:appendix.ref,revision:compact.revision}),{status:"STALE_REFERENCE"});
+   assert.notEqual((await ui.observe({view:"overview"})).data.document_epoch,overview.document_epoch);
+ }finally{await browser.close();}
+});
+
+test("UB01 interactive cursor pages preserve refs across the revision",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     "<!doctype html><main>"+Array.from({length:220},(_,index)=>`<button>Button ${index}</button>`).join("")+"</main>"}));
+   await page.goto(origin+"/controls");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const first=(await ui.observe({view:"interactive"})).data;
+   assert.equal(first.truncated,true);
+   assert.ok(first.next_cursor);
+   let current=first;
+   const seen=[...first.items];
+   while(current.next_cursor){
+     current=(await ui.observe({view:"interactive",cursor:current.next_cursor})).data;
+     assert.equal(current.revision,first.revision);
+     seen.push(...current.items);
+   }
+   assert.equal(seen.length,220);
+   assert.equal(current.truncated,false);
+   for(const item of [seen.at(0),seen.at(-1)]){
+     const inspected=await ui.inspect_ref({revision:first.revision,ref:item.ref});
+     assert.equal(inspected.status,"OK");
+     assert.equal(inspected.data.name,item.name);
+   }
  }finally{await browser.close();}
 });

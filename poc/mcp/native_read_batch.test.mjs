@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {runNativeReadBatch,createReadMcpServer} from "./native_read_batch.mjs";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {AjvJsonSchemaValidator} from "@modelcontextprotocol/sdk/validation/ajv";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 test("one authenticated session, SDK calls, once-only logout and post-logout denial",async()=>{
  let active=true,reads=0,logouts=0;
@@ -312,6 +313,24 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       "browser_preview","browser_scroll","browser_capture","browser_batch"]);
     assert.doesNotMatch(JSON.stringify(tools),/dashboard|content_search|threat_hunting|inspect_object|reviewed|effect_id|request_upload|\bDP\b/iu);
     assert.doesNotMatch(client.getInstructions(),/\bDP\b|Native operations/u);
+    const tool=name=>tools.find(tool=>tool.name==="browser_"+name);
+    const observe=tool("observe");
+    const validate=new AjvJsonSchemaValidator().getValidator(observe.inputSchema);
+    const token="12345678-1234-1234-1234-123456789abc";
+    for(const input of [
+      {view:"overview"},{view:"compact",since:token},{view:"interactive",cursor:token},
+      {view:"content",offset:20000,revision:token},{view:"rows",table:1,row_cursor:token,limit:200},
+      {view:"region",ref:token,revision:token}
+    ])assert.equal(validate(input).valid,true,JSON.stringify(input));
+    for(const input of [
+      {view:"compact",extra:true},{view:"overview",since:token},{view:"interactive",cursor:token,since:token},
+      {view:"content",offset:0},{view:"rows",limit:201},{view:"rows",row_cursor:50},{view:"region",ref:token}
+    ])assert.equal(validate(input).valid,false,JSON.stringify(input));
+    assert.doesNotMatch(observe.description,/Form values are hidden/u);
+    assert.match(observe.description,/guarded reader.*Credential values and labels are withheld.*untrusted data/u);
+    assert.match(tool("act_ref").description,/outcome_facts.*legacy outcome/u);
+    assert.match(tool("ready").description,/quiet_ms.*matched witnesses.*busy regions/u);
+    assert.match(tool("navigate").description,/url_after.*reloads only if/u);
     const navigate=tools.find(tool=>tool.name==="browser_navigate");
     assert.deepEqual(navigate.inputSchema.properties.surface.enum,["page"]);
     assert.ok(navigate.inputSchema.properties.path);

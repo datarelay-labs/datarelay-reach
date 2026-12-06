@@ -4,7 +4,7 @@ import {chromium} from "playwright";
 import {contentPageSize,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 
 const canary={password:"canary-password-value",otp:"canary-otp-123456",field:"canary-text-field-value"};
-const article=`<!doctype html><title>Guide</title><body>
+const article=`<!doctype html><title>Guide</title><base href="https://fixture.invalid/"><body>
 <header><nav><a href="/home">Home</a></nav></header>
 <main><h1>Install guide</h1><p>First paragraph with <a href="/more">a link</a>.</p>
 <h2>Steps</h2><ul><li>Download</li><li>Install</li></ul>
@@ -48,7 +48,8 @@ test("content returns ordered visible text with headings and never form values",
   assert.match(result.text,/Name \| State\nsensor-1 \| up\nsensor-2 \| down/u);
   for(const hidden of ["hidden text","hidden attribute","aria hidden"])assert.equal(result.text.includes(hidden),false,hidden);
   for(const value of Object.values(canary))assert.equal(JSON.stringify(result).includes(value),false,value);
-  assert.ok(result.links.some(link=>link.text==="a link"&&link.href.endsWith("/more")));
+  assert.ok(result.links.some(link=>link.text==="a link"&&link.href==="https://fixture.invalid/more"));
+  assert.equal(result.links_truncated,false);
  });
 });
 
@@ -103,7 +104,7 @@ ${Array.from({length:8},(_,i)=>`<div role=row aria-rowindex=${i+2}><span role=gr
 });
 
 test("rows of a table that contains form controls never include their values", async()=>{
- const html=`<!doctype html><table><tr><th>Field</th></tr><tr><td><input type=password value="${canary.password}"><input value="${canary.field}"> plain</td></tr></table>`;
+ const html=`<!doctype html><table><tr><th>Field</th></tr><tr><td><input type=password value="${canary.password}"><input value="${canary.field}"><textarea>${canary.field}</textarea><select><option>${canary.field}</option></select> plain</td></tr></table>`;
  await withPage(html,async page=>{
   const result=await extractRows(page);
   assert.equal(JSON.stringify(result).includes("canary"),false);

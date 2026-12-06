@@ -15,27 +15,35 @@ function pageOverview([skip,credentials]){
   const box=element.getBoundingClientRect();
   return box.width>0||box.height>0||element.tagName==="BODY";
  };
- const text=element=>(element.innerText??element.textContent??"").replace(/\s+/gu," ").trim().slice(0,160);
+ const text=element=>{
+  const copy=element.cloneNode(true);
+  for(const child of copy.querySelectorAll(skip))child.remove();
+  return (copy.textContent??"").replace(/\s+/gu," ").trim().slice(0,160);
+ };
  const all=[...document.querySelectorAll("*")];
  const count=selector=>all.filter(element=>element.matches(selector)&&visible(element)).length;
  const scroll=[];
+ let scrollCapped=false;
  for(const element of all){
   if(element===document.documentElement||element===document.body)continue;
   const style=getComputedStyle(element);
   if(!/(auto|scroll)/u.test(style.overflowY)||element.scrollHeight<=element.clientHeight+4||!visible(element))continue;
+  if(element.closest(skip))continue;
+  if(scroll.length>=20){scrollCapped=true;break;}
   scroll.push({tag:element.tagName.toLowerCase(),role:element.getAttribute("role")||undefined,
    label:(element.getAttribute("aria-label")||element.id||"").slice(0,80)||undefined,
    scroll_top:Math.round(element.scrollTop),scroll_height:element.scrollHeight,client_height:element.clientHeight});
-  if(scroll.length>=20)break;
  }
  const root=document.scrollingElement??document.documentElement;
+ const headings=[...document.querySelectorAll("h1,h2,h3,[role=heading]")].filter(element=>!element.closest(skip)&&visible(element));
+ const landmarks=[...document.querySelectorAll("header,nav,main,aside,footer,[role=banner],[role=navigation],[role=main],[role=complementary],[role=contentinfo],[role=search]")]
+  .filter(element=>!element.closest(skip)&&visible(element));
  return {
   title:document.title.slice(0,200),
   path:location.pathname.slice(0,300),
-  headings:[...document.querySelectorAll("h1,h2,h3,[role=heading]")].filter(visible).slice(0,40)
+  headings:headings.slice(0,40)
    .map(element=>({level:Number(element.getAttribute("aria-level")||element.tagName.slice(1))||2,text:text(element)})),
-  landmarks:[...document.querySelectorAll("header,nav,main,aside,footer,[role=banner],[role=navigation],[role=main],[role=complementary],[role=contentinfo],[role=search]")]
-   .filter(visible).slice(0,20).map(element=>({role:element.getAttribute("role")||element.tagName.toLowerCase(),label:(element.getAttribute("aria-label")||"").slice(0,80)||undefined})),
+  landmarks:landmarks.slice(0,20).map(element=>({role:element.getAttribute("role")||element.tagName.toLowerCase(),label:(element.getAttribute("aria-label")||"").slice(0,80)||undefined})),
   counts:{
    interactive:count("a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox],[role=textbox]"),
    tables:count("table,[role=table],[role=grid],[role=treegrid]"),
@@ -45,14 +53,18 @@ function pageOverview([skip,credentials]){
    images:count("img"),
    forms:count("form"),
    credential_fields:document.querySelectorAll(credentials).length,
-   dom_nodes:all.length
+   dom_nodes:all.length,
+   busy_regions:all.filter(element=>element.matches('[aria-busy="true"]')&&!element.closest(skip)&&visible(element)).length
   },
   scroll:{top:Math.round(root.scrollTop),height:root.scrollHeight,viewport:root.clientHeight},
-  scroll_containers:scroll
+  scroll_containers:scroll,
+  truncated:scrollCapped||headings.length>40||landmarks.length>20
  };
 }
 
-function pageContent([skip,credentials]){
+function pageContent(root,[skip]){
+ if(!root.isConnected)return null;
+ if(root.closest(skip))return {text:"",links:[],links_truncated:false};
  const visible=element=>{
   for(let node=element;node&&node!==document.documentElement;node=node.parentElement){
    const style=getComputedStyle(node);
@@ -63,19 +75,19 @@ function pageContent([skip,credentials]){
  const blockOf=node=>{
   for(let element=node.parentElement;element;element=element.parentElement){
    const display=getComputedStyle(element).display;
-   if(!display.startsWith("inline")||element===document.body)return element;
+   if(!display.startsWith("inline")||element===root)return element;
   }
-  return document.body;
+  return root;
  };
  const lines=[],order=new Map();
- const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:node=>{
+ const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:node=>{
   const parent=node.parentElement;
   if(!parent||!node.nodeValue||parent.closest(skip))return NodeFilter.FILTER_REJECT;
   return NodeFilter.FILTER_ACCEPT;
  }});
  for(let node=walker.nextNode();node;node=walker.nextNode()){
+  if(!visible(node.parentElement))continue;
   const block=blockOf(node);
-  if(!visible(block))continue;
   let entry=order.get(block);
   // Whitespace between inline siblings is kept, but whitespace alone never opens a line.
   if(!entry){
@@ -99,12 +111,23 @@ function pageContent([skip,credentials]){
   }
   flushRow();
   const level=/^H([1-6])$/u.test(block.tagName)?Number(block.tagName[1]):block.getAttribute("role")==="heading"?Number(block.getAttribute("aria-level")||2):0;
-  out.push(level?"#".repeat(level)+" "+clean:block.tagName==="LI"?"- "+clean:clean);
+  out.push(Number.isInteger(level)&&level>=1&&level<=6?"#".repeat(level)+" "+clean:block.tagName==="LI"?"- "+clean:clean);
  }
  flushRow();
- const links=[...document.querySelectorAll("a[href]")].filter(element=>!element.closest(skip)&&visible(element)).slice(0,200)
-  .map(element=>({text:(element.innerText||element.getAttribute("aria-label")||"").replace(/\s+/gu," ").trim().slice(0,120),href:element.href})).filter(link=>link.text);
- return {text:out.join("\n"),links};
+ const anchors=[...(root.matches("a[href]")?[root]:[]),...root.querySelectorAll("a[href]")]
+  .filter(element=>!element.closest(skip)&&visible(element));
+ const links=anchors.slice(0,200).map(element=>{
+  const copy=element.cloneNode(true);
+  for(const child of copy.querySelectorAll(skip))child.remove();
+  const text=(copy.textContent||element.getAttribute("aria-label")||"").replace(/\s+/gu," ").trim().slice(0,120);
+  let href;
+  try{href=new URL(element.getAttribute("href"),element.baseURI);}catch{return null;}
+  if(!["https:","http:"].includes(href.protocol))return null;
+  href.username="";
+  href.password="";
+  return text?{text,href:href.href}:null;
+ }).filter(Boolean);
+ return {text:out.join("\n"),links,links_truncated:anchors.length>200};
 }
 
 function pageRows([skip,credentials,{index,start,count}]){
@@ -115,7 +138,15 @@ function pageRows([skip,credentials,{index,start,count}]){
  const tables=[...document.querySelectorAll("table,[role=table],[role=grid],[role=treegrid]")].filter(visible);
  const table=tables[index];
  if(!table)return {status:"NOT_FOUND",tables:tables.length};
- const clean=element=>(element.innerText??element.textContent??"").replace(/\s+/gu," ").trim().slice(0,300);
+ const clean=element=>{
+  if(element.closest(skip)||!visible(element))return "";
+  const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+  let text="";
+  for(let node=walker.nextNode();node;node=walker.nextNode()){
+   if(!node.parentElement.closest(skip)&&visible(node.parentElement))text+=node.nodeValue;
+  }
+  return text.replace(/\s+/gu," ").trim().slice(0,300);
+ };
  const cellsOf=row=>[...row.querySelectorAll(":scope > th,:scope > td,:scope > [role=cell],:scope > [role=gridcell],:scope > [role=columnheader],:scope > [role=rowheader]")]
   .map(clean);
  const rowElements=[...table.querySelectorAll("tr,[role=row]")].filter(row=>row.closest("table,[role=table],[role=grid],[role=treegrid]")===table&&visible(row));
@@ -146,15 +177,19 @@ export async function extractOverview(target){
 }
 
 // Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete).
-export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null}={}){
+export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false}={}){
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>contentPageSize)return {status:"INVALID_INPUT"};
- const {text,links}=await target.evaluate(pageContent,[skipSelector,credentialSelector]);
- const current=await revisionOf(text);
+ const result=scoped?
+  await target.evaluate(pageContent,[skipSelector],{timeout:2000}):
+  await target.locator("body").evaluate(pageContent,[skipSelector],{timeout:2000});
+ if(!result)return {status:"STALE_REFERENCE"};
+ const {text,links,links_truncated}=result;
+ const current=await revisionOf(JSON.stringify([text,links,links_truncated]));
  if(revision!==null&&revision!==current)return {status:"REVISION_CHANGED",revision:current,total_chars:text.length};
  if(offset>text.length)return {status:"INVALID_OFFSET",revision:current,total_chars:text.length};
  const end=Math.min(text.length,offset+limit);
  return {status:"OK",revision:current,offset,next_offset:end<text.length?end:null,complete:end>=text.length,total_chars:text.length,
-  text:text.slice(offset,end),...(offset===0?{links}:{})};
+  text:text.slice(offset,end),...(offset===0?{links,links_truncated}:{})};
 }
 
 export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default}={}){

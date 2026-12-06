@@ -2,6 +2,7 @@ import {credentialFields,isolationUnavailable,protectedBrowserView} from "./play
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {universalRefActions} from "./universal_policy.mjs";
+import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
@@ -29,6 +30,22 @@ const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&
   (exact(input,["surface"])||(exact(input,["surface","path"])&&typeof input.path==="string"&&pagePath.test(input.path)&&!input.path.startsWith("//")));
 const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])&&
   ["compact","interactive"].includes(input.view)&&(!Object.hasOwn(input,"since")||opaque(input.since));
+const index=value=>Number.isSafeInteger(value)&&value>=0;
+const observeFields={
+  compact:{since:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
+  content:{offset:index,revision:opaque},
+  rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
+  region:{revision:opaque,ref:opaque}
+};
+const validUniversalObserve=input=>{
+  if(typeof input?.view!=="string"||!Object.hasOwn(observeFields,input.view))return false;
+  const fields=observeFields[input.view];
+  const supplied=Object.keys(fields).filter(key=>Object.hasOwn(input,key));
+  if(!exact(input,["view",...supplied])||!supplied.every(key=>fields[key](input[key])))return false;
+  if(input.view==="interactive")return supplied.length<2;
+  if(input.view==="content")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
+  return input.view!=="region"||supplied.length===2;
+};
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...(Object.hasOwn(input??{},"quiet_ms")?["quiet_ms"]:[])])&&isTarget(input.target)&&
   Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
   (!Object.hasOwn(input,"quiet_ms")||Number.isInteger(input.quiet_ms)&&input.quiet_ms>=0&&input.quiet_ms<=2000)&&
@@ -38,7 +55,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",.
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -74,11 +91,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       (!Object.hasOwn(input,"drop")||input.drop===true)&&opaque(input.revision)&&opaque(input.ref)&&
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
     validAction(input)&&(!universal||universalRefActions.includes(input.kind));
+  const validateObserve=universal?validUniversalObserve:validObserve;
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
-    observe:validObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
+    observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   let busy=false,batchReservation=null,clientGeneration=0;
-  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer);
+  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,{snapshotBudgetMs,denseNodeThreshold});
   const tracker=typeof page.on==="function"?createOutcomeTracker(page):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
@@ -660,10 +678,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation);
   }
   function observe(input,reservation=null){
-    if(!validObserve(input))return invalid();
+    if(!validateObserve(input))return invalid();
     return run(async()=>{
       if(!location())return {status:"SURFACE_NOT_OBSERVED"};
-      const result=await semantics.snapshot(input,scope);
+      const result=await (universal?semantics.observe(input,scope,tracker?.begin):semantics.snapshot(input,scope));
       if(result.status!=="OK")return result;
       const effects=reviewedEffects?.(page.url())??[];
       return effects.length?{...result,data:{...result.data,reviewed_effects:effects}}:result;
