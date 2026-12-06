@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {planTiles,renderOriginalPng,validCapture} from "./playwright_capture.mjs";
+import {planTiles,presetMetrics,renderOriginalPng,resolutions,validCapture} from "./playwright_capture.mjs";
 
 test("planner covers exact fits, one-pixel overflow and both axes in row-major order",()=>{
  const viewport={width:100,height:100};
@@ -37,12 +37,22 @@ test("capture validation retains the exact kind, rectangle and preset contracts"
    assert.equal(validCapture(input),false);
 });
 
-test("capture reports only bounded render facts for native and preset paths",async()=>{
+test("preset metrics preserve the CSS viewport within one output pixel of the target aspect",()=>{
+ for(const [preset,scale] of [[resolutions.fhd,1.5],[resolutions.qhd,2],[resolutions.uhd,3]]){
+   assert.deepEqual(presetMetrics({width:1280,height:720},preset),
+     {width:1280,height:720,deviceScaleFactor:scale,mobile:false});
+ }
+ for(const height of [1079,1080,1081])
+   assert.equal(presetMetrics({width:1920,height},resolutions.fhd)?.height,height);
+ for(const height of [1078,1082])
+   assert.equal(presetMetrics({width:1920,height},resolutions.fhd),null);
+});
+
+test("capture reports only bounded render facts for native and C0 paths",async()=>{
  for(const [initial,input,method,layoutChanged,size] of [
    [{width:800,height:500},{kind:"viewport"},"native",false,{width:800,height:500}],
    [{width:800,height:500},{kind:"viewport",resolution:"fhd"},"C0",true,{width:960,height:540}],
-   [{width:960,height:500},{kind:"viewport",resolution:"fhd"},"C0",false,{width:960,height:540}],
-   [{width:960,height:540},{kind:"viewport",resolution:"fhd"},"native",false,{width:960,height:540}]
+   [{width:960,height:500},{kind:"viewport",resolution:"fhd"},"C0",false,{width:960,height:540}]
  ]){
    let viewport=initial;
    const page={viewportSize:()=>({...viewport,url:"private",text:"private"}),
@@ -52,6 +62,45 @@ test("capture reports only bounded render facts for native and preset paths",asy
    assert.equal(result.status,"OK");
    assert.deepEqual(result.render,{css_viewport:size,dpr:2,scale:2,method,upscaled:false,layout_changed:layoutChanged});
    assert.deepEqual(viewport,initial);
+ }
+});
+
+test("C2 chooses CDP, reports output pixels and cleans up after capture or failure",async()=>{
+ for(const failAt of [null,"Page.captureScreenshot","Emulation.clearDeviceMetricsOverride"]){
+   const viewport={width:1280,height:720},calls=[];
+   const session={send:async(method,params)=>{
+     calls.push({method,params});
+     if(method===failAt&&calls.filter(call=>call.method===method).length===1)throw Error("CDP failure");
+     return {data:Buffer.from("png").toString("base64")};
+   },detach:async()=>{calls.push({method:"detach"});}};
+   const page={
+     viewportSize:()=>viewport,
+     context:()=>({newCDPSession:async target=>{assert.equal(target,page);return session;}}),
+     evaluate:async(fn,arg)=>{
+       if(fn.name==="layout")return {x:0,y:37};
+       if(fn.name==="paintAfterScroll")return true;
+       assert.deepEqual(arg,{x:0,y:37});
+       calls.push({method:"restoreScroll"});
+     },
+     setViewportSize:async()=>assert.fail("C2 resized the viewport")
+   };
+   const mask=[{elementHandles:async()=>[],evaluateAll:async callback=>callback([],[])}];
+   const result=await renderOriginalPng(page,{kind:"viewport",resolution:"fhd"},
+     {mask,maskCounts:[0],dpr:1,stillCurrent:async()=>true,timeout:1000});
+   assert.deepEqual(calls[0],{method:"Emulation.setDeviceMetricsOverride",
+     params:{...viewport,deviceScaleFactor:1.5,mobile:false}});
+   assert.equal(calls[1].method,"Page.captureScreenshot");
+   // The page is scrolled by 37 px: CDP clips are in document coordinates.
+   assert.deepEqual(calls[1].params.clip,{x:0,y:37,width:1280,height:720,scale:1});
+   assert.deepEqual(calls.slice(-3).map(call=>call.method),
+     ["Emulation.clearDeviceMetricsOverride","detach","restoreScroll"]);
+   // The override is disabled by zero metrics before it is cleared, so the page never sees a restore resize.
+   const lastSet=calls.map(call=>call.method).lastIndexOf("Emulation.setDeviceMetricsOverride");
+   assert.deepEqual(calls[lastSet].params,{width:0,height:0,deviceScaleFactor:0,mobile:false});
+   assert.ok(lastSet<calls.findIndex(call=>call.method==="Emulation.clearDeviceMetricsOverride"));
+   if(failAt)assert.deepEqual(result,{status:"BROWSER_UNAVAILABLE"});
+   else assert.deepEqual(result,{status:"OK",bytes:Buffer.from("png"),expectedPixels:resolutions.fhd,
+     render:{css_viewport:viewport,dpr:1.5,scale:1.5,method:"C2",upscaled:false,layout_changed:false}});
  }
 });
 
@@ -83,4 +132,15 @@ test("scroll clips stay inside the viewport, keep masks and discard a changed do
  interrupt=true;
  assert.deepEqual(await capture(),{status:"FORBIDDEN"});
  assert.equal(clips.length,4);
+});
+
+test("a context running at a DPR other than 1 keeps the C0 preset path",async()=>{
+ let viewport={width:1280,height:720};
+ const page={viewportSize:()=>viewport,context:()=>assert.fail("C2 used at DPR 2"),
+   setViewportSize:async size=>{viewport={width:size.width,height:size.height};},evaluate:async()=>({x:0,y:0}),
+   screenshot:async()=>Buffer.from("png")};
+ const result=await renderOriginalPng(page,{kind:"viewport",resolution:"fhd"},
+   {mask:[{}],dpr:2,stillCurrent:async()=>true,timeout:1000});
+ assert.equal(result.status,"OK");
+ assert.equal(result.render.method,"C0");
 });

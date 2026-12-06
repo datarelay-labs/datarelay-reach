@@ -1441,14 +1441,25 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      assert.equal(parse(await call(a,"browser_navigate",{surface:"page",path:"/noise"})).status,"OK");
      assert.equal(targets.length,1);
      const [targetPage]=targets,screenshot=targetPage.screenshot;
+     const context=targetPage.context(),newSession=context.newCDPSession;
      let original,big;
      targetPage.screenshot=async function(options){
       const bytes=await screenshot.call(this,options);
       original=Buffer.from(bytes);
       return bytes;
      };
+     // A resolution preset captures through CDP without resizing the page, so record that path as well.
+     context.newCDPSession=async function(...args){
+      const session=await newSession.apply(this,args),send=session.send;
+      session.send=async function(method,params){
+       const result=await send.call(this,method,params);
+       if(method==="Page.captureScreenshot")original=Buffer.from(result.data,"base64");
+       return result;
+      };
+      return session;
+     };
      try{big=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd"}));}
-     finally{targetPage.screenshot=screenshot;}
+     finally{targetPage.screenshot=screenshot;context.newCDPSession=newSession;}
      assert.equal(big.status,"OK",JSON.stringify(big));
      assert.ok(big.data.bytes>2*512*1024,"the capture is large enough to need chunks: "+big.data.bytes);
      const chunkSize=512*1024,parts=[];
@@ -1756,13 +1767,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const foreignFile=await rpc(b,"resources/read",{uri:resource.uri});
     assert.equal((await foreignFile.json()).error.code,-32602);
     assert.equal(createHash("sha256").update(Buffer.from(png,"base64")).digest("hex"),capture.data.sha256);
-    const pixel=await review.evaluate(async data=>{
+    // The preset renders the unchanged 1280x720 layout at scale 1.5; sample the iframe background at CSS (200,200),
+    // below the Refresh pane button.
+    assert.deepEqual([capture.data.render.method,capture.data.render.scale,capture.data.render.layout_changed],["C2",1.5,false]);
+    const {scale}=capture.data.render;
+    const pixel=await review.evaluate(async({data,x,y})=>{
      const bytes=Uint8Array.from(atob(data),character=>character.charCodeAt(0));
      const image=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
      const canvas=new OffscreenCanvas(image.width,image.height),ctx=canvas.getContext("2d");
      ctx.drawImage(image,0,0);
-     return Array.from(ctx.getImageData(220,128,1,1).data);
-    },png);
+     return Array.from(ctx.getImageData(x,y,1,1).data);
+    },{data:png,x:Math.round(200*scale),y:Math.round(200*scale)});
     assert.deepEqual(pixel,[0,255,0,255],"the original PNG preserves the iframe background");
     const batch=await call(a,"browser_batch",{steps:[{op:"capture",args:{kind:"viewport"}}]});
     const batchCapture=parse(batch).data.results[0].data;

@@ -592,12 +592,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       };
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
-        const {mask,denial,count}=await protectedView();
+        const {mask,denial,count,entries}=await protectedView();
         if(denial)return denial;
         if(!mask?.length)return isolationUnavailable();
         initialFields=count;
         if(!await stillCurrent())return isolationDenial??{status:"FORBIDDEN"};
-        const output=await render({locator:control?.locator(page),mask,dpr:deviceScaleFactor,
+        const output=await render({locator:control?.locator(page),mask,maskCounts:entries?.map(entry=>entry.count),dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown}:isolationDenial??{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
@@ -656,7 +656,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
       ({...capture,expected:expected(capture.expected)})),surface,true,object,output.render);
-    return artifacts.store(output.bytes,surface,true,object,expected(output.expected),output.render,output.tile);
+    return artifacts.store(output.bytes,surface,true,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();

@@ -388,3 +388,127 @@ test("T07 large elements tile across a nested scrollport and restore both axes",
    assert.deepEqual(await port.evaluate(node=>[node.scrollLeft,node.scrollTop,window.resizes]),[13,17,0]);
  }finally{await browser.close();}
 });
+
+test("T06/T07 C2 preset captures preserve the layout and refs and mask credentials in every frame",{timeout:60000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const verify=async()=>({authenticated:true});
+ const artifacts=createSessionArtifacts({origin,verify});
+ const canaries=["c2-main-secret","c2-frame-secret","c2-shadow-secret"];
+ try{
+   const viewport={width:1280,height:720};
+   const page=await browser.newPage({viewport});
+   await page.route(origin+"/**",route=>{
+     const path=new URL(route.request().url()).pathname;
+     const body=path==="/frame"?`<!doctype html><input type="password" value="${canaries[1]}">`:
+       `<!doctype html>
+       <style>body{margin:0}main{padding:30px;height:1000px}iframe{display:block}</style>
+       <main><div id="chart"></div><button>Zoom</button><button>Export</button><button>Share</button>
+       <button>Print</button><input id="credential" type="password" value="${canaries[0]}">
+       <iframe src="/frame"></iframe><div id="shadow"></div></main>
+       <script>
+         window.resizes=0;
+         const render=()=>document.querySelector("#chart").innerHTML="<button>Refresh chart</button>";
+         render();
+         addEventListener("resize",()=>{window.resizes++;render();});
+         document.querySelector("#shadow").attachShadow({mode:"open"}).innerHTML=
+           '<input type="password" value="${canaries[2]}">';
+       </script>`;
+     return route.fulfill({contentType:"text/html",body});
+   });
+   await page.goto(origin+"/chart");
+   await page.evaluate(()=>scrollTo(0,19));
+   const ui=createBrowserNavigation(page,origin,verify,
+     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK");
+   assert.equal(observed.data.credential_fields,3);
+   const ref=observed.data.items.find(item=>item.name==="Refresh chart")?.ref;
+   assert.ok(ref);
+   const target={revision:observed.data.revision,ref};
+   const fields=[page.locator("#credential"),page.frameLocator("iframe").locator("input"),page.locator("#shadow input")];
+   const boxes=()=>Promise.all([page.locator("main"),page.locator("#chart button"),...fields].map(locator=>locator.boundingBox()));
+   const before=await boxes();
+   const facts=()=>page.evaluate(()=>({
+     width:document.documentElement.clientWidth,height:innerHeight,dpr:devicePixelRatio,scroll:scrollY,resizes:window.resizes
+   }));
+   const initial=await facts();
+   const assertRestored=async()=>{
+     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+     assert.deepEqual(page.viewportSize(),viewport);
+     assert.deepEqual(await facts(),initial);
+     for(const frame of page.frames())
+       assert.equal(await frame.locator("[data-capture-credential-overlay]").count(),0);
+   };
+   const resize=t.mock.method(page,"setViewportSize",()=>assert.fail("C2 called setViewportSize"));
+   for(const [resolution,width,height,scale] of [["fhd",1920,1080,1.5],["qhd",2560,1440,2],["uhd",3840,2160,3]]){
+     const result=await ui.capture({kind:"viewport",resolution});
+     assert.equal(result.status,"OK",JSON.stringify(result));
+     assert.deepEqual([result.data.width,result.data.height],[width,height]);
+     assert.deepEqual(result.data.render,{css_viewport:viewport,dpr:scale,scale,method:"C2",upscaled:false,layout_changed:false});
+     await assertRestored();
+     assert.deepEqual(await boxes(),before);
+     assert.equal((await ui.inspect_ref(target)).status,"OK");
+     const saved=await artifacts.read(result.data.id);
+     assert.equal(saved.status,"OK");
+     const {bytes}=saved.data;
+     for(const canary of canaries){
+       assert.equal(bytes.includes(canary),false);
+       assert.equal(JSON.stringify({observed,result}).includes(canary),false);
+     }
+     const points=before.slice(2).map(({x,y,width,height})=>
+       [Math.floor((x+width/2)*scale),Math.floor((y+height/2)*scale)]);
+     const colors=await page.evaluate(async({encoded,points})=>{
+       const raw=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
+       const image=await createImageBitmap(new Blob([raw],{type:"image/png"}));
+       const context=new OffscreenCanvas(1,1).getContext("2d");
+       const pixels=points.map(([x,y])=>{
+         context.drawImage(image,x,y,1,1,0,0,1,1);
+         return [...context.getImageData(0,0,1,1).data];
+       });
+       image.close();
+       return pixels;
+     },{encoded:bytes.toString("base64"),points});
+     assert.deepEqual(colors,Array.from({length:3},()=>[255,0,255,255]));
+     artifacts.clear();
+   }
+   assert.equal(resize.mock.callCount(),0);
+   assert.equal((await ui.act_ref({...target,kind:"wait"})).status,"OK");
+
+   const capture=()=>ui.capture({kind:"viewport",resolution:"fhd"});
+   const noArtifact=async()=>assert.deepEqual((await artifacts.list()).data.artifacts,[]);
+   const frame=page.frames().find(frame=>frame!==page.mainFrame());
+   const originalLocator=frame.locator.bind(frame);
+   const missing=t.mock.method(frame,"locator",(...args)=>{
+     const locator=originalLocator(...args);
+     if(args[0].includes("password"))t.mock.method(locator,"elementHandles",async()=>[]);
+     return locator;
+   });
+   assert.deepEqual(await capture(),{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+   missing.mock.restore();
+   await assertRestored();
+   await noArtifact();
+
+   const context=page.context(),newSession=context.newCDPSession.bind(context);
+   const intercept=hook=>t.mock.method(context,"newCDPSession",async target=>{
+     const session=await newSession(target),send=session.send.bind(session);
+     t.mock.method(session,"send",(method,params)=>method==="Page.captureScreenshot"?hook(send,method,params):send(method,params));
+     return session;
+   });
+   const failure=intercept(()=>{throw Error("synthetic CDP failure");});
+   assert.deepEqual(await capture(),{status:"BROWSER_UNAVAILABLE"});
+   failure.mock.restore();
+   await assertRestored();
+   await noArtifact();
+
+   intercept(async(send,method,params)=>{
+     const result=await send(method,params);
+     await page.goto(origin+"/replacement");
+     return result;
+   });
+   assert.deepEqual(await capture(),{status:"FORBIDDEN"});
+   assert.equal(await page.evaluate(()=>devicePixelRatio),initial.dpr);
+   for(const frame of page.frames())
+     assert.equal(await frame.locator("[data-capture-credential-overlay]").count(),0);
+   await noArtifact();
+ }finally{artifacts.close();await browser.close();}
+});

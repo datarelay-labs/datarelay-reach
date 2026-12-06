@@ -26,7 +26,7 @@ function projectRender({css_viewport,dpr,scale,method,upscaled,layout_changed}){
  const {width,height}=css_viewport??{};
  if(![width,height].every(value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647)||
     ![dpr,scale].every(value=>Number.isFinite(value)&&value>0&&value<=3840)||
-    !["native","scroll_clip","C0"].includes(method)||typeof upscaled!=="boolean"||
+    !["native","scroll_clip","C0","C2"].includes(method)||typeof upscaled!=="boolean"||
     typeof layout_changed!=="boolean")return null;
  return Object.freeze({css_viewport:Object.freeze({width,height}),dpr,scale,method,upscaled,layout_changed});
 }
