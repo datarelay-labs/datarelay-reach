@@ -133,6 +133,8 @@ The private service roster can include `genericTargets`, an array of entries suc
 
 For a generic target, the viewer enables Return control once the approved origin has a document that has finished parsing. The owner completes any required sign-in in the viewer. Return control revokes the viewer and rechecks the loaded origin before enabling assistant control. Generic authentication tools report browser control availability. The web application determines its own sign-in state.
 
+**Same-site scope (2026-12-06, from the public NAVER verification):** for a generic target, AI control follows the approved site, not one exact host. A page belongs to the approved site when it is HTTPS on the approved port and has the same registrable domain (Public Suffix List, ICANN and PRIVATE rules, bundled as `poc/browser/public_suffix_list.dat`, copied Oct 2023). `www.naver.com` therefore keeps control on `search.naver.com`, and the tab identity is unchanged. IP literals and `localhost` match only their exact origin; URLs with credentials never match; if the list cannot be read, matching falls back to the exact origin. A page on a different registrable domain (for example an external identity provider or a third-party link) is not an app page: it is not observable or controllable by the assistant, the assistant gets AUTH_REQUIRED if no app page is left, and the owner can return to the approved site in the viewer. DP and reviewed bindings are unchanged and still use the exact origin. No site-specific rule exists. Verified by `D09 generic target` (Chromium fixture, red on a1c3ee0) and by the public-site runs in the Issue #2 verification record.
+
 ## 8. Rev19 acceptance additions
 
 | Gate | Observable condition |

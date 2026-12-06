@@ -1,13 +1,14 @@
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {universalRefActions} from "./universal_policy.mjs";
+import {createExactOriginMatcher} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
-// Generic Browser Core actions on any observed same-origin page. Nothing here names a product page, route or label:
+// Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
 const genericRefActions=new Set([...universalRefActions,"download","request_upload","upload","request_effect","execute_effect"]);
@@ -21,7 +22,7 @@ const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(in
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[])])&&
   opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
   (input.kind!=="press"||pressKeys.has(input.key))&&(input.kind!=="check"||typeof input.checked==="boolean");
-// An approved same-origin document addressed without a product-specific surface name. An explicit path must be reviewed.
+// An approved document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
 const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&input.surface==="page"&&
   (exact(input,["surface"])||(exact(input,["surface","path"])&&typeof input.path==="string"&&pagePath.test(input.path)&&!input.path.startsWith("//")));
@@ -35,7 +36,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed"}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin)}={}){
   const universal=policyProfile==="universal";
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
@@ -47,7 +48,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!product||approvedPage(path))return true;
     try{
       const url=new URL(path,origin);
-      if(url.origin!==origin||url.username||url.password||url.hash||url.pathname+url.search!==path)return false;
+      if(!siteMatcher.contains(url)||url.hash||url.pathname+url.search!==path)return false;
       const reviewed=product.reviewedLink?.(path,url.href,origin,origin);
       return !!reviewed&&product.navigationTarget(reviewed)===path;
     }catch{return false;}
@@ -58,7 +59,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
        input.url.length>2048||/[\s#\\]/u.test(input.url))return null;
     try{
       const url=new URL(input.url);
-      return url.origin===origin&&url.protocol==="https:"&&!url.username&&!url.password?url.href:null;
+      return url.protocol==="https:"&&siteMatcher.contains(url)?url.href:null;
     }catch{return null;}
   }
   const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input)??absoluteTarget(input);
@@ -82,10 +83,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     effectGate?.drainBlocked?.();
     requestFailures();
   }
-  // The generic core observes same-origin pages. A product may require a reviewed surface before exposing data.
+  // The generic core observes in-scope pages. A product may require a reviewed surface before exposing data.
   function scope(){
     const url=new URL(page.url());
-    if(url.origin!==origin)return null;
+    if(!siteMatcher.contains(url))return null;
     const described=product?.describeSurface(url);
     if(described)return described;
     return !product||approvedPage(url.pathname+url.search)?{surface:"page"}:null;
@@ -100,7 +101,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(Object.hasOwn(target,"url"))return absoluteTarget(target)===page.url();
       if(target.path===undefined)return true;
       const current=new URL(page.url());
-      return current.pathname+current.search===target.path&&genericPathAllowed(target.path);
+      return current.origin===origin&&current.pathname+current.search===target.path&&genericPathAllowed(target.path);
     }
     if(shown.surface!==target.surface)return false;
     return product?.matchesTarget(shown,target)===true;
@@ -371,17 +372,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }
         const target=link&&product?.reviewedLink(link.href,link.resolved,page.url(),origin);
         if(!target&&link){
-          // Generic page: follow the observed same-origin link target as an explicit navigation inside an effect lease.
+          // Generic page: follow the observed in-scope link target as an explicit navigation inside an effect lease.
           let destination;
           try{destination=new URL(link.resolved);}catch{return unsupportedAction();}
-          if(destination.origin!==origin||destination.username||destination.password||destination.hash||
+          if(!siteMatcher.contains(destination)||destination.hash||
              !genericPathAllowed(destination.pathname+destination.search))return unsupportedAction();
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
           const path=destination.pathname+destination.search;
+          const linkTarget=universal?{surface:"page",url:destination.href}:{surface:"page",path};
           return recoverNavigation(()=>leased(async()=>{
-            const result=await followTarget({surface:"page",path},path,reservation,true);
+            const result=await followTarget(linkTarget,universal?destination.href:path,reservation,true);
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
           },{surface:data.surface},reservation,true),reservation);
         }
@@ -607,6 +609,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function followTarget(parameters,path,reservation,exactAddress=false){
     try{
       const destination=new URL(path,origin);
+      if(!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
       if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()){
         const shown=scope(),failure={source:"upstream",status:response.status(),category:"navigation"};

@@ -1,5 +1,6 @@
 // Private direct Playwright allocator for the existing native Gateway binding.
 // The composition root supplies its authenticated human channel and effect policy.
+import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {addAbortListener} from "node:events";
 import {chromium} from "playwright";
@@ -125,7 +126,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    const nativeEvents={origin:target.origin,mode:()=>mode,labelPath,downloadResponses,
      onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:()=>{loginResourceFailed=true;}};
    if(universal)observeNativeBrowser(context,nativeEvents);
-   const tabs=generic?createNativePageRegistry(context,target.origin):null;
+   const siteMatcher=generic?createSiteMatcher(target.origin):createExactOriginMatcher(target.origin);
+   const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
    if(universal){
      await observeNativeDownloadHeaders(context,page,nativeEvents);
@@ -134,7 +136,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    if(!tabs)for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,loginTtlMs,sessionTtlMs,idleTtlMs,
+   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,validateDownload,context,tabs,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
@@ -155,7 +157,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        return true;
      },closeBrowser});
    const contentLoaded=()=>{
-     if(new URL(page.url()).origin!==target.origin)return;
+     if(!siteMatcher.contains(page.url()))return;
      page.off("domcontentloaded",contentLoaded);
      note("dom_content_loaded");
    };

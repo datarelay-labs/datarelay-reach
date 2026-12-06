@@ -1,7 +1,8 @@
 import {randomUUID} from "node:crypto";
+import {createExactOriginMatcher} from "./same_site.mjs";
 
 // Native Pages are never reused for another handle, including after a crash.
-export function createNativePageRegistry(context,appOrigin){
+export function createNativePageRegistry(context,appOrigin,siteMatcher=createExactOriginMatcher(appOrigin)){
  const pages=new Map(),known=new WeakSet(),listeners=new Set();
  const notify=(entry,removed=false)=>{for(const listener of listeners)listener(entry,removed);};
  function register(page){
@@ -11,9 +12,10 @@ export function createNativePageRegistry(context,appOrigin){
    pages.set(entry.id,entry);
    function commit(){
      let origin;
-     try{origin=new URL(page.url()).origin;}catch{}
+     const url=page.url();
+     try{origin=new URL(url).origin;}catch{}
      entry.origin=origin==="null"?null:origin??null;
-     if(entry.origin&&entry.origin!==appOrigin)entry.visitedExternal=true;
+     if(entry.origin&&!siteMatcher.contains(url))entry.visitedExternal=true;
      notify(entry);
    }
    function remove(){
@@ -41,7 +43,7 @@ export function createNativePageRegistry(context,appOrigin){
  const find=page=>[...pages.values()].find(entry=>entry.page===page);
  context.on("page",register);
  context.pages().forEach(register);
- const app=()=>[...pages.values()].filter(entry=>entry.origin===appOrigin&&!entry.page.isClosed());
+ const app=()=>[...pages.values()].filter(entry=>!entry.page.isClosed()&&siteMatcher.contains(entry.page.url()));
  return Object.freeze({find,app,get:id=>pages.get(id),list:()=>[...pages.values()],
    subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);}});
 }

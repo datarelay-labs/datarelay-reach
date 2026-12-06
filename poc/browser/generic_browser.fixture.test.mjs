@@ -33,9 +33,9 @@ import {InMemoryTransport} from "../mcp/node_modules/@modelcontextprotocol/sdk/d
 
 const openBinding=async options=>(await import("./playwright_binding.mjs")).openPlaywrightBinding(options);
 
-async function startPartner(host="127.0.0.1",credentials=null,port=0){
+async function startPartner(host="127.0.0.1",credentials=null,port=0,respond=(_req,res)=>res.end("partner")){
  const {key,cert}=credentials??await createRelayCertificate();let hits=0;
- const server=https.createServer({key,cert},(_q,r)=>{hits++;r.end("partner");});
+ const server=https.createServer({key,cert},(req,res)=>{hits++;respond(req,res);});
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,host,resolve);});
  return {url:"https://"+host+":"+server.address().port+"/x",hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }
@@ -381,11 +381,11 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
  }
 });
 
-async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,resolveDestination,inspectViewer}={}){
+async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnostic,resolveDestination,inspectViewer,nativeCertificateException}={}){
  let binding,viewer;
  try{
-  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:resolveDestination?undefined:new URL(app.origin).hostname,
+   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,nativeCertificateException,
    attachHuman:async input=>{
     viewer=input;
     inspectViewer?.();
@@ -977,6 +977,65 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
   },{dnsNames,port});
   assert.equal(resource.hits(),dnsNames.length);
  },{resolveDestination:policy.resolveDestination,onDiagnostic:event=>diagnostics.push(event)});
+});
+
+test("D09 generic target keeps control across same-site hosts in one tab",{timeout:60000},async t=>{
+ const trust=fixtureBrowserCa(t);
+ process.env.HOME=trust.home;
+ const [appHost,siblingHost,externalHost]=["www.fixture.test","search.fixture.test","other.example-idp.test"];
+ const dnsNames=[appHost,siblingHost,externalHost],loopback="127.0.0.1";
+ const credentials=trust.issue(loopback,dnsNames);
+ const server=await startPartner(loopback,credentials,0,(req,res)=>{
+  res.setHeader("Content-Type","text/html; charset=utf-8");
+  const authority=new URL("https://"+req.headers.host);
+  const siblingUrl="https://"+siblingHost+":"+authority.port+"/results";
+  const content=authority.hostname===appHost?
+   `<h1>Search home</h1><a href="${siblingUrl}">Search results</a>`:
+   authority.hostname===siblingHost?
+    "<h1>Results</h1><label>Filter results <input></label>":
+    "<h1>External site</h1>";
+  res.end("<!doctype html>"+content);
+ });
+ t.after(()=>server.close());
+ const port=new URL(server.url).port;
+ const app={origin:"https://"+appHost+":"+port,pin:"sha256//"+credentials.pin};
+ const siblingUrl="https://"+siblingHost+":"+port+"/results";
+ const externalUrl="https://"+externalHost+":"+port+"/";
+ const policy=createDpTargetPolicy({allowCidrs:["127.0.0.0/8"],resolve:async hostname=>
+   dnsNames.includes(hostname)?[loopback]:[]});
+
+ await withUniversalBinding(app,async(binding,viewer)=>{
+  const {page,tabs}=viewer,{ui}=binding;
+  const id=tabs.find(page).id;
+  assert.equal(await viewer.returnControl(),true);
+  assert.equal((await act(ui,"link","Search results","click")).status,"OK");
+  await page.waitForURL(siblingUrl);
+  assert.deepEqual(binding.listPages().map(entry=>entry.id),[id]);
+  assert.equal(tabs.find(page).visitedExternal,false);
+  assert.equal((await ui.snapshot()).status,"OK");
+  assert.equal((await ui.observe({view:"compact"})).status,"OK");
+  const fill={kind:"fill",...await find(ui,"textbox","Filter results"),text:"fixture query"};
+  assert.equal((await ui.act_ref(fill)).status,"OK");
+  assert.equal(await page.getByRole("textbox",{name:"Filter results"}).inputValue(),"fixture query");
+
+  assert.equal((await ui.navigate({surface:"page",path:"/"})).status,"OK");
+  assert.equal(page.url(),app.origin+"/");
+  assert.equal((await act(ui,"link","Search results","open")).status,"OK");
+  assert.equal(page.url(),siblingUrl);
+  assert.equal((await ui.navigate({surface:"page",url:siblingUrl})).status,"OK");
+  assert.equal((await ui.navigate({surface:"page",url:externalUrl})).status,"INVALID_INPUT");
+
+  assert.equal((await page.goto(externalUrl)).status(),200);
+  assert.deepEqual(await ui.observe({view:"compact"}),{status:"AUTH_REQUIRED"});
+  assert.deepEqual(await ui.act_ref(fill),{status:"AUTH_REQUIRED"});
+  assert.deepEqual(binding.listPages(),[]);
+  assert.equal(tabs.find(page).id,id);
+  assert.equal(tabs.find(page).visitedExternal,true);
+
+  await page.goto(app.origin+"/");
+  assert.equal((await ui.snapshot()).status,"OK");
+  assert.deepEqual(binding.listPages().map(entry=>entry.id),[id]);
+ },{resolveDestination:policy.resolveDestination,nativeCertificateException:false});
 });
 
 test("UB12 wrong app pin closes allocation before the Chromium sign-in viewer opens",{timeout:30000},async t=>{

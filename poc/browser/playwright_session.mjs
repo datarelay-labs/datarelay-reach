@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {createBrowserFileTransfer} from "./file_transfer.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 
@@ -11,7 +12,7 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 export function bindPlaywrightSession({page,origin,account,generic=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed"}){
+  captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
@@ -77,18 +78,20 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     verifyAI,markActivity,wrapProof:proof=>lifecycle.wrapProof(proof)}):null;
   const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
     result.current_user_read===true&&typeof result.binding==="string"&&/^[a-f0-9]{64}$/.test(result.binding);
-  function onApprovedOrigin(candidate=page){
-    try{return !candidate.isClosed?.()&&(!tabs||!!tabs.find(candidate))&&new URL(candidate.url()).origin===origin;}catch{return false;}
+  function onApprovedSite(candidate=page){
+    try{return !candidate.isClosed?.()&&(!tabs||!!tabs.find(candidate))&&siteMatcher.contains(candidate.url());}catch{return false;}
   }
-  async function genericReady(candidate){
-    if(!onApprovedOrigin(candidate))return false;
+  async function genericReady(candidate=page){
+    if(!onApprovedSite(candidate))return false;
     try{
-      return await (candidate??page).evaluate(expected=>location.origin===expected&&document.readyState!=="loading",origin)===true&&onApprovedOrigin(candidate);
+      const expected=new URL(candidate.url()).origin;
+      if(!siteMatcher.contains(expected))return false;
+      return await candidate.evaluate(origin=>location.origin===origin&&document.readyState!=="loading",expected)===true&&onApprovedSite(candidate);
     }catch{return false;}
   }
   function browserControlAvailable(){
     if(phase!=="AI")return false;
-    if(tabs?tabs.app().length>0:onApprovedOrigin())return true;
+    if(tabs?tabs.app().length>0:onApprovedSite())return true;
     return false;
   }
   async function humanReady(candidate){
@@ -275,9 +278,9 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
   };
   function pageUi(candidate){
     if(navigation.has(candidate))return navigation.get(candidate).ui;
-    const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedOrigin(candidate)}):verifyAI;
+    const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedSite(candidate)}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,
+     {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      openedPages:tabs?()=>tabs.app().filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
@@ -300,7 +303,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
         if(generic){
           if(!await genericReady(candidate)||phase!=="VERIFYING")return false;
           if(tabs){
-            const authenticationOnly=other=>!onApprovedOrigin(other)||
+            const authenticationOnly=other=>!onApprovedSite(other)||
               other!==candidate&&tabs.find(other)?.visitedExternal;
             await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
             if(!await genericReady(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return false;
