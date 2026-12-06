@@ -94,6 +94,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(tabs?tabs.app().length>0:onApprovedSite())return true;
     return false;
   }
+  function navigationRecoverable(candidate=page){
+    if(!generic||phase!=="AI")return false;
+    const entry=tabs?.find(candidate);
+    return entry?.visitedExternal===true&&entry.visitedApproved===true&&
+      !candidate.isClosed()&&!siteMatcher.contains(candidate.url());
+  }
   async function humanReady(candidate){
     if(phase!=="HUMAN")return false;
     if(generic)return await genericReady(candidate)&&phase==="HUMAN";
@@ -281,6 +287,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedSite(candidate)}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
      {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
+     ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
      openedPages:tabs?()=>tabs.app().filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
@@ -293,6 +300,8 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
   const ui=pageUi(page);
   const clearBrowserOutput=()=>{for(const entry of navigation.values())entry.clearClientState();};
   const listPages=()=>phase==="AI"?tabs.app().map(({id,page})=>({id,ui:pageUi(page)})):[];
+  const recoverablePages=()=>tabs.list().filter(({page})=>navigationRecoverable(page))
+    .map(({id,page})=>({id,ui:pageUi(page)}));
   function returnControl(candidate=page){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
@@ -367,14 +376,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
       navigation.get(entry.page)?.clearClientState();
       navigation.delete(entry.page);
       const remaining=phase==="HUMAN"?tabs.list():tabs.app();
-      if(phase!=="CLOSED"&&!remaining.length)browserClosed();
+      if(phase!=="CLOSED"&&!remaining.length&&!tabs.list().some(({page})=>navigationRecoverable(page)))browserClosed();
     });
   }else{
     page.once("close",browserClosed);
     page.once("crash",browserClosed);
   }
   deadline(loginTtlMs);
-  return Object.freeze({policyProfile,proof:guarded,ui,...(tabs?{listPages}:{}),...(generic?{browserControlAvailable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
+  return Object.freeze({policyProfile,proof:guarded,ui,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit}:{}),readArtifact:markActivity(artifacts.read),humanReady,
     // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.

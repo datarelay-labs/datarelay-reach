@@ -1032,9 +1032,10 @@ test("D09 generic target keeps control across same-site hosts in one tab",{timeo
   assert.equal(tabs.find(page).id,id);
   assert.equal(tabs.find(page).visitedExternal,true);
 
-  await page.goto(app.origin+"/");
+  assert.equal((await ui.navigate({surface:"page",url:app.origin+"/"})).status,"OK");
   assert.equal((await ui.snapshot()).status,"OK");
   assert.deepEqual(binding.listPages().map(entry=>entry.id),[id]);
+  assert.equal(tabs.find(page).visitedExternal,true);
  },{resolveDestination:policy.resolveDestination,nativeCertificateException:false});
 });
 

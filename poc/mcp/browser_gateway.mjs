@@ -324,7 +324,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
          executionBackend=null;
        }
      }
-     return {proof:b.proof,executionBackend,workspace:entry.workspace,primarySite:entry.primary,closeWorkspaceSite:waitCleanup,readArtifact:b.readArtifact??null,browserUi:b.ui??null,policyProfile:b.policyProfile,browserControlAvailable:b.browserControlAvailable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+     return {proof:b.proof,executionBackend,workspace:entry.workspace,primarySite:entry.primary,closeWorkspaceSite:waitCleanup,readArtifact:b.readArtifact??null,browserUi:b.ui??null,policyProfile:b.policyProfile,browserControlAvailable:b.browserControlAvailable,navigationRecoverable:b.navigationRecoverable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
        logoutBrowser:generic?()=>{
          if(!entry.browserLogout){
            const owner=entry.owner;

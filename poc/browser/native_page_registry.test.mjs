@@ -7,9 +7,9 @@ import {createSiteMatcher} from "./same_site.mjs";
 const approved="https://www.fixture.test";
 const sibling="https://search.fixture.test";
 
-function fixture(){
+function fixture(initial=approved){
  const context=new EventEmitter(),page=new EventEmitter(),frame={};
- let url=approved;
+ let url=initial;
  context.pages=()=>[page];
  page.url=()=>url;
  page.mainFrame=()=>frame;
@@ -44,4 +44,14 @@ test("different-site navigation marks the tab external while preserving its ID",
  navigate(approved);
  assert.deepEqual(tabs.app(),[entry]);
  assert.equal(entry.visitedExternal,true);
+});
+
+test("a tab opened off-site records an approved visit only after an approved commit",()=>{
+ const {tabs,page,navigate}=fixture("https://external.test");
+ const entry=tabs.find(page);
+ assert.equal(entry.visitedExternal,true);
+ assert.equal(entry.visitedApproved,false);
+ navigate(sibling);
+ assert.equal(entry.visitedExternal,true);
+ assert.equal(entry.visitedApproved,true);
 });

@@ -411,3 +411,31 @@ test("UB14 idle reclamation preserves peers, exposes a bounded closed status and
  assert.equal((await api.call("logout",{site_id:next.site_id})).status,"OK");
  assert.equal((await api.call("auth_status",{site_id:next.site_id})).state,"closed_logout");
 });
+
+test("a hidden external tab can be routed back to the approved site with its original handle",async t=>{
+ const {primary,primaryBinding:binding,connect,primaryPage}=fixture(t);
+ const id=primaryPage(),entry={id,ui:binding.ui};
+ binding.ui.navigate=({url})=>{
+   if(url!=="https://one.test/")return {status:"INVALID_INPUT"};
+   binding.ready=true;
+   return {status:"OK"};
+ };
+ binding.listPages=()=>binding.ready?[entry]:[];
+ binding.recoverablePages=()=>binding.ready?[]:[entry];
+ const api=await connect();
+ for(const route of [{},{site_id:primary.id,page_id:id}]){
+   binding.ready=false;
+   const statusRoute=route.site_id?{site_id:primary.id}:{};
+   const auth=await api.call("auth_status",statusRoute);
+   assert.equal(auth.browser_control_available,false);
+   assert.equal(auth.action,"NAVIGATE_TO_APPROVED_SITE");
+   const {sites}=await api.call("site_list");
+   assert.deepEqual(sites[0].page_ids,[]);
+   assert.equal((await api.call("browser_snapshot",route)).status,"AUTH_REQUIRED");
+   const navigate=url=>api.call("browser_navigate",{...route,surface:"page",url});
+   assert.equal((await navigate("https://external.test/")).status,"INVALID_INPUT");
+   assert.equal((await navigate("https://one.test/")).status,"OK");
+   assert.deepEqual((await api.call("site_list")).sites[0].page_ids,[id]);
+   assert.equal((await api.call("browser_snapshot",route)).status,"OK");
+ }
+});

@@ -16,7 +16,7 @@ const tools=[
    model({...reference,kind:choice(...universalRefActions),text,
      key:choice("Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Space","Backspace","Delete","Home","End","PageDown","PageUp"),
      checked:{type:"boolean"},drop:{type:"boolean",const:true},file_ids:{type:"array",minItems:1,maxItems:16,items:opaque}},["revision","ref","kind"])],
- ["navigate","Open a path or absolute URL within the approved site",{...target,...addressRequired}],
+ ["navigate","Open a path or absolute URL within the approved site, including to return a tab that left it",{...target,...addressRequired}],
  ["ready","Check whether the current page contains the requested visible elements",model({
    target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
      role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),

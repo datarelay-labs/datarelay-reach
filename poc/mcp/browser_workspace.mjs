@@ -13,7 +13,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    // Bindings without a native registry retain the original single-page route.
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
-   if(binding)Promise.resolve(binding).then(value=>{site.listPages=value?.listPages;},()=>{});
+   if(binding)Promise.resolve(binding).then(value=>{
+     site.listPages=value?.listPages;
+     site.recoverablePages=value?.recoverablePages;
+   },()=>{});
    return site;
  }
  const status=site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
@@ -95,6 +98,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      try{
        const binding=await site.binding;
        site.listPages=binding?.listPages;
+       site.recoverablePages=binding?.recoverablePages;
        if(site.phase!=="verifying")return false;
        if(!binding||typeof binding.dispose!=="function"||typeof binding.browserControlAvailable!=="function"||binding.policyProfile!=="universal"){
          void closeSite(site);
@@ -151,7 +155,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(closed||suspended)return null;
    sweep();
    const site=sites.get(id);
-   return site?{...status(site),...(site.loginUrl?{login_url:site.loginUrl}:{})}:retired.get(id)?.status??null;
+   if(!site)return retired.get(id)?.status??null;
+   const state=status(site);
+   return {...state,...(site.loginUrl?{login_url:site.loginUrl}:{}),
+     ...(site.phase==="ai"&&state.page_ids.length===0&&site.recoverablePages?.().length?
+       {browser_control_available:false,action:"NAVIGATE_TO_APPROVED_SITE"}:{})};
  }
  async function reauthenticate(id){
    const site=sites.get(id);
@@ -196,13 +204,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    route.site.operations.add(task);
    return task.finally(()=>route.site.operations.delete(task));
  }
- function live({site,page,ui,generation=site.generation,ownerEpoch=epoch}){
+ function live({site,page,ui,recovering=false,generation=site.generation,ownerEpoch=epoch}){
    if(closed||suspended||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
    if(page===undefined)return true;
    const available=pages(site);
-   return available.has(page)&&available.get(page)===ui;
+   return (available.has(page)&&available.get(page)===ui)||
+     recovering&&site.recoverablePages?.().some(entry=>entry.id===page&&entry.ui===ui)===true;
  }
- function resolve(siteId,pageId,pageScoped){
+ function resolve(siteId,pageId,pageScoped,allowRecovery=false){
    if(closed||suspended)return null;
    const eligible=[...sites.values()].filter(s=>s.phase==="ai");
    const site=siteId===undefined?(eligible.length===1?eligible[0]:null):sites.get(siteId);
@@ -211,7 +220,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(!pageScoped)return pageId===undefined?route:null;
    const available=pages(site);
    const page=pageId===undefined&&available.size===1?available.keys().next().value:pageId;
-   return available.has(page)?{...route,page,ui:available.get(page)}:null;
+   if(available.has(page))return {...route,page,ui:available.get(page)};
+   if(!allowRecovery||pageId===undefined&&available.size!==0)return null;
+   const recoverable=site.recoverablePages?.()??[];
+   const target=pageId===undefined&&recoverable.length===1?recoverable[0]:recoverable.find(entry=>entry.id===pageId);
+   return target?{...route,page:target.id,ui:target.ui,recovering:true}:null;
  }
  return Object.freeze({
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),

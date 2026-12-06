@@ -376,3 +376,25 @@ test("universal action validation rejects unlisted kinds before direct or batche
   assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args}]}),{status:"INVALID_INPUT"},kind);
  }
 });
+
+test("return navigation requires final authorization and never restores an external URL",async()=>{
+ const origin="https://fixture.invalid",external="https://external.invalid/";
+ let current=external,redirect=true;
+ const visited=[];
+ const page={url:()=>current,goto:async url=>{
+   visited.push(url);
+   current=redirect?"https://another.invalid/":url;
+   return {ok:()=>true,status:()=>200};
+ }};
+ const verify=async()=>({authenticated:new URL(current).origin===origin});
+ const options={policyProfile:"universal",effectGate:createEffectGate()};
+ const input={surface:"page",url:origin+"/home"};
+ const withoutRecovery=createBrowserNavigation(page,origin,verify,options);
+ assert.deepEqual(await withoutRecovery.navigate(input),{status:"AUTH_REQUIRED"});
+ const browser=createBrowserNavigation(page,origin,verify,{...options,navigationRecoverable:()=>true});
+ assert.deepEqual(await browser.batch({steps:[{op:"navigate",args:input}]}),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await browser.navigate(input),{status:"AUTH_REQUIRED"});
+ redirect=false;
+ assert.deepEqual(await browser.navigate(input),{status:"OK",data:{surface:"page"}});
+ assert.deepEqual(visited,[input.url,input.url]);
+});

@@ -8,14 +8,15 @@ export function createNativePageRegistry(context,appOrigin,siteMatcher=createExa
  function register(page){
    if(known.has(page)||page.isClosed())return;
    known.add(page);
-   const entry={id:randomUUID(),page,opener:null,origin:null,visitedExternal:false};
+   const entry={id:randomUUID(),page,opener:null,origin:null,visitedExternal:false,visitedApproved:false};
    pages.set(entry.id,entry);
    function commit(){
      let origin;
      const url=page.url();
      try{origin=new URL(url).origin;}catch{}
      entry.origin=origin==="null"?null:origin??null;
-     if(entry.origin&&!siteMatcher.contains(url))entry.visitedExternal=true;
+     if(siteMatcher.contains(url))entry.visitedApproved=true;
+     else if(entry.origin)entry.visitedExternal=true;
      notify(entry);
    }
    function remove(){

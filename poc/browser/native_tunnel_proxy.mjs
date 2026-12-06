@@ -5,6 +5,7 @@ import {createVerifier} from "../cert-verify/verifier.mjs";
 import {verifyPinnedPeer} from "./pinned_transport.mjs";
 import {randomBytes,timingSafeEqual} from "node:crypto";
 import {createDpTargetPolicy,canonicalSiteOrigin} from "../mcp/dp_target.mjs";
+import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 import {settings} from "./target_settings.mjs";
 
 const defaultResolve=createDpTargetPolicy().resolveDestination;
@@ -195,7 +196,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    proxy:Object.freeze({server:"http://127.0.0.1:"+server.address().port,username,password}),
    args:Object.freeze(["--proxy-bypass-list=<-loopback>",
      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-     ...(target.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[])]),
+     ...(target.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[]),acceptCHFrameSwitch]),
    close(){
      if(closeResult)return closeResult;
      closed=true;

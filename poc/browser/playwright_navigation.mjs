@@ -36,7 +36,7 @@ const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms"])
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin)}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false}={}){
   const universal=policyProfile==="universal";
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
@@ -109,13 +109,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
   }
-  async function run(action,reservation=null,trackFiles=false){
+  async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false){
     if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
     const generation=reservation?.generation??clientGeneration;
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
     busy=true;
     try{
-      if(!await authorized())return {status:"AUTH_REQUIRED"};
+      if(!await authorized()&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))
+        return {status:"AUTH_REQUIRED"};
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
@@ -585,7 +586,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const path=navigationTarget(parameters);
     if(!path)return invalid();
     return run(()=>recoverNavigation(()=>leased(()=>followTarget(parameters,path,reservation),
-      {surface:parameters.surface},reservation,true),reservation),reservation,true);
+      {surface:parameters.surface},reservation,true),reservation),reservation,true,universal&&reservation===null);
   }
   async function recoverNavigation(perform,reservation,unapprovedOnly=false){
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;

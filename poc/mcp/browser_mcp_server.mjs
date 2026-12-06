@@ -7,7 +7,7 @@ import {browserRoute,browserTools,routedBrowserTool,workspaceTools} from "./brow
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -330,10 +330,16 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      if(!emptyArgs(args))body={status:"INVALID_INPUT"};
      else if(params.name==="logout")body=await lifecycleCall(params.name,args);
      else{
-       let available=false;
-       try{available=!transportClosed&&!logoutResult&&await browserControlAvailable()===true;}catch{}
+       let available=false,recoverable=false;
+       try{
+         if(!transportClosed&&!logoutResult){
+           available=await browserControlAvailable()===true;
+           recoverable=!available&&params.name==="auth_status"&&
+             (navigationRecoverable()===true||workspace?.authStatus(primarySite.id)?.action==="NAVIGATE_TO_APPROVED_SITE");
+         }
+       }catch{}
        body=transportClosed||logoutResult?{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"}:
-         {status:"OK",browser_control_available:available,action:available?"NONE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
+         {status:"OK",browser_control_available:available,action:available?"NONE":recoverable?"NAVIGATE_TO_APPROVED_SITE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
        operation:null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
@@ -355,7 +361,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,
    createSiteServer:(binding,site)=>createBrowserMcpServer(binding.proof,{
      browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
-     browserControlAvailable:binding.browserControlAvailable,browserOperationTimeoutMs,
+     browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
      logoutBrowser:()=>workspace.closeSite(site.id),
      onInvalidated:()=>void workspace.closeSite(site.id),onAudit:event=>onAudit({...event,site_id:site.id})
    }).handlers}):local;
@@ -480,13 +486,15 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        if(!id)return toolResult({status:"SITE_REQUIRED"});
        const site=signed_out?await workspace.reauthenticate(id):workspace.authStatus(id);
        if(!site)return toolResult({status:"SITE_UNAVAILABLE"});
-       const {reauthentication_unavailable,...state}=site;
-       return toolResult({status:reauthentication_unavailable?"REAUTH_UNAVAILABLE":"OK",...state,authenticated:site.state==="ready"});
+       const {reauthentication_unavailable,action,browser_control_available,...state}=site;
+       const hint=name==="auth_status"&&action?{action,browser_control_available}:{};
+       return toolResult({status:reauthentication_unavailable?"REAUTH_UNAVAILABLE":"OK",...state,...hint,authenticated:site.state==="ready"});
      }
      if(!kind&&explicit)return toolResult({status:"INVALID_INPUT"});
      // Keep the original proof/lifecycle handlers on the primary binding.
      if(!scoped){
-       const page=kind==="page"?workspace.resolve(primarySite.id,undefined,true):null;
+       const page=kind==="page"?workspace.resolve(primarySite.id,undefined,true,true):null;
+       if(page?.recovering&&name!=="browser_navigate")return toolResult({status:"AUTH_REQUIRED"});
        if(kind==="page"&&!page&&primarySite.phase==="ai")return toolResult({status:"ROUTE_UNAVAILABLE"});
        const route=page??workspace.resolve(primarySite.id,undefined,false);
        // Lifecycle tools keep the original proof/lifecycle handlers even when the primary site is not routable
@@ -502,7 +510,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      }
      if(name==="logout")return toolResult({status:"SITE_REQUIRED"});
      const {site_id,page_id,...input}=args;
-     const route=workspace.resolve(kind?site_id:primarySite.id,page_id,kind==="page");
+     const route=workspace.resolve(kind?site_id:primarySite.id,page_id,kind==="page",true);
+     if(route?.recovering&&name!=="browser_navigate")return toolResult({status:"AUTH_REQUIRED"});
      if(!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
      const target=await serverFor(route.site);
      if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
