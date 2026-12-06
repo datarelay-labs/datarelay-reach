@@ -8,8 +8,8 @@ Authority: run order and evidence checklist for Stage A only. Cases, thresholds 
 | R2 | Docs mission with sign-in, search, source text, original images and PDF. | E2E-01, T08 | Exact source, extracted content, original files. |
 | R3a | DP security investigation: Dashboard, Alerts, Cases, filters, details, tables, timeline, graph, observables. | E2E-02, T05 | Selected controls, rows, transitions, source metadata. |
 | R3b | DP operational status: Dashboard, Sensor, Connector, System. | E2E-03, T05, T08 | Actual visible status and metrics, source scope/time, rows, captures; no configuration changes. |
-| R4 | Adaptive observations and hybrid actions against the native view. | T05, T06 | Denominators, first and final success, false success, latency, calls, bytes. |
-| R5 | Captures at FHD, QHD, UHD where supported; original bytes. | T07 | Readable labels, chart geometry, hashes. |
+| R4 | Adaptive observations and hybrid actions against the native view. | T05, T06 | Denominators, first and final success, false success, latency, calls, bytes; ordinary-page access with credential-field protection (O-03). |
+| R5 | Captures at FHD, QHD, UHD where supported; original bytes. | T07 | Readable labels, chart geometry, hashes; no blanket ordinary UI masking, protected credential fields on mixed pages. |
 | R6 | Clients materialize originals and build all three requested reports. | T08 | Rendered pages, embedded media hashes, model errors classified. |
 | R7 | Registered site reuse, public HTTP/HTTPS and cross-domain access without registration, authorized private-network boundary, reconnect, idle reopen, restart restoration. | T02, T03, T04 | Registry retained, session state, independent contexts. |
 | R8 | Ten simultaneous authorized users on the mixed workload. | T10 | CPU, RSS per context, contexts, calls, latency, errors, cleanup. |

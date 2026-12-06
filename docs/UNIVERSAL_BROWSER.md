@@ -19,4 +19,4 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Optional API | Verified Stellar operations for speed and exact readback; never a substitute for a failed browser step. | existing | IMPLEMENTED |
 | Dynamic API discovery, other applications, DataRelay Link | Later milestone. | follow-up | NOT STARTED |
 
-No product URL catalog and no blanket UI masking. Existing service and authentication boundaries remain; no access bypass. Cases and gates are in TEST_PLAN and ROADMAP.
+No product URL catalog and no blanket UI masking. O-03: ordinary authorized pages are not wholly blocked merely because they contain a password/OTP field; exclude actual authentication secrets at field level, retain human-only native authentication and credential entry. F17 remains a verified implementation gap. Existing service and authentication boundaries remain; no access bypass. Cases and gates are in TEST_PLAN and ROADMAP.

@@ -4,7 +4,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 
 | ID | Requirement | Observable behavior |
 |---|---|---|
-| FR-01 | Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. |
+| FR-01 | Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. O-03: ordinary authorized pages with credential fields remain usable; actual credential input and values are excluded from AI access. |
 | FR-02 | Session lifecycle | Reconnect, switch, idle/reopen and supported restart restoration without needless login; native expiry, logout and revocation distinct. |
 | FR-03 | Workspace | One connector, independently authenticated sites, explicit stable target/tab handles, correct identity. |
 | FR-04 | Client compatibility | Actual ChatGPT and Claude discovery, invocation and result consumption. |
@@ -20,7 +20,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | FR-14 | Capacity | Ten concurrent users with representative mixed workload; measure resource usage. |
 | FR-15 | Compatibility | Browser not gated by API catalog or build version; optional API reports unsupported cases. |
 | FR-16 | Hybrid navigation | DOM/ARIA/text, visible roles/state/geometry, native element and coordinate interaction, menus/tabs/popups/modals/scroll, readiness. Interaction classes: click, hover, select, text input, scroll (A); typing, key chords, upload (B); double and context click, drag and drop, coordinate input, sliders (C). Outcome reported as separate facts: dispatched, route or document changed, loading, ready, native error, unknown. |
-| FR-17 | Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible with CSS viewport, device pixel ratio and resolution controlled separately, correct layout/state, complete readable charts/labels, explicit PNG size limits; no blanket ordinary UI masks. |
+| FR-17 | Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible with CSS viewport, device pixel ratio and resolution controlled separately, correct layout/state, complete readable charts/labels, explicit PNG size limits; no blanket ordinary UI masks or whole-page refusal solely because a credential field exists on an ordinary authorized page; preserve authentication-secret exclusion (O-03). |
 | FR-18 | Artifact delivery | Original bytes, MIME, filename, size/dimensions/hash, scoped retrieval; real client materialization and embedding. |
 | FR-19 | Adaptive observation | Overview, interactive, content/region/element, delta with fallback, visual preview, bounded batch; avoid unnecessary full snapshots. |
 | FR-20 | Files | Native downloads and uploads (including ordinary chooser/drop where supported), ordered chunking, hash, lifetime and ownership; no file-type/product adapter prerequisite. |

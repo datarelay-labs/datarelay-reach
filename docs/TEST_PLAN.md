@@ -34,15 +34,15 @@ Record counts and denominators, first-pass and recovered results, p50/p95, tool 
 |---|---|
 | T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
 | T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
-| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts. |
+| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). |
 | T04 | Public HTTP/HTTPS access without registration; links between public domains without additional enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination/redirect/TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Verify only within approved test destinations and service boundaries. |
-| T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers and virtualized lists, iframes, shadow DOM, geometry, canvas and chart preview, tabs, popups, modals. |
+| T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers and virtualized lists, iframes, shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; mixed ordinary settings pages with password/OTP fields: non-credential controls and text remain available, authentication secrets excluded across observation/extraction and interaction (O-03). |
 | T06 | Delta and ref lifecycle, route-change and document-change outcome, loading and errors, capture followed by action; no stale guessed effect or uncertain replay. |
-| T07 | Viewport, DPR, FHD/QHD/UHD device pixels, region, element and tile, complete charts, restoration, PNG size limits, original PNG delivery. |
+| T07 | Viewport, DPR, FHD/QHD/UHD device pixels, region, element and tile, complete charts, restoration, PNG size limits, original PNG delivery; O-03 mixed-page evidence remains faithful while actual credential fields/values are protected; no blanket ordinary UI masking. |
 | T08 | Text, structured rows, pagination, source metadata, original images and attachments; chunked file transfer and client materialization. |
 | T09 | Existing optional API catalog, native role and tenant scope, applicable approvals, readback; regression of supported functions. |
 | T10 | Ten concurrent users, independent contexts, lifecycle, capacity and error cleanup, no cross-owner access. |
-| T11 | B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup. |
+| T11 | B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup, including non-credential form controls on pages containing credential fields; actual credential entry remains human-only. |
 | T12 | C: complex native visual manipulation with saved and rendered state and cleanup. |
 | T13 | Follow-up compatibility: other applications and real external-IdP SSO. |
 | T14 | Core and adapter separation: browser core modules do not import adapter modules; no product URL or label catalog in core. |
