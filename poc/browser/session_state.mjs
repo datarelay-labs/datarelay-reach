@@ -1,0 +1,135 @@
+// Encrypted at-rest native session state (O-04). Stores a Playwright storageState snapshot per member and site.
+// AES-256-GCM with node:crypto; the member, site and origin are authenticated data, so a blob cannot be moved
+// to another site or member. Contains no password: only what the browser itself holds after native sign-in.
+import {createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import {chmod, mkdir, open, readFile, readdir, rename, rm, stat} from "node:fs/promises";
+import {join, resolve} from "node:path";
+
+const VERSION=1,NONCE=12,TAG=16,KEY=32;
+export const maxStateBytes=8*1024*1024;
+const siteIdPattern=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
+const fail=code=>Object.assign(Error("Session state "+code),{code});
+
+const memberDirectory=member=>createHash("sha256").update(member,"utf8").digest("hex");
+const associated=(member,siteId,origin)=>Buffer.from(["isoc-session-state-v"+VERSION,member,siteId,origin].join("\u0000"),"utf8");
+
+function checkIdentity(member,siteId,origin){
+ if(typeof member!=="string"||!member||member.length>512||!siteIdPattern.test(siteId??"")||
+    typeof origin!=="string"||!origin||origin.length>2048)throw fail("INVALID_IDENTITY");
+}
+
+// Remove cookies that already expired; keep session cookies (expires === -1) and everything else as captured.
+export function pruneState(state,now=Date.now()){
+ if(!state||typeof state!=="object"||Array.isArray(state))throw fail("INVALID_STATE");
+ const cookies=(Array.isArray(state.cookies)?state.cookies:[]).filter(cookie=>
+  cookie&&typeof cookie==="object"&&(cookie.expires===-1||cookie.expires===undefined||cookie.expires*1000>now));
+ return {...state,cookies,origins:Array.isArray(state.origins)?state.origins:[]};
+}
+
+async function ensureDirectory(path){
+ await mkdir(path,{recursive:true,mode:0o700});
+ await chmod(path,0o700);
+}
+
+async function loadKey(path){
+ try{
+  const key=await readFile(path);
+  if(key.length!==KEY)throw fail("INVALID_KEY");
+  return key;
+ }catch(error){
+  if(error?.code!=="ENOENT")throw error;
+ }
+ const key=randomBytes(KEY);
+ let handle;
+ try{
+  handle=await open(path,"wx",0o600);
+  await handle.writeFile(key);
+ }catch(error){
+  if(error?.code==="EEXIST")return loadKey(path);
+  throw error;
+ }finally{await handle?.close();}
+ return key;
+}
+
+export async function createSessionStateStore({directory,key=null,clock=Date.now}={}){
+ if(typeof directory!=="string"||!directory)throw fail("INVALID_DIRECTORY");
+ const root=resolve(directory);
+ await ensureDirectory(root);
+ const secret=key===null?await loadKey(join(root,"state.key")):Buffer.from(key);
+ if(secret.length!==KEY)throw fail("INVALID_KEY");
+ const location=(member,siteId)=>join(root,memberDirectory(member),siteId+".enc");
+
+ async function save({member,siteId,origin,state}){
+  checkIdentity(member,siteId,origin);
+  const savedAt=clock();
+  const plain=Buffer.from(JSON.stringify({savedAt,state:pruneState(state,savedAt)}),"utf8");
+  if(plain.length>maxStateBytes)throw fail("TOO_LARGE");
+  const nonce=randomBytes(NONCE);
+  const cipher=createCipheriv("aes-256-gcm",secret,nonce,{authTagLength:TAG});
+  cipher.setAAD(associated(member,siteId,origin));
+  const body=Buffer.concat([Buffer.from([VERSION]),nonce,cipher.update(plain),cipher.final(),cipher.getAuthTag()]);
+  const target=location(member,siteId);
+  await ensureDirectory(join(root,memberDirectory(member)));
+  const temporary=target+"."+randomBytes(6).toString("hex")+".tmp";
+  const handle=await open(temporary,"wx",0o600);
+  try{
+   await handle.writeFile(body);
+   await handle.sync();
+  }finally{await handle.close();}
+  try{await rename(temporary,target);}catch(error){await rm(temporary,{force:true});throw error;}
+  return {savedAt};
+ }
+
+ // Returns {state, savedAt} or null. A blob that fails authentication, is unreadable, too old or already
+ // expired is deleted, so the next use asks for native sign-in instead of retrying a dead session.
+ async function load({member,siteId,origin,maxAgeMs=null}){
+  checkIdentity(member,siteId,origin);
+  const target=location(member,siteId);
+  let body;
+  try{body=await readFile(target);}catch(error){if(error?.code==="ENOENT")return null;throw error;}
+  try{
+   if(body.length<1+NONCE+TAG||body[0]!==VERSION)throw fail("INVALID_FORMAT");
+   const nonce=body.subarray(1,1+NONCE),tag=body.subarray(body.length-TAG),data=body.subarray(1+NONCE,body.length-TAG);
+   const decipher=createDecipheriv("aes-256-gcm",secret,nonce,{authTagLength:TAG});
+   decipher.setAAD(associated(member,siteId,origin));
+   decipher.setAuthTag(tag);
+   const saved=JSON.parse(Buffer.concat([decipher.update(data),decipher.final()]).toString("utf8"));
+   if(!Number.isFinite(saved?.savedAt)||!saved.state)throw fail("INVALID_FORMAT");
+   if(maxAgeMs!==null&&clock()-saved.savedAt>maxAgeMs)throw fail("EXPIRED");
+   const state=pruneState(saved.state,clock());
+   if(!state.cookies.length&&!state.origins.length)throw fail("EMPTY");
+   return {state,savedAt:saved.savedAt};
+  }catch{
+   await rm(target,{force:true});
+   return null;
+  }
+ }
+
+ const remove=async({member,siteId})=>{
+  checkIdentity(member,siteId,"-");
+  await rm(location(member,siteId),{force:true});
+ };
+ const removeMember=async member=>{
+  if(typeof member!=="string"||!member)throw fail("INVALID_IDENTITY");
+  await rm(join(root,memberDirectory(member)),{recursive:true,force:true});
+ };
+ // Startup sweep: delete blobs whose site is no longer registered and leftover temporary files.
+ async function sweep(registered){
+  let removed=0;
+  for(const entry of await readdir(root,{withFileTypes:true})){
+   if(!entry.isDirectory())continue;
+   const known=registered(entry.name);
+   const dir=join(root,entry.name);
+   for(const file of await readdir(dir)){
+    const stale=file.endsWith(".tmp")||!file.endsWith(".enc")||known instanceof Set&&!known.has(file.slice(0,-4));
+    if(stale){await rm(join(dir,file),{force:true});removed+=1;}
+   }
+  }
+  return removed;
+ }
+ async function exists({member,siteId}){
+  checkIdentity(member,siteId,"-");
+  try{return (await stat(location(member,siteId))).isFile();}catch{return false;}
+ }
+ return Object.freeze({save,load,remove,removeMember,sweep,exists,directory:root});
+}
