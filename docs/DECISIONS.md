@@ -1,24 +1,36 @@
 # Current decisions — Rev20
 
-[PROJECT_CHARTER](PROJECT_CHARTER.md) contains the authoritative ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences; it is not a second product scope.
+Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the decisions that need the Owner, and the decisions to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
-| Decision | Engineering disposition |
+## Engineering dispositions
+| Decision | Disposition |
 |---|---|
-| D01 / D05 / D08 | Reuse Web MCP search/extraction and file-delivery techniques after inspecting actual implementation; no independent crawler or index. Browser native search and content access first. Existing supported API adapters remain optional. |
-| D02 / D10 | A→B→C gates; real Docs + DP reports are the first representative browser-quality qualification. Other apps and real federated SSO receive follow-up compatibility qualification. |
-| D03 | AI client alone plans and analyzes. Reports demonstrate usefulness of supplied evidence, not an internal report feature or guaranteed AI reasoning. |
-| D04 / D07 | DOM/ARIA + visual preview + geometry + native pointer/keyboard; adaptive views and reliable state/outcome. No internal inference engine. |
-| D06 | Separate durable registry, native profile, live browser and connector. Public use need not enroll a website; existing service access boundaries still apply. Use browser-native authentication; no password replay; restore valid profiles only where supported. |
-| D09 | Ten concurrent users; topology, registration and active limits derived from actual workload measurement. |
+| D01 / D05 / D08 | Browser-native search and content access first. Reuse design and interface of the existing Web MCP (text pagination, references, original-byte fetch, MadCap index search) after the DESIGN experiment; no independent crawler or index; existing verified API adapters stay optional. |
+| D02 / D10 | A→B→C order. Real Docs and DP reports are the first representative qualification; other applications and real external SSO are follow-up. |
+| D03 | The AI client alone plans, analyzes and writes reports. Reports demonstrate that supplied evidence is sufficient, not an internal report feature. |
+| D04 / D07 | Semantic access, visual preview, geometry and native pointer and keyboard, with adaptive views and explicit outcome facts. No internal inference engine, no AI-supplied script execution. |
+| D06 | Registry, native profile, live context and connector are separate. Public use needs no registration. Native authentication only; no password replay; restore a session only where the chosen mechanism and the target allow. |
+| D09 | Ten concurrent users. Process and context topology, registration limit and active limits are derived from measurement. |
+| Ordinary UI | Faithful and visible; no blanket masking, duplicate RBAC, speculative protection work or repeated approvals. Credential-only handling, native authorization and existing applicable confirmations remain. |
 
-Ordinary authorized UI is faithful and visible; no automatic blanket masking, independent application RBAC, speculative protection work or repeated ordinary-task approvals. Preserve credential-only handling, native and service authorization, existing applicable action approvals and Engineering System obligations.
+## Owner decisions needed
+| ID | Question | Needed before |
+|---|---|---|
+| O-01 | Report requests for A-DOC and A-DP: the actual requested reports, templates, time window, required fields. These cannot be invented. | A1 case freeze |
+| O-02 | Public destination boundary: is "public" any public-IP HTTPS site (private and internal addresses refused), are plain-HTTP sites allowed, and do private-network sites require registration? Current binding permits one site and its registrable domain only. | A2 |
+| O-03 | Credential exclusion scope: whole-view exclusion (current: any password or one-time-code input blocks observe, act and capture of the page) or field-level exclusion (observe the page, omit the field). Field-level is needed for ordinary settings forms and for Stage B. | A1 for observation, B for forms |
+| O-04 | At-rest storage of browser session state (encrypted profile or `storageState`) on the service host so sessions survive a restart, with a lifetime. Without approval, only re-authentication is possible after restart. | A2 |
+| O-05 | Formal release gates still require native API missions (Full User E2E U03–U13, Surface Reconciliation S04–S10) although D08 makes the API optional. Keep them as mandatory, or reclassify as conditional adapter regression. Changing a gate needs owner approval. | Before any formal gate run |
+| O-06 | Earlier decisions carried into the charter that the Rev20 interview did not address: AI-exclusive context after hand-back, no co-browsing or Control Manager. Confirm they remain. | A2 |
+| O-07 | Termination parameters in ROADMAP (at most two remediation rounds per defect class; thresholds in TEST_PLAN). Confirm or change. | A1 |
+| O-08 | Code sharing with `isoc-authenticated-web-mcp`: allow a dependency or copy of its Rust crates (for example the MadCap parser) in this repository, or keep browser-native only. | A2 |
 
-## Decisions to resolve from evidence, not assumptions
-- Lightweight registry persistence and migration; supported native profile persistence mechanism and lifecycle.
-- Actual browser process/context topology, per-user and global active limits, memory and latency budgets.
-- Minimal compatible MCP tool/schema changes after inspecting exposed surface; no duplicate tool catalog.
-- Frozen report requests, dataset and finite metric samples in TEST_PLAN; provisional thresholds until measured.
-- Exact reusable Web MCP code and dependency boundary; inspect source before selecting.
-- Broader application/SSO selection, commercial deployment and pricing are later.
-
-No implementation or release authorization derives from this register.
+## Decisions to settle from evidence
+- Capture technique that avoids reflow (DESIGN experiments) and the PNG size limit.
+- Process and context topology, per-user and global active limits, memory and latency budgets.
+- Session restoration mechanism (profile directory, `storageState` or none) and its lifecycle.
+- Registry persistence: adopt the uncommitted per-member JSON store or migrate; keep the 0600 permission model.
+- Minimal MCP tool and schema additions after inspecting the exposed surface; no duplicate catalog.
+- Docs search method: browser-native versus index parsing.
+- Frozen case sets and thresholds in TEST_PLAN.
+- Broader application and SSO selection, commercial deployment and pricing: later.

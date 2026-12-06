@@ -19,8 +19,8 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | FR-13 | Delivery | Central Linux first; personal installation later. |
 | FR-14 | Capacity | Ten concurrent users with representative mixed workload; measure resource usage. |
 | FR-15 | Compatibility | Browser not gated by API catalog or build version; optional API reports unsupported cases. |
-| FR-16 | Hybrid navigation | DOM/ARIA/text, visible roles/state/geometry, native element and coordinate interaction, menus/tabs/popups/scroll, readiness and verified outcome. |
-| FR-17 | Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible, correct layout/state, complete readable charts/labels; no blanket ordinary UI masks. |
+| FR-16 | Hybrid navigation | DOM/ARIA/text, visible roles/state/geometry, native element and coordinate interaction, menus/tabs/popups/modals/scroll, readiness. Interaction classes: click, hover, select, text input, scroll (A); typing, key chords, upload (B); double and context click, drag and drop, coordinate input, sliders (C). Outcome reported as separate facts: dispatched, route or document changed, loading, ready, native error, unknown. |
+| FR-17 | Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible with CSS viewport, device pixel ratio and resolution controlled separately, correct layout/state, complete readable charts/labels, explicit PNG size limits; no blanket ordinary UI masks. |
 | FR-18 | Artifact delivery | Original bytes, MIME, filename, size/dimensions/hash, scoped retrieval; real client materialization and embedding. |
 | FR-19 | Adaptive observation | Overview, interactive, content/region/element, delta with fallback, visual preview, bounded batch; avoid unnecessary full snapshots. |
 | FR-20 | Files | Native downloads and uploads (including ordinary chooser/drop where supported), ordered chunking, hash, lifetime and ownership; no file-type/product adapter prerequisite. |
@@ -28,7 +28,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | FR-22 | Native compatibility | Chromium transport/rendering, normal app and legitimate IdP/resource behavior within existing service boundaries; distinguish upstream errors. |
 | FR-23 | Representative qualification | Docs and DP reports in real clients, A→B→C; exact-candidate measured gates. |
 | FR-24 | Multi-site registry | Batch add, list, alias, edit, delete; distinct same-URL accounts when needed; persist across restart, separate from active context. |
-| FR-25 | Public access | Connect without selecting a site; open user-requested public destinations without per-site registration within existing boundaries; authentication request only when needed. |
+| FR-25 | Public access | Connect without selecting a site; open user-requested public destinations, including links to other domains, without per-site registration within the destination boundary the Owner confirms (DECISIONS O-02); native sign-in request only when a page or a registered site requires it. |
 | FR-26 | Content extraction | Page/region text, original images/attachments, structured tables, filters and pagination with completeness/limitations and source context. |
 
 ## User journey

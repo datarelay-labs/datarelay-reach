@@ -1,16 +1,22 @@
 # Universal browser capability contract — Rev20
 
-The product is a browser interface for an external AI, not an AI reasoning or security product. See PROJECT_CHARTER, PRODUCT_SPEC and DESIGN for normative architecture.
+Authority: the interface intent and the implementation status of each browser capability. Normative requirements are PRODUCT_SPEC; architecture is DESIGN; defects are AUDIT_REMEDIATION. The product is a browser interface for an external AI, not a reasoning or security product. Exact tool names and schemas are discovered from source and at runtime; propose minimal changes only after reproduction.
 
-| Capability | Interface intent |
-|---|---|
-| Connect and discover | One MCP; list registered sites and live page handles separately. |
-| Open and authenticate | Public access within service boundaries; native human authentication only when required; reuse valid session. |
-| Observe | Semantic overview, interactive state, focused content/region/detail, delta, actual visual preview and geometry. |
-| Navigate and act | Native page/tab/element and coordinate interaction; verify transition/readiness, return truthful unknown outcome. |
-| Extract | Native search, text/rows/cells, pagination, original images and files with source and completeness. |
-| Capture | Native viewport/element/region/full-page/tile evidence, actual layout and readable controls. |
-| File | Original bytes, chunked transfer and hash; client authoring separate. |
-| Recover | Clear reobserve/expired/auth-required/upstream/capacity states; no guessed or silently repeated effect. |
+Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, VERIFY (feasibility must be tested), EXTERNAL (client or target constraint).
 
-No product URL catalog or ordinary UI masking requirement. Existing service and authentication boundaries remain; no access bypass. Current actual tool schemas are discovered at runtime; do not assume proposed operations already exist. Minimal schema changes only after source inspection and real reproduction. Representative Docs/DP gates and A→B→C in TEST_PLAN and ROADMAP.
+| Capability | Interface intent | Stage | Status |
+|---|---|---|---|
+| Connect and discover | One MCP; registered sites and live page handles listed separately; no site needed to connect. | A2 | PARTIAL (first connection still asks for a site; site tools exist) |
+| Public access | Any public destination without registration within the confirmed boundary. | A2 | NEW (bindings are single-site) |
+| Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive hand-back; reuse of a valid session. | A2 | IMPLEMENTED (restart restoration NEW, VERIFY) |
+| Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists) |
+| Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |
+| Navigate and act | Native page, tab and element interaction by ref or coordinate; readiness; outcome facts. | A1 (B, C) | PARTIAL |
+| Extract | Native search, text, rows and cells, pagination, original images and files with source and completeness. | A3 | PARTIAL (files, downloads, references exist; rows and pagination NEW) |
+| Capture | Viewport, element, region, full page, tile PNG; readable layout and controls; resolution without reflow. | A3 | PARTIAL (VERIFY technique) |
+| File | Original bytes, chunked transfer, hash; chooser and drop upload. | A3, B | IMPLEMENTED (client materialization EXTERNAL, verify per client) |
+| Recover | Clear reobserve, expired, auth-required, upstream and capacity states; no guessed or silently repeated effect. | A1 | PARTIAL |
+| Optional API | Verified Stellar operations for speed and exact readback; never a substitute for a failed browser step. | existing | IMPLEMENTED |
+| Dynamic API discovery, other applications, DataRelay Link | Later milestone. | follow-up | NOT STARTED |
+
+No product URL catalog and no blanket UI masking. Existing service and authentication boundaries remain; no access bypass. Cases and gates are in TEST_PLAN and ROADMAP.

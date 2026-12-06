@@ -1,15 +1,15 @@
 # Browser technology evaluation — Rev20
 
-Selected foundation: direct Playwright and Chromium. Do not introduce a second browser engine or agent framework.
+Authority: technique selection and the experiment each technique needs. Selected foundation: direct Playwright 1.63.0 and Chromium, with CDP only as a narrow helper where a public API is missing. Do not add a second browser engine or an agent framework. Platform alternatives researched earlier (Steel, Browserless, Browserbase, Stagehand, Browser Use, noVNC/KasmVNC, Playwright MCP as a server) are not dependencies; the record is in Git history.
 
-| Technique | Use | Constraint / experiment |
+| Technique | Use | Constraint and experiment |
 |---|---|---|
-| Playwright DOM/ARIA | Element role/name/state and locators | Compare actual DP unnamed controls, nested menus, rows/cells against native view. |
-| Native visual preview + geometry | Canvas/SVG, charts and spatial UI; coordinate fallback | Bind viewport/frame/revision; measure accurate action and reobserve. |
-| Scoped/delta observations | Reduce response size and calls | Compare full fallback and required witness recall, not token size alone. |
-| Native pointer/keyboard and actionability | Precise ordinary/complex interaction | Separate dispatch from visible outcome, native errors and unknown state. |
-| Device-pixel PNG | Original viewport/element/region/full-page/tile | Compare layout and DPR; no upscaling or fixed sleep-only correction. |
-| Existing Web MCP techniques | Document search, extraction, original images/files | Inspect implementation and compatible auth/context integration before reuse. |
-| Existing verified API | Optional acceleration | No substitute for failed browser E2E; dynamic discovery later. |
+| Playwright ARIA snapshot (AI mode, boxes) | Role, name, state, geometry, refs; `cursor:"pointer"` hint for clickable generic nodes | Compare DP unnamed controls, nested menus, rows and cells against the native view; measure recall, bytes and calls. |
+| Scoped and delta observations | Fewer calls and bytes | Compare against the full fallback by required-witness recall, not token size alone. |
+| Visual preview with geometry | Canvas, SVG, charts, spatial UI; coordinate fallback | Bind viewport, frame, DPR and revision; optional numbered ref overlay; measure action accuracy and reobserve rate. |
+| Native pointer and keyboard | Double and context click, drag, chords, wheel at a target | Separate dispatch from visible outcome; verify on DP widgets. |
+| Device-pixel PNG | Original viewport, element, region, full page, tile | Compare layout and DPR modes (DESIGN capture experiments); no upscaling; no fixed-sleep correction. |
+| Existing Web MCP techniques | Text pagination, references, original-byte fetch, MadCap index search | Inspect the Rust crates; compare with browser-native search on docs.stellarcyber.ai. |
+| Existing verified API | Optional acceleration | Never a substitute for a failed browser step. |
 
-Measure same-host native Chromium and candidate on Docs/DP; freeze cases before selecting implementation. Source modules and known constraints in DESIGN. External framework research only when a demonstrated gap cannot be solved with maintained native primitives.
+Measure same-host normal Chromium and the candidate on Docs and DP with cases frozen first. External framework research only when a demonstrated gap cannot be solved with maintained native primitives.
