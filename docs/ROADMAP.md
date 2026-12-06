@@ -16,9 +16,9 @@ Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTE
 
 ## Termination rules
 - Each stage is closed by its frozen case set and exit table, not by open-ended hardening. Cases, expected witnesses and thresholds are frozen and committed before measurement.
-- Per defect class: reproduce, correct, run the affected regression, rerun the real case. A third failure of the same class stops the stage and goes to the Owner with a classification (product defect, design change, AI-client behavior, target-site limit). Proposed values; Owner may change them.
+- O-07 confirmed: outcome-based closure, without a fixed number of remediation attempts. Per defect class: reproduce, identify cause, correct, run the affected regression, and rerun the real case. On repeated identical failures, reassess the root cause, invalidate unsupported assumptions, and change strategy; use a bounded feasibility experiment where needed. Continue safely resolvable required work without automatic Owner escalation. Escalate only verified Owner-dependent decisions or genuine unresolved technical/access/platform/safety boundaries, with evidence, impact and remaining runnable work. Do not waive failed required cases or claim PASS from partial results.
 - A defect found outside the frozen set after a stage passes is recorded for a later stage unless it breaks a stage invariant: zero false success, no blanket masking of ordinary UI, byte-identical originals, session and artifact isolation.
-- A stage stops when its research question has adequate evidence; no research for its own sake.
+- A research experiment stops when its question has adequate evidence; a development stage closes only when its required exit and applicable verification are satisfied. Stop unnecessary hardening and duplicate regression after verified closure; defer unrelated enhancements without hiding required defects.
 - Formal Surface Reconciliation and Full User E2E keep their own exact-candidate convergence rules and are not run by stages A1–A4 or substituted by them.
 
 ## Execution
