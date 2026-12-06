@@ -1687,7 +1687,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(createHash("sha256").update(Buffer.from(frameFile.content[0].resource.blob,"base64")).digest("hex"),
       frameCapture.data.sha256);
     const field=observed.data.items.find(item=>item.name==="Pane filter");
-    const fill={kind:"fill",revision:observed.data.revision,ref:field.ref,text:"fixture-private-value"};
+    const fill={kind:"fill",revision:observed.data.revision,ref:field.ref,text:"Recent inventory"};
     assert.equal(parse(await call(a,"browser_act_ref",fill)).data.outcome,"VALUE_CONFIRMED");
     assert.equal((await act("click",observed.data,"Refresh pane")).status,"OK");
     assert.equal((await act("click",observed.data,"Save pane")).status,"EFFECT_BLOCKED");
@@ -1711,7 +1711,8 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(unreviewedEffectHits,0);
     const currentPane=parse(await call(a,"browser_observe",{view:"compact"}));
     assert.ok(currentPane.data.items.some(item=>item.name==="Pane refreshed"));
-    assert.doesNotMatch(JSON.stringify(currentPane),/fixture-private-value|fixture-pane/);
+    assert.equal(currentPane.data.items.find(item=>item.name==="Pane filter")?.value,"Recent inventory");
+    assert.doesNotMatch(JSON.stringify(currentPane),/fixture-pane/);
     const frameButton=currentPane.data.items.find(item=>item.name==="Refresh pane");
     const frameReference={revision:currentPane.data.revision,ref:frameButton.ref};
     const inspected=parse(await call(a,"browser_inspect_ref",frameReference));
@@ -1739,9 +1740,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      const image=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
      const canvas=new OffscreenCanvas(image.width,image.height),ctx=canvas.getContext("2d");
      ctx.drawImage(image,0,0);
-     return Array.from(ctx.getImageData(70,160,1,1).data);
+     return Array.from(ctx.getImageData(220,128,1,1).data);
     },png);
-    assert.deepEqual(pixel,[255,0,255,255],"the iframe is masked in the original PNG");
+    assert.deepEqual(pixel,[0,255,0,255],"the original PNG preserves the iframe background");
     const batch=await call(a,"browser_batch",{steps:[{op:"capture",args:{kind:"viewport"}}]});
     const batchCapture=parse(batch).data.results[0].data;
     assert.equal(batch.content[1].uri,batchCapture.uri);

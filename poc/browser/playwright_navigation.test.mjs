@@ -100,16 +100,47 @@ test("browser interaction is limited to reviewed controls, parameters and keys",
  assert.deepEqual(await browser.select({control:"search"}),{status:"INVALID_INPUT"});
 });
 
-test("capture applies fixed masking to reviewed surfaces and stores only after identity recheck",async()=>{
+test("semantic observation and inspection expose ordinary values and exclude verification codes",async()=>{
+ const origin="https://fixture.invalid";
+ const mainFrame={};
+ let value="Open cases",autocomplete=null;
+ const control={
+   tagName:"INPUT",get value(){return value;},isConnected:true,
+   getAttribute:name=>name==="aria-label"?"Filter":null,
+   closest:selector=>autocomplete&&selector.includes('[autocomplete="one-time-code"]')?control:null,
+ };
+ const element={evaluate:async(fn,options)=>fn(control,options),ownerFrame:async()=>mainFrame,dispose:async()=>{}};
+ const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
+ const page={url:()=>origin+"/report",mainFrame:()=>mainFrame,
+   locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector))},
+   ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",box:{x:1,y:1,width:100,height:24}}]};
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+ const observed=await browser.observe({view:"interactive"});
+ assert.equal(observed.status,"OK");
+ const {revision,items:[item]}=observed.data;
+ assert.equal(item.value,"Open cases");
+ value="Closed cases";
+ const input={revision,ref:item.ref};
+ assert.equal((await browser.inspect_ref(input)).data.value,"Closed cases");
+ autocomplete="one-time-code";
+ assert.deepEqual(await browser.observe({view:"interactive"}),{status:"FORBIDDEN"});
+ assert.deepEqual(await browser.inspect_ref(input),{status:"FORBIDDEN"});
+});
+
+test("capture applies only credential masks to reviewed surfaces and stores only after identity recheck",async()=>{
  const origin="https://fixture.invalid",calls=[];
  const png=Buffer.from("fixture PNG");
  let guarded=true,credential=false,reported=0;
- const secretControls={count:async()=>Number(credential)},mask={};
+ const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
+ const secretControls={count:async()=>Number(credential)},frameMask={};
+ const mainFrame={locator:query=>{assert.equal(query,credentialSelector);return secretControls;}};
+ const childFrame={locator:query=>{assert.equal(query,credentialSelector);return frameMask;}};
  const locator={count:async()=>1,boundingBox:async()=>({width:30,height:30}),screenshot:async options=>{
    calls.push(["element",options]);return png;
  }};
  const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),
-   getByRole:()=>locator,locator:query=>query.startsWith("iframe")?secretControls:mask,
+   getByRole:()=>locator,locator:query=>query.startsWith("iframe")?secretControls:mainFrame.locator(query),
+   frames:()=>[mainFrame,childFrame],
    screenshot:async options=>{calls.push(["viewport",options]);return png;}};
  const artifacts={store:(bytes,surface,masked)=>{
    reported++;
@@ -122,8 +153,10 @@ test("capture applies fixed masking to reviewed surfaces and stores only after i
  const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
+ assert.equal((await browser.preview({})).status,"OK");
  assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
-   ["viewport","png","device",[mask]],["element","png","device",[mask]]
+   ["viewport","png","device",[secretControls,frameMask]],["element","png","device",[secretControls,frameMask]],
+   ["viewport","jpeg","css",[secretControls,frameMask]]
  ]);
  assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
  credential=true;

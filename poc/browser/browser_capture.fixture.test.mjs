@@ -25,7 +25,14 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
      <style>body{margin:0;background:#00ff00} main{height:650px}
      button{width:120px;height:32px} input{display:block;width:80px;height:24px}
      @media(min-width:1250px){body{background:#ff0000}}</style>
-     <main><button>Search</button><input value="masked value"></main>`}));
+     <main><button>Search</button><input value="Open cases">
+     <div style="position:absolute;left:240px;top:80px">
+       <input type="search" value="Ready"><input type="date" value="2026-12-05">
+       <input type="date" value="2026-12-06"><textarea>Incident notes</textarea>
+       <select><option>All</option><option selected>High</option></select>
+       <input type="checkbox" checked><input type="range" value="75"><input type="number" value="3">
+       <div contenteditable>Current notes</div>
+     </div></main>`}));
    await page.goto(origin+"/home");
    await page.evaluate(()=>window.scrollTo(0,50));
    const verify=async()=>({authenticated:true});
@@ -64,13 +71,14 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await capture({kind:"element",control:"search"},240,64);
    assert.equal(await page.evaluate(()=>scrollY),50);
    const full=await capture({kind:"full_page"},1600,1300);
-   assert.deepEqual(await pixel(full,30,80),[255,0,255,255],"sensitive input is masked in the original PNG");
+   const native=await page.screenshot({type:"png",scale:"device",animations:"disabled",fullPage:true});
+   assert.ok(full.equals(native),"business controls and their values match the native full-page render");
    await capture({kind:"tile",rect:{x:0,y:550,width:300,height:100}},600,200);
    assert.deepEqual(await ui.capture({kind:"region",rect:{x:790,y:0,width:11,height:10}}),{status:"CAPTURE_LIMIT"});
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"arbitrary"}),{status:"INVALID_INPUT"});
    await page.locator("main").evaluate(node=>{node.style.height="2800px";});
    assert.deepEqual(await ui.capture({kind:"full_page"}),{status:"CAPTURE_LIMIT"});
-   await page.locator("input").evaluate(node=>node.type="password");
+   await page.locator("input").first().evaluate(node=>node.type="password");
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"uhd"}),{status:"FORBIDDEN"});
    assert.deepEqual(page.viewportSize(),viewport);
    artifacts.close();
@@ -116,7 +124,7 @@ test("compact browser observation provides capture-only references for visible c
  }finally{artifacts?.close();await browser.close();}
 });
 
-test("reviewed frame element capture preserves pixels and masks fields without unmasking the viewport",{timeout:30000},async()=>{
+test("reviewed frame element and viewport capture preserve native pixels",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  let artifacts;
  try{
@@ -125,7 +133,7 @@ test("reviewed frame element capture preserves pixels and masks fields without u
      const path=new URL(route.request().url()).pathname;
      const body=path==="/pane"?`<!doctype html><style>body{margin:0}figure{margin:0;width:180px;height:120px;background:#00ff00}
        input{margin:0;width:70px;height:20px}</style>
-       <figure aria-label="Embedded chart"><input aria-label="Filter" value="fixture-private-value"><figcaption>Chart data</figcaption></figure>`:
+       <figure aria-label="Embedded chart"><input aria-label="Filter" value="Recent"><figcaption>Chart data</figcaption></figure>`:
        `<!doctype html><iframe src="/pane" style="position:absolute;left:40px;top:120px;width:200px;height:140px;border:0"></iframe>
        <h1>Dashboard</h1>`;
      return route.fulfill({contentType:"text/html",body});
@@ -152,11 +160,13 @@ test("reviewed frame element capture preserves pixels and masks fields without u
      const canvas=new OffscreenCanvas(1,1),ctx=canvas.getContext("2d");
      ctx.drawImage(img,x,y,1,1,0,0,1,1);img.close();return [...ctx.getImageData(0,0,1,1).data];
    },{encoded:bytes.toString("base64"),x,y});
-   assert.deepEqual(await pixel(saved,20,10),[255,0,255,255],"frame input remains masked");
+   const native=await page.screenshot({type:"png",scale:"device",animations:"disabled",clip:{x:40,y:120,width:180,height:120}});
+   assert.ok(saved.equals(native),"frame element and its filter match the native render");
    assert.deepEqual(await pixel(saved,150,100),[0,255,0,255],"reviewed chart pixels are original");
    const whole=await ui.capture({kind:"viewport"});
    const wholeBytes=(await artifacts.read(whole.data.id)).data.bytes;
-   assert.deepEqual(await pixel(wholeBytes,190,220),[255,0,255,255],"normal viewport still masks the entire frame");
+   const nativeViewport=await page.screenshot({type:"png",scale:"device",animations:"disabled"});
+   assert.ok(wholeBytes.equals(nativeViewport),"normal viewport preserves the rendered frame");
    frameCapture=false;
    assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"});
    frameCapture=true;

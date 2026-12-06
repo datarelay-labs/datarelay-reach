@@ -1,4 +1,4 @@
-import {protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {universalRefActions} from "./universal_policy.mjs";
 import {createExactOriginMatcher} from "./same_site.mjs";
@@ -466,7 +466,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }finally{for(const event of frameEvents)page.off?.(event,documentChanged);}
     },reservation);
   }
-  const sensitiveMask='input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], [role="spinbutton"], [data-secret]';
   function captureSurface(control,reservation,render){
     return run(async()=>{
       const shown=scope(),surface=shown?.surface;
@@ -476,19 +475,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const navigation=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
       const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown)&&!await protectedView()&&!navigated;
-      const mask=page.locator(sensitiveMask+", iframe, frame");
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
+        const mask=page.frames?.().map(frame=>frame.locator(credentialFields))??[page.locator(credentialFields)];
         const output=await render({locator:control?.locator(page),mask,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
-  // A frame may be observed without granting delivery of its pixels. Only a
-  // separately reviewed exact frame capture contract can unmask its bounded
-  // element region. The normal viewport still masks every frame.
+  // Targeted frame element capture still requires the exact frame capture contract.
   async function captureFrameElement(frame,element,options,stillCurrent){
     const url=frame.url();
     if(!approvedFrameCapture?.(url)||frame.parentFrame()!==page.mainFrame()||!await stillCurrent())
@@ -517,8 +514,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         await locator.evaluate((node,expected)=>node===expected,owner)&&
         await sameBox(owner,outer)&&await sameBox(element,bounds)&&await stillCurrent();
       if(!await sameFrame())return {status:"FORBIDDEN"};
-      const mask=[page.locator(sensitiveMask),page.locator("iframe:not("+selector+"), frame"),frame.locator(sensitiveMask)];
-      const result=await renderOriginalPng(page,{kind:"region",rect},{...options,mask,stillCurrent:sameFrame});
+      const result=await renderOriginalPng(page,{kind:"region",rect},{...options,stillCurrent:sameFrame});
       return await sameFrame()?result:{status:"FORBIDDEN"};
     }finally{await owner.dispose();}
   }
@@ -545,7 +541,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const output=await captureSurface(null,null,async({mask,timeout:limit})=>{
       const size=page.viewportSize();
       if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
-      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",mask:[mask],timeout:limit});
+      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",mask,timeout:limit});
       if(image.length>512*1024)return {status:"PREVIEW_TOO_LARGE"};
       return {status:"OK",image,size};
     });

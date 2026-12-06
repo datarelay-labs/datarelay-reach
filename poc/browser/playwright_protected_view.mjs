@@ -1,8 +1,8 @@
 const frames="iframe, frame, frameset";
-const credentials='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
+export const credentialFields='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 
-export async function protectedBrowserView(page,{approvedFrame=null,semantic=false,universal=false}={}){
- const fields=credentials+(semantic?", [data-secret]":"");
+export async function protectedBrowserView(page,{approvedFrame=null,universal=false}={}){
+ const fields=credentialFields;
  if(universal){
    if(await page.locator(fields).count())return true;
    try{

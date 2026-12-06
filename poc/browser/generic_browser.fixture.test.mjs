@@ -407,7 +407,11 @@ test("UB01 top-document controls work beside a plain frame and credential frames
    assert.equal((await ui.ready({target,witnesses:[witness],wait_ms:0})).data?.state,"READY");
    assert.equal((await act(ui,witness.role,witness.name,"click")).status,"OK");
    assert.ok((await ui.snapshot()).data?.items.some(item=>item.name==="Report refreshed"));
-   assert.equal((await ui.capture({kind:"viewport"})).status,"OK");
+   const captured=await ui.capture({kind:"viewport"});
+   assert.equal(captured.status,"OK");
+   const native=await viewer.page.screenshot({type:"png",scale:"device",animations:"disabled"});
+   assert.equal(captured.data.sha256,createHash("sha256").update(native).digest("hex"),
+     "the generic viewport preserves the ordinary frame");
    assert.equal((await ui.navigate({surface:"page",path:"/credential-frame"})).status,"OK");
    await viewer.page.frameLocator("iframe").locator("input[type=password]").waitFor();
    assert.deepEqual(await ui.observe({view:"compact"}),{status:"FORBIDDEN"});

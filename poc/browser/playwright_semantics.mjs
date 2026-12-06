@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from "node:crypto";
-import {protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 
-// ARIA strings are page data. Never forward Playwright refs, form values,
+// ARIA strings are page data. Never forward Playwright refs, credential values,
 // URLs, raw markup, or frame identifiers. A pinned document ref is private.
 const roles=new Set(["heading","main","navigation","region","status","alert","group","list","listitem",
  "table","rowgroup","row","columnheader","rowheader","cell","grid","gridcell","img","figure",
@@ -23,6 +23,43 @@ const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2)
 const linkDigest=value=>typeof value==="string"&&value.length<=2048?
  createHash("sha256").update(value).digest("hex"):null;
 
+function readControl(element,{selector,limit,candidate}){
+ if(element.closest(selector))return null;
+ const rendered=element.tagName==="SELECT"?
+   Array.from(element.selectedOptions).slice(0,limit).map(option=>option.label.slice(0,limit)).join(", "):
+   typeof element.value==="string"?element.value:
+   element.getAttribute("aria-valuetext")??element.getAttribute("aria-valuenow")??element.innerText;
+ const value=typeof rendered==="string"?rendered.slice(0,limit):null;
+ if(!candidate)return {name:false,value};
+ function hasExplicitLabel(name){
+   const normalize=text=>text?.replace(/\s+/gu," ").trim()??"";
+   const expected=normalize(name);
+   const value=normalize(typeof element.value==="string"?element.value:
+     element.isContentEditable?element.innerText:null);
+   if(!expected||value&&expected.includes(value))return false;
+   const excluded='input, textarea, select, [contenteditable], [role="textbox"], [data-secret], [hidden], [aria-hidden="true"]';
+   const plainLabel=label=>{
+     if(!label||label.closest(excluded))return "";
+     const walker=document.createTreeWalker(label,NodeFilter.SHOW_TEXT);
+     let text="",node;
+     while((node=walker.nextNode())&&text.length<=512){
+       if(!node.parentElement?.closest(excluded))text+=" "+node.nodeValue;
+     }
+     return normalize(text);
+   };
+   const labels=[element.getAttribute("aria-label"),element.getAttribute("placeholder"),
+     ...Array.from(element.labels??[],plainLabel)];
+   const labelledBy=element.getAttribute("aria-labelledby")?.trim().split(/\s+/u)??[];
+   if(labelledBy.length){
+     const external=labelledBy.map(id=>plainLabel(element.getRootNode().getElementById?.(id)));
+     if(external.every(Boolean))labels.push(external.join(" "));
+   }
+   return labels.some(label=>normalize(label)===expected);
+ }
+ return {name:hasExplicitLabel(candidate),value};
+}
+const controlValueOptions={selector:credentialFields,limit:caps.text*2};
+
 function changes(previous,next){
  const before=previous.map(item=>JSON.stringify(item)),after=next.map(item=>JSON.stringify(item));
  const common=Math.min(before.length,after.length);
@@ -43,7 +80,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  page.on?.("framenavigated",invalidate);
  page.on?.("frameattached",invalidate);
  page.on?.("framedetached",invalidate);
- const protectedView=()=>protectedBrowserView(page,{approvedFrame,semantic:true,universal});
+ const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
  const refKey=(ref,frameRef)=>frameRef?frameRef+"/"+ref:ref;
  const refLocator=(ref,frameRef)=>(frameRef?page.locator("aria-ref="+frameRef).contentFrame():page).locator("aria-ref="+ref);
@@ -61,7 +98,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    if(!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
      return {status:"SURFACE_NOT_OBSERVED"};
-   const items=[],refs=new Map(),seen=new Set(),fieldLabels=[];
+   const items=[],refs=new Map(),seen=new Set(),fields=[];
    let visited=0,total=0,truncated=false;
    function project(nodes,depth=0,frameRef=null){
      if(!Array.isArray(nodes))return;
@@ -102,7 +139,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
          total+=bytes(item)+1;
          if(total>caps.bytes){if(item.ref)refs.delete(item.ref);truncated=true;return;}
          items.push(item);
-         if(form&&fieldName&&item.ref)fieldLabels.push({item,ref,frameRef,candidate:rawName});
+         if(form&&item.ref)fields.push({item,ref,frameRef,candidate:rawName});
          else if(form)delete item.name;
        }
        if(!form)project(node.children,depth+1,frameRef);
@@ -110,36 +147,20 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      }
    }
    project(tree);
-   // Independently confirm names on form controls. The accessibility tree can derive a name from another field.
-   // Inspect explicit labels in the browser and return a boolean so a field value never crosses the boundary.
-   await Promise.all(fieldLabels.map(async({item,ref,frameRef,candidate})=>{
-     const matches=await refLocator(ref,frameRef).evaluate((element,name)=>{
-       const normalize=text=>text?.replace(/\s+/gu," ").trim()??"";
-       const expected=normalize(name);
-       const value=normalize(typeof element.value==="string"?element.value:
-         element.isContentEditable?element.innerText:null);
-       if(!expected||value&&expected.includes(value))return false;
-       const excluded='input, textarea, select, [contenteditable], [role="textbox"], [data-secret], [hidden], [aria-hidden="true"]';
-       const plainLabel=label=>{
-         if(!label||label.closest(excluded))return "";
-         const walker=document.createTreeWalker(label,NodeFilter.SHOW_TEXT);
-         let text="",node;
-         while((node=walker.nextNode())&&text.length<=512){
-           if(!node.parentElement?.closest(excluded))text+=" "+node.nodeValue;
-         }
-         return normalize(text);
-       };
-       const labels=[element.getAttribute("aria-label"),element.getAttribute("placeholder"),
-         ...Array.from(element.labels??[],plainLabel)];
-       const labelledBy=element.getAttribute("aria-labelledby")?.trim().split(/\s+/u)??[];
-       if(labelledBy.length){
-         const external=labelledBy.map(id=>plainLabel(element.getRootNode().getElementById?.(id)));
-         if(external.every(Boolean))labels.push(external.join(" "));
-       }
-       return labels.some(label=>normalize(label)===expected);
-     },candidate,{timeout:caps.timeout}).catch(()=>false);
-     if(!matches)delete item.name;
-   }));
+   // Check explicit labels independently of the accessibility tree's derived names.
+   const details=await Promise.all(fields.map(({ref,frameRef,candidate})=>
+     refLocator(ref,frameRef).evaluate(readControl,{...controlValueOptions,candidate},
+       {timeout:caps.timeout}).catch(()=>null)));
+   for(const [index,field] of fields.entries()){
+     const detail=details[index];
+     if(!detail?.name)delete field.item.name;
+     if(detail?.value==null)continue;
+     const value=clean(detail.value);
+     const size=bytes({value})-1;
+     if(total+size>caps.bytes){truncated=true;continue;}
+     field.item.value=value;
+     total+=size;
+   }
    if(epoch!==documentEpoch||!sameScope(scope(),observed)||await protectedView())
      return {status:"SURFACE_NOT_OBSERVED"};
    if(fileTransfer&&!truncated){
@@ -237,7 +258,13 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true,
        ...(!interactive.has(node.role)?{capture_only:true}:{})};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
-     return useElement?await useElement({data,element,locator,frame,stillCurrent,matchesLink}):{status:"OK",data};
+     if(useElement)return await useElement({data,element,locator,frame,stillCurrent,matchesLink});
+     if(formFields.has(node.role)){
+       const detail=await element.evaluate(readControl,controlValueOptions).catch(()=>null);
+       if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+       if(detail?.value!=null)data.value=clean(detail.value);
+     }
+     return {status:"OK",data};
    }catch(error){
      if(!valid())return {status:"STALE_REFERENCE"};
      throw error;

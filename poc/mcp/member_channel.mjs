@@ -13,6 +13,20 @@ import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 
 const COOKIE="__Host-isoc_member";
 const PREFIX="/native-login/member";
+const PENDING_SCRIPT=`const region=document.getElementById("pending-logins");
+let last;
+async function poll(){
+ try{
+  const response=await fetch("${PREFIX}/pending",{cache:"no-store"});
+  if(response.status===401||response.status===403)return;
+  if(response.ok){
+   const html=await response.text();
+   if(html!==last){region.innerHTML=html;last=html;}
+  }
+ }catch{}
+ setTimeout(poll,3000);
+}
+setTimeout(poll,3000);`;
 const ID=/^[A-Za-z0-9._-]{1,64}$/u;
 const validResume=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/u.test(value);
 const returnQuery=resume=>validResume(resume)?"?resume="+resume:"";
@@ -83,18 +97,33 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const key=digest(value).toString("hex");
   return consoles.has(key)?{key,member:consoles.get(key).member}:null;
  }
- function headers(res){
+ function headers(res,poll=false){
   res.set({"Cache-Control":"no-store","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff",
-   "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
+   "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"+
+    (poll?"; script-src 'self'; connect-src 'self'":"")});
  }
- function page(res,body,status=200){
-  headers(res);
+ function page(res,body,status=200,poll=false){
+  headers(res,poll);
   return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title>'+body);
  }
  const router=express.Router();
  const outer=express.Router();
  outer.use("/member",router);
+ function pendingLinks(member){
+  const links=[...pending.values()].filter(entry=>entry.member===member)
+   .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
+  return (links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>");
+ }
+ router.get("/pending",(req,res)=>{
+  headers(res);
+  const current=session(req);
+  return current?res.type("html").send(pendingLinks(current.member)):res.sendStatus(401);
+ });
+ router.get("/pending.js",(_req,res)=>{
+  headers(res);
+  return res.type("js").send(PENDING_SCRIPT);
+ });
  router.get("/",(req,res)=>{
   if(closed)return res.sendStatus(503);
   const current=session(req),resume=req.query.resume;
@@ -105,22 +134,21 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     "<p>Use your own invitation code here. Never enter your DP password on this page.</p>");
   }
   const mine=state.get(current.member);
-  const links=[...pending.values()].filter(entry=>entry.member===current.member)
-   .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
   const profile=mine.profile;
   if(profile&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
   const target=profile?.generic?"<p>Your web application: <strong>"+esc(profile.origin)+"</strong></p>":
    profile?"<p>Your DP: <strong>"+esc(profile.address)+"</strong> as <strong>"+esc(profile.account)+"</strong> ("+
    (profile.source==="ca"?"certificate verified":"operator-approved key")+")</p>":"<p>Enter your DP address and your DP account name, or the HTTPS address of a web application.</p>";
-  return page(res,(links||!profile?"":'<meta http-equiv="refresh" content="3">')+"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
+  return page(res,"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
    '<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+'<label>DP address <input name="address" required></label> '+
    '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
    (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
     '<label>Web application HTTPS origin <input name="genericOrigin" type="url" required></label> <button>Save web application</button></form>':"")+
    (typeof res.locals.browserReviewPath==="string"?'<p><a href="'+res.locals.browserReviewPath+'">Review browser reads</a></p>':"")+
    (siteConsentEnabled&&res.locals.siteConsentEnabled?'<form method="post" action="/native-login/site-add"><button name="action" value="start">Add a site</button></form>':"")+
-   "<h2>Pending trusted logins</h2>"+(links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>")+
-   '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>');
+   '<h2>Pending trusted logins</h2><div id="pending-logins">'+pendingLinks(current.member)+'</div>'+
+   '<script defer src="'+PREFIX+'/pending.js"></script>'+
+   '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>',200,true);
  });
  router.use((req,res,next)=>{
   if(req.method!=="POST")return next();

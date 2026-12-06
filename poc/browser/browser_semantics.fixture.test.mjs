@@ -11,10 +11,10 @@ const origin="https://fixture.invalid";
 const document=`<main><h1>Event overview</h1>
 <table><thead><tr><th>Severity</th></tr></thead><tbody><tr><td>Info</td></tr></tbody></table>
 <button>Duplicate</button><button>Duplicate</button><button hidden>Invisible marker</button>
-<input aria-label="Search" value="synthetic-form-secret">
-<label>Alert source <input value="fixture-source-secret"></label>
-<span id="filter-label">Score range</span><input aria-labelledby="filter-label" value="fixture-range-secret">
-<input aria-label="Current fixture-derived-secret" value="fixture-derived-secret">
+<input aria-label="Search" value="open alerts">
+<label>Alert source <input value="office sensor"></label>
+<span id="filter-label">Score range</span><input aria-labelledby="filter-label" value="25 to 50">
+<input aria-label="Current open cases" value="open cases">
 <a href="https://elsewhere.invalid/?token=fixture">Related details</a></main>`;
 
 const createDpNavigation=(page,origin,verify,options)=>
@@ -40,12 +40,15 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    const {revision,items}=view.data;
    assert.ok(items.some(node=>node.role==="heading"&&node.name==="Event overview"));
    assert.ok(items.some(node=>node.role==="columnheader"&&node.name==="Severity"));
-   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Search"));
-   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Alert source"));
-   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Score range"));
-   assert.ok(items.some(node=>node.role==="textbox"&&node.name===undefined&&node.ref));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Search"&&node.value==="open alerts"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Alert source"&&node.value==="office sensor"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name==="Score range"&&node.value==="25 to 50"));
+   assert.ok(items.some(node=>node.role==="textbox"&&node.name===undefined&&node.ref&&node.value==="open cases"));
    const json=JSON.stringify(view);
-   assert.doesNotMatch(json,/synthetic-form-secret|fixture-(?:source|range|derived)-secret|Invisible marker|elsewhere\.invalid|aria-ref|e[0-9]+":/u);
+   assert.doesNotMatch(json,/Invisible marker|elsewhere\.invalid|aria-ref|e[0-9]+":/u);
+   const search=items.find(item=>item.name==="Search");
+   await page.getByRole("textbox",{name:"Search"}).fill("updated alerts");
+   assert.equal((await ui.inspect_ref({revision,ref:search.ref})).data.value,"updated alerts");
    assert.ok(Buffer.byteLength(json)<16384);
    const buttons=items.filter(node=>node.role==="button"&&node.name==="Duplicate");
    assert.equal(buttons.length,2);
@@ -161,7 +164,7 @@ test("reference actions use the exact observed element and verify a native UI ou
    const edited=await ui.act_ref({...note,text:"fixture note value"});
    assert.equal(edited.data.outcome,"VALUE_CONFIRMED");
    assert.equal(await page.getByRole("textbox",{name:"Case note"}).textContent(),"fixture note value");
-   assert.doesNotMatch(JSON.stringify(await ui.observe({view:"compact"})),/fixture note value/);
+   assert.equal((await ui.observe({view:"compact"})).data.items.find(item=>item.name==="Case note")?.value,"fixture note value");
    observed=await ui.observe({view:"interactive"});
    assert.equal((await ui.act_ref(get("Case tools","hover"))).data.outcome,"DISPATCHED");
    assert.equal(await page.getByRole("menuitem",{name:"Open filters"}).isVisible(),true);
