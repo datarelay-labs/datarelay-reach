@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import test from "node:test";
+import {chromium} from "playwright";
+import {createOutcomeTracker} from "./outcome_tracker.mjs";
+
+const html=`<!doctype html><meta charset=utf-8><title>t</title><body>
+<button id=route>route</button><button id=hash>hash</button><button id=nav>nav</button><button id=dom>dom</button>
+<button id=slow>slow</button><button id=noop>noop</button><button id=sse>sse</button><ul id=out></ul>
+<script>
+const out=document.getElementById("out");
+document.getElementById("route").onclick=()=>history.pushState({},"","/app/next");
+document.getElementById("hash").onclick=()=>{location.hash="#section";};
+document.getElementById("nav").onclick=()=>{location.href="/second";};
+document.getElementById("dom").onclick=()=>{const li=document.createElement("li");li.textContent="x";out.append(li);};
+document.getElementById("slow").onclick=()=>fetch("/slow").then(r=>r.text()).then(t=>{const li=document.createElement("li");li.textContent=t;out.append(li);});
+document.getElementById("sse").onclick=()=>{new EventSource("/events");};
+</script>`;
+async function withPage(run){
+ const server=createServer((request,response)=>{
+  if(request.url==="/slow"){setTimeout(()=>{response.writeHead(200,{"content-type":"text/plain"});response.end("done");},700);return;}
+  if(request.url==="/events"){response.writeHead(200,{"content-type":"text/event-stream"});response.write("data: 1\n\n");return;}
+  response.writeHead(200,{"content-type":"text/html"});response.end(request.url==="/second"?"<!doctype html><title>second</title><p>second":html);
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const origin="http://127.0.0.1:"+server.address().port;
+ const browser=await chromium.launch({chromiumSandbox:true});
+ try{
+  const page=await (await browser.newContext()).newPage();
+  await page.goto(origin+"/app");
+  await run({page,origin,tracker:createOutcomeTracker(page)});
+ }finally{await browser.close();server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));}
+}
+const act=async(page,tracker,id,options)=>{
+ const mark=await tracker.begin();
+ await page.click("#"+id);
+ return tracker.settle(mark,options);
+};
+
+test("a History API route change is a route change, not a document change", async()=>{
+ await withPage(async({page,tracker})=>{
+  const facts=await act(page,tracker,"route");
+  assert.equal(facts.route_changed,true);assert.equal(facts.document_changed,false);
+  assert.match(facts.url_after,/\/app\/next$/u);assert.equal(facts.loading,false);
+ });
+});
+
+test("a hash change stays in the same document and is a route change", async()=>{
+ await withPage(async({page,tracker})=>{
+  const facts=await act(page,tracker,"hash");
+  assert.equal(facts.route_changed,true);assert.equal(facts.document_changed,false);
+ });
+});
+
+test("a real navigation is a document change", async()=>{
+ await withPage(async({page,tracker})=>{
+  const facts=await act(page,tracker,"nav");
+  assert.equal(facts.document_changed,true);assert.equal(facts.route_changed,false);
+  assert.match(facts.url_after,/\/second$/u);assert.equal(facts.loading,false);
+ });
+});
+
+test("a DOM-only change and a no-op are told apart", async()=>{
+ await withPage(async({page,tracker})=>{
+  const dom=await act(page,tracker,"dom");
+  assert.equal(dom.dom_changed,true);assert.equal(dom.route_changed,false);assert.equal(dom.document_changed,false);
+  const none=await act(page,tracker,"noop");
+  assert.deepEqual([none.dom_changed,none.route_changed,none.document_changed,none.loading],[false,false,false,false]);
+ });
+});
+
+test("a slow request keeps the result loading until it finishes or the budget ends", async()=>{
+ await withPage(async({page,tracker})=>{
+  const early=await act(page,tracker,"slow",{quietMs:400,maxMs:200});
+  assert.equal(early.loading,true,"still in flight after the budget");
+  await new Promise(resolve=>setTimeout(resolve,900));
+  const mark=await tracker.begin();
+  const late=await tracker.settle(mark,{quietMs:300,maxMs:2000});
+  assert.equal(late.loading,false);
+  const full=await act(page,tracker,"slow",{quietMs:300,maxMs:3000});
+  assert.equal(full.loading,false);assert.equal(full.dom_changed,true);
+ });
+});
+
+test("streaming connections do not hold the loading state", async()=>{
+ await withPage(async({page,tracker})=>{
+  const facts=await act(page,tracker,"sse",{quietMs:300,maxMs:1500});
+  assert.equal(facts.loading,false);
+  assert.equal(tracker.inFlight(),0);
+ });
+});
+
+test("dispose detaches the listeners", async()=>{
+ await withPage(async({page,tracker})=>{
+  tracker.dispose();
+  await page.click("#slow");
+  assert.equal(tracker.inFlight(),0);
+ });
+});
