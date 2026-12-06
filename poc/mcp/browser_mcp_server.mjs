@@ -3,7 +3,8 @@ import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/f
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
-import {browserRoute,browserTools,routedBrowserTool,workspaceTools} from "./browser_tools.mjs";
+import {browserRoute,browserTools,routedBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
+import {siteAliasLimit} from "./site_registry.mjs";
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
@@ -359,12 +360,13 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  }
  const local={listed,callTool,readResource,close:()=>gateway.close()};
  const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,
-   createSiteServer:(binding,site)=>createBrowserMcpServer(binding.proof,{
+   createSiteServer:async(binding,site)=>createBrowserMcpServer(binding.proof,{
      browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
      browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
-     logoutBrowser:()=>workspace.closeSite(site.id),
-     onInvalidated:()=>void workspace.closeSite(site.id),onAudit:event=>onAudit({...event,site_id:site.id})
-   }).handlers}):local;
+     ...(typeof binding.browserControlAvailable==="function"?{logoutBrowser:()=>workspace.closeBinding(site)}:{}),
+     initiallyAuthenticated:true,
+     onInvalidated:()=>void workspace.closeBinding(site),onAudit:event=>onAudit({...event,site_id:site.id})
+   },typeof binding.browserControlAvailable==="function"?null:adapter??null).handlers}):local;
  if(readArtifact||workspace){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,handlers.readResource);
@@ -382,7 +384,7 @@ const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|downl
 const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]});
 
 function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,createSiteServer}){
- const children=new Map(),active=workspace.access();
+ const children=new Map(),active=workspace.access(),registered=workspace.registered;
  let closed=false;
  async function serverFor(site){
    if(site===primarySite)return local;
@@ -393,7 +395,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        if(entry)void entry.child.then(child=>child?.close());
      };
      const child=site.binding.then(binding=>closed||!workspace.live({site})?null:createSiteServer(binding,site))
-       .catch(()=>{void workspace.closeSite(site.id);return null;});
+       .catch(()=>{void workspace.closeBinding(site);return null;});
      children.set(site,{child,remove});
      site.controller.signal.addEventListener("abort",remove,{once:true});
    }
@@ -443,18 +445,78 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    // structuredContent is the same object as the text block, so a client reading either sees one qualified contract.
    return {...result,content,...(result.structuredContent!==undefined&&annotated?{structuredContent:annotated}:{})};
  }
+ async function callRegistered(name,args,context){
+   if(name==="site_list")return toolResult(Object.keys(args).length?{status:"INVALID_INPUT"}:{status:"OK",sites:registered.list()});
+   if(name==="site_add"){
+     const batch=Object.hasOwn(args,"sites");
+     if(batch&&Object.keys(args).length!==1)return toolResult({status:"INVALID_INPUT"});
+     const result=await registered.add(batch?args.sites:[args],active);
+     if(result.status!=="OK")return toolResult(result);
+     const sites=result.sites.map(site=>({...registered.status(site.site_id),login_url:registered.loginLink(site.site_id)}));
+     return toolResult(batch?{status:"OK",sites}:{status:"OK",...sites[0]});
+   }
+   const kind=browserRoute(name);
+   if(!kind&&!registeredWorkspaceTools.some(tool=>tool.name===name))return null;
+   const {site_id,page_id,...input}=args;
+   if(site_id!==undefined&&(typeof site_id!=="string"||site_id.length>siteAliasLimit)||
+      page_id!==undefined&&(kind!=="page"||typeof page_id!=="string"))return toolResult({status:"INVALID_INPUT"});
+   const selected=registered.select(site_id);
+   if(selected.status!=="OK")return toolResult(selected);
+   const id=selected.site.site_id;
+   const current=registered.status(id);
+   if(name==="site_update"||name==="site_remove"){
+     if(site_id===undefined||name==="site_remove"&&Object.keys(input).length)return toolResult({status:"INVALID_INPUT"});
+     const result=await registered.change(id,name==="site_remove"?null:input,{
+       current:active,close:id=>closeWorkspaceSite?closeWorkspaceSite(registered.close(id)):registered.close(id)});
+     return toolResult(result.site?{status:"OK",...registered.status(id)}:result);
+   }
+   if(["site_close","site_login","auth_status","authenticate","logout"].includes(name)){
+     if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
+       return toolResult({status:"INVALID_INPUT"});
+     if(name==="site_close"||name==="logout"){
+       const clean=await (closeWorkspaceSite?closeWorkspaceSite(registered.close(id)):registered.close(id));
+       return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",site_id:id});
+     }
+     if(name==="auth_status")return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
+     const result=await registered.activate(id,input.signed_out===true?"expired":name==="site_login"?"redo":undefined);
+     return toolResult(result.status==="OK"&&result.auth_state!=="ready"&&!result.login_url?
+       {...result,login_url:registered.loginLink(id)}:result);
+   }
+   async function requiresLogin(expired=false){
+     const result=await registered.activate(id,expired?"expired":undefined);
+     return toolResult(result.status==="OK"?{status:"AUTH_REQUIRED",site_id:id,login_url:result.login_url??registered.loginLink(id)}:result);
+   }
+   if(current.auth_state!=="ready")return kind==="page"?requiresLogin():toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
+   const route=workspace.resolve(id,page_id,kind==="page",true);
+   if(!route||route.recovering&&name!=="browser_navigate")return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id,
+     ...(route?.recovering?{action:"NAVIGATE_TO_APPROVED_SITE"}:{})});
+   const target=await serverFor(route.site);
+   if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
+   if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION",site_id:id});
+   const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+   const body=result?.content.find(item=>item.type==="text");
+   const payload=body&&JSON.parse(body.text);
+   if(payload?.status==="AUTH_REQUIRED"){
+     if(payload.native_sign_in!==true&&workspace.resolve(id,page_id,true,true)?.recovering)
+       return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
+     if(!active()||closed)return toolResult({status:"AUTH_REQUIRED",site_id:id});
+     return requiresLogin(workspace.live({site:route.site}));
+   }
+   if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
+   return annotate(result,route,name);
+ }
  return {
    listTools:async()=>{
      if(closed||!active())return [];
-     const primary=workspace.live({site:primarySite})?local.listed:local.listed.filter(tool=>["auth_status","authenticate"].includes(tool.name));
-     const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool)]));
+     const primary=registered||workspace.live({site:primarySite})?local.listed:local.listed.filter(tool=>["auth_status","authenticate"].includes(tool.name));
+     const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool,!!registered)]));
      for(const {site_id} of workspace.list()){
        const route=workspace.resolve(site_id,undefined,false);
        if(!route||route.site===primarySite)continue;
        const child=await serverFor(route.site);
-       if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool));
+       if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,!!registered));
      }
-     return [...tools.values(),...workspaceTools];
+     return [...tools.values(),...(registered?registeredWorkspaceTools:workspaceTools)];
    },
    callTool:async(request,context)=>{
      if(closed)return toolResult({status:"AUTH_REQUIRED"});
@@ -463,6 +525,10 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      if(!active()&&!(workspace.siteLifecycle&&request.params.name==="auth_status"))
        return toolResult(request.params.name==="auth_status"?{status:"OK",authenticated:false}:{status:"AUTH_REQUIRED"});
      const {name}=request.params,args=request.params.arguments??{};
+     if(registered){
+       const result=await callRegistered(name,args,context);
+       if(result)return result;
+     }
      if(name==="site_list"||name==="site_add"){
        if(Object.keys(args).length)return toolResult({status:"INVALID_INPUT"});
        return toolResult(name==="site_add"?workspace.requestSite():{status:"OK",sites:workspace.list()});

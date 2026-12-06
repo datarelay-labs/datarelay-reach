@@ -418,3 +418,16 @@ test("UB14 a native session requires a fresh viewer revocation for reauthenticat
    assert.equal(viewerRevocations,2);
  }finally{await binding.dispose();}
 });
+
+test("registered generic site detects existing credential controls before browser observation",async()=>{
+ const page=new EventEmitter();
+ page.url=()=>origin;
+ page.evaluate=async()=>true;
+ page.locator=()=>({count:async()=>1});
+ const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,policyProfile:"universal",effectGate:createEffectGate(),
+   revokeHuman:async()=>true,closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000});
+ try{
+   assert.equal(await binding.returnControl(),true);
+   assert.deepEqual(await binding.ui.observe({view:"compact"}),{status:"AUTH_REQUIRED",native_sign_in:true});
+ }finally{await binding.dispose();}
+});

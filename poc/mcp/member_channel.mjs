@@ -7,6 +7,7 @@
 // MCP/OAuth exchange and never reaches the model client; DP passwords are never
 // entered here (the DP's own login happens in the trusted login viewer).
 import express from "express";
+import {createSiteRegistry,siteAliasLimit} from "./site_registry.mjs";
 import {createSiteConsent} from "./site_consent.mjs";
 import {randomBytes,createHash,timingSafeEqual} from "node:crypto";
 
@@ -56,11 +57,11 @@ function parseRoster(members){
 }
 
 function keyForProfile(profile){
- return profile?JSON.stringify([profile.generic===true,profile.origin,profile.pin,profile.account]):null;
+ return profile?JSON.stringify([profile.generic===true,profile.origin,profile.pin,profile.account,...(profile.site_id?[profile.site_id,profile.connectAddress,profile.source]:[])]):null;
 }
 
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
-  genericEnabled=false,siteConsentEnabled=false,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
+  genericEnabled=false,siteConsentEnabled=false,registryDirectory=null,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||((genericEnabled||siteConsentEnabled)&&typeof dpPolicy.validateSite!=="function")||
     ![loginTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
@@ -70,6 +71,9 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     !captureSurfaces.every(value=>typeof value==="string"&&/^[a-z_]{1,32}$/u.test(value)))throw bad();
  try{const base=new URL(origin);if(base.protocol!=="https:"||base.origin!==origin)throw bad();}catch{throw bad();}
  let roster=parseRoster(members);
+ const registry=registryDirectory&&createSiteRegistry({directory:registryDirectory,dpPolicy,identity:member=>roster.get(member),clock});
+ let workingSites;
+ const primary=member=>registry?.list(member)[0];
  const decoy=digest("not-a-member");
  const state=new Map([...roster.keys()].map(id=>[id,{profile:null,validating:false,failures:0,lockedUntil:0}]));
  const consoles=new Map();   // session key -> {member, expires}
@@ -134,18 +138,32 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     "<p>Use your own invitation code here. Never enter your DP password on this page.</p>");
   }
   const mine=state.get(current.member);
-  const profile=mine.profile;
+  const profile=primary(current.member)??mine.profile;
   if(profile&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
-  const target=profile?.generic?"<p>Your web application: <strong>"+esc(profile.origin)+"</strong></p>":
+  const field=(name,value)=>'<input type="hidden" name="'+name+'" value="'+esc(value)+'">';
+  const manager=registry?'<h2>Registered sites</h2>'+registry.list(current.member).map(site=>{
+   const auth=workingSites?.status(current.member,site.site_id)?.auth_state??"none";
+   return '<form method="post" action="'+PREFIX+'/sites">'+field("site_id",site.site_id)+
+    '<label>Alias <input name="alias" maxlength="'+siteAliasLimit+'" value="'+esc(site.alias)+'"></label> '+
+    '<label>HTTPS origin <input name="origin" value="'+esc(site.origin)+'"></label> '+
+    (site.kind==="dp"?'DP account '+esc(site.account)+' ':"")+
+    '<span>'+esc(auth)+'</span> <button name="action" value="update">Save changes</button> '+
+    '<button name="action" value="login">Start or redo sign-in</button> '+
+    '<button name="action" value="close">End working session</button> '+
+    '<button name="action" value="remove">Delete</button></form>';
+  }).join("")+
+   '<form method="post" action="'+PREFIX+'/batch"><label>Web application HTTPS origins (one per line) <textarea name="origins"></textarea></label> '+
+   '<label>DP address and account (one pair per line, separated by a space) <textarea name="dp"></textarea></label> <button>Add sites</button></form>':null;
+  const target=manager??(profile?.generic?"<p>Your web application: <strong>"+esc(profile.origin)+"</strong></p>":
    profile?"<p>Your DP: <strong>"+esc(profile.address)+"</strong> as <strong>"+esc(profile.account)+"</strong> ("+
-   (profile.source==="ca"?"certificate verified":"operator-approved key")+")</p>":"<p>Enter your DP address and your DP account name, or the HTTPS address of a web application.</p>";
+   (profile.source==="ca"?"certificate verified":"operator-approved key")+")</p>":"<p>Enter your DP address and your DP account name, or the HTTPS address of a web application.</p>");
   return page(res,"<h1>Signed in as "+esc(current.member)+"</h1>"+target+
    '<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+'<label>DP address <input name="address" required></label> '+
-   '<label>DP account <input name="account" required></label> <button>Save</button></form>'+
+   '<label>DP account <input name="account" required></label> <button>'+(registry?"Add DP":"Save")+'</button></form>'+
    (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
-    '<label>Web application HTTPS origin <input name="genericOrigin" type="url" required></label> <button>Save web application</button></form>':"")+
+    '<label>Web application HTTPS origin <input name="genericOrigin" type="url" required></label> <button>'+(registry?"Add web application":"Save web application")+'</button></form>':"")+
    (typeof res.locals.browserReviewPath==="string"?'<p><a href="'+res.locals.browserReviewPath+'">Review browser reads</a></p>':"")+
-   (siteConsentEnabled&&res.locals.siteConsentEnabled?'<form method="post" action="/native-login/site-add"><button name="action" value="start">Add a site</button></form>':"")+
+   (!registry&&siteConsentEnabled&&res.locals.siteConsentEnabled?'<form method="post" action="/native-login/site-add"><button name="action" value="start">Add a site</button></form>':"")+
    '<h2>Pending trusted logins</h2><div id="pending-logins">'+pendingLinks(current.member)+'</div>'+
    '<script defer src="'+PREFIX+'/pending.js"></script>'+
    '<form method="post" action="'+PREFIX+'/logout"><button>Sign out</button></form>',200,true);
@@ -189,9 +207,12 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   mine.validating=true;
   try{
    const address=generic?body.genericOrigin.trim():body.address;
-   const result=await (generic?dpPolicy.validateSite(address):dpPolicy.validate(address));
+   const result=registry?null:await (generic?dpPolicy.validateSite(address):dpPolicy.validate(address));
    if(closed)return res.sendStatus(503);
-   mine.profile=Object.freeze({address:generic?address:address.trim(),...(generic?{generic:true}:{account:body.account}),
+   if(registry){
+    const registered=await registry.add(current.member,[{kind:generic?"generic":"dp",origin:address,...(!generic?{account:body.account}:{})}],()=>session(req)?.key===current.key);
+    if(registered.status!=="OK")throw Error(registered.status);
+   }else mine.profile=Object.freeze({address:generic?address:address.trim(),...(generic?{generic:true}:{account:body.account}),
     origin:result.origin,pin:result.pin,source:result.source});
   }catch{
    if(generic)return page(res,"<h1>Web application not accepted</h1><p>Check the HTTPS origin and its certificate.</p>",400);
@@ -200,6 +221,40 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   headers(res);
   return res.redirect(303,validResume(body.resume)?"/authorize"+returnQuery(body.resume):PREFIX+"/");
  });
+ if(registry){
+  const lines=value=>typeof value==="string"?value.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean):[];
+  router.post("/batch",express.urlencoded({extended:false,limit:"32kb",parameterLimit:2}),async(req,res)=>{
+   const current=session(req);
+   if(!current)return res.sendStatus(401);
+   const entries=lines(req.body?.origins).map(origin=>({kind:"generic",origin}));
+   for(const line of lines(req.body?.dp)){
+    const [origin,account,...extra]=line.split(/\s+/u);
+    if(extra.length)return res.sendStatus(400);
+    entries.push({kind:"dp",origin,account});
+   }
+   const result=await registry.add(current.member,entries,()=>session(req)?.key===current.key);
+   return result.status==="OK"?res.redirect(303,PREFIX+"/"):page(res,"<h1>Sites could not be added</h1><p>"+esc(result.status)+"</p>",400);
+  });
+  router.post("/sites",express.urlencoded({extended:false,limit:"2kb",parameterLimit:4}),async(req,res)=>{
+   const current=session(req);
+   if(!current)return res.sendStatus(401);
+   const {action,site_id,alias,origin}=req.body??{};
+   const member=current.member;
+   const found=registry.select(member,site_id);
+   if(found.status!=="OK"||site_id!==found.site.site_id)return res.sendStatus(404);
+   const close=async id=>workingSites?await workingSites.close(member,id)===true:true;
+   let result;
+   if(action==="update"||action==="remove"){
+    result=await registry.change(member,site_id,action==="remove"?null:{alias,origin},{close,current:()=>session(req)?.key===current.key});
+   }else if(action==="close")result={status:await close(site_id)?"OK":"OUTCOME_UNKNOWN"};
+   else if(action==="login"){
+    result=await workingSites?.activate(member,site_id,"redo");
+    if(result?.login_url){headers(res);return res.redirect(303,result.login_url);}
+   }
+   return result?.status==="OK"?res.redirect(303,PREFIX+"/"):page(res,
+    '<h1>Site action unavailable</h1><p>'+esc(result?.status??"CONNECT_VIA_ASSISTANT")+'</p><a href="'+PREFIX+'/">Return to sites</a>',409);
+  });
+ }
  router.post("/logout",(req,res)=>{
   const current=session(req);
   if(current)consoles.delete(current.key);
@@ -213,7 +268,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  function liveConsole(member){sweep();for(const entry of consoles.values())if(entry.member===member)return true;return false;}
 
  return Object.freeze({
-  ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,...options})}:{}),
+  ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,registry,...options})}:{}),
+  ...(registry?{registry,attachWorkingSites:sites=>{workingSites=sites;}}:{}),
   resolveDestination:dpPolicy.resolveDestination,
   router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
@@ -225,6 +281,13 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   matchSiteProfile:async(member,profile)=>{
    const identity=roster.get(member);
    if(closed||!identity||!profile)return false;
+   if(registry&&profile.site_id){
+    const record=registry.list(member).find(site=>site.site_id===profile.site_id);
+    if(!record||record.origin!==profile.origin||record.account!==profile.account)return false;
+    const fresh=await registry.prepare(record);
+    return !closed&&roster.get(member)===identity&&registry.list(member).some(site=>site.site_id===record.site_id&&site.origin===record.origin)&&
+     ["origin","connectAddress","pin","source"].every(field=>fresh[field]===profile[field]);
+   }
    const fresh=await dpPolicy.validateSite(profile.origin);
    const same=(a,b)=>["origin","connectAddress","pin","source"].every(field=>a[field]===b[field]);
    return !closed&&roster.get(member)?.equals(identity)===true&&same(profile,fresh);
@@ -256,16 +319,17 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    const member=context?.member;
    if(closed||typeof member!=="string"||!state.has(member))return null;
    const mine=state.get(member);
-   const profile=mine.profile;
-   if(!profile||leases.has(member)||leases.size>=maxSessions)return null;
+   const registered=primary(member);
+   const profile=registered??mine.profile;
+   if(!profile||registered&&registry.changing(member,registered.site_id)||leases.has(member)||leases.size>=maxSessions)return null;
    let released=false;
    const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(member)===lease)leases.delete(member);}});
    leases.set(member,lease);                    // reserved before any await: pending counts as capacity
    try{
-    const fresh=await (profile.generic?dpPolicy.validateSite(profile.address):dpPolicy.validate(profile.address));
-    if(closed||state.get(member)!==mine||mine.profile!==profile||fresh.origin!==profile.origin||fresh.pin!==profile.pin){lease.release();return null;}
-    return {origin:profile.origin,pin:profile.pin,connectAddress:fresh.connectAddress,nativeCertificateException:fresh.source!=="ca",owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
-     captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(profile),release:lease.release};
+    const fresh=registered?await registry.prepare(registered):await (profile.generic?dpPolicy.validateSite(profile.address):dpPolicy.validate(profile.address));
+    if(closed||state.get(member)!==mine||(registered?(registry.changing(member,registered.site_id)||primary(member)?.site_id!==registered.site_id||primary(member)?.origin!==registered.origin):(mine.profile!==profile||fresh.pin!==profile.pin))||fresh.origin!==profile.origin){lease.release();return null;}
+    return {origin:profile.origin,pin:fresh.pin,connectAddress:fresh.connectAddress,nativeCertificateException:fresh.source!=="ca",owner:member,...((registered?fresh.generic:profile.generic)?{generic:true}:{account:profile.account}),
+     captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(registered?fresh:profile),release:lease.release};
    }catch{lease.release();return null;}
   },
   publishLogin:async({owner,url,signal})=>{

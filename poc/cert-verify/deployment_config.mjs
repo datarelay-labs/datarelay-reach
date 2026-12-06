@@ -15,9 +15,9 @@ const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if((Object.hasOwn(raw,"idleTtlMs")&&(!Number.isSafeInteger(raw.idleTtlMs)||raw.idleTtlMs<1||raw.idleTtlMs>2147483647))||
-    (Object.hasOwn(raw,"maxSitesPerConnection")&&(!Number.isSafeInteger(raw.maxSitesPerConnection)||raw.maxSitesPerConnection<1||raw.maxSitesPerConnection>20))||
+    (["maxSitesPerConnection","maxActiveSitesPerConnection"].some(key=>Object.hasOwn(raw,key)&&(!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>20)))||
     (Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
     !Number.isSafeInteger(raw.port)||raw.port<1024||raw.port>65535||
     !Number.isSafeInteger(raw.maxSessions)||raw.maxSessions<1||raw.maxSessions>20||
@@ -29,7 +29,7 @@ export function validateDeploymentConfig(raw){
  }catch{throw invalid();}
  return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"idleTtlMs")?{idleTtlMs:raw.idleTtlMs}:{}),
-   ...(Object.hasOwn(raw,"maxSitesPerConnection")?{maxSitesPerConnection:raw.maxSitesPerConnection}:{})});
+   ...Object.fromEntries(["maxSitesPerConnection","maxActiveSitesPerConnection"].filter(key=>Object.hasOwn(raw,key)).map(key=>[key,raw[key]]))});
 }
 export async function readDeploymentConfig(path){
  let file;
@@ -89,7 +89,7 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
      ...(c.idleTtlMs===undefined?{}:{idleTtlMs:c.idleTtlMs})},
-   maxSitesPerConnection:c.maxSitesPerConnection,
+   maxSitesPerConnection:c.maxSitesPerConnection,maxActiveSitesPerConnection:c.maxActiveSitesPerConnection,
    onDiagnostic,browserOperationTimeoutMs,rustProfile:c.rustProfile,browserConsent:true,
    // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.
    approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000),

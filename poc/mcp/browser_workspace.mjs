@@ -1,15 +1,16 @@
 import {randomUUID} from "node:crypto";
 import {bindingReadiness} from "./native_login_ready.mjs";
 
-export const nativeSiteEndState=reason=>reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
+export const nativeSiteEndState=reason=>reason==="expired"?"closed_expired":reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
 
 // The gateway retains this registry across trusted replacement grants.
-export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,closedTtlMs=300000,siteLifecycle=false,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
- const sites=new Map(),retired=new Map();
+export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,waitCleanup=cleanup=>cleanup,closedTtlMs=300000,siteLifecycle=false,registry=null,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
+ const sites=new Map(),retired=new Map(),expired=new Set();
+ let activating=Promise.resolve(),usage=0;
  let suspended=false,adopting=false,epoch=0;
  let closed=false,qualified=false;
  function insert(profile,phase,binding,dispose){
-   const site={id:randomUUID(),profile,phase,binding,dispose,generation:0,operations:new Set(),pages:new Map(),controller:new AbortController()};
+   const site={id:profile?.site_id??randomUUID(),profile,phase,binding,dispose,generation:0,lastUsed:++usage,operations:new Set(),pages:new Map(),controller:new AbortController()};
    // Bindings without a native registry retain the original single-page route.
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
@@ -25,6 +26,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  function sweep(){for(const [id,entry] of retired)if(entry.expires<=now())retired.delete(id);}
  function closeSite(site,reason="closed_error"){
    site.reason??=reason;
+   if(registry&&site.reason==="closed_expired")expired.add(site.id);
    if(site.cleanup)return site.cleanup;
    site.phase="closing";
    site.request=null;
@@ -54,18 +56,22 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(![...sites.values()].some(candidate=>candidate.phase==="ai"))onNoReady();
    return site.cleanup;
  }
- function requestSite(){
+ function requestSite(profile=null){
    if(closed||suspended||typeof member!=="string")return {status:"AUTH_REQUIRED"};
-   if(sites.size>=capacity||!reserve())return {status:"LIMIT_EXCEEDED"};
+   if(registry&&!profile?.site_id)return {status:"INVALID_INPUT"};
+   const secondary=!registry||[...sites.values()].some(site=>!site.secondary);
+   if(sites.size>=capacity||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",
+     ...(registry?{active_sites:occupiedSites()}:{})};
    qualified=true;
-   const site=insert(null,"pending",null,null);
-   site.secondary=true;
+   const site=insert(profile,"pending",null,null);
+   site.secondary=secondary;
    const ticket=randomUUID();
    site.request={ticket,expires:now()+requestTtlMs};
    site.timer=setTimeout(()=>void closeSite(site),requestTtlMs);
    site.timer.unref();
    const url=new URL("/native-login/site-add",resource);
    url.searchParams.set("request",ticket);
+   if(registry)site.loginUrl=url.href;
    return {status:"OK",site_id:site.id,url:url.href};
  }
  function pendingSite(confirmedMember,request){
@@ -81,9 +87,12 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(closed||suspended||connection!==owner||confirmedMember!==member||typeof request!=="string")return null;
    const site=pendingSite(confirmedMember,request);
    if(!site)return null;
+   if(registry&&(registry.changing(member,site.id)||!site.profile||site.profile.site_id!==profile.site_id||site.profile.origin!==profile.origin||site.profile.account!==profile.account||
+      registry.select(member,site.id).site?.origin!==profile.origin))return null;
    const origin=new URL(profile.origin);
    if(origin.protocol!=="https:"||origin.origin!==profile.origin||typeof prepare!=="function")throw Error("Trusted site profile required");
    site.request=null;
+   delete site.loginUrl;
    site.profile=Object.freeze({...profile});
    site.phase="human_login";
    site.binding=Promise.resolve().then(()=>{
@@ -100,7 +109,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        site.listPages=binding?.listPages;
        site.recoverablePages=binding?.recoverablePages;
        if(site.phase!=="verifying")return false;
-       if(!binding||typeof binding.dispose!=="function"||typeof binding.browserControlAvailable!=="function"||binding.policyProfile!=="universal"){
+       if(!binding||typeof binding.dispose!=="function"||(typeof binding.browserControlAvailable!=="function"&&(!registry||profile.generic!==false))||binding.policyProfile!=="universal"){
          void closeSite(site);
          return false;
        }
@@ -112,10 +121,70 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        clearTimeout(site.timer);
        if(!site.pages.size)site.pages.set(randomUUID(),null);
        site.phase="ai";
+       site.lastUsed=++usage;
+       expired.delete(site.id);
        return true;
      }catch{void closeSite(site);return false;}
    }});
    return result;
+ }
+ function registeredStatus(record){
+   const site=sites.get(record.site_id);
+   const detail=site&&authStatus(site.id);
+   const active=!!site&&!["pending","closing","closed"].includes(site.phase);
+   const auth_state=detail?.state==="ready"?"ready":expired.has(record.site_id)?"expired":
+     detail&&["pending","human_login","verifying"].includes(detail.state)?"login_required":"none";
+   const {site_id,alias,origin,kind}=record;
+   return {site_id,alias,origin,kind,auth_state,active,state:auth_state,page_ids:detail?.page_ids??[],
+     ...(detail?.login_url?{login_url:detail.login_url}:{})};
+ }
+ function registeredList(){return registry.list(member).map(registeredStatus);}
+ function occupiedSites(){
+   return registeredList().filter(site=>sites.has(site.site_id)).map(({site_id,alias})=>({site_id,alias}));
+ }
+ function select(selector){
+   if(selector!==undefined){
+     const result=registry.select(member,selector);
+     if(result.candidates)return {status:result.status,candidates:result.candidates.map(({site_id,alias,origin})=>({site_id,alias,origin}))};
+     return result;
+   }
+   const records=registry.list(member);
+   return records.length===1?{status:"OK",site:records[0]}:{status:"SITE_REQUIRED"};
+ }
+ async function activateSite(id,reason){
+   if(closed||suspended)return {status:"AUTH_REQUIRED"};
+   if(registry.changing(member,id))return {status:"SITE_BUSY",site_id:id};
+   const record=registry.select(member,id).site;
+   if(!record||record.site_id!==id)return {status:"SITE_UNAVAILABLE"};
+   const site=sites.get(id);
+   if(site){
+     if(site.phase==="closing")return await waitCleanup(site.cleanup)?activateSite(id,reason):{status:"OUTCOME_UNKNOWN",site_id:id};
+     if(reason&&site.phase==="ai"){
+       if(reason==="expired")expired.add(id);
+       const auth=await reauthenticate(id);
+       if(auth?.reauthentication_unavailable){
+         expired.delete(id);
+         return {status:"REAUTH_UNAVAILABLE",site_id:id};
+       }
+       if(sites.get(id)?.phase==="closing"||!sites.has(id))return activateSite(id);
+     }
+     const current=sites.get(id);
+     if(current)current.lastUsed=++usage;
+     return {status:"OK",...registeredStatus(record)};
+   }
+   if(sites.size>=capacity){
+     const idle=[...sites.values()].filter(candidate=>candidate.phase==="ai"&&!candidate.operations.size)
+       .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
+     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     return activateSite(id);
+   }
+   const requested=requestSite(record);
+   return requested.status==="OK"?{status:"OK",...registeredStatus(record)}:requested;
+ }
+ function activate(id,reason){
+   const task=activating.then(()=>activateSite(id,reason));
+   activating=task.catch(()=>{});
+   return task;
  }
  function pages(site){
    return site.listPages?new Map(site.listPages().map(({id,ui})=>[id,ui])):site.pages;
@@ -183,6 +252,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        try{
          if(await handBack()===true&&await bindingReadiness(binding)===true&&current("verifying")){
            site.phase="ai";
+           expired.delete(site.id);
            return true;
          }
        }catch{}
@@ -200,12 +270,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  }
  function track(route,call){
    if(!live(route))return null;
+   route.site.lastUsed=++usage;
    const task=Promise.resolve().then(()=>live(route)?call():null);
    route.site.operations.add(task);
    return task.finally(()=>route.site.operations.delete(task));
  }
  function live({site,page,ui,recovering=false,generation=site.generation,ownerEpoch=epoch}){
    if(closed||suspended||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
+   if(registry&&site.profile?.site_id&&(registry.changing(member,site.id)||registry.select(member,site.id).site?.origin!==site.profile.origin))return false;
    if(page===undefined)return true;
    const available=pages(site);
    return (available.has(page)&&available.get(page)===ui)||
@@ -229,6 +301,22 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  return Object.freeze({
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
    requestSite,beginSite,resolve,
+   ...(registry?{registered:Object.freeze({list:registeredList,select,activate,status:id=>{
+     const record=registry.select(member,id).site;
+     return record?.site_id===id?registeredStatus(record):null;
+   },add:(entries,current)=>registry.add(member,entries,current),
+   loginLink:id=>new URL("/native-login/site-add?site_id="+encodeURIComponent(id),resource).href,
+   change:async(selector,patch,options)=>{
+     const result=await registry.change(member,selector,patch,options);
+     if(result.status==="OK"&&patch===null)expired.delete(result.site_id);
+     return result;
+   },
+   close:async id=>{
+     expired.delete(id);
+     return sites.has(id)?closeSite(sites.get(id),"closed_revoked"):true;
+   },
+   viewer:(id,url)=>{const site=sites.get(id);if(site?.phase==="human_login")site.loginUrl=url;},
+   ticket:(confirmedMember,request)=>pendingSite(confirmedMember,request)?.profile})}:{}),
    hasRequest:(member,request)=>pendingSite(member,request)!==null,
    declineRequest:(member,request)=>{
      const site=pendingSite(member,request);
@@ -245,10 +333,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    removePage:(id,page)=>sites.get(id)?.pages.delete(page)??false,
    qualify:()=>{qualified=true;},qualified:()=>qualified,
    siteLifecycle,
-   access:()=>{const generation=epoch;return ()=>!suspended&&epoch===generation;},
+   access:()=>{const generation=epoch;return ()=>(!registry||!closed)&&!suspended&&epoch===generation;},
    live,track,suspend,adopt,authStatus,reauthenticate,
    hasReadySite:()=>[...sites.values()].some(site=>site.phase==="ai"),
    list:()=>{sweep();return [...sites.values()].map(status).concat([...retired.values()].map(entry=>entry.status));},
+   closeBinding:(site,reason)=>sites.get(site.id)===site?closeSite(site,reason):null,
    closeSite:(id,reason)=>{
      sweep();
      return sites.has(id)?closeSite(sites.get(id),reason):retired.has(id)?Promise.resolve(true):null;

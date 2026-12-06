@@ -11,7 +11,7 @@ import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
-export function bindPlaywrightSession({page,origin,account,generic=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
@@ -135,7 +135,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
       if(phase==="AI"&&/Native upstream unavailable/u.test(String(error?.message)))
         throw Object.assign(Error("Upstream unavailable"),{code:"UPSTREAM_UNAVAILABLE"});
     }
-    if(phase==="AI")browserClosed();
+    if(phase==="AI")browserClosed(registeredSite?"expired":"error");
     return unavailable();
   }
   const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal",projectObject,validateDownload,spool});
@@ -286,7 +286,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,revokeH
     if(navigation.has(candidate))return navigation.get(candidate).ui;
     const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedSite(candidate)}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {captureAllowed,artifacts,transfer,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
+     {captureAllowed,artifacts,transfer,registeredSite,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
      ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,

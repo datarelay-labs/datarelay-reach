@@ -8,6 +8,7 @@ import {sanitizeRequestDiagnostic} from "../browser/request_diagnostics.mjs";
 //   node poc/cert-verify/launcher.mjs --config deployment.json --target target.json --owner-secret-file /path/secret
 import {execFileSync} from "node:child_process";
 import {open,constants} from "node:fs/promises";
+import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
@@ -163,7 +164,7 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  return Object.freeze({runtime,shutdown});
 }
 
-export async function startServiceLauncher({configPath,membersPath,sourceRevision,loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
+export async function startServiceLauncher({configPath,membersPath,sourceRevision,stateDirectory=process.env.STATE_DIRECTORY||dirname(membersPath),loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
@@ -177,7 +178,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
   const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.idleTtlMs??idleTtlMs,
-   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:!reviewed,siteConsentEnabled:!reviewed});
+   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:!reviewed,siteConsentEnabled:!reviewed,registryDirectory:reviewed?null:join(stateDirectory,"registered-sites")});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
  try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:reviewed?roster.reviewedBrowserReads:[],rawReviewedReads:reviewed?undefined:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}

@@ -6,7 +6,7 @@ import {settings} from "../browser/target_settings.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,registry,attachWorkingSites,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,loadReviewed,reviewedReads=[],rawReviewedReads,policyProfile=process.env.ISOC_BROWSER_POLICY||"universal"}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -52,15 +52,17 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
     return review?review.router(req,res,route):route();
    },
    ...(typeof siteConsent==="function"&&policyProfile==="universal"?{
+     registry,attachWorkingSites,
      siteConsentRouter:sites=>siteConsent({sites,prepare:async({profile,signal,owner,onEnded,onViewer,verify})=>{
        if(closed||signal.aborted)throw Error("Native login admission unavailable");
+       const generic=profile.generic!==false;
        return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
-         resolveDestination,nativeCertificateException:profile.source!=="ca",generic:true,policyProfile,signal,loginTtlMs,sessionTtlMs,
-         idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,true),
+         resolveDestination,nativeCertificateException:profile.source!=="ca",registeredSite:!!profile.site_id,generic,account:profile.account,policyProfile,signal,loginTtlMs,sessionTtlMs,
+         idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,generic),
          attachHuman:async({page,tabs,signal,ready,loadIssue,cancelSignIn,returnControl})=>{
            if(closed||signal.aborted)throw Error("Native login admission unavailable");
            const lease=human.attach({page,tabs,signal,owner,ready,loadIssue,cancelSignIn,
-             secondary:true,returnControl:candidate=>verify(()=>returnControl(candidate)),generic:true});
+             secondary:true,returnControl:candidate=>verify(()=>returnControl(candidate)),generic});
            onViewer(url.origin+"/native-login/"+lease.id+"/");
            return lease;
          }});
@@ -86,7 +88,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      try{if(!settings(origin,pin).pin){release();return false;}}catch{release();return false;}
      if(captureSurfaces!==undefined&&(!Array.isArray(captureSurfaces)||!captureSurfaces.every(value=>typeof value==="string"))){release();return false;}
      const entry={origin,pin,connectAddress,owner,account,generic,nativeCertificateException,captureSurfaces:new Set(captureSurfaces),release,
-       profile:target.profileKey??profileKey?.(owner)};
+       registeredSite:!!registry,profile:target.profileKey??profileKey?.(owner)};
      approved.set(request,entry);
      request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
      return true;
@@ -99,7 +101,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      try{
      const {review,guardedAllow,reviewedInitializationRead,contracts=[]}=policyProfile==="reviewed"?await reviewedController():{};
      let detachReview=()=>{};
-     const binding=await openBinding({reviewedReads:contracts,onDiagnostic,policyProfile,...(target.generic?{generic:true}:{}),
+     const binding=await openBinding({reviewedReads:contracts,onDiagnostic,policyProfile,registeredSite:target.registeredSite,...(target.generic?{generic:true}:{}),
        initializationRead:reviewedInitializationRead,...(policyProfile==="universal"?{resolveDestination,nativeCertificateException:target.nativeCertificateException}:{}),origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
        ...(identify?{attachReauthentication:attachReauthentication(target.owner,target.generic)}:{}),

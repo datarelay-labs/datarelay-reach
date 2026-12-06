@@ -8,7 +8,7 @@ import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
 import {createBrowserWorkspace,nativeSiteEndState} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxAdditionalSites=maxSessions*(maxSitesPerConnection-1),siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
@@ -16,7 +16,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
  if(!Number.isSafeInteger(nativeLoginWaitMs)||nativeLoginWaitMs<0||nativeLoginWaitMs>approvalTimeoutMs||!Number.isSafeInteger(nativeLoginPollMs)||nativeLoginPollMs<1||nativeLoginPollMs>5000||(nativeLoginWaitMs>0&&prepareNativeBinding===null))throw Error("Invalid trusted login wait configuration");
  if(matchSiteProfile!==null&&typeof matchSiteProfile!=="function")throw Error("Trusted site profile matcher required");
- if(![maxSitesPerConnection,siteRequestTtlMs].every(n=>Number.isSafeInteger(n)&&n>0)||
+ if(![maxActiveSitesPerConnection,siteRequestTtlMs].every(n=>Number.isSafeInteger(n)&&n>0)||
     !Number.isSafeInteger(maxAdditionalSites)||maxAdditionalSites<0)throw Error("Invalid workspace capacity");
  let http,closed=false,consent,additionalSites=0;
  const native=new Map();
@@ -33,16 +33,20 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  function attachWorkspace(entry,member,phase){
-   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxSitesPerConnection,requestTtlMs:siteRequestTtlMs,
+   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxActiveSitesPerConnection,registry:typeof member==="string"?registry:null,requestTtlMs:siteRequestTtlMs,waitCleanup,
      siteLifecycle:!!siteConsentRouter&&typeof member==="string",
      onNoReady:()=>{if(entry.detached)void disposeNative(entry.owner);},
      reserve:()=>{if(closed||additionalSites>=maxAdditionalSites)return false;additionalSites++;return true;},
      release:()=>{additionalSites--;}});
    // The existing member admission key captures the approved origin and trust profile.
-   let origin=null;
-   try{const [,target]=JSON.parse(entry.profileKey);origin=new URL(target).origin;}catch{}
+   let origin=null,profile={};
+   try{
+     const [generic,target,pin,account,site_id,connectAddress,source]=JSON.parse(entry.profileKey);
+     origin=new URL(target).origin;
+     if(registry&&site_id)profile={generic,pin,account:account??undefined,site_id,connectAddress,source};
+   }catch{}
    entry.workspace=workspace;
-   entry.primary=workspace.addPrimary(Object.freeze({origin,trust:entry.profileKey}),entry.binding,async b=>{
+   entry.primary=workspace.addPrimary(Object.freeze({origin,trust:entry.profileKey,...profile}),entry.binding,async b=>{
      // The proof runtime owns native cleanup when it acknowledges disposal.
      let runtimeClean=true;
      if(entry.backend){
@@ -56,7 +60,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  function siteLifecycle(entry){return entry.workspace.siteLifecycle||entry.workspace.qualified();}
  function endPrimary(entry,reason){
-   if(siteLifecycle(entry))void entry.workspace.closeSite(entry.primary.id,nativeSiteEndState(reason));
+   if(siteLifecycle(entry))void entry.workspace.closeBinding(entry.primary,nativeSiteEndState(reason));
    else{
      void enrollment.revokeConnection(entry.owner).catch(()=>{});
      void disposeNative(entry.owner).catch(()=>{});
@@ -102,9 +106,10 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        const key=adoptionKey===null?null:adoptionKey(member);
        return key!==undefined&&key===entry.profileKey;
      };
-     adopted=await entry.workspace.adopt({owner,member,waitCleanup,stillMatches:site=>site!==entry.primary||primaryMatches(),matches:site=>{
+     adopted=await entry.workspace.adopt({owner,member,waitCleanup,stillMatches:site=>site.profile?.site_id?
+       !registry.changing(member,site.id)&&registry.select(member,site.id).site?.origin===site.profile.origin:site!==entry.primary||primaryMatches(),matches:site=>{
        if(native.get(owner)!==entry||closed)return false;
-       if(site===entry.primary)return primaryMatches();
+       if(site===entry.primary&&!site.profile?.site_id)return primaryMatches();
        return matchSiteProfile?.(member,site.profile)??false;
      }});
    }finally{preparing.delete(owner);}
@@ -252,6 +257,24 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  function beginSite(details){return liveEntry(details.connection)?.workspace.beginSite(details)??null;}
  if(siteConsentRouter){
+   const memberEntry=member=>{
+     for(const [owner,id] of memberOf)if(id===member){
+       const entry=liveEntry(owner);
+       if(entry)return entry;
+     }
+     return null;
+   };
+   attachWorkingSites?.({
+     status:(member,id)=>memberEntry(member)?.workspace.registered?.status(id),
+     activate:(member,id,reason)=>memberEntry(member)?.workspace.registered?.activate(id,reason),
+     close:(member,id)=>{
+       for(const [owner,identity] of memberOf)if(identity===member){
+         const entry=native.get(owner);
+         if(entry?.workspace.registered)return waitCleanup(entry.workspace.registered.close(id));
+       }
+       return true;
+     }
+   });
    function ticketEntry(member,request){
      for(const [owner,id] of memberOf){
        if(id!==member)continue;
@@ -265,6 +288,9 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        const entries=[...memberOf].filter(([,id])=>id===member).map(([owner])=>liveEntry(owner)).filter(Boolean);
        return entries.length===1?entries[0].workspace.requestSite():null;
      },
+     activate:(member,id)=>memberEntry(member)?.workspace.registered?.activate(id),
+     ticket:(member,request)=>ticketEntry(member,request)?.workspace.registered?.ticket(member,request),
+     viewer:(member,id,url)=>memberEntry(member)?.workspace.registered?.viewer(id,url),
      has:(member,request)=>ticketEntry(member,request)!==null,
      decline:(member,request)=>ticketEntry(member,request)?.workspace.declineRequest(member,request),
      begin(member,request,profile,prepare){
@@ -298,7 +324,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        const owner=entry.owner;
        if(native.get(owner)!==entry)return;
        if(siteLifecycle(entry)){
-         void entry.workspace.closeSite(entry.primary.id,reason==="LOGOUT"?"closed_logout":"closed_error");
+         void entry.workspace.closeBinding(entry.primary,reason==="LOGOUT"?"closed_logout":"closed_error");
          return;
        }
        if(!invalidOwners.has(owner)){invalidOwners.add(owner);enrollment.invalidateConnection(owner);}
@@ -320,7 +346,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
          if(closed||entry.disposal||invalidOwners.has(owner)||!executionBackend.active())throw Error("Native execution closed");
        }catch(error){
          if(!entry.workspace.qualified()||closed||entry.disposal||invalidOwners.has(owner))throw error;
-         void entry.workspace.closeSite(entry.primary.id);
+         void entry.workspace.closeBinding(entry.primary);
          executionBackend=null;
        }
      }

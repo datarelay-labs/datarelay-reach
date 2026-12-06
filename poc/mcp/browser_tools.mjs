@@ -1,4 +1,5 @@
 // MCP schemas for the universal browser profile.
+import {registeredSiteLimit,siteAliasLimit} from "./site_registry.mjs";
 import {universalRefActions} from "../browser/universal_policy.mjs";
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const choice=(...values)=>({type:"string",enum:values});
@@ -50,16 +51,28 @@ export const workspaceTools=Object.freeze([
  {name:"site_add",description:"Request a site. Open the returned trusted service URL to approve the destination and sign in",inputSchema:model()},
  {name:"site_close",description:"Close one site and remove its browser state and files",inputSchema:model({site_id:handle})}
 ]);
+const selector={type:"string",minLength:1,maxLength:siteAliasLimit};
+const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["kind","origin"]);
+export const registeredWorkspaceTools=Object.freeze([
+ {name:"site_list",description:"List registered sites and their current browser and sign-in state",inputSchema:model()},
+ {name:"site_add",description:"Register one or more sites. Sign in using a trusted service link when needed.",inputSchema:{oneOf:[
+   siteInput,model({sites:{type:"array",minItems:1,maxItems:registeredSiteLimit,items:siteInput}})]}},
+ {name:"site_update",description:"Change a registered site's alias or HTTPS origin",inputSchema:model({
+   site_id:selector,alias:selector,origin:{type:"string",maxLength:300}},["site_id"])},
+ {name:"site_remove",description:"Delete a registration and end its browser session",inputSchema:model({site_id:selector})},
+ {name:"site_login",description:"Start or redo native sign-in for a registered site",inputSchema:model({site_id:selector})},
+ {name:"site_close",description:"End a site's working session and retain its registration",inputSchema:model({site_id:selector})}
+]);
 const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);
 export function browserRoute(name){
  if(siteTools.has(name))return "site";
  return name.startsWith("browser_")?"page":null;
 }
-export function routedBrowserTool(tool){
+export function routedBrowserTool(tool,registered=false){
  const route=browserRoute(tool.name);
  if(!route)return tool;
  const schema=tool.inputSchema;
- return {...tool,...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:handle,
+ return {...tool,...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:registered?selector:handle,
    ...(tool.name==="authenticate"?{signed_out:{type:"boolean",const:true}}:{}),
    ...(route==="page"?{page_id:handle}:{})}}};
 }

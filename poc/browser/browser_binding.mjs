@@ -18,7 +18,7 @@ import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions}){
  const target=settings(origin,pin);
  if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
@@ -136,7 +136,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    if(!tabs)for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,
+   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,validateDownload,context,tabs,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),

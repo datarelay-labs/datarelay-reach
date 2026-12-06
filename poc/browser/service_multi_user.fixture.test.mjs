@@ -1024,13 +1024,17 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    await state.console.getByRole("heading",{name:"Signed in as "+name}).waitFor({timeout:10000});
    if(genericTarget){
     await state.console.locator("input[name=genericOrigin]").fill(genericApp.origin);
-    await state.console.getByRole("button",{name:"Save web application"}).click();
+    await state.console.getByRole("button",{name:"Add web application"}).click();
     // With a pending OAuth resume the console continues straight to the approval page; otherwise it shows the saved origin.
-    if(!resume)await state.console.getByText(genericApp.origin,{exact:true}).waitFor({timeout:15000});
+    if(!resume){
+      const saved=state.console.locator("input[name=origin]").first();
+      await saved.waitFor({timeout:15000});
+      assert.equal(await saved.inputValue(),genericApp.origin);
+     }
    }else{
     await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
     await state.console.locator("input[name=account]").fill(account);
-    await state.console.getByRole("button",{name:"Save",exact:true}).click();
+    await state.console.getByRole("button",{name:"Add DP",exact:true}).click();
    }
    if(resume){
     await state.console.getByRole("heading",{name:"Approve MCP connection"}).waitFor({timeout:15000});
@@ -1095,12 +1099,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     if(genericTarget){
      await tab.locator("input[name=address]").fill("127.0.0.1:"+dpPortA);
      await tab.locator("input[name=account]").fill(a.account);
-     await tab.getByRole("button",{name:"Save",exact:true}).click();
+     await tab.getByRole("button",{name:"Add DP",exact:true}).click();
      await tab.getByText(a.account,{exact:false}).first().waitFor();
     }else{
      await tab.locator("input[name=genericOrigin]").fill(genericApp.origin);
-     await tab.getByRole("button",{name:"Save web application"}).click();
-     await tab.getByText(genericApp.origin,{exact:true}).waitFor();
+     await tab.getByRole("button",{name:"Add web application"}).click();
+     await tab.locator("input[name=origin]").first().waitFor();
+     assert.ok((await tab.locator("input[name=origin]").evaluateAll(inputs=>inputs.map(input=>input.value))).includes(genericApp.origin));
     }
     await tab.close();
    }finally{clearTimeout(timeout);releaseApproval.resolve();}
