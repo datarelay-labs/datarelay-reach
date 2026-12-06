@@ -1,48 +1,81 @@
 # Verification and acceptance plan — Rev20
 
-Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP.
+Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 
 ## Case freezing
-Before any measurement the Owner-supplied report requests, expected fields, time window and data availability are written to a committed case file (CS-A1, CS-A3, E2E-01, E2E-02, E2E-03). Each case lists required witnesses (control, state, field, row, label). The baseline is normal Chromium on the same host, role, data, viewport and filters. Thresholds below are proposed and are adopted or changed by the Owner after the first baseline review; none is a performance guarantee. No case may use invented events.
+Two kinds of case sets, both committed before any measurement:
+- Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
+- Report workflows E2E-01 to E2E-03 are frozen from the Owner-supplied report requests (topic, template when supplied, time window, required fields) and the data actually present in the lab. Nothing is invented. These are needed before R20-A4 only; they do not block A1 to A3.
+Thresholds are adopted by engineering at the baseline review of the first measurement, recorded in Issue #2 with the data, and not changed afterward merely to pass a failed case. The Owner is informed, and is asked only to waive a requirement.
 
 ## Stage A representative missions — owner-confirmed 2026-12-06
-
-All three workflows below are required representative Stage A qualifications, using actual Stellar Cyber Docs and an authorized Stellar Cyber DP Web UI (lab example aio.isoc.ooo). Run each in ChatGPT and Claude. They are read/search/navigation/capture/download tasks; the AI client writes the report, not the gateway. The mission types are confirmed; exact requested topics, templates, time windows, required fields and available records are not yet frozen.
-
+All three workflows are required Stage A qualifications, using actual Stellar Cyber Docs and an authorized Stellar Cyber DP Web UI (lab example aio.isoc.ooo). Run each in ChatGPT and Claude (six combinations). They are read, search, navigation, capture and download tasks; the AI client writes the report, not the gateway.
 | ID | Report / target | Required browser capabilities and evidence |
 |---|---|---|
-| E2E-01 (A-DOC) | Technical Research Report — Stellar Cyber Docs (docs.stellarcyber.ai) | Native human sign-in and hand-back when required (including email OTP); navigate/search, identify the requested documentation version, extract exact sections and source links, retrieve relevant original images and PDF when available, deliver readable evidence and original files. |
-| E2E-02 (A-DP security) | Security Investigation Report — DP Alerts and Cases | Navigate Dashboard/Alerts/Cases, set the requested time window and filters, select actual matching records, inspect distinct detail views, table rows/cells, Timeline, graph and observables where present; obtain targeted original captures and source identifiers. |
-| E2E-03 (A-DP operations) | Operational Status Report — DP Dashboard, Sensor, Connector, System | Navigate the four relevant UI areas, inspect visible system/cluster and sensor/connector status and other requested available metrics, retain actual status/time/scope and relevant table rows, capture readable original evidence; report missing or inaccessible values as such. No configuration changes. |
+| E2E-01 (A-DOC) | Technical Research Report — Stellar Cyber Docs (docs.stellarcyber.ai) | Native human sign-in and hand-back when required (including email OTP); navigate and search, identify the requested documentation version, extract exact sections and source links, retrieve relevant original images and PDF when available, deliver readable evidence and original files. |
+| E2E-02 (A-DP security) | Security Investigation Report — DP Alerts and Cases | Navigate Dashboard, Alerts and Cases, set the requested time window and filters, select actual matching records, inspect distinct detail views, table rows and cells, Timeline, graph and observables where present; obtain targeted original captures and source identifiers. |
+| E2E-03 (A-DP operations) | Operational Status Report — DP Dashboard, Sensor, Connector, System | Navigate the four UI areas, inspect visible system, cluster, sensor and connector status and other requested available metrics, retain actual status, time and scope and relevant table rows, capture readable original evidence; report missing or inaccessible values as such. No configuration changes. |
+A-DP in existing regression references denotes the two DP workflows collectively; A-DOC denotes E2E-01. Compare required data and images against normal Chromium with the same role, context, time and filters. No API substitution for a failed browser step. Inspect client-rendered reports and original file hashes. Classify AI reasoning and formatting errors separately from observation, action, extraction and delivery failures. The workflows are browser milestone acceptance, independent of API expansion. T09 (O-05) is the separate adapter regression and exposed-surface qualification; all formal release-gate missions remain, and no missing required or advertised capability is automatically N/A.
 
-A-DP in existing regression references denotes the two DP workflows collectively; A-DOC denotes E2E-01. The case freeze specifies the exact native witnesses and report deliverables without inventing data or requiring unsupported UI fields. Compare required data and images against normal Chromium with the same role, context, time and filters. No API substitution for failed browser steps. Inspect client-rendered reports and original file hashes where applicable. Classify AI reasoning/formatting errors separately from browser observation, action, extraction and delivery failures. The three workflows are browser milestone acceptance, independent of API expansion. O-05 separates T09 existing adapter regression and actual exposed-surface qualification from browser acceptance. All formal release-gate missions and coverage requirements remain; no API-only result substitutes for a required browser step, and no missing required or advertised capability is automatically N/A.
+Execution procedure per workflow and client: (1) frozen request file and witness list; (2) native baseline recorded by an independent human run (steps, final data, screenshots, file hashes); (3) the client runs the request through the MCP with the exact candidate; (4) the gateway trace (calls, bytes, latency, outcome facts) and the client transcript are kept; (5) compare data, images and files with the baseline; (6) classify each deviation by responsibility; (7) fix product defects and rerun only the affected case; (8) record the result with the evidence classes below.
 
-## Quantitative quality (proposed)
-Record counts and denominators, first-pass and recovered results, p50/p95, tool calls, response bytes and estimated tokens (UTF-8 bytes of tool results divided by 4, reported as an estimate), on the exact candidate and on normal Chromium.
-| Metric | Proposed exit |
+## Metric definitions
+| Metric | Definition |
 |---|---|
-| Navigation and action | At least 95% first-attempt success over at least 20 representative actions per site and client; 100% of required actions ultimately verified; zero false success; zero replay of an uncertain write. |
-| Observation and extraction | 100% of required control, state, field and row witnesses present compared with the native view; pagination completeness stated; optional omissions listed. |
-| Outcome accuracy | Reported outcome matches the observed page in 100% of frozen actions, including single-page route changes; every `unknown` is justified by a failed re-observation. |
-| Evidence | 100% of required captures readable and correct; zero blanket masks of ordinary UI, clipping of required content or upscaling; 100% original SHA-256 match. |
-| Real client workflow | All three E2E report workflows in both clients (six workflow/client combinations), all required browser steps, no invented results. |
-| Efficiency | Report baseline versus candidate p50/p95, calls, bytes and tokens; budgets are set after the baseline review. |
-| Continuity and capacity | Registry persists; valid sessions reused or restored where supported across reconnect, switch, process close and restart; O-04 encrypted state and logout/revocation invalidation verified; ten concurrent mixed workloads with CPU, RSS per context, contexts, latency, errors and cleanup recorded. |
+| Required Element Recall | witnesses present in the observation output ÷ required witnesses (from the native view) |
+| Data Extraction Completeness | rows, cells and fields returned equal to the native view ÷ native total; the `complete` flag must be correct |
+| First-attempt Success | frozen actions whose first dispatch produced the expected native state ÷ frozen actions |
+| Eventual Success | frozen actions reaching the expected native state within the case call budget, retrying only reads and non-executed dispatches |
+| Action Outcome Accuracy | actions whose reported facts (document or route change, loading, ready, error) equal the observed truth ÷ actions |
+| False Success | an action reported as done or changed while the native state shows otherwise (count) |
+| Capture Fidelity | per capture: required witness boxes within 1 CSS pixel of the native layout, required labels and series legible to an independent reviewer, no clipping, requested pixel size and DPR delivered, only credential fields masked |
+| Original File Integrity | files whose delivered SHA-256 equals the source ÷ files |
+| Latency | p50 and p95 per tool operation and per workflow, same host and role as the native baseline |
+| Tool Call Count, Response Size, Estimated Tokens | per workflow; tokens = UTF-8 bytes of tool results ÷ 4, an estimate |
+| Resource Consumption | system CPU, PSS per browser process tree and per context (RSS is reported but not used for decisions, E4), process and context counts, start time, cleanup residue |
+
+## Quality criteria
+Immediate requirements (adopted now; no baseline needed):
+| Requirement | Criterion |
+|---|---|
+| Zero false success | 0 in every frozen set |
+| No replay of an uncertain write | 0 |
+| Credential secrets | 0 canary values in any tool output, artifact metadata, diagnostic or log; credential fields masked in 100% of captures; ordinary controls on the same page returned and operable |
+| Original integrity | 100% SHA-256 match; no upscaling without `upscaled:true` |
+| Required witnesses | 100% recall and completeness on the frozen sets; any omission is stated by `truncated` or `complete:false` |
+| Ordinary UI | no blanket mask; no whole-page refusal because of a credential field |
+| Isolation | no cross-owner access to sessions, refs, artifacts or state files |
+| Session lifecycle | logout and revocation delete retained state; native expiry and MFA respected; no password replay |
+| Client workflows | all three workflows in both clients, every required browser step, no invented result |
+Baseline-calibrated (starting values are proposals; set after the first baseline review):
+| Metric | Starting value | Calibrate by |
+|---|---|---|
+| First-attempt Success | at least 95% over at least 20 representative actions per site and client | native baseline and the first measured run |
+| Eventual Success | 100% of required actions | fixed |
+| Action Outcome Accuracy | 100% of frozen actions; every `unknown` justified by a failed reobserve | fixed once the facts exist |
+| Latency, calls, bytes, tokens per workflow | none until measured | baseline versus candidate |
+| Snapshot budget, dense-page threshold, view sizes | 8 s, from E7/E8 | A1 measurement on real DP pages |
+| PNG limits | 8 MiB per artifact today | A3 measured sizes at QHD and UHD |
+| Active context and process limits, topology | none until measured | A2 ten-user run |
+| Snapshot interval and maximum snapshot age | none until measured | A2 restart matrix |
+
+## Ten-user mixed workload
+Ten distinct member identities (separate OAuth members and separate native sessions; the lab accounts may be shared where the target allows concurrent sessions), each with one Docs context and one DP context. Each user loops through scripted segments replayed from recorded E2E traces with think time: DP Alerts list, filter, open detail, capture; DP Dashboard and Sensor review; Docs search, read, fetch an image; idle periods that cross the idle timeout; one reconnect and one site switch per user. Sampling every 5 s: CPU, PSS per context and total, process count, tmp and state file counts. Record per-tool p50 and p95, error rate by class (product, target, client), and cleanup residue 5 minutes after the last close. Run once per topology candidate (DESIGN), then once on the final candidate in A4.
 
 ## Regression matrix
 | ID | Contract |
 |---|---|
 | T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
 | T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
-| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; O-06 verify central AI-exclusive browser continuation while the user's separate local browser remains usable without AI taking over local input; stop/revoke and temporary reauthentication; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect/switch/idle-close/process-close/service-restart matrix on Docs and DP, verify encrypted retained native state, identity isolation, native expiry/MFA, explicit logout/revocation invalidation, cleanup and no password replay. Record retention and supported restoration limits. |
-| T04 | Public HTTP/HTTPS access without registration; links between public domains without additional enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination/redirect/TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Verify only within approved test destinations and service boundaries. |
-| T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers and virtualized lists, iframes, shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; mixed ordinary settings pages with password/OTP fields: non-credential controls and text remain available, authentication secrets excluded across observation/extraction and interaction (O-03). |
-| T06 | Delta and ref lifecycle, route-change and document-change outcome, loading and errors, capture followed by action; no stale guessed effect or uncertain replay. |
-| T07 | Viewport, DPR, FHD/QHD/UHD device pixels, region, element and tile, complete charts, restoration, PNG size limits, original PNG delivery; O-03 mixed-page evidence remains faithful while actual credential fields/values are protected; no blanket ordinary UI masking. |
-| T08 | Text, structured rows, pagination, source metadata, original images and attachments; chunked file transfer and client materialization. |
-| T09 | O-05 separate adapter regression: existing exposed supported Native API catalog, discovery, native role/tenant scope, applicable approvals, actual results/readback and cleanup. Verify supported functions and failures through the actual public MCP surface where applicable. No new API implementation or completeness target; never substitute API-only evidence for required browser actions. |
+| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; O-06 central AI-exclusive continuation while the user's separate local browser stays usable without AI taking over local input; stop and revoke, temporary reauthentication; identity; expiry, revoke, reconnect; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect, switch, idle close, capacity eviction, service restart and `kill -9` matrix on Docs and DP; unit tests for the encrypted state (tamper, wrong key, wrong AAD, permissions, deletion on logout, revoke, remove and failed restore); identity isolation; native expiry and MFA; cleanup; no password replay. Record retention and restoration limits. |
+| T04 | Public HTTP and HTTPS access without registration; links between public domains without enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination, redirect and TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Only within approved test destinations and service boundaries. |
+| T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers, virtualized lists, iframes, open shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; dense-page budget (3000-row fixture returns a bounded result without error); ref resolution without full snapshot (E-RESOLVE); mixed pages with credential fields: non-credential controls and text remain available and credential canaries never appear in any view, in frames and shadow roots (O-03). |
+| T06 | Outcome facts and ref lifecycle: route change versus document change, loading and error, selection confirmed by state during a route change, capture followed by action, no stale guess, no uncertain replay, no automatic return after a non-OK result. |
+| T07 | Viewport, DPR, FHD, QHD and UHD device pixels, region, element and tile, complete charts, no ref loss after capture, `render` metadata and `upscaled` flag, PNG size limits, original PNG delivery; masks on every path; mixed-page evidence faithful except credential fields; no blanket mask. |
+| T08 | Text, structured rows, pagination, source metadata, original images and attachments; chunked transfer and client materialization. |
+| T09 | O-05 separate adapter regression: existing exposed supported Native API catalog, discovery, native role and tenant scope, applicable approvals, actual results, readback and cleanup, through the actual public MCP surface. No new API implementation; never substitutes for a required browser step. |
 | T10 | Ten concurrent users, independent contexts, lifecycle, capacity and error cleanup, no cross-owner access. |
-| T11 | B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup, including non-credential form controls on pages containing credential fields; actual credential entry remains human-only. |
+| T11 | B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup, including non-credential controls on pages containing credential fields; credential entry remains human-only. |
 | T12 | C: complex native visual manipulation with saved and rendered state and cleanup. |
 | T13 | Follow-up compatibility: other applications and real external-IdP SSO. |
 | T14 | Core and adapter separation: browser core modules do not import adapter modules; no product URL or label catalog in core. |
@@ -51,13 +84,13 @@ Record counts and denominators, first-pass and recovered results, p50/p95, tool 
 tests.yaml and test names use earlier identifiers. Mapping: UB01, UB02 → T05; UB03, UB12, UB13, UB14 → T03; UB04 → T06; UB05, G05 → T07; UB06, UB15, A07 → T08 and the real client mission; UB07, V05, A08 → T10; UB08 → A-DP; UB09 → T14; UB10 → T08; UB11, G01 → T04; G02, G03 → T05; A01–A05 → T05, T06; A06 → T07; V01–V04 → T03 (viewer). Identifiers are kept in test names; this table is the only place they are interpreted.
 
 ## Responsibility attribution
-For each failure record whether it is a product defect (observation, action, outcome, capture, delivery), AI-client behavior (planning, selection, report composition, client file handling), or a target-site limit (denial, outage, CAPTCHA, missing data). Only the first counts against the product exit.
+For each failure record whether it is a product defect (observation, action, outcome, capture, delivery), AI-client behavior (planning, selection, report composition, client file handling), or a target-site limit (denial, outage, CAPTCHA, missing data, rejecting a restored session). Only the first counts against the product exit.
 
 ## Existing Web MCP reuse (O-08)
-Compare browser-native Docs search/extraction with the existing Web MCP search/index technique where feasible. Record required-witness recall, source fidelity, pagination, calls, latency and maintenance/dependency implications; select code, crate, interface/design reuse or native implementation based on evidence. For reused delivery components, verify original bytes and real client materialization under T08. No separate HTTP credential flow, product merger or independent search engine. Reuse does not waive actual browser acceptance or introduce an API expansion requirement.
+Compare browser-native Docs search and extraction with the existing Web MCP search technique under DESIGN. Record required-witness recall, source fidelity, pagination, calls, latency and maintenance. Select code, crate, interface reuse or native implementation by evidence and record it in DECISIONS. Reused delivery components are verified for original bytes and real client materialization under T08. No separate HTTP credential flow, product merger or independent search engine; reuse does not waive browser acceptance or add an API requirement.
 
 ## Remediation and completion (O-07)
-Use the outcome-based rules in ROADMAP. Freeze required witnesses and adopt the numeric thresholds after baseline review; do not change them merely to pass a failed case. Reproduce and correct in-scope product defects, run the cheapest relevant regression, then verify the affected real case. Repeated identical failure requires a different evidence-driven approach, not a fixed attempt ceiling or automatic escalation. Report genuine unresolved dependencies accurately and continue independent safe work. Do not repeat already valid evidence without an invalidation reason. Formal gates retain their exact-candidate, affected-convergence and fresh complete confirmation requirements. Stop when the frozen applicable exits are satisfied.
+Use the outcome-based rules in ROADMAP. Do not change a frozen witness or threshold merely to pass a failed case. Reproduce and correct in-scope product defects, run the cheapest relevant regression, then verify the affected real case. A repeated identical failure requires a different evidence-driven approach. Report genuine unresolved dependencies accurately and continue independent safe work. Do not repeat valid evidence without an invalidation reason. Formal gates keep their exact-candidate, affected-convergence and fresh complete confirmation requirements. Stop when the applicable frozen exits are satisfied.
 
 ## Evidence discipline
 Use IMPLEMENTED, SYNTHETIC_TEST_PASS, REAL_BROWSER_PASS, REAL_CLIENT_PASS, FAIL, PARTIAL, NOT_RUN or BLOCKED with candidate, client, inputs, native comparison and actual result. Formal [SURFACE_RECONCILIATION](SURFACE_RECONCILIATION.md) and [FULL_USER_E2E](FULL_USER_E2E.md) keep canonical exact-candidate authority; Stage A is not a formal PASS.
