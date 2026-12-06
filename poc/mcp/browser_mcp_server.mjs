@@ -464,6 +464,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    if(selected.status!=="OK")return toolResult(selected);
    const id=selected.site.site_id;
    const current=registered.status(id);
+   // Keep the primary connection's wire format until the caller uses workspace routing.
+   const implicit=site_id===undefined&&page_id===undefined&&id===primarySite.id&&!workspace.qualified();
    if(name==="site_update"||name==="site_remove"){
      if(site_id===undefined||name==="site_remove"&&Object.keys(input).length)return toolResult({status:"INVALID_INPUT"});
      const result=await registered.change(id,name==="site_remove"?null:input,{
@@ -471,6 +473,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      return toolResult(result.site?{status:"OK",...registered.status(id)}:result);
    }
    if(["site_close","site_login","auth_status","authenticate","logout"].includes(name)){
+     if(site_id===undefined&&page_id===undefined&&id===primarySite.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id))return null;
      if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
        return toolResult({status:"INVALID_INPUT"});
      if(name==="site_close"||name==="logout"){
@@ -486,24 +489,31 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      const result=await registered.activate(id,expired?"expired":undefined);
      return toolResult(result.status==="OK"?{status:"AUTH_REQUIRED",site_id:id,login_url:result.login_url??registered.loginLink(id)}:result);
    }
-   if(current.auth_state!=="ready")return kind==="page"?requiresLogin():toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
+   const unavailable=()=>toolResult(implicit?{status:"ROUTE_UNAVAILABLE"}:{status:"ROUTE_UNAVAILABLE",site_id:id});
+   if(current.auth_state!=="ready"){
+     if(kind!=="page"||implicit&&primarySite.reason&&primarySite.reason!=="closed_expired")
+       return unavailable();
+     return requiresLogin();
+   }
    const route=workspace.resolve(id,page_id,kind==="page",true);
-   if(!route||route.recovering&&name!=="browser_navigate")return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id,
-     ...(route?.recovering?{action:"NAVIGATE_TO_APPROVED_SITE"}:{})});
+   if(!route)return unavailable();
+   if(route.recovering&&name!=="browser_navigate")return toolResult(implicit?{status:"AUTH_REQUIRED"}:
+     {status:"ROUTE_UNAVAILABLE",site_id:id,action:"NAVIGATE_TO_APPROVED_SITE"});
    const target=await serverFor(route.site);
-   if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
-   if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION",site_id:id});
+   if(!target||!stillLive(route))return unavailable();
+   if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION",...(implicit?{}:{site_id:id})});
    const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
    const body=result?.content.find(item=>item.type==="text");
    const payload=body&&JSON.parse(body.text);
-   if(payload?.status==="AUTH_REQUIRED"){
+   if(payload?.status==="AUTH_REQUIRED"&&(!implicit||payload.native_sign_in===true||
+      primarySite.reason==="closed_expired")){
      if(payload.native_sign_in!==true&&workspace.resolve(id,page_id,true,true)?.recovering)
        return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
      if(!active()||closed)return toolResult({status:"AUTH_REQUIRED",site_id:id});
      return requiresLogin(workspace.live({site:route.site}));
    }
-   if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
-   return annotate(result,route,name);
+   if(!result||!stillLive(route)&&!(implicit&&result.isError===true))return unavailable();
+   return implicit?result:annotate(result,route,name);
  }
  return {
    listTools:async()=>{

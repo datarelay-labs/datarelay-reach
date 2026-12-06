@@ -943,12 +943,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const script=fileURLToPath(new URL("../cert-verify/launcher.mjs",import.meta.url));
   let exited,exitCode,handle;
   const captured=Promise.withResolvers(), releaseApproval=Promise.withResolvers();
+  const reviewed=!useDefaultPolicy&&!genericTarget&&!profileChange;
   if(authenticate){
    const processHandle=handle=new EventEmitter();
    processHandle.exit=code=>{exitCode=code;};
+   const previousPolicy=process.env.ISOC_BROWSER_POLICY;
+   process.env.ISOC_BROWSER_POLICY=reviewed?"reviewed":"universal";
    service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
     processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>{
-     const channel={...ownerChannel,...(!useDefaultPolicy&&!genericTarget&&!profileChange?{policyProfile:"reviewed"}:{}),...(!genericTarget||profileChange?{openBinding:options=>openPlaywrightBinding({...options,
+     const channel={...ownerChannel,...(!genericTarget||profileChange?{openBinding:options=>openPlaywrightBinding({...options,
       ...(useDefaultPolicy||profileChange?{}:{policyProfile:"reviewed"}),attachHuman:async info=>{
        // Replace only the expected build fingerprint for this synthetic DP.
        const evaluate=info.page.evaluate.bind(info.page);
@@ -971,7 +974,10 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       if(approved&&hold){hold=false;captured.resolve();await releaseApproval.promise;}
       return approved;
      }}});
-    }});
+    }}).finally(()=>{
+     if(previousPolicy===undefined)delete process.env.ISOC_BROWSER_POLICY;
+     else process.env.ISOC_BROWSER_POLICY=previousPolicy;
+    });
   }else{
    child=spawn(process.execPath,[script,"--config",join(dir,"deployment.json"),"--members-file",rosterPath],
     {stdio:["ignore","pipe","pipe"],env:{...process.env,ISOC_BROWSER_POLICY:"reviewed"}});
@@ -1034,7 +1040,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
    }else{
     await state.console.locator("input[name=address]").fill("127.0.0.1:"+dpPort);
     await state.console.locator("input[name=account]").fill(account);
-    await state.console.getByRole("button",{name:"Add DP",exact:true}).click();
+    await state.console.getByRole("button",{name:reviewed?"Save":"Add DP",exact:true}).click();
    }
    if(resume){
     await state.console.getByRole("heading",{name:"Approve MCP connection"}).waitFor({timeout:15000});
@@ -1104,8 +1110,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     }else{
      await tab.locator("input[name=genericOrigin]").fill(genericApp.origin);
      await tab.getByRole("button",{name:"Add web application"}).click();
-     await tab.locator("input[name=origin]").first().waitFor();
-     assert.ok((await tab.locator("input[name=origin]").evaluateAll(inputs=>inputs.map(input=>input.value))).includes(genericApp.origin));
+     const added=tab.locator("input[name=origin]").nth(1);
+     await added.waitFor();
+     assert.equal(await added.inputValue(),genericApp.origin);
     }
     await tab.close();
    }finally{clearTimeout(timeout);releaseApproval.resolve();}
@@ -1225,6 +1232,15 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const revoked=await a.context.request.post(origin+"/revoke",{ignoreHTTPSErrors:true,headers:{Origin:origin},
      form:{client_id:clientId,token:a.refreshToken}});
     assert.equal(revoked.status(),200);
+    // Adding another registration leaves the first target in place for the
+    // captured approval. Delete it explicitly before the next connection.
+    const manager=await a.context.newPage();
+    await manager.goto(origin+"/native-login/member/");
+    const registrations=manager.locator('form[action="/native-login/member/sites"]');
+    assert.equal(await registrations.count(),2);
+    await registrations.first().getByRole("button",{name:"Delete",exact:true}).click();
+    assert.equal(await registrations.count(),1);
+    await manager.close();
     a.console=a.listing;
     await approve(a);
     await view(a);

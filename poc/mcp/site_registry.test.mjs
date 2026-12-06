@@ -87,6 +87,9 @@ test("MCP reuses ready sessions, evicts only the least recently used idle bindin
  const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
    browserUi:firstBinding.ui,browserControlAvailable:firstBinding.browserControlAvailable});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{label:"one"}});
+ const explicit=await call("browser_snapshot",{site_id:first.site_id});
+ assert.equal(explicit.site_id,first.site_id);
  const added=await call("site_add",{sites:[entry("two"),entry("three"),entry("four")]});
  const {sites:[second,third,fourth]}=added;
  assert.equal(new URL(second.login_url).origin,"https://service.example");
