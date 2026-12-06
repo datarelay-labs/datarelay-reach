@@ -35,7 +35,7 @@ Record counts and denominators, first-pass and recovered results, p50/p95, tool 
 | T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
 | T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
 | T03 | Native login, MFA and SSO as required; hand-back; viewer closure; identity; expiry, revoke, reconnect; supported restore; popup and tab sign-in; same-site two accounts. |
-| T04 | Public access without registration, auth-required recovery, destination boundaries, upstream versus ISOC errors, native transport timing against direct Chromium. |
+| T04 | Public HTTP/HTTPS access without registration; links between public domains without additional enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination/redirect/TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Verify only within approved test destinations and service boundaries. |
 | T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers and virtualized lists, iframes, shadow DOM, geometry, canvas and chart preview, tabs, popups, modals. |
 | T06 | Delta and ref lifecycle, route-change and document-change outcome, loading and errors, capture followed by action; no stale guessed effect or uncertain replay. |
 | T07 | Viewport, DPR, FHD/QHD/UHD device pixels, region, element and tile, complete charts, restoration, PNG size limits, original PNG delivery. |

@@ -28,7 +28,7 @@ Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI 
 | FR-22 | Native compatibility | Chromium transport/rendering, normal app and legitimate IdP/resource behavior within existing service boundaries; distinguish upstream errors. |
 | FR-23 | Representative qualification | Three owner-confirmed workflows (E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status) in real clients, A→B→C; exact-candidate measured gates. |
 | FR-24 | Multi-site registry | Batch add, list, alias, edit, delete; distinct same-URL accounts when needed; persist across restart, separate from active context. |
-| FR-25 | Public access | Connect without selecting a site; open user-requested public destinations, including links to other domains, without per-site registration within the destination boundary the Owner confirms (DECISIONS O-02); native sign-in request only when a page or a registered site requires it. |
+| FR-25 | Public access | Connect without selecting a site; open user-requested public HTTP and HTTPS destinations and follow links to other public domains without per-site registration or additional domain approval (O-02 confirmed); private-network access follows existing service network and authorization scope; native sign-in only when required; reuse valid registered-site sessions. |
 | FR-26 | Content extraction | Page/region text, original images/attachments, structured tables, filters and pagination with completeness/limitations and source context. |
 
 ## User journey

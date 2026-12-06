@@ -7,7 +7,7 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Capability | Interface intent | Stage | Status |
 |---|---|---|---|
 | Connect and discover | One MCP; registered sites and live page handles listed separately; no site needed to connect. | A2 | PARTIAL (first connection still asks for a site; site tools exist) |
-| Public access | Any public destination without registration within the confirmed boundary. | A2 | NEW (bindings are single-site) |
+| Public access | Public HTTP/HTTPS and cross-domain links without per-site registration; private sites within existing authorized network scope (O-02 confirmed). | A2 | NEW (bindings are single-site) |
 | Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive hand-back; reuse of a valid session. | A2 | IMPLEMENTED (restart restoration NEW, VERIFY) |
 | Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists) |
 | Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |
