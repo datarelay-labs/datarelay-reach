@@ -16,7 +16,7 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Capture | Viewport, element, region, full page, tile PNG; readable layout and controls; resolution without reflow. | A3 | PARTIAL (VERIFY technique) |
 | File | Original bytes, chunked transfer, hash; chooser and drop upload. | A3, B | IMPLEMENTED (client materialization EXTERNAL, verify per client) |
 | Recover | Clear reobserve, expired, auth-required, upstream and capacity states; no guessed or silently repeated effect. | A1 | PARTIAL |
-| Optional API | Verified Stellar operations for speed and exact readback; never a substitute for a failed browser step. | existing | IMPLEMENTED |
+| Optional API | Existing supported Stellar operations for speed and exact readback; separate regression and exposed-surface verification (O-05); no initial API expansion, never a substitute for a failed browser step. | existing | IMPLEMENTED |
 | Dynamic API discovery, other applications, DataRelay Link | Later milestone. | follow-up | NOT STARTED |
 
 No product URL catalog and no blanket UI masking. O-03: ordinary authorized pages are not wholly blocked merely because they contain a password/OTP field; exclude actual authentication secrets at field level, retain human-only native authentication and credential entry. F17 remains a verified implementation gap. Existing service and authentication boundaries remain; no access bypass. Cases and gates are in TEST_PLAN and ROADMAP.

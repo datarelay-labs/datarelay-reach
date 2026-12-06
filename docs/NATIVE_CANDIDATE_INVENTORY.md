@@ -1,6 +1,6 @@
 # Optional native operation inventory — Rev20
 
-The generic browser does not depend on a product-specific API catalog. Current optional Stellar Cyber operations are exposed only when supported by runtime discovery and native authorization. Source of truth: poc/mcp/public_native_operations.mjs and catalog_registry.mjs. poc/mcp/discovered_catalog.json is discovery evidence only; poc/browser/operation_catalog.json is PoC metadata, not production exposure authority. Do not promote private candidates or enumerate new routes for Stage A.
+The generic browser does not depend on a product-specific API catalog. Current optional Stellar Cyber operations are exposed only when supported by runtime discovery and native authorization. Source of truth: poc/mcp/public_native_operations.mjs and catalog_registry.mjs. poc/mcp/discovered_catalog.json is discovery evidence only; poc/browser/operation_catalog.json is PoC metadata, not production exposure authority. Do not promote private candidates, enumerate new routes or expand product-specific API coverage for initial browser qualification (O-05). Existing exposed supported operations retain separate regression and applicable actual public-surface verification.
 
 The following inventory describes retained source-backed operation groups; exact availability, schema, scope and verification status must be checked against current code and actual discovery. No claim of real-DP PASS from existence.
 

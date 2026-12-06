@@ -22,7 +22,7 @@ Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTE
 - Formal Surface Reconciliation and Full User E2E keep their own exact-candidate convergence rules and are not run by stages A1–A4 or substituted by them.
 
 ## Execution
-Start with R20-0 and A1. Independent work may proceed in parallel where it touches different files. A→B→C acceptance order. Existing verified API regression remains. No feature outside the charter, no internal AI or report engine, no speculative restrictions, no exhaustive all-site tests. Gates and CI use the exact candidate. Fixture passes are not product completion.
+Start with R20-0 and A1. Independent work may proceed in parallel where it touches different files. A→B→C acceptance order. O-05: maintain existing supported Native API regression and actual exposed-surface qualification separately; no new product-specific API work or API completeness target in initial A→B→C. Browser milestone exits are independent of API expansion. Formal release gates still cover all required and advertised supported capabilities. No feature outside the charter, no internal AI or report engine, no speculative restrictions, no exhaustive all-site tests. Gates and CI use the exact candidate. Fixture passes are not product completion.
 
 ## Current state
 At 833b6d5 (independent document audit) ordinary CI run 47650466062 succeeded; a paired `pull_request_target` run reports `startup_failure` ('workflow file issue') on every commit since ec84e1f; its cause has not been investigated. 903bf49 changed Member Console refresh and removed blanket UI masking; deployed behavior is unverified. Implementation and real qualification are incomplete.
