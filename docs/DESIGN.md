@@ -24,6 +24,8 @@ ChatGPT / Claude / other MCP client
   Optional API discovery/adapter (separate, later acceleration)
 ```
 
+Owner scope correction (2026-12-06): ISOC is a native-browser automation and evidence-delivery product, not a target-application security product. Do not invent or reintroduce product-side automatic masking, redaction, sensitivity classification, duplicate permission/effect policies or additional approval workflows for ordinary authenticated browser tasks. Normal visible search text, selected filters, time ranges, checkbox states, pagination, sliders, charts, tables and embedded application content must remain usable and faithfully represented in requested evidence. Do not treat a blanket selector for ordinary form controls as a product requirement or acceptance criterion. Target-native authentication/RBAC and denials remain authoritative. Existing authentication-only credential exclusion, session/tenant isolation, service authorization, applicable platform/user-action requirements and original artifact ownership remain in force. This is a product scope decision, not a runtime authorization change. Any proposed new product restriction requires a specific owner-approved requirement and demonstrated need; never derive one from historical code, audit findings or an AI's assumption.
+
 ### Responsibility and migration
 
 - Chromium: native TLS/ALPN, HTTP/1.1/2/3 where supported, network connection management, cache, cookies, rendering, JavaScript, browser protocol behavior. Prefer maintained browser behavior rather than custom HTTP reserialization.
@@ -73,6 +75,8 @@ Playwright context events retain masked target HTTP failures and native request 
 UB11 reports an upstream 522 with its ray ID separately from ISOC failures and successful runs.
 
 ## Existing implementation record (historical D07–D10; not target design)
+
+Historical implementation references below describe what was built or tested; they are not current product requirements. Blanket normal-UI masking and duplicate ordinary-operation restrictions are superseded by the 2026-12-06 owner scope correction. Preserve historical evidence; do not restore these behaviors merely to satisfy an old fixture.
 
 Where older transport, viewer or site assumptions differ, the current amended target and operative ROADMAP govern; prior implementation/evidence remains for regression. P1 candidate source and reported KIX measurements are uncommitted development evidence until integrated and verified. The actual live 77cf040 code is unchanged.
 

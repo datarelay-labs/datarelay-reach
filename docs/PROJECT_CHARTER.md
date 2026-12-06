@@ -8,6 +8,10 @@ ISOC is a universal browser automation MCP service connecting an AI client to re
 
 **Native First, Browser First, Product Agnostic, Minimal Custom Implementation, Functionality First, API Optimized.** Prefer maintained Chromium/Playwright/MCP capabilities and default behavior. Implement only the missing integration, user experience, lifecycle and file-delivery capabilities. Do not recreate HTTP/TLS, DOM, rendering, browser interaction or a target application's permission system. Target-native login and authorization remain authoritative. Do not introduce new speculative product security work, duplicate RBAC, endpoint allowlists, handler review, or repeated ordinary-task approval as development requirements. Existing service isolation, credential handling, user authority and engineering obligations still apply; the charter does not grant unrestricted destinations, credential exposure or unsafe changes.
 
+## Owner scope correction — 2026-12-06
+
+Owner scope correction (2026-12-06): ISOC is a native-browser automation and evidence-delivery product, not a target-application security product. Do not invent or reintroduce product-side automatic masking, redaction, sensitivity classification, duplicate permission/effect policies or additional approval workflows for ordinary authenticated browser tasks. Normal visible search text, selected filters, time ranges, checkbox states, pagination, sliders, charts, tables and embedded application content must remain usable and faithfully represented in requested evidence. Do not treat a blanket selector for ordinary form controls as a product requirement or acceptance criterion. Target-native authentication/RBAC and denials remain authoritative. Existing authentication-only credential exclusion, session/tenant isolation, service authorization, applicable platform/user-action requirements and original artifact ownership remain in force. This is a product scope decision, not a runtime authorization change. Any proposed new product restriction requires a specific owner-approved requirement and demonstrated need; never derive one from historical code, audit findings or an AI's assumption.
+
 ## 2. Eight confirmed product decisions
 
 | ID | Decision |
@@ -17,7 +21,7 @@ ISOC is a universal browser automation MCP service connecting an AI client to re
 | D19-03 | One AI connection/workflow can use multiple web applications, independently authenticated by the same user, with explicit target/tab context. |
 | D19-04 | Temporary user-only native login/MFA/SSO, explicit initial hand-back, then AI-exclusive browser operation. User uses their own separate browser for manual work. No shared browser, recurring takeover, always-on viewer or standalone Control Manager. Reauthenticate only when necessary; user can stop/revoke. |
 | D19-05 | Long-term generic API discovery/use as optional acceleration; do not block first browser delivery on it. Preserve existing verified DP API adapters. |
-| D19-06 | ISOC supplies original screenshots and files; AI client creates Word, PowerPoint and other deliverables. No ISOC report engine. |
+| D19-06 | ISOC supplies faithful original screenshots of normal authorized application views and original files; AI client creates Word, PowerPoint and other deliverables. No ISOC report engine or automatic masking of ordinary UI. |
 | D19-07 | Preserve valid native login sessions as long as practical, minimize unnecessary reauthentication. Transport reconnect and idle resource management are not automatically target logout. |
 | D19-08 | First usable product: real Stellar Cyber and two distinct non-Stellar apps on the same core; at least one of the two uses real federated SSO with an external IdP. |
 

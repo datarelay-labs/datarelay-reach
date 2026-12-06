@@ -6,6 +6,10 @@ Status: Rev19 amended (D19-04/D19-08). Current product definition and owner deci
 
 Native First: prefer maintained Chromium/Playwright capabilities and defaults, minimal custom MCP integration, function first. Long-term general commercial audience; hosted first, personal later. One workspace can use multiple independent site contexts; user completes native login/MFA/SSO in a temporary viewer and hands back once to AI-exclusive operation. No separate Control Manager, co-browsing or post-login live viewer. Retain valid native sessions across reconnect; no fixed 30-minute logout requirement. AI clients create reports; ISOC delivers originals. Generic API discovery is later, optional. First usable product requires real Stellar plus two distinct non-Stellar apps, at least one with real federated SSO. Preserve existing service/user boundaries; do not create speculative duplicate product policy. Current code is not claimed to satisfy these new requirements.
 
+Owner scope correction (2026-12-06): ISOC is a native-browser automation and evidence-delivery product, not a target-application security product. Do not invent or reintroduce product-side automatic masking, redaction, sensitivity classification, duplicate permission/effect policies or additional approval workflows for ordinary authenticated browser tasks. Normal visible search text, selected filters, time ranges, checkbox states, pagination, sliders, charts, tables and embedded application content must remain usable and faithfully represented in requested evidence. Do not treat a blanket selector for ordinary form controls as a product requirement or acceptance criterion. Target-native authentication/RBAC and denials remain authoritative. Existing authentication-only credential exclusion, session/tenant isolation, service authorization, applicable platform/user-action requirements and original artifact ownership remain in force. This is a product scope decision, not a runtime authorization change. Any proposed new product restriction requires a specific owner-approved requirement and demonstrated need; never derive one from historical code, audit findings or an AI's assumption.
+
+Historical implementation references below describe what was built or tested; they are not current product requirements. Blanket normal-UI masking and duplicate ordinary-operation restrictions are superseded by the 2026-12-06 owner scope correction. Preserve historical evidence; do not restore these behaviors merely to satisfy an old fixture.
+
 ## 1. Rev18 product definition (implementation history)
 
 ISOC is a **Universal Browser MCP**: an MCP service that lets an AI client operate an approved web application through a real browser, with the user's own normal login. Stellar Cyber DP is the **first verification target**, not the shape of the core. The deliverable is a working universal browser automation product, not a security product.
@@ -23,7 +27,7 @@ Kept, because these protect the ISOC service itself or the user's credentials, n
 
 - user-entered target selection, validated destination and per-target TLS handling (D06 exceptions stay), including DNS/redirect handling for the destination;
 - one isolated browser/session per member, no cross-member access, memory-only DP sessions, 30-minute inactivity expiry, explicit logout and cleanup;
-- human-only login/MFA viewer; credentials, cookies and session secrets are never shown to the AI and never logged; secret masking of model-visible output;
+- human-only login/MFA viewer; credentials, cookies and session secrets are never shown to the AI and never logged; historical blanket masking of model-visible UI (superseded for ordinary authenticated controls by D19-09);
 - MCP OAuth transport authorization and resource/size/time bounds for service stability;
 - the owner-approved invitation boundary for who may use the service.
 
