@@ -513,3 +513,10 @@ test("DP restore retains the earlier absolute deadline and explicit logout still
    assert.deepEqual(expired.state.evaluations,[]);
  }finally{await expired.binding.dispose();}
 });
+
+test("restore of a snapshot without a native expiry is not treated as expired",async()=>{
+ const unlimited=fixture({restoredExpiresAt:null,beforeIdleClose:async()=>false});
+ try{
+   assert.equal(await unlimited.binding.restoreSession(),true);
+ }finally{await unlimited.binding.dispose();}
+});

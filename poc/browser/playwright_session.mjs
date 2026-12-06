@@ -345,7 +345,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
           }
           reviewedScope?.enableOrdinary(result.tenant_digest);
         }
-        if(restoredExpiresAt!==undefined&&restoredExpiresAt<=Date.now())return false;
+        if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return false;
         onControlVerified();
         phase="AI";
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
@@ -358,7 +358,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return handBack;
   }
   async function restoreSession(){
-    if(restoredExpiresAt!==undefined&&restoredExpiresAt<=Date.now())return false;
+    if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return false;
     if(generic){
       const {count,denial}=await protectedBrowserView(page,{universal:true});
       if(denial||count!==0)return false;

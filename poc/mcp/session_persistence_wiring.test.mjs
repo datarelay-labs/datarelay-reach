@@ -198,6 +198,17 @@ test("activation deletes stale or expired snapshots and never restores a blob co
  await workspace.close();
 });
 
+test("a snapshot without a native expiry is restored, not treated as expired",async t=>{
+ const f=await setup(t);
+ await f.store.save({...key(f.first),state:{...state(secret),nativeExpiresAt:null}});
+ const workspace=f.build();
+ const opened=await begin(f,workspace,f.first,fake());
+ assert.ok(opened.wiring.restoreState);
+ assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
+ await opened.cancel();
+ await workspace.close();
+});
+
 test("startup enforces modes and removes snapshots of members missing on restart",async t=>{
  const f=await setup(t);
  await f.seed(f.first);await f.seed(f.other,"bob");

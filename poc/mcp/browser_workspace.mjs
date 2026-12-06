@@ -54,7 +54,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(!registeredSite(site)||expired.has(site.id)||site.skipRestore)return null;
    try{
      const result=await store.load({...identity(site),maxAgeMs:sessionPersistence.maxAgeMs});
-     if(result&&(result.state.nativeExpiresAt<=now()||now()-result.savedAt>=sessionPersistence.maxAgeMs)){
+     if(result&&((Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now())||now()-result.savedAt>=sessionPersistence.maxAgeMs)){
        await store.remove(identity(site));
        return null;
      }
