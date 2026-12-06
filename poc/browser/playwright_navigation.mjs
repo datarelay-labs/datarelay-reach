@@ -1,4 +1,4 @@
-import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver} from "./playwright_semantics.mjs";
 import {universalRefActions} from "./universal_policy.mjs";
@@ -82,6 +82,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const tracker=typeof page.on==="function"?createOutcomeTracker(page):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
+  async function nativeSignIn(){
+    const {count,denial}=await protectedView();
+    return count>0?{status:"AUTH_REQUIRED",native_sign_in:true}:denial;
+  }
   function clearClientState(){
     clientGeneration++;
     semantics.invalidate();
@@ -122,7 +126,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const ready=await authorized();
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
-      if(registeredSite&&universal&&ready&&await protectedView())return {status:"AUTH_REQUIRED",native_sign_in:true};
+      if(registeredSite&&universal&&ready){
+        const denial=await nativeSignIn();
+        if(denial)return denial;
+      }
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
@@ -139,7 +146,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const page_ids=openedPages().filter(entry=>!prior.has(entry.id)).map(entry=>entry.id);
         if(page_ids.length)result={...result,data:{...result.data,page_ids}};
       }
-      if(registeredSite&&universal&&await protectedView())return {status:"AUTH_REQUIRED",native_sign_in:true};
+      if(registeredSite&&universal){
+        const denial=await nativeSignIn();
+        if(denial)return denial;
+      }
       return await authorized()?result:{status:"AUTH_REQUIRED"};
     }catch{
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
@@ -276,7 +286,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation){
     const role=data.role,kind=input.kind;
     const applicable=["hover","scroll"].includes(kind)||(
-      kind==="click"?clickable.has(role):kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
+      kind==="click"?clickable.has(role)||data.clickable===true:kind==="fill"?fillable.has(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
     if(!applicable)return unsupportedAction();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
@@ -337,6 +347,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(()=>location()?semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
+      if(data.clickable&&!["click","hover"].includes(input.kind))return unsupportedAction();
       if(input.kind==="upload"&&universal){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
@@ -418,7 +429,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               },{surface:data.surface},reservation);
               if(result.status!=="OK")return result;
               const shown=scope();
-              return shown&&!await protectedView()&&page.url()===destination.href?
+              const {denial}=await protectedView();
+              if(denial?.data?.credential_isolation)return denial;
+              return shown&&!denial&&page.url()===destination.href?
                 {status:"OK",data:{...shown,...result.data,outcome:"OPENED"}}:{status:"OUTCOME_UNVERIFIED"};
             },reservation);
           }
@@ -467,7 +480,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const onRequest=()=>{if(tracker.inFlight())quietSince=null;};
       if(quietMs>0)page.on("request",onRequest);
       try{
-        if(await protectedView())return {status:"FORBIDDEN"};
+        const initial=await protectedView();
+        if(initial.denial)return initial.denial;
         const documents=approvedFrame?[page,...page.mainFrame().childFrames()]:[page];
         const candidates=input.witnesses.map(({role,name,selected})=>documents.map(document=>{
           const idle=document.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
@@ -480,11 +494,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const ready=counts.reduce((total,[,confirmed])=>total+confirmed,0);
           return {available:count===1,ready:count===1&&ready===1};
         }));
-        const busyRegions=()=>universal?page.locator('[aria-busy="true"]:visible').evaluateAll(nodes=>
-          nodes.slice(0,8).map(node=>({
+        const busyRegions=()=>universal?page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
+          nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
-          }))):[];
+          })),credentialFields):[];
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
         const mark=universal?await tracker?.begin():null;
         let results,regions,witnessesReady,quiet;
@@ -503,7 +517,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(navigated||(witnessesReady&&quiet)||remaining<=0)break;
           await new Promise(resolve=>setTimeout(resolve,Math.min(50,remaining)));
         }
-        if(await protectedView())return {status:"FORBIDDEN"};
+        const final=await protectedView();
+        if(final.denial)return final.denial;
         if(navigated||!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
         const confirmed=results.filter(result=>result.ready).length;
         const state=witnessesReady?(quiet?"READY":"STILL_LOADING"):
@@ -538,14 +553,23 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       let navigated=false;
       const navigation=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
-      const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown)&&!await protectedView()&&!navigated;
+      let isolationDenial,initialFields;
+      const stillCurrent=async()=>{
+        if(navigated||captureAllowed(surface)!==true||JSON.stringify(scope())!==JSON.stringify(shown))return false;
+        const {count,denial}=await protectedView();
+        isolationDenial=denial??(count===initialFields?null:isolationUnavailable());
+        return !isolationDenial&&!navigated;
+      };
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
-        if(!await stillCurrent())return {status:"FORBIDDEN"};
-        const mask=page.frames?.().map(frame=>frame.locator(credentialFields))??[page.locator(credentialFields)];
+        const {mask,denial,count}=await protectedView();
+        if(denial)return denial;
+        if(!mask?.length)return isolationUnavailable();
+        initialFields=count;
+        if(!await stillCurrent())return isolationDenial??{status:"FORBIDDEN"};
         const output=await render({locator:control?.locator(page),mask,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
-        return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown}:isolationDenial??{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
@@ -588,7 +612,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const generation=clientGeneration;
     const output=await captureSurface(control,reservation,options=>{
       if(!Object.hasOwn(input,"ref"))return renderOriginalPng(page,input,options);
-      return semantics.resolve(input,scope,async({element,frame,stillCurrent})=>{
+      return semantics.resolve(input,scope,async({data,element,frame,stillCurrent})=>{
+        if(data.clickable)return unsupportedAction();
         const sameTarget=async()=>await options.stillCurrent()&&await stillCurrent();
         if(frame!==page.mainFrame())return captureFrameElement(frame,element,options,sameTarget);
         const captured=await renderOriginalPng(page,input,{...options,element,stillCurrent:sameTarget});
@@ -597,7 +622,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?artifacts.store(output.bytes,output.shown.surface,true,output.shown.object,
-      output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status};
+      output.expected&&{width:output.expected.width*output.dpr,height:output.expected.height*output.dpr}):{status:output.status,...(output.data?{data:output.data}:{})};
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
@@ -610,7 +635,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"OK",image,size};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status};
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status,...(output.data?{data:output.data}:{})};
   }
   function inspectObject(input,reservation=null){
     if(!product?.validObject(input))return invalid();
@@ -621,10 +646,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const onNavigate=frame=>{if(page.mainFrame()===frame)navigated=true;};
       page.on("framenavigated",onNavigate);
       try{
-        if(await protectedView())return {status:"FORBIDDEN"};
+        const initial=await protectedView();
+        if(initial.denial)return initial.denial;
         if(navigated)return {status:"SURFACE_NOT_OBSERVED"};
         const result=await readVisibleObject(object,input);
-        if(await protectedView())return {status:"FORBIDDEN"};
+        const final=await protectedView();
+        if(final.denial)return final.denial;
         if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
         if(result.status==="OK"&&!product.matchesReadback(object,result.data))
           return {status:"SURFACE_NOT_OBSERVED"};

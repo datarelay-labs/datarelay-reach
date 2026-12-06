@@ -174,3 +174,90 @@ test("reviewed frame element and viewport capture preserve native pixels",{timeo
    assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"});
  }finally{artifacts?.close();await browser.close();}
 });
+
+test("T07 masks main, iframe and open-shadow credentials on each capture path",{timeout:45000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ let artifacts;
+ try{
+   const page=await browser.newPage({viewport:{width:640,height:480}});
+   const canaries=["capture-main-A","capture-frame-B","capture-open-C","capture-closed-D","capture-closed-E"];
+   const field=(value,attrs='type="password"')=>`<input ${attrs} value="${value}" style="width:160px;height:26px;display:block">`;
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:route.request().url().endsWith("/pane")?
+     `<!doctype html><body style="margin:0">${field(canaries[1],'autocomplete="one-time-code"')}</body>`:
+     `<!doctype html><style>body{margin:0;background:white}figure{margin:0;width:400px;height:360px;background:#00ff00}
+       iframe{display:block;width:260px;height:65px;border:0}</style>
+       <figure aria-label="Settings"><button>Refresh</button>${field(canaries[0])}
+         <iframe src="/pane"></iframe><div id="opened"></div><div id="closed"></div>
+         <input aria-label="Ordinary input" value="ordinary value">
+       </figure><script>
+         document.querySelector('#opened').attachShadow({mode:'open'}).innerHTML=${JSON.stringify(field(canaries[2]))};
+         const root=document.querySelector('#closed').attachShadow({mode:'closed'});
+         root.innerHTML=${JSON.stringify(field(canaries[3]))};
+         window.replaceClosedValue=()=>{root.querySelector('input').value=${JSON.stringify(canaries[4])};};
+       </script>`}));
+   await page.goto(origin+"/settings");
+   const verify=async()=>({authenticated:true});
+   artifacts=createSessionArtifacts({origin,verify});
+   const ui=createBrowserNavigation(page,origin,verify,
+     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK");
+   assert.equal(observed.data.credential_fields,3);
+   const figure=observed.data.items.find(item=>item.role==="figure");
+   assert.ok(figure?.ref&&figure.capture_only);
+   const point=async locator=>{
+     const {x,y,width,height}=await locator.boundingBox();
+     return [Math.floor(x+width/2),Math.floor(y+height/2)];
+   };
+   const points=await Promise.all([
+     point(page.locator('figure > input[type="password"]')),
+     point(page.frameLocator("iframe").locator("input")),
+     point(page.locator("#opened input"))
+   ]);
+   const ordinary=await point(page.getByRole("textbox",{name:"Ordinary input"}));
+   const decode=(encoded,type)=>page.evaluate(async({encoded,points,type})=>{
+     const bytes=Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0));
+     const image=await createImageBitmap(new Blob([bytes],{type}));
+     const canvas=new OffscreenCanvas(image.width,image.height),ctx=canvas.getContext("2d");
+     ctx.drawImage(image,0,0);
+     const colors=points.map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data));
+     image.close();
+     return colors;
+   },{encoded:encoded.toString("base64"),points:[...points,ordinary],type});
+   const metadata=[observed];
+   async function capture(input){
+     const result=await ui.capture(input);
+     assert.equal(result.status,"OK");
+     metadata.push(result);
+     const saved=await artifacts.read(result.data.id);
+     assert.equal(saved.status,"OK");
+     const bytes=saved.data.bytes;
+     const colors=await decode(bytes,"image/png");
+     assert.deepEqual(colors.slice(0,3),Array.from({length:3},()=>[255,0,255,255]));
+     assert.notDeepEqual(colors[3],[255,0,255,255]);
+     return bytes;
+   }
+   const initial=await capture({kind:"viewport"});
+   await capture({kind:"full_page"});
+   const rect={x:0,y:0,width:400,height:300};
+   await capture({kind:"region",rect});
+   await capture({kind:"tile",rect});
+   await capture({kind:"element",revision:observed.data.revision,ref:figure.ref});
+   const preview=await ui.preview({});
+   assert.equal(preview.status,"OK");
+   metadata.push(preview.data);
+   const isMask=([red,green,blue])=>red>220&&green<35&&blue>220;
+   const jpeg=await decode(preview.image,"image/jpeg");
+   assert.ok(jpeg.slice(0,3).every(isMask));
+   assert.equal(isMask(jpeg[3]),false);
+   // The closed-root password is rendered by Chromium as obscured glyphs.
+   // Equal-length canaries must produce identical evidence.
+   await page.evaluate(()=>window.replaceClosedValue());
+   assert.ok((await capture({kind:"viewport"})).equals(initial));
+   const savedMetadata=JSON.stringify(metadata);
+   for(const canary of canaries){
+     assert.equal(savedMetadata.includes(canary),false);
+     assert.equal(initial.includes(canary),false);
+   }
+ }finally{artifacts?.close();await browser.close();}
+});

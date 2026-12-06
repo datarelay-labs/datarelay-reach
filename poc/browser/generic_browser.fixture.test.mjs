@@ -399,7 +399,7 @@ async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnosti
  }finally{await binding?.dispose();}
 }
 
-test("UB01 top-document controls work beside a plain frame and credential frames stay protected",{timeout:60000},async()=>{
+test("UB01 top-document controls work beside ordinary and credential frames",{timeout:60000},async()=>{
  const app=await startApp("a");
  try{
   await withUniversalBinding(app,async({ui},viewer)=>{
@@ -417,8 +417,14 @@ test("UB01 top-document controls work beside a plain frame and credential frames
      "the generic viewport preserves the ordinary frame");
    assert.equal((await ui.navigate({surface:"page",path:"/credential-frame"})).status,"OK");
    await viewer.page.frameLocator("iframe").locator("input[type=password]").waitFor();
-   assert.deepEqual(await ui.observe({view:"compact"}),{status:"FORBIDDEN"});
-   assert.deepEqual(await ui.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+   const observed=await ui.observe({view:"compact"});
+   assert.equal(observed.status,"OK");
+   assert.equal(observed.data.credential_fields,1);
+   const field=observed.data.items.find(item=>item.credential);
+   assert.deepEqual(field?.frame,[0]);
+   assert.equal(field?.ref,undefined);
+   assert.equal((await act(ui,witness.role,witness.name,"click")).status,"OK");
+   assert.equal((await ui.capture({kind:"viewport"})).status,"OK");
   });
  }finally{await app.close();}
 });

@@ -5,6 +5,7 @@ import {once} from "node:events";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const origin="https://fixture.invalid";
@@ -423,5 +424,172 @@ test("generic SPA action recovers its last approved page without redispatch or u
    assert.equal((await ui.act_ref({kind:"click",revision:fresh.data.revision,ref:local})).status,"OK");
    assert.equal(await page.getByRole("heading").textContent(),"New view");
    assert.equal(homeHits,2,"valid local interaction was not reloaded");
+ }finally{await browser.close();}
+});
+
+test("T05 mixed credential canaries stay out of semantics, inspection, extraction and diagnostics",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const logs=[];
+   page.on("console",message=>logs.push(message.text()));
+   page.on("pageerror",error=>logs.push(error.message));
+   const canaries=["main-canary-A","frame-canary-B","open-canary-C","closed-canary-D","credential-label-E"];
+   const input=(value,attributes='type="password"')=>`<input ${attributes} value="${value}" aria-label="${canaries[4]}">`;
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:route.request().url().endsWith("/pane")?
+     `<!doctype html><main>${input(canaries[1],'autocomplete="one-time-code" id="code"')}<button aria-labelledby="code">Frame action</button></main>`:
+     `<!doctype html><main><h1>Account settings</h1><form>${input(canaries[0],'type="password" aria-busy="true"')}</form>
+       <button onclick="this.textContent='Refreshed'">Refresh</button>
+       <input aria-label="Filter" value="ordinary filter value">
+       <a href="#details">Details</a><h2 id="details">Report details</h2>
+       <table><tr><th>Setting</th></tr><tr><td>Enabled</td></tr></table>
+       <div id="opened"></div><div id="closed"></div><iframe src="/pane"></iframe>
+       <script>
+         document.querySelector('#opened').attachShadow({mode:'open'}).innerHTML=${JSON.stringify(input(canaries[2]))};
+         document.querySelector('#closed').attachShadow({mode:'closed'}).innerHTML=${JSON.stringify(input(canaries[3]))};
+       </script></main>`}));
+   await page.goto(origin+"/settings");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const output=[];
+   for(const view of ["compact","interactive"]){
+     const observed=await ui.observe({view});
+     output.push(observed);
+     assert.equal(observed.status,"OK");
+     const {revision,items,credential_fields}=observed.data;
+     assert.equal(credential_fields,3);
+     const fields=items.filter(item=>item.credential);
+     assert.equal(fields.length,3);
+     assert.ok(fields.some(item=>item.frame?.[0]===0));
+     for(const item of fields){
+       assert.equal(item.role,"textbox");
+       assert.ok(item.box.width>0);
+       assert.ok(Object.keys(item).every(key=>["role","credential","box","frame"].includes(key)));
+     }
+     const textbox=items.find(item=>item.name==="Filter");
+     assert.equal(textbox.value,"ordinary filter value");
+     assert.equal(Object.hasOwn(textbox,"text"),false,"ordinary values come only from the control reader");
+     assert.ok(items.some(item=>item.role==="link"&&item.name==="Details"&&item.ref));
+     for(const item of items.filter(item=>item.ref))
+       output.push(await ui.inspect_ref({revision,ref:item.ref}));
+   }
+   const observed=await ui.observe({view:"interactive"});
+   const refresh=observed.data.items.find(item=>item.name==="Refresh");
+   const action=await ui.act_ref({kind:"click",revision:observed.data.revision,ref:refresh.ref});
+   output.push(action);
+   assert.equal(action.status,"OK");
+   assert.equal(await page.getByRole("button",{name:"Refreshed"}).count(),1);
+   for(const frame of page.frames()){
+     output.push(await extractOverview(frame),await extractContent(frame),await extractRows(frame));
+   }
+   assert.equal(output.some(result=>result?.text?.includes("Report details")),true);
+   const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"button",name:"Refreshed"}],wait_ms:1500});
+   output.push(ready);
+   assert.equal(ready.data?.state,"READY");
+   const filter=observed.data.items.find(item=>item.name==="Filter");
+   const filled=await ui.act_ref({kind:"fill",revision:observed.data.revision,ref:filter.ref,text:"updated filter"});
+   output.push(filled);
+   assert.equal(filled.status,"OK");
+   assert.equal(await page.getByRole("textbox",{name:"Filter"}).inputValue(),"updated filter");
+   const link=observed.data.items.find(item=>item.name==="Details");
+   const opened=await ui.act_ref({kind:"open",revision:observed.data.revision,ref:link.ref});
+   output.push(opened);
+   assert.equal(opened.status,"OK");
+   assert.equal(new URL(page.url()).hash,"#details");
+   const serialized=JSON.stringify({output,logs});
+   for(const canary of canaries)assert.equal(serialized.includes(canary),false);
+ }finally{await browser.close();}
+});
+
+test("T05 clickable generics and icon controls remain discoverable with stable ordering",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const pointers=`<div style="cursor:pointer;width:140px" onclick="document.querySelector('output').textContent='Pointer clicked'">Open pointer</div>
+     <div style="cursor:pointer;width:55px">Small target</div>`;
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     `<!doctype html><main>${pointers}<output></output>
+       <button onclick="this.dataset.clicked='yes'"><svg width="18" height="18" aria-hidden="true"><title>Refresh icon</title>
+       <path d="M0 0L18 18"></path></svg></button>
+       <button title="Title icon"><svg aria-hidden="true" width="18" height="18"></svg></button>
+       <button aria-label="ARIA icon"><svg aria-hidden="true" width="18" height="18"></svg></button></main>`}));
+   await page.goto(origin);
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const first=await ui.observe({view:"interactive"}),second=await ui.observe({view:"interactive"});
+   assert.equal(first.status,"OK");
+   assert.equal(second.status,"OK");
+   const order=result=>result.data.items.map(({ref,...item})=>item);
+   assert.deepEqual(order(first),order(second));
+   const pointersFound=second.data.items.filter(item=>item.clickable);
+   assert.deepEqual(pointersFound.map(item=>item.text),["Small target","Open pointer"]);
+   assert.ok(pointersFound.every(item=>item.role==="generic"&&item.ref&&item.box.width>0));
+   const icon=second.data.items.find(item=>item.label_hint==="Refresh icon");
+   assert.ok(icon?.ref&&icon.role==="button"&&icon.name===undefined);
+   for(const label of ["Title icon","ARIA icon"])
+     assert.ok(second.data.items.some(item=>(item.name===label||item.label_hint===label)&&item.ref));
+   const pointer={revision:second.data.revision,ref:pointersFound[1].ref};
+   assert.equal((await ui.act_ref({...pointer,kind:"wait"})).status,"INVALID_INPUT");
+   assert.equal((await ui.act_ref({...pointer,kind:"hover"})).status,"OK");
+   assert.equal((await ui.act_ref({...pointer,kind:"click"})).status,"OK");
+   assert.equal(await page.locator("output").textContent(),"Pointer clicked");
+   assert.equal((await ui.act_ref({revision:second.data.revision,ref:icon.ref,kind:"click"})).status,"OK");
+   assert.equal(await page.locator("button").first().getAttribute("data-clicked"),"yes");
+   await page.locator("main").evaluate(node=>{
+     node.innerHTML='<div style="cursor:pointer">'.repeat(200)+"Deep pointer"+"</div>".repeat(200);
+   });
+   const dense=await ui.observe({view:"interactive"});
+   assert.equal(dense.status,"OK");
+   assert.ok(dense.data.items.length<=160);
+   assert.equal(dense.data.truncated,true);
+ }finally{await browser.close();}
+});
+
+test("T05 universal frame refs bind same-origin, cross-origin and nested controls to the epoch",{timeout:30000},async t=>{
+ async function serve(handler){
+   const server=createServer((req,res)=>{
+     res.setHeader("Content-Type","text/html");
+     res.end(handler(req));
+   }).listen(0,"127.0.0.1");
+   t.after(()=>new Promise(resolve=>server.close(resolve)));
+   await once(server,"listening");
+   return "http://127.0.0.1:"+server.address().port;
+ }
+ const foreign=await serve(request=>request.url==="/nested"?
+   '<button onclick="this.dataset.clicked=1">Nested control</button>':
+   '<button onclick="this.dataset.clicked=1">Cross-origin control</button><iframe src="/nested"></iframe>');
+ const site=await serve(request=>request.url==="/pane"?
+   '<button onclick="this.dataset.clicked=1">Same-origin control</button>':
+   `<iframe src="/pane"></iframe><iframe src="${foreign}"></iframe>`);
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.goto(site);
+   const ui=createBrowserNavigation(page,site,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
+   const first=await ui.observe({view:"interactive"});
+   assert.equal(first.status,"OK");
+   for(const [name,path] of [["Same-origin control",[0]],["Cross-origin control",[1]],["Nested control",[1,0]]]){
+     const button=first.data.items.find(item=>item.name===name);
+     assert.deepEqual(button?.frame,path);
+     assert.ok(button.ref);
+     assert.equal((await ui.act_ref({kind:"click",revision:first.data.revision,ref:button.ref})).status,"OK");
+     let frame=page.mainFrame();
+     for(const index of path)frame=frame.childFrames()[index];
+     assert.equal(await frame.getByRole("button",{name}).getAttribute("data-clicked"),"1");
+   }
+   const old=first.data.items.find(item=>item.frame?.[0]===1).ref;
+   await page.reload();
+   const next=await ui.observe({view:"interactive"});
+   assert.equal(next.status,"OK");
+   assert.deepEqual(await ui.inspect_ref({revision:next.data.revision,ref:old}),{status:"STALE_REFERENCE"});
+   assert.deepEqual(await ui.inspect_ref({revision:first.data.revision,ref:next.data.items[0].ref}),{status:"STALE_REFERENCE"});
+   const child=page.mainFrame().childFrames()[1],locate=child.locator;
+   child.locator=()=>{throw new Error("fixture canary unavailable");};
+   try{
+     const denied={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
+     assert.deepEqual(await ui.observe({view:"interactive"}),denied);
+     assert.deepEqual(await ui.capture({kind:"viewport"}),denied);
+   }finally{child.locator=locate;}
  }finally{await browser.close();}
 });

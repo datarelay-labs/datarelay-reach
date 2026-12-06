@@ -1,3 +1,5 @@
+import {isolationUnavailable} from "./playwright_protected_view.mjs";
+
 // Browser screenshots use native device pixels. The CSS rectangle is bounded
 // before Chromium allocates a bitmap. An element is resolved by the scoped
 // browser navigator before it reaches the capture path.
@@ -46,6 +48,7 @@ const fits=(size,dpr)=>size&&size.width>=1&&size.height>=1&&Math.ceil(size.width
  Math.ceil(size.height*dpr)<=3840&&Math.ceil(size.width*dpr)*Math.ceil(size.height*dpr)<=3840*2160;
 
 export async function renderOriginalPng(page,input,{locator,element,mask,dpr,stillCurrent,timeout}){
+ if(!mask?.length)return isolationUnavailable();
  const viewport=page.viewportSize(),resolution=resolutions[input.resolution];
  if(!viewport)return {status:"CAPTURE_LIMIT"};
  const resized=resolution?{width:resolution.width/dpr,height:resolution.height/dpr}:null;

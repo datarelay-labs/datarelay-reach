@@ -8,19 +8,33 @@ import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 const createDpNavigation=(page,origin,verify,options)=>
  createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
-test("universal snapshot uses semantic observation and excludes credential views",async()=>{
+test("universal snapshot projects a mixed page and refuses unavailable frame isolation",async()=>{
  const origin="https://fixture.invalid";
- let credential=false;
- const page={url:()=>origin+"/preferences",locator:()=>({count:async()=>Number(credential)}),
-  ariaSnapshotJSON:async()=>[{role:"heading",name:"Preferences"}]};
+ let credential=false,enumerable=true;
+ const box={x:1,y:1,width:120,height:25};
+ const page={url:()=>origin+"/preferences",mainFrame:()=>main,frames:()=>[main],
+  locator:selector=>selector==="iframe, frame"?{count:async()=>Number(!enumerable)}:
+   {count:async()=>Number(credential),evaluateAll:async(_fn,limit)=>limit?[box]:true},
+  ariaSnapshotJSON:async()=>[{role:"heading",name:"Preferences"},...(credential?
+   [{role:"textbox",name:"private label",text:"private value",box}]:[])]};
+ const main={childFrames:()=>[]};
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {policyProfile:"universal",effectGate:createEffectGate(),artifacts:{},captureAllowed:()=>true});
  const snapshot=await browser.snapshot();
  assert.equal(snapshot.status,"OK");
  assert.equal(snapshot.data.surface,"page");
  assert.ok(snapshot.data.items.some(item=>item.name==="Preferences"));
  credential=true;
- assert.deepEqual(await browser.snapshot(),{status:"FORBIDDEN"});
+ const mixed=await browser.snapshot();
+ assert.equal(mixed.status,"OK");
+ assert.equal(mixed.data.credential_fields,1);
+ assert.deepEqual(mixed.data.items.filter(item=>item.credential),[{role:"textbox",credential:true,box}]);
+ assert.doesNotMatch(JSON.stringify(mixed),/private label|private value/u);
+ enumerable=false;
+ const unavailable={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
+ assert.deepEqual(await browser.snapshot(),unavailable);
+ assert.deepEqual(await browser.capture({kind:"viewport"}),unavailable);
+
 });
 
 test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
@@ -103,7 +117,7 @@ test("browser interaction is limited to reviewed controls, parameters and keys",
 
 test("semantic observation and inspection expose ordinary values and exclude verification codes",async()=>{
  const origin="https://fixture.invalid";
- const mainFrame={};
+ const mainFrame={},box={x:1,y:1,width:100,height:24};
  let value="Open cases",autocomplete=null;
  const control={
    tagName:"INPUT",get value(){return value;},isConnected:true,
@@ -113,19 +127,23 @@ test("semantic observation and inspection expose ordinary values and exclude ver
  const element={evaluate:async(fn,options)=>fn(control,options),ownerFrame:async()=>mainFrame,dispose:async()=>{}};
  const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
  const page={url:()=>origin+"/report",mainFrame:()=>mainFrame,
-   locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector))},
-   ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",box:{x:1,y:1,width:100,height:24}}]};
+   locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector)),
+     evaluateAll:async(_fn,limit)=>limit?[box]:true},
+   ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",text:value,box}]};
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
  const observed=await browser.observe({view:"interactive"});
  assert.equal(observed.status,"OK");
  const {revision,items:[item]}=observed.data;
  assert.equal(item.value,"Open cases");
+ assert.equal(Object.hasOwn(item,"text"),false);
  value="Closed cases";
  const input={revision,ref:item.ref};
  assert.equal((await browser.inspect_ref(input)).data.value,"Closed cases");
  autocomplete="one-time-code";
- assert.deepEqual(await browser.observe({view:"interactive"}),{status:"FORBIDDEN"});
- assert.deepEqual(await browser.inspect_ref(input),{status:"FORBIDDEN"});
+ assert.deepEqual(await browser.inspect_ref(input),{status:"STALE_REFERENCE"});
+ const mixed=await browser.observe({view:"interactive"});
+ assert.equal(mixed.data.credential_fields,1);
+ assert.deepEqual(mixed.data.items,[{role:"textbox",credential:true,box}]);
 });
 
 test("capture applies only credential masks to reviewed surfaces and stores only after identity recheck",async()=>{
@@ -133,15 +151,18 @@ test("capture applies only credential masks to reviewed surfaces and stores only
  const png=Buffer.from("fixture PNG");
  let guarded=true,credential=false,reported=0;
  const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
- const secretControls={count:async()=>Number(credential)},frameMask={};
- const mainFrame={locator:query=>{assert.equal(query,credentialSelector);return secretControls;}};
- const childFrame={locator:query=>{assert.equal(query,credentialSelector);return frameMask;}};
+ const secretControls={count:async()=>Number(credential)},frameMask={count:async()=>0};
+ const childFrame={childFrames:()=>[],url:()=>origin+"/panel",
+   frameElement:async()=>({evaluate:async()=>origin+"/panel",dispose:async()=>{}}),
+   locator:query=>query==="iframe, frame"?{count:async()=>0}:frameMask};
+ const mainFrame={childFrames:()=>[childFrame]};
+ const locatorFor=query=>query==="iframe, frame"?{count:async()=>1}:query==="frameset"?{count:async()=>0}:
+   (assert.equal(query,credentialSelector),secretControls);
  const locator={count:async()=>1,boundingBox:async()=>({width:30,height:30}),screenshot:async options=>{
    calls.push(["element",options]);return png;
  }};
  const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),
-   getByRole:()=>locator,locator:query=>query.startsWith("iframe")?secretControls:mainFrame.locator(query),
-   frames:()=>[mainFrame,childFrame],
+   getByRole:()=>locator,locator:locatorFor,mainFrame:()=>mainFrame,frames:()=>[mainFrame,childFrame],
    screenshot:async options=>{calls.push(["viewport",options]);return png;}};
  const artifacts={store:(bytes,surface,masked)=>{
    reported++;
@@ -151,7 +172,7 @@ test("capture applies only credential masks to reviewed surfaces and stores only
    return {status:"OK",data:{id:"opaque"}};
  }};
  const verify=async()=>({authenticated:guarded});
- const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
+ const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts,approvedFrame:url=>url===origin+"/panel"});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
  assert.equal((await browser.preview({})).status,"OK");
@@ -162,10 +183,14 @@ test("capture applies only credential masks to reviewed surfaces and stores only
  assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
  credential=true;
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+ const universal=createDpNavigation(page,origin,verify,{policyProfile:"universal",captureAllowed:()=>true,artifacts});
+ secretControls.evaluateAll=async()=>true;
+ assert.equal((await universal.capture({kind:"viewport"})).status,"OK");
+ assert.deepEqual(calls.at(-1)[1].mask,[secretControls,frameMask]);
  credential=false;
  page.screenshot=async()=>{guarded=false;return png;};
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
- assert.equal(reported,2);
+ assert.equal(reported,3);
  const disabled=createDpNavigation(page,origin,async()=>({authenticated:true}));
  assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
@@ -520,4 +545,26 @@ test("generic actions report route, document and no-op facts and verify selectio
  assert.equal(page.listenerCount("request"),2);
  page.emit("close");
  assert.equal(page.listenerCount("request"),1);
+});
+
+test("unnamed semantic controls retain state and get bounded DOM hints",async()=>{
+ const origin="https://fixture.invalid",box={x:1,y:2,width:35,height:22};
+ const titles=["Title control "+"x".repeat(130),"ARIA control","SVG control"];
+ const page={url:()=>origin+"/preferences",locator:selector=>{
+   const match=/^aria-ref=e([1-3])$/u.exec(selector);
+   if(!match)return {count:async()=>0};
+   const index=Number(match[1])-1;
+   const node={closest:()=>null,getAttribute:name=>
+     index===0&&name==="title"||index===1&&name==="aria-label"?titles[index]:null,
+     querySelector:()=>index===2?{textContent:titles[index]}:null};
+   return {evaluate:async(fn,args)=>fn(node,args)};
+ },ariaSnapshotJSON:async()=>titles.map((_,index)=>({role:"button",ref:"e"+(index+1),box,disabled:index===0}))};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ const result=await ui.observe({view:"interactive"});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.items.map(item=>item.label_hint),titles.map(label=>label.slice(0,120)));
+ assert.ok(result.data.items.every(item=>item.ref&&item.name===undefined));
+ assert.deepEqual(result.data.items[0].box,box);
+ assert.equal(result.data.items[0].disabled,true);
 });
