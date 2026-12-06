@@ -72,7 +72,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB]=[await freePort(),await freePort(),await freePort(),await freePort()];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
@@ -908,7 +908,10 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   const [alice,bob]=users;
   const roster=JSON.parse(await readFile(rosterPath,"utf8"));
   roster.dp={allowCidrs:["127.0.0.0/8"],approvedPins:{["127.0.0.1:"+dpPortA]:"sha256//"+dpA.pin,["127.0.0.1:"+dpPortB]:"sha256//"+dpB.pin}};
-  if(genericApp)roster.genericTargets=[{origin:genericApp.origin,pin:genericApp.pin}];
+  // openGeneric: no operator registration of the app at all. The synthetic app has a private key, so its pin comes through the
+  // independent dp.approvedPins mechanism that site_add already honors; a public-CA app would need nothing.
+  if(genericApp&&!openGeneric)roster.genericTargets=[{origin:genericApp.origin,pin:genericApp.pin}];
+  if(genericApp&&openGeneric)roster.dp.approvedPins["127.0.0.1:"+new URL(genericApp.origin).port]=genericApp.pin;
   roster.captureSurfaces=reuse||readBundle?["dashboard","page"]:["dashboard"];
   if(reuse||readBundle){
    const reviewed=(id,path,build=buildDigest)=>({id,origin:"https://127.0.0.1:"+dpPortA,
@@ -2559,6 +2562,8 @@ test("D09 the default browser dispatches an unreviewed control after hand-back a
  {timeout:180000},t=>runService(t,{authenticate:true,useDefaultPolicy:true}));
 test("D09 generic target uses the viewer, adopts browser control, and cleans up on logout",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true}));
+test("D09 generic target needs no genericTargets entry for the first connection and still reaches the viewer and cleans up",
+ {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,openGeneric:true}));
 test("C04 default service flushes queued viewer input and asks before returning after a refusal",
  {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,queuedReturn:true}));
 test("C06 default service times out and disposes only the wedged renderer binding",

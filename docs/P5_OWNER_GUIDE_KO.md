@@ -6,11 +6,11 @@
 
 대표님:
 - Stellar Cyber DP 계정(MFA 포함). 승인된 DP 주소는 `remote.isoc.ooo:6002`.
-- GitHub 계정(필요하면 2단계 인증 포함)과 Azure Portal의 Microsoft Entra ID 계정(MFA 포함). 두 앱 모두 사이트 추가로 넣습니다. Azure Portal이 Microsoft 로그인 화면으로 넘어가는 실제 SSO 경로가 이 검증의 SSO 대상입니다.
+- GitHub 계정(필요하면 2단계 인증 포함)과 Azure Portal의 Microsoft Entra ID 계정(MFA 포함). 두 앱은 첫 연결에서 직접 주소를 입력하거나 연결한 뒤 사이트 추가로 넣을 수 있습니다. Azure Portal이 Microsoft 로그인 화면으로 넘어가는 실제 SSO 경로가 이 검증의 SSO 대상입니다.
 - PPTX 또는 DOCX 템플릿 1개, 내려받을 실제 파일이 있는 앱 1개, 올려도 되는 테스트용 업로드 위치.
 - 회원 ID와 초대코드. 초대코드는 채팅에 붙여넣지 마세요. 새로 받으려면 저에게 말씀해 주세요(회전 후 전달합니다).
 
-운영자(저): 이번 대상에는 서비스 설정 변경도 재시작도 필요 없습니다. Stellar는 승인된 DP 주소로 처음 연결하고, GitHub와 Azure Portal은 연결 뒤 `site_add`로 추가합니다. `site_add`는 대표님이 확인하신 HTTPS 주소를 공개 CA 인증서와 주소 정책으로 검증하며 운영자 목록(`genericTargets`)을 보지 않습니다. 실제 서비스 정책에 GitHub, Azure Portal, login.microsoftonline.com 주소를 넣어 통과하는 것을 확인했습니다(2026-12-06). IdP, CDN, API 도메인은 등록하지 않습니다.
+운영자(저): 이번 대상에는 서비스 설정 변경도 재시작도 필요 없습니다. 첫 연결과 `site_add`는 같은 검증을 씁니다. 대표님이 입력한 HTTPS 주소를 공개 CA 인증서와 주소 정책으로 검증하며 운영자 목록(`genericTargets`)에 미리 등록하지 않아도 됩니다. Stellar는 승인된 DP 주소로 연결하고, GitHub와 Azure Portal은 첫 연결 화면의 "Web application HTTPS origin" 칸이나 `site_add`로 넣습니다. 실제 서비스 정책에 GitHub, Azure Portal, login.microsoftonline.com 주소를 넣어 통과하는 것을 확인했습니다(2026-12-06). IdP, CDN, API 도메인은 등록하지 않습니다.
 
 ## 1. MCP 연결 방법
 
@@ -24,7 +24,7 @@ ChatGPT (웹): Settings > Apps(또는 Connectors) > Advanced에서 Developer mod
 
 처음 한 번(사이트마다 반복):
 1. 연결을 누르면 브라우저 창이 열리고 "team sign-in page"가 보입니다. 회원 ID와 초대코드를 입력합니다. 비밀번호는 여기에 입력하지 않습니다.
-2. 처음 연결은 Stellar입니다. DP 주소 `remote.isoc.ooo:6002`와 DP 계정명을 입력하고 Save. GitHub와 Azure Portal은 여기서 고르지 않고 연결한 뒤 사이트 추가로 넣습니다.
+2. 처음 연결은 둘 중 하나를 입력합니다. Stellar는 DP 주소 `remote.isoc.ooo:6002`와 DP 계정명을 입력하고 Save. 일반 웹사이트(GitHub, Azure Portal 등)는 "Web application HTTPS origin" 칸에 경로 없이 origin만 입력하고(`https://github.com`, `https://portal.azure.com`) Save web application. 어느 쪽도 서비스 설정 변경은 필요 없습니다. 이후 앱은 사이트 추가로 넣습니다.
 3. 승인 화면에서 Continue.
 4. 같은 탭에 나타나는 로그인 화면에서 본인이 직접 로그인합니다. 칸을 클릭한 뒤 입력하고 Enter 또는 Next, 비밀번호, MFA, SSO의 외부 로그인 화면(리다이렉트나 팝업 포함)까지 이 화면에서 끝냅니다. AI는 이 화면을 보지 못합니다.
 5. 앱의 첫 화면이 보이면 Return control을 누릅니다. "Sign-in complete"가 나오고 클라이언트로 돌아옵니다. 이 시점부터 AI만 그 브라우저를 조작합니다.
@@ -144,4 +144,4 @@ S12 마무리
 - `showOpenFilePicker`, `showSaveFilePicker`, 폴더(디렉터리) 업로드는 현재 지원하지 않으며 후속 로드맵입니다. 실제 앱에서 이 때문에 막히는 경우에만 해당 앱, 컨트롤, 결과를 적어 주세요.
 - 개인 인증서 앱의 인증서 고정 확인은 Chromium 연결과 같은 연결에서 하는 검증이 아닙니다(공개 CA 인증서 앱은 Chromium 검증을 그대로 씁니다).
 - 실제 사용자 10명 동시 검증(P3 실측)은 별도 일정이 필요합니다.
-- 첫 연결(primary)은 DP 주소 또는 운영자 목록(`genericTargets`)에 있는 앱이어야 합니다. 이후 사이트는 모두 `site_add`로 운영자 작업 없이 추가됩니다. DP나 목록 앱 없이 처음부터 임의 사이트로만 시작하는 경로는 현재 없습니다. 이번 검증은 Stellar가 첫 연결이라 해당하지 않으며, 제품 쪽 처리는 별도 판단 사항으로 기록했습니다.
+- 첫 연결(primary)은 DP 주소로 시작하거나 사용자가 직접 입력한 HTTPS 웹사이트 주소로 시작할 수 있습니다(운영자 목록 등록과 재시작 불필요). 첫 연결과 사이트 추가는 같은 검증을 씁니다. 개인 인증서 앱만 운영자가 핀을 미리 승인해야 하고, 운영자 설정에 `dp.allowHosts`가 있으면 두 입력 모두 그 호스트만 받습니다.

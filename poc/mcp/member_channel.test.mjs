@@ -323,7 +323,7 @@ test("a member saves an approved generic origin without a DP account and admissi
  let pin=pinFor(1),connectAddress="93.184.216.34";
  const {channel}=build({genericEnabled:true,dpPolicy:{
   validate:async()=>assert.fail("generic selection must not invoke DP validation"),
-  validateGeneric:async address=>{
+  validateSite:async address=>{
    if(address!==genericOrigin)throw Error("unapproved origin");
    return {origin:genericOrigin,pin,source:"ca",connectAddress};
   }
@@ -367,11 +367,57 @@ test("member target forms keep generic and DP origins exclusive through admissio
   assert.equal(generic.profileKey,channel.profileKey("alice"));
   generic.release();
   assert.equal((await setTarget(web,cookie,{address:"dp.example.test",account:"alice-dp"})).status,303);
-  assert.equal((await setTarget(web,cookie,{genericOrigin:"https://dp.example.test"})).status,400);
   const dp=await channel.admit({}, {member:"alice"});
   assert.equal(dp.account,"alice-dp");
   assert.notEqual(dp.profileKey,generic.profileKey);
   dp.release();
+ }finally{await web.close();await channel.close();}
+});
+
+const trustedProbe=pin=>async()=>({authorized:true,hostnameOk:true,pin});
+
+test("first connection accepts any public HTTPS origin without genericTargets and admission rechecks it",async()=>{
+ const {createDpTargetPolicy}=await import("./dp_target.mjs");
+ let peerPin=pinFor(1),authorized=true,addresses=["140.82.112.3"];
+ const dpPolicy=createDpTargetPolicy({resolve:async()=>addresses,probe:async()=>({authorized,hostnameOk:true,pin:peerPin})});
+ const {channel}=build({genericEnabled:true,dpPolicy});
+ const web=await serve(channel.router);
+ try{
+  const cookie=cookieOf(await signIn(web,"alice",code("a")));
+  const console=await web.call("GET","/native-login/member/",{headers:{Cookie:cookie}});
+  assert.match(console.text,/name="genericOrigin"/);
+  for(const genericOrigin of ["http://github.com","https://github.com/login","https://github.com?x=1","https://user@github.com","github.com"])
+   assert.equal((await setTarget(web,cookie,{genericOrigin})).status,400,genericOrigin);
+  addresses=["10.0.0.5"];
+  assert.equal((await setTarget(web,cookie,{genericOrigin:"https://github.com"})).status,400,"non-public address");
+  addresses=["140.82.112.3"];authorized=false;
+  assert.equal((await setTarget(web,cookie,{genericOrigin:"https://github.com"})).status,400,"untrusted certificate");
+  authorized=true;
+  assert.equal(await channel.admit({}, {member:"alice"}),null,"nothing saved after refusals");
+  assert.equal((await setTarget(web,cookie,{genericOrigin:" https://github.com/ "})).status,303);
+  assert.match((await web.call("GET","/native-login/member/",{headers:{Cookie:cookie}})).text,/Your web application: <strong>https:\/\/github\.com<\/strong>/);
+  peerPin=pinFor(2);
+  assert.equal(await channel.admit({}, {member:"alice"}),null,"changed key is refused at admission");
+  peerPin=pinFor(1);
+  const lease=await channel.admit({}, {member:"alice"});
+  assert.equal(lease.generic,true);
+  assert.equal(lease.account,undefined);
+  assert.equal(lease.origin,"https://github.com");
+  assert.equal(lease.pin,pinFor(1));
+  assert.equal(lease.connectAddress,"140.82.112.3");
+  assert.equal(lease.nativeCertificateException,false);
+  lease.release();
+ }finally{await web.close();await channel.close();}
+});
+
+test("the web application form needs the site validator and stays off when generic is disabled",async()=>{
+ assert.throws(()=>build({genericEnabled:true,dpPolicy:{...fakePolicy().policy,validateGeneric:async()=>({})}}),/Trusted member channel configuration required/);
+ const {channel}=build({dpPolicy:{...fakePolicy().policy,validateSite:async()=>assert.fail("must not validate when disabled")}});
+ const web=await serve(channel.router);
+ try{
+  const cookie=cookieOf(await signIn(web,"alice",code("a")));
+  assert.doesNotMatch((await web.call("GET","/native-login/member/",{headers:{Cookie:cookie}})).text,/genericOrigin/);
+  assert.equal((await setTarget(web,cookie,{genericOrigin:"https://github.com"})).status,400);
  }finally{await web.close();await channel.close();}
 });
 

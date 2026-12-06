@@ -16,7 +16,7 @@ The service is the dev `isoc-mcp-dev.service` on dev-atlas. Deploy a new revisio
 |---|---|---|
 | Members | Roster ids `rick`, `tester2`, `tester3`; invitation codes live in `/home/aella/isoc-mcp-dev/invitations.txt` (mode 0600). Rotate with `members_cli.mjs rotate <id>` then `systemctl reload isoc-mcp-dev`. | Ready |
 | Stellar Cyber | DP `remote.isoc.ooo:6002` is approved with its SPKI pin. | Ready |
-| GitHub, Azure Portal | No operator action. Both are added by the member through `site_add`; the site consent validates the HTTPS origin by public CA certificate and address policy and does not read `genericTargets`. Checked 2026-12-06 against the live roster: `https://github.com`, `https://portal.azure.com` and `https://login.microsoftonline.com` are accepted with an empty `genericTargets`. | Ready |
+| GitHub, Azure Portal | No operator action. The member types each origin on the first-connection page ("Web application HTTPS origin") or adds it through `site_add`; both use the same site validation (public CA certificate, hostname match, address policy) and neither reads `genericTargets`. Checked 2026-12-06 against the live roster: `https://github.com`, `https://portal.azure.com` and `https://login.microsoftonline.com` are accepted with an empty `genericTargets`. | Ready |
 | Accounts | Real accounts and MFA belong to the owner. The engineer never holds credentials. | Owner |
 
 ## 3. Run order
@@ -52,4 +52,4 @@ Keep one row per step and client in the project doc `claude/isoc-p5-results-<dat
 ## 6. Known limits carried into P5
 
 `showOpenFilePicker`, `showSaveFilePicker` and directory upload are follow-up roadmap items (ROADMAP, "Follow-up roadmap"). The configured private-certificate app pin uses a separate pre-connect check that is not the Chromium connection (DESIGN, UB11). Cloudflare KIX 522 on `aio.isoc.ooo` is an external fault.
-The first connection (primary site) must be a DP or a `genericTargets` app because admission needs a saved member target. Every later site is added with `site_add` and needs no operator action. A member with no DP and no listed app cannot start a connection; P5 is not affected because Stellar is the first connection. Whether to open that path is an owner decision, not a change made in this kit.
+The first connection (primary site) is either a DP or any HTTPS web application the member types on the sign-in page. It is validated by the same function as `site_add`, needs no `genericTargets` entry, operator edit or restart, and the operator-pinned private-certificate path is unchanged. Every later site is added with `site_add`. Implemented on the owner's directive on 2026-12-06; the evidence is synthetic fixtures until the real GitHub and Azure first-connection checks run (NOT RUN).
