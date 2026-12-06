@@ -9,7 +9,7 @@ Authority: technique selection and the experiment each technique needs. Selected
 | Visual preview with geometry | Canvas, SVG, charts, spatial UI; coordinate fallback | Bind viewport, frame, DPR and revision; optional numbered ref overlay; measure action accuracy and reobserve rate. |
 | Native pointer and keyboard | Double and context click, drag, chords, wheel at a target | Separate dispatch from visible outcome; verify on DP widgets. |
 | Device-pixel PNG | Original viewport, element, region, full page, tile | Compare layout and DPR modes (DESIGN capture experiments); no upscaling; no fixed-sleep correction. |
-| Existing Web MCP techniques | Text pagination, references, original-byte fetch, MadCap index search | Inspect the Rust crates; compare with browser-native search on docs.stellarcyber.ai. |
+| Existing Web MCP techniques | Text pagination, references, original-byte fetch, MadCap index search | O-08: inspect Rust crates and existing interfaces; compare with browser-native search on docs.stellarcyber.ai. Choose shared dependency, selective code, design/interface reuse or native implementation by measured accuracy, latency/calls, compatibility, maintenance and coupling; no mandatory merger. |
 | Existing verified API | Optional acceleration | Never a substitute for a failed browser step. |
 
 Measure same-host normal Chromium and the candidate on Docs and DP with cases frozen first. External framework research only when a demonstrated gap cannot be solved with maintained native primitives.

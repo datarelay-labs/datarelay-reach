@@ -53,6 +53,9 @@ tests.yaml and test names use earlier identifiers. Mapping: UB01, UB02 → T05; 
 ## Responsibility attribution
 For each failure record whether it is a product defect (observation, action, outcome, capture, delivery), AI-client behavior (planning, selection, report composition, client file handling), or a target-site limit (denial, outage, CAPTCHA, missing data). Only the first counts against the product exit.
 
+## Existing Web MCP reuse (O-08)
+Compare browser-native Docs search/extraction with the existing Web MCP search/index technique where feasible. Record required-witness recall, source fidelity, pagination, calls, latency and maintenance/dependency implications; select code, crate, interface/design reuse or native implementation based on evidence. For reused delivery components, verify original bytes and real client materialization under T08. No separate HTTP credential flow, product merger or independent search engine. Reuse does not waive actual browser acceptance or introduce an API expansion requirement.
+
 ## Remediation and completion (O-07)
 Use the outcome-based rules in ROADMAP. Freeze required witnesses and adopt the numeric thresholds after baseline review; do not change them merely to pass a failed case. Reproduce and correct in-scope product defects, run the cheapest relevant regression, then verify the affected real case. Repeated identical failure requires a different evidence-driven approach, not a fixed attempt ceiling or automatic escalation. Report genuine unresolved dependencies accurately and continue independent safe work. Do not repeat already valid evidence without an invalidation reason. Formal gates retain their exact-candidate, affected-convergence and fresh complete confirmation requirements. Stop when the frozen applicable exits are satisfied.
 

@@ -1,6 +1,6 @@
 # Original file delivery — Rev20
 
-Reuse the existing Web MCP delivery contract and materializer. The Browser MCP must qualify its own differences with real ChatGPT and Claude. Current code uses artifact_fetch, artifact_view, artifact_list, file_put and browser_act_ref upload; discover exact current schema. No preview-only or manual Base64 PASS.
+Reuse the existing Web MCP delivery contract and compatible materializer/code where justified under O-08; do not duplicate solved file-delivery functionality or force an incompatible dependency. The Browser MCP must qualify its own differences with real ChatGPT and Claude. Current code uses artifact_fetch, artifact_view, artifact_list, file_put and browser_act_ref upload; discover exact current schema. No preview-only or manual Base64 PASS.
 
 | Check | Required evidence |
 |---|---|

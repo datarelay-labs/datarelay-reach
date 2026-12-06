@@ -8,7 +8,7 @@ One normally connected MCP enables an external AI client to use a real browser f
 ## Owner decisions
 | ID | Requirement |
 |---|---|
-| R20-D01 | One MCP for web browsing, document search, content and file access; reuse proven Web MCP functions selectively. |
+| R20-D01 | One MCP for web browsing, document search, content and file access; reuse proven Web MCP code and functions selectively, with technical reuse choices delegated under O-08. |
 | R20-D02 | Ultimate general browser interaction (C); qualify A read/navigation/capture/download, then B ordinary authorized input/upload/change, then C complex visual UI. |
 | R20-D03 | External AI owns planning, selection, interpretation, correlation and report authoring. Gateway provides browser primitives and evidence only. |
 | R20-D04 | Hybrid DOM/ARIA/text/state and actual viewport pixels/geometry, element and coordinate input; no internal LLM. |
