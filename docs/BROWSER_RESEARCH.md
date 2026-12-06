@@ -1,5 +1,7 @@
 # AI browser control — technology selection and reference code
 
+> Historical masking/effect-policy descriptions are implementation evidence only; see D19-09 in [DECISIONS](DECISIONS.md). Do not derive future product requirements from old code or fixtures that assert ordinary-UI masking.
+
 > Rev19 (2026-12-05): current commands/verified capabilities and prior research remain implementation evidence. Single-site binding, fixed idle logout, product-specific API requirements and earlier transport choices are historical implementation limitations, not future product requirements. The authentication-only viewer is retained by owner amendment: one initial hand-back, then AI-exclusive browser; no repeated takeover. First acceptance includes a real external-IdP SSO app among the two non-Stellar apps. Final technology selection is in DESIGN; current commands and past evidence are unchanged. For current scope and priorities see [PROJECT_CHARTER](PROJECT_CHARTER.md) and [ROADMAP](ROADMAP.md). Existing service safeguards and verification authority remain.
 
 

@@ -1,5 +1,7 @@
 # Verification and Acceptance Plan
 
+> D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
+
 Rev19 first-service gates target the central service, ten concurrent users, native app login, multiple independently authenticated site contexts and real workflows on Stellar plus two other apps, at least one real federated SSO app. Older D09 single-site/30-minute assumptions describe historical implementation, not target acceptance. Personal installation tests are deferred to the separate later milestone; other required acceptance and exact-candidate authority are unchanged.
 
 현재 상태: 실제 ChatGPT 로그인/hand-back 및 일부 조회 증거 존재; 전체 제품 인수 미완료. 정확한 후보별 실제 증거 없이 PASS를 주장하지 않는다.
@@ -153,7 +155,7 @@ Register every added fixture in the existing test/CI contract. Run affected dete
 | A03 | Readiness and outcome | Delayed/failed API and chart rendering, loading/empty/partial/denied states, exact visible object/scope/filter and post-action verification; DOMContentLoaded is insufficient |
 | A04 | Hybrid workflow | API search to actual matching Alert/Case/related Alert/Timeline, dashboard/sensor, visible filters and graph/Canvas vision fallback; role/tenant parity and prompt-injection/secret exclusion |
 | A05 | Delta and batch | Base mismatch/full fallback, bounded sequence/deadline, per-step policy, failure stops, no uncertain mutation replay; compare bytes, calls, p50/p95/p99 and overall workflow time |
-| A06 | Genuine native resolution | FHD/QHD/4K candidate output, device-pixel dimensions, region/element/viewport and bounded full-page/tiled captures, layout/filters restored, masking before capture, hash and no interpolation/preview substitution |
+| A06 | Genuine native resolution | FHD/QHD/4K candidate output, device-pixel dimensions, region/element/viewport and bounded full-page/tiled captures, layout/filters restored, ordinary control states and text readable, complete chart geometry and meaningful region framing compared with normal authorized view, hash and no interpolation/preview substitution |
 | A07 | Original client file | Actual ChatGPT and Claude each create template PPTX and DOCX with same source PNG bytes, rendering and extracted SHA-256; expiry/foreign access/limits, no manual Base64 bridge |
 | A08 | Capacity and regression | 1/10 distinct users, same/mixed DP, active login and AI capture, queue/caps, CPU/RSS/tmpfs/swap, latency and cleanup; existing API, viewer, session and security regressions |
 

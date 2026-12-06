@@ -1,5 +1,7 @@
 # ISOC Universal Browser MCP — 프로젝트 설계 문서
 
+> **Product scope (D19-09, 2026-12-06):** native browser automation and faithful evidence, not a target-app security product. No invented blanket masking of ordinary authenticated UI, duplicate product policy or extra approvals for normal work. Target-native authorization, authentication-only credential exclusion, session isolation and service boundaries remain. See [current charter](docs/PROJECT_CHARTER.md) and [owner decisions](docs/DECISIONS.md).
+
 작성일: 2026-11-29 (KST) | 버전: 1.0 | 상태: 제품 범위 및 Owner 결정 확정; Playwright 직접 통합 확정; 제품 통합 인수 미완료
 
 사용자의 정상 웹 로그인 세션을 위임받아 AI가 독립적으로 여러 웹 애플리케이션을 사용하는 범용 Browser MCP Gateway의 개발 기준이다. 기존 문서 조회용 `isoc-authenticated-web-mcp`와 별도 제품으로 설계한다. Public 저장소: `isoc-labs/stellar-cyber-isoc-mcp` (D01). 기존 문서 MCP와 분리한다. 저장소의 Public 상태는 2026-11-30 Owner가 재확정했다.

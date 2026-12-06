@@ -1,5 +1,9 @@
 # Full User E2E — release user-gate contract
 
+> D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
+
+U14/P4 evidence must also pass visual comparison with the normal authorized native view; capture useful elements/regions, verify full chart/labels/filter states, and inspect actual rendered report pages. Existing acceptance authority and all other gates remain unchanged.
+
 > **Rev18 note (Rev18, 2026-12-04):** The limited real-DP check's prerequisites about provisioned browser scopes and a known reviewed surface are superseded. Real E2E includes UB01–UB15 under Rev19. See [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md).
 
 Rev19 first service release: U01/U07 cover central service, ten users, same/mixed independently authenticated site contexts, valid session reuse, expiry and recovery. Personal installation later. Preserve all other missions, exact-candidate evidence and authority; add U16–U19 below.

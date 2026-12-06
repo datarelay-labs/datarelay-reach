@@ -1,5 +1,9 @@
 version: 1
 
+# D19-09 (2026-12-06): ordinary UI masking is not an acceptance requirement.
+# Existing fixture assertions describe legacy runtime behavior until the corrective implementation.
+# Preserve authentication-only credential exclusion and isolation; do not claim fidelity PASS from legacy assertions.
+
 setup_command: ""
 
 paths:
@@ -134,7 +138,7 @@ scenarios:
       - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"
       - "typed browser batches stop before dispatching a step after the shared deadline"
       - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
-      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate masked JPEG preview only after hand-back"
+      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate JPEG preview only after hand-back (legacy fixture exercises masking)"
       - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
       - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
       - "MCP minute counts use the fixed tenant histogram and distinguish empty windows, native denial and partial shard failure"
@@ -146,7 +150,7 @@ scenarios:
       - "post-install receiver audit preserves native denial and reports saved receiver metadata without claiming telemetry verification"
       - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
       - "MCP query preview runs the saved event-type clause and evaluates the native ATH threshold without dispatching playbook actions"
-      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, masks controls, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
+      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, exercises legacy control masking (historical assertion; not the D19-09 fidelity criterion), restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
     release_gate: false
@@ -285,7 +289,7 @@ scenarios:
       - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
       - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
       - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
-      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and is masked in the original FHD PNG; a credential frame denies observation and capture"
+      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and exercises legacy frame masking in the original FHD PNG (not a normal-UI product acceptance criterion); a credential frame denies observation and capture"
       - "UB10 generic download and upload fidelity and opaque chunk round trip over the MCP service"
       - "UB12/UB13 synthetic tab and authentication fixtures exercise bounded dynamic CONNECT admission, denied destinations, and fake IdP redirect and popup flows with an isolated Chromium CA"
       - "UB14 real Chromium fixture retains cookies across reconnects, isolates native logout and reauthentication, and reclaims one idle browser and tmpfs profile while its peer remains usable"

@@ -1,5 +1,9 @@
 # P5 acceptance kit: first usable product qualification
 
+> D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
+
+For screenshot qualification, compare actual normal authorized app view and captured image at the same layout, verify charts are complete and labels, time/filter values, table rows and control states are readable. Include meaningful element/region evidence in the actual PPTX/DOCX. Hash/size success alone is not visual acceptance. Existing runtime defect remains open until fixed and tested.
+
 Status: prepared 2026-12-06. No P5 step has been run. This document adds no feature, policy or constraint. It fixes the order, the evidence and the pass rules for the real verification that the roadmap already requires (ROADMAP P5, UB11 to UB15, FT5). Synthetic fixtures never count as PASS here.
 
 Owner guide in Korean (connector setup, sign-in, step prompts S0 to S12): [P5_OWNER_GUIDE_KO](P5_OWNER_GUIDE_KO.md).

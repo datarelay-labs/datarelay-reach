@@ -1,5 +1,11 @@
 # Rev19 execution brief — Claude supervises, Codex implements
 
+## Mandatory owner instruction — product scope
+
+D19-09 (owner scope correction, 2026-12-06): no invented product-side masking, redaction or sensitivity classification of ordinary authenticated UI, duplicate permission/effect restrictions, or extra ordinary-task approval workflows. Use native browser behavior and target-native RBAC. A normal application search box, selected filter, date range, checkbox, page number, slider, chart or table obscured by the product is a fidelity defect, not PASS. Keep authentication-only credential exclusion, session isolation, service authorization and existing applicable platform/user-action requirements; no runtime enforcement change is authorized by this document.
+
+Do not add such features unless the owner explicitly requests a specific new product requirement. Do not carry an outdated restriction forward from previous designs, test assertions or AI-generated audits. Fix existing evidence-fidelity failures in the current workstream, not in a new security feature/work packet. Audit source, docs and acceptance criteria against the current charter before accepting a change.
+
 ## Objective and authority
 
 The owner confirmed D19-01–D19-08 in PROJECT_CHARTER.md on 2026-12-05, then amended D19-04 (AI-exclusive after initial authentication) and D19-08 (mandatory real SSO app within three-app acceptance). Deliver a working Native First universal browser MCP, not another browser/network stack or application security product. Use the existing repository, branch, PR #92 and ACTIVE Issue #2. Read AGENTS.md and .engineering/project.yaml first, then current PROJECT_CHARTER, PRODUCT_SPEC, DESIGN, ROADMAP, UNIVERSAL_BROWSER, DECISIONS, and affected acceptance contracts. Historical sections and earlier packet evidence do not select the next action. Do not weaken existing mandatory safeguards or test authority.
