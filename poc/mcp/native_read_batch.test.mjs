@@ -204,7 +204,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
      const result=await client.callTool({name:"artifact_fetch",arguments:offset===undefined?{id}:{id,offset}});
      assert.equal(result.isError,false);
      const bytes=Buffer.from(result.content[0].resource.blob,"base64"),info=JSON.parse(result.content[1].text);
-     assert.equal(result.content[0].resource.mimeType,"image/png");
+     assert.equal(result.content[0].resource.mimeType,info.complete&&info.offset===0?"image/png":"application/octet-stream");
      assert.equal(info.status,"OK");
      assert.equal(info.bytes,size);
      assert.equal(info.sha256,wholeSha);
@@ -228,10 +228,13 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    const limited=await client.callTool({name:"artifact_fetch",arguments:{id,limit:8192}});
    const limitedBytes=Buffer.from(limited.content[0].resource.blob,"base64");
    assert.deepEqual(limitedBytes,original.subarray(0,8192));
-   assert.deepEqual(JSON.parse(limited.content[1].text),{
+   const limitedInfo=JSON.parse(limited.content[1].text);
+   assert.deepEqual({status:limitedInfo.status,id:limitedInfo.id,bytes:limitedInfo.bytes,sha256:limitedInfo.sha256,offset:limitedInfo.offset,length:limitedInfo.length,
+     chunk_sha256:limitedInfo.chunk_sha256,next_offset:limitedInfo.next_offset,complete:limitedInfo.complete},{
      status:"OK",id,bytes:size,sha256:wholeSha,offset:0,length:8192,
      chunk_sha256:createHash("sha256").update(limitedBytes).digest("hex"),next_offset:8192,complete:false
    });
+   assert.deepEqual(limited.structuredContent,limitedInfo);
    // A tail offset is valid and complete; everything else is a text-only refusal.
    const tail=await client.callTool({name:"artifact_fetch",arguments:{id,offset:size-1}});
    assert.equal(JSON.parse(tail.content[1].text).complete,true);
@@ -619,4 +622,53 @@ test("a stalled artifact_fetch uses the browser operation deadline",async()=>{
    assert.deepEqual(JSON.parse(result.content[0].text),{status:"ARTIFACT_UNAVAILABLE"});
    assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
  }finally{release?.({status:"ARTIFACT_UNAVAILABLE"});await client.close();await server.close();}
+});
+
+test("artifact_fetch reports the completion contract verified on the Web MCP, in text and structuredContent",async()=>{
+ const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+ const files=new Map(),add=(id,size)=>{const bytes=Buffer.alloc(size,0x41);bytes.fill(0x42,Math.min(size,512*1024));files.set(id,{bytes,sha256:sha(bytes)});return id;};
+ const big=add("12345678-aaaa-bbbb-cccc-1234567890b1",1300*1024+17),small=add("12345678-aaaa-bbbb-cccc-1234567890b2",5000);
+ const {server}=await createReadMcpServer({status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},
+   {readArtifact:async id=>files.has(id)?{status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:files.get(id).bytes.length,sha256:files.get(id).sha256},bytes:Buffer.from(files.get(id).bytes)}}:{status:"NOT_OBSERVED"}});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-contract-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const {sha256:whole}=files.get(big);
+   let offset=0;
+   for(let index=0;index<3;index++){
+     const result=await client.callTool({name:"artifact_fetch",arguments:{id:big,offset}});
+     const info=JSON.parse(result.content[1].text),bytes=Buffer.from(result.content[0].resource.blob,"base64"),last=index===2;
+     assert.deepEqual(result.structuredContent,info);
+     const name=big+".png";
+     assert.deepEqual({
+       content_kind:info.content_kind,offset_unit:info.offset_unit,total_bytes:info.total_bytes,revision:info.revision,sha256:info.sha256,
+       offset:info.offset,chunk_bytes:info.chunk_bytes,chunk_sha256:info.chunk_sha256,next_offset:info.next_offset,truncated:info.truncated,
+       payload_kind:info.payload_kind,payload_complete:info.payload_complete,is_final_chunk:info.is_final_chunk,transfer_complete:info.transfer_complete,
+       chunk_limit_bytes:info.chunk_limit_bytes,filename:info.filename,payload_filename:info.payload_filename,mime_type:info.mime_type,
+       resource_uri:info.resource_uri,continuation:info.continuation,
+     },{
+       content_kind:"file",offset_unit:"bytes",total_bytes:1300*1024+17,revision:whole,sha256:whole,
+       offset,chunk_bytes:bytes.length,chunk_sha256:sha(bytes),next_offset:last?null:offset+bytes.length,truncated:!last,
+       payload_kind:"byte_chunk",payload_complete:false,is_final_chunk:last,transfer_complete:false,
+       chunk_limit_bytes:512*1024,filename:name,payload_filename:name+"."+whole+"."+offset+".bin",mime_type:"image/png",
+       resource_uri:"isoc-artifact://capture/"+big+"?offset="+offset,continuation:last?null:{id:big,offset:offset+bytes.length,revision:whole},
+     });
+     // A partial image is an opaque chunk; it must never be labelled as a decodable PNG.
+     assert.equal(result.content[0].resource.mimeType,"application/octet-stream");
+     offset+=bytes.length;
+   }
+   const single=await client.callTool({name:"artifact_fetch",arguments:{id:small,offset:0}});
+   const info=JSON.parse(single.content[1].text),file=files.get(small);
+   assert.deepEqual(single.structuredContent,info);
+   assert.equal(single.content[0].resource.mimeType,"image/png");
+   assert.deepEqual({kind:info.payload_kind,complete:info.payload_complete,final:info.is_final_chunk,legacy:info.transfer_complete,
+     next:info.next_offset,continuation:info.continuation,name:info.payload_filename,limit:info.chunk_limit_bytes},
+     {kind:"complete_file",complete:true,final:true,legacy:true,next:null,continuation:null,name:small+".png",limit:512*1024});
+   const limited=await client.callTool({name:"artifact_fetch",arguments:{id:big,limit:8192}});
+   assert.equal(limited.structuredContent.chunk_limit_bytes,8192);
+   assert.equal(limited.structuredContent.chunk_bytes,8192);
+   assert.equal(file.sha256,info.revision);
+ }finally{await client.close();await server.close();}
 });

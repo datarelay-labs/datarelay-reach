@@ -167,6 +167,15 @@ test("UB12 legacy resource and tool compatibility, qualified artifact ownership 
  const fetched=await api.raw("artifact_fetch",{site_id:second.site_id,id:b.data.id});
  assert.equal(fetched.content[0].resource.uri,b.data.uri);
  assert.equal(JSON.parse(fetched.content[1].text).site_id,second.site_id);
+ // The structured copy of the delivery contract is qualified exactly like the text copy: site, resource and next request.
+ const ranged=await api.raw("artifact_fetch",{site_id:second.site_id,id:b.data.id,offset:0,limit:1024});
+ const info=JSON.parse(ranged.content[1].text);
+ assert.deepEqual(ranged.structuredContent,info);
+ assert.equal(info.site_id,second.site_id);
+ assert.equal(info.payload_complete,true);
+ assert.equal(info.is_final_chunk,true);
+ assert.equal(info.resource_uri,ranged.content[0].resource.uri);
+ assert.equal(info.resource_uri.startsWith("isoc-artifact://capture/"+second.site_id+"/"),true);
  const before=await api.call("site_list");
  await api.stop();
  const reconnected=await f.connect();

@@ -1,16 +1,29 @@
-# Dev MCP file delivery check for ChatGPT and Claude
+# Dev MCP file delivery check for ChatGPT and Claude (delta only)
 
-Run this once in ChatGPT and once in Claude, using a fresh connection for each. Use the owner's dev MCP URL and an approved generic HTTPS target that offers a known public file and accepts uploads to a disposable test destination. Have the public file's expected SHA-256 and a DOCX or PPTX template available. Record the dev revision, target, date, client version or surface, and document environment.
+The ISOC Web MCP already verified original-file ingestion in actual ChatGPT and Claude: bytes saved from MCP resources, chunk assembly, DOCX/PPTX embedding with matching media hashes, completion flags, re-authentication (isoc-labs/isoc-authenticated-web-mcp Issue #4, production 1703be9). Do not repeat that research or those tests here. This service reuses that contract and its verified materializer; only what differs is checked below.
 
-1. Connect the client to the dev MCP using its connector setup and complete trusted sign-in and hand-back. Navigate to the target in the client and activate its download control. Save the returned artifact ID, filename, MIME type, byte count, and SHA-256. Use `artifact_list` if the download finishes after the action returns.
-2. Make a capture using `browser_capture` with `kind: "viewport"` and `resolution: "uhd"`. Record the actual pixel dimensions, byte count, delivery time, and SHA-256. Use `artifact_view` on a separate capture if you also want to check visual preview.
-3. In the client's document environment, materialize both originals via its supported tool or file interface. Use `artifact_fetch` with the artifact's `id`, the relevant `site_id` if scoped, `offset: 0`, and initially `limit: 8192`. Decode each returned resource blob from base64 to bytes and verify its `chunk_sha256`. Append bytes in order, using `next_offset` for the next request until `complete` is true. Verify size and hash the resulting file on disk. Compare with the whole-file `sha256` and, for the public file, its independently known hash. If a call fails, record the exact status and try a smaller limit down to 1024 bytes. Record if a response never reaches the document environment or an artifact expires or is removed before a retry. Keep any byte conversion in the client workflow.
-4. Use the original PNG to create a DOCX or PPTX from the template. Extract the embedded PNG from the Office package's media entries in the same environment and compare its SHA-256 with the capture. Save the document and the two hashes. Record any rewrite by the document generator.
-5. Upload that client-created document back to the disposable destination. Compute its size and SHA-256 and use `file_put` with a fresh UUID as `upload_id`. Repeat the name, MIME type, `total_bytes`, and whole-file `sha256` each time. Send ordered `data_base64` chunks of at most 512 KiB decoded, starting at offset zero and using the returned `next_offset`. Use the final artifact `id` in `browser_act_ref` with `kind: "upload"`, `file_ids`, and the current target reference. Confirm the app accepted it. If it offers readback, verify the returned file's SHA-256 against the client-created document.
+## What is reused and what differs
 
-| Client | Record separately |
-| --- | --- |
-| ChatGPT | Connector and document environment used, whether resource bytes were accessible there, largest attempted and successful fetch and put sizes in decoded bytes, chunk count, elapsed time, truncation or errors, local and embedded digests, and upload acceptance or readback hash. |
-| Claude | Connector and document environment used, whether resource bytes were accessible there, largest attempted and successful fetch and put sizes in decoded bytes, chunk count, elapsed time, truncation or errors, local and embedded digests, and upload acceptance or readback hash. |
+| Item | Source | Status here |
+| --- | --- | --- |
+| Response contract of a chunk: `status`, `content_kind`, `offset_unit`, `total_bytes`, `sha256`, `revision`, `offset`, `chunk_bytes`, `chunk_sha256`, `next_offset`, `truncated`, `payload_kind`, `payload_complete`, `is_final_chunk`, deprecated `transfer_complete`, `chunk_limit_bytes`, `payload_filename`, `continuation`, `resource_uri`, as MCP `structuredContent` and as the existing text block | Web MCP `files.rs` | `artifact_fetch` returns it additively; legacy keys `bytes`, `offset`, `length`, `next_offset`, `complete` are unchanged |
+| A partial payload is an opaque `application/octet-stream` resource, a whole file keeps its type | Web MCP | applied to chunks of `artifact_fetch` and `resources/read?offset=N` |
+| Chunk assembly and verification | Web MCP `scripts/materialize-file.py` | `tools/materialize_artifact.py`, same checks; identity is `resource_uri`, `filename`, `mime_type`, `total_bytes`, `sha256`, `revision` |
+| Embedded media check for DOCX/PPTX | `tools/verify_client_png.py` | unchanged |
+| Download from a browser, not an HTTP fetch; artifact creation by `browser_act_ref`, `browser_capture`; `site_id` scoping in workspace mode; 64 MiB limit | Browser MCP only | check D4, D6 |
+| Upload from the client with `file_put` and `browser_act_ref` `kind: "upload"` | Browser MCP only | check D5 |
 
-Record a preview-only result or manual base64 transfer as incomplete. Record the last completed step and exact blocker when the connected client cannot complete the workflow.
+Synthetic evidence (not real clients): the new contract, the structured copy qualified per site, and the materializer fed with real `artifact_fetch` output (3 chunks, random local chunk names, byte-equal result).
+
+## Delta checks
+
+Run once in ChatGPT and once in Claude with a fresh connection each. Use a dev MCP URL and an approved web application that offers a known public file and accepts uploads to a disposable destination. Record the dev revision, target, date and client surface.
+
+- **D1 Contract seen by the client.** Fetch one original of at least 1.2 MiB with `artifact_fetch`. Record whether `structuredContent` and the flags reach the model for each chunk: `payload_complete` false throughout, `is_final_chunk` true only on the last, `continuation` null at the end.
+- **D2 Local chunk names.** Record the local file name each client gives every chunk. The resource URI ends in `<id>?offset=N`, not in a payload filename as on the Web MCP. If two chunks of one artifact receive the same name, record it; the fix then is the Web MCP's named URI, not new design. Matching is by `chunk_sha256` either way.
+- **D3 Opaque chunks.** Record that each client accepts a chunk of a PNG labelled `application/octet-stream` as file bytes, and that a whole small file keeps its type.
+- **D4 Download through the browser.** Activate the app's download control, then `artifact_list` and `artifact_fetch`. Materialize with `tools/materialize_artifact.py` in the client's environment and compare size and SHA-256 with the app's known file. Make a viewport capture, deliver it the same way and check the embedded media hash with `tools/verify_client_png.py` for a DOCX or PPTX the client creates.
+- **D5 Upload from the client.** Compute size and SHA-256 of the client-created document. Send it with `file_put` using a fresh UUID `upload_id`, repeating name, MIME type, `total_bytes` and `sha256`, ordered `data_base64` chunks of at most 512 KiB decoded from offset 0, and `next_offset`. Use the final artifact `id` in `browser_act_ref` `kind: "upload"` with `file_ids` and the current reference. Record largest successful size, chunk count, elapsed time, acceptance by the app and, if it offers readback, the returned hash.
+- **D6 Multi-site.** With two sites, fetch an artifact with its `site_id` and check that `resource_uri` and `continuation` carry that site.
+
+Record a preview-only result or manual base64 transfer as incomplete. Record the last completed step and the exact blocker when a client cannot finish. Real-client results stay NOT RUN until run.

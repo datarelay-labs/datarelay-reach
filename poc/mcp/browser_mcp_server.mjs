@@ -196,8 +196,9 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      const start=partial?offset??0:0;
      const body=partial&&!descriptor.spooled?bytes.subarray(start,Math.min(bytes.length,start+chunkSize)):bytes;
      const next=start+body.length<metadata.bytes?start+body.length:null;
-     const read={status:"OK",summary,
-       resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:descriptor.mimeType,blob:body.toString("base64")},
+     const read={status:"OK",summary,mimeType:descriptor.mimeType,
+       // A partial payload is an opaque chunk, as on the Web MCP: never label it as a decodable PNG or document.
+       resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:partial&&!(start===0&&next===null)?"application/octet-stream":descriptor.mimeType,blob:body.toString("base64")},
        chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
      if(previewLimit===null||!descriptor.spooled)result.acknowledge?.(start,body.length);
      return read;
@@ -219,6 +220,23 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
    return {contents:[resource]};
  }
+ // Completion contract shared with the ISOC Web MCP (same names and meanings, so one client workflow and one
+ // materializer serve both). The legacy keys bytes, offset, length, next_offset and complete keep their meaning;
+ // is_final_chunk is true at end of file, payload_complete only when this single payload is the whole file.
+ function deliveryInfo(id,read,limit){
+   const {summary,resource}=read; // read.mimeType is the original file type; resource.mimeType is opaque for chunks
+   const chunk=read.chunk??{offset:0,length:summary.bytes,chunk_sha256:summary.sha256,next_offset:null,complete:true};
+   const whole=chunk.offset===0&&chunk.complete;
+   const filename=summary.name??id+".png";
+   return {status:"OK",...summary,...chunk,
+     content_kind:"file",offset_unit:"bytes",filename,mime_type:read.mimeType,
+     total_bytes:summary.bytes,revision:summary.sha256,chunk_bytes:chunk.length,truncated:!chunk.complete,
+     payload_filename:whole?filename:filename+"."+(summary.sha256===undefined?"":summary.sha256+".")+chunk.offset+".bin",
+     payload_kind:whole?"complete_file":"byte_chunk",payload_complete:whole,is_final_chunk:chunk.complete,transfer_complete:whole,
+     chunk_limit_bytes:limit,
+     continuation:chunk.next_offset===null?null:{id,offset:chunk.next_offset,revision:summary.sha256},
+     resource_uri:resource.uri};
+ }
  async function callTool({params},context,pageUi=null){
    const args=params.arguments??{};
    const started=Date.now();
@@ -233,10 +251,11 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
      if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status,...(read.use?{use:read.use}:{})})}]};
-     return view?{isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
-       {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]}:
-       {isError:false,content:[{type:"resource",resource:read.resource},
-         ...(read.chunk||read.summary.name?[{type:"text",text:JSON.stringify({status:"OK",...read.summary,...read.chunk})}]:[])]};
+     if(view)return {isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
+       {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]};
+     if(!read.chunk&&!read.summary.name)return {isError:false,content:[{type:"resource",resource:read.resource}]};
+     const info=deliveryInfo(args.id,read,args.limit??artifactChunkLimit);
+     return {isError:false,content:[{type:"resource",resource:read.resource},{type:"text",text:JSON.stringify(info)}],structuredContent:info};
    }
    const browserTool=availableBrowserTools.get(params.name);
    if(browserTool){
@@ -399,7 +418,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        if(Array.isArray(step.data?.downloads))step.data.downloads.forEach(artifact);
      }
    }
-   let hasText=false;
+   let hasText=false,annotated=null;
    const content=result.content.map(item=>{
      if(item.type==="resource_link")return {...item,uri:qualifiedUri(item.uri,site.id)};
      if(item.type==="resource")return {...item,resource:{...item.resource,uri:qualifiedUri(item.resource.uri,site.id)}};
@@ -408,10 +427,15 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      const body=JSON.parse(item.text);
      if(name==="artifact_fetch"||name==="artifact_view")artifact(body);
      else if(browserRoute(name))data(body.data);
-     return {...item,text:JSON.stringify({...body,...scope})};
+     // The delivery contract names the next resource and the next request; both must stay inside this site.
+     if(typeof body.resource_uri==="string")body.resource_uri=qualifiedUri(body.resource_uri,site.id);
+     if(body.continuation)body.continuation={...body.continuation,site_id:site.id};
+     annotated={...body,...scope};
+     return {...item,text:JSON.stringify(annotated)};
    });
    if(!hasText)content.push({type:"text",text:JSON.stringify({status:"OK",...scope})});
-   return {...result,content};
+   // structuredContent is the same object as the text block, so a client reading either sees one qualified contract.
+   return {...result,content,...(result.structuredContent!==undefined&&annotated?{structuredContent:annotated}:{})};
  }
  return {
    listTools:async()=>{
