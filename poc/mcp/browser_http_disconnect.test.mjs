@@ -128,3 +128,16 @@ test("the private HTTP listener passes the configured browser operation deadline
    assert.equal(observed,1500);
  }finally{await h.close();}
 });
+
+test("session diagnostics name only initialization, supersession and closure",async t=>{
+ const events=[];
+ const {h,send}=await fixture(t,{onReject:event=>events.push(event)});
+ try{
+   await send({method:"initialize"}).done;
+   await send({method:"initialize"}).done;
+ }finally{await h.close();}
+ const sessions=events.filter(event=>event.kind==="mcp_session");
+ // The superseded session closes when it is replaced, the replacement when the listener shuts down.
+ assert.deepEqual(sessions.map(event=>event.reason),["initialized","superseded","closed","closed"]);
+ for(const event of sessions)assert.deepEqual(Object.keys(event).sort(),["kind","reason"]);
+});

@@ -162,6 +162,17 @@ test("transport diagnostics retain only fixed phase, failure category and durati
    {event:"browser_relay",phase:"proxy",reason:"destination_denied",ms:1}]);
 });
 
+test("MCP session and tool-list diagnostics keep only fixed reasons, tool names and short digests",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"mcp_session",reason:"superseded",token:"fixture-secret",owner:"fixture-owner"});
+ log({kind:"mcp_session",reason:"fixture-secret"});
+ log({kind:"mcp_tools",digest:"0123456789abcdef",cookie:"fixture-secret",tools:[
+   {name:"browser_observe",digest:"0123456789",schema:"fixture-secret"},{name:"Bad Name",digest:"0123456789"},
+   {name:"browser_scroll",digest:"not-a-digest"},{name:"fixture-secret",digest:"0123456789"}]});
+ assert.deepEqual(lines,[{event:"mcp_session",reason:"superseded"},
+   {event:"mcp_tools",count:1,digest:"0123456789abcdef",tools:["browser_observe:0123456789"]}]);
+});
+
 test("browser policy denials log only the fixed mode and request category",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  log({kind:"native_policy",reason:"denied",mode:"HUMAN",category:"render",path:"/fixture-secret",cookie:"c"});

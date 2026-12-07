@@ -6,7 +6,7 @@ import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/f
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
-import {browserRoute,browserTools,routedBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
+import {browserRoute,browserTools,routedBrowserTool,unionBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
 import {publicWebUrl} from "../browser/same_site.mjs";
 import {siteAliasLimit} from "./site_registry.mjs";
 import {bindingReadiness} from "./native_login_ready.mjs";
@@ -45,7 +45,7 @@ export async function openSessionPersistence({directory,registry,memberIds,maxAg
      {code:"INVALID_SESSION_STATE_CONFIG"});
  }
 }
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -421,6 +421,10 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  }
  server.setRequestHandler(ListToolsRequestSchema,async()=>{
    const tools=await (handlers.listTools?.()??listed);
+   try{
+     const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+     onToolsListed({digest:digest(tools).slice(0,16),tools:tools.map(tool=>({name:tool.name,digest:digest([tool.description,tool.inputSchema]).slice(0,10)}))});
+   }catch{}
    return {tools:schemes?tools.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):tools};
  });
  server.setRequestHandler(CallToolRequestSchema,handlers.callTool);
@@ -675,8 +679,10 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const primary=registered||workspace.live({site:primarySite})?local.listed:local.listed.filter(tool=>["auth_status","authenticate"].includes(tool.name));
      const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool,!!registered,!!publicContext)]));
      if(publicContext){
-       for(const {operation,...tool} of browserTools)
-         if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,true,true));
+       for(const {operation,...tool} of browserTools){
+         const routed=routedBrowserTool(tool,true,true),existing=tools.get(tool.name);
+         tools.set(tool.name,existing?unionBrowserTool(routed,existing):routed);
+       }
      }
      for(const {site_id} of workspace.list()){
        const route=workspace.resolve(site_id,undefined,false);

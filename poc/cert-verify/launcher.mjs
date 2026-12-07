@@ -132,6 +132,17 @@ export function diagnosticLogger(write){
      ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
    return;
   }
+  if(event?.kind==="mcp_session"){
+   if(["initialized","superseded","closed"].includes(event.reason))write(JSON.stringify({event:"mcp_session",reason:event.reason}));
+   return;
+  }
+  if(event?.kind==="mcp_tools"){
+   // Tool names and short digests only, so a served tool list can be compared with the repository's.
+   const tools=Array.isArray(event.tools)?event.tools.filter(tool=>/^[a-z][a-z_]{0,47}$/.test(tool?.name)&&/^[a-f0-9]{10}$/.test(tool?.digest)).slice(0,64):[];
+   write(JSON.stringify({event:"mcp_tools",count:tools.length,digest:/^[a-f0-9]{16}$/.test(event.digest)?event.digest:undefined,
+    tools:tools.map(tool=>tool.name+":"+tool.digest)}));
+   return;
+  }
   if(event?.kind==="native_policy"){
    if(event.reason==="denied"&&["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI","CLEANUP","CLOSED","UNKNOWN"].includes(event.mode)&&
       ["navigation","render","read","effect"].includes(event.category))

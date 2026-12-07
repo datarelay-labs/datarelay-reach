@@ -102,7 +102,7 @@ const selector={type:"string",minLength:1,maxLength:siteAliasLimit};
 const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["kind","origin"]);
 export const registeredWorkspaceTools=Object.freeze([
  {name:"site_list",description:"List registered sites and their current browser and sign-in state",inputSchema:model()},
- {name:"site_add",description:"Register one or more sites. Sign in using a trusted service link when needed.",inputSchema:{oneOf:[
+ {name:"site_add",description:"Register one or more sites. Sign in using a trusted service link when needed.",inputSchema:{type:"object",oneOf:[
    siteInput,model({sites:{type:"array",minItems:1,maxItems:registeredSiteLimit,items:siteInput}})]}},
  {name:"site_update",description:"Change a registered site's alias or HTTPS origin",inputSchema:model({
    site_id:selector,alias:selector,origin:{type:"string",maxLength:300}},["site_id"])},
@@ -114,6 +114,20 @@ const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_
 export function browserRoute(name){
  if(siteTools.has(name))return "site";
  return name.startsWith("browser_")?"page":null;
+}
+// The reviewed DP tools and the universal tools share names but not schemas. A connection that has both a registered DP
+// site and the public context lists each name once, so the listed schema must describe the calls either route accepts.
+export function unionBrowserTool(first,second){
+ const a=first.inputSchema,b=second.inputSchema;
+ const description=first.description===second.description?first.description:
+   `${first.description} On a registered DP site: ${second.description}`;
+ if(JSON.stringify(a)===JSON.stringify(b))return description===first.description?first:{...first,description};
+ const properties={};
+ for(const key of new Set([...Object.keys(a.properties??{}),...Object.keys(b.properties??{})])){
+   const x=a.properties?.[key],y=b.properties?.[key];
+   properties[key]=x&&y?(JSON.stringify(x)===JSON.stringify(y)?x:{anyOf:[x,y]}):(x??y);
+ }
+ return {...first,description,inputSchema:{type:"object",properties,anyOf:[a,b]}};
 }
 export function routedBrowserTool(tool,registered=false,publicContext=false){
  const route=browserRoute(tool.name);

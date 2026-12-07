@@ -28,6 +28,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
  }
  let bound,closing=false,listenerClosed=false,closePromise;
  const recentFaults=new Map();
+ // Fixed-vocabulary session and tool-list diagnostics. No identifiers, tokens or schema text are recorded.
+ const diagnostic=event=>{if(typeof onReject!=="function")return;try{onReject(event);}catch{}};
  function transportFault(phase,reason,started){
    if(typeof onReject!=="function")return;
    const now=performance.now(),key=phase+" "+reason;
@@ -124,6 +126,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      if(owners.has(owner)&&!pending.has(owner)&&!quarantined.has(owner)){
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
        if(previous){
+         diagnostic({kind:"mcp_session",reason:"superseded"});
          await previous.server.close().catch(()=>{});
          await previous.dispose().catch(()=>{});
          if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
@@ -171,16 +174,18 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        if(cancelled())return rejectCancelled();
        if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
        const createServer=typeof binding.browserControlAvailable==="function"?createBrowserMcpServer:createProductMcpServer;
-       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
+       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,onToolsListed:info=>diagnostic({kind:"mcp_tools",...info}),initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
            entries.set(id,fresh);owners.add(owner);
+           diagnostic({kind:"mcp_session",reason:"initialized"});
          }});
        let disposePromise;
        fresh={owner,server,gateway,transport,workspace:binding.workspace,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",
          responses:new Set(),dispose:()=>{
          if(!disposePromise){
+           diagnostic({kind:"mcp_session",reason:"closed"});
            gateway.close();
            if(transport.sessionId)entries.delete(transport.sessionId);
            disposePromise=Promise.resolve().then(()=>disposeBinding(owner,binding)).finally(()=>{
