@@ -25,8 +25,13 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
    if([firstHost,otherHost,registeredHost,untrustedHost,...resourceHosts].includes(host))return ["127.0.0.1"];
    return ["169.254.169.254"];
  }});
- const fixturePolicy=createDpTargetPolicy({allowCidrs:["127.0.0.1/32"],resolve:async host=>
-   [firstHost,otherHost,registeredHost,untrustedHost,...resourceHosts].includes(host)?["127.0.0.1"]:["169.254.169.254"]});
+ // The HTTP and HTTPS fixtures listen on IPv4 only. The first admitted
+ // candidate must fail over before CONNECT or HTTP request bytes are sent.
+ const fixturePolicy=createDpTargetPolicy({allowCidrs:["127.0.0.1/32","::1/128"],resolve:async host=>{
+   if([firstHost,otherHost].includes(host))return ["::1","127.0.0.1"];
+   if([registeredHost,untrustedHost,...resourceHosts].includes(host))return ["127.0.0.1"];
+   return ["169.254.169.254"];
+ }});
  let first,second,tlsOther,registeredOrigin,untrusted,thirdPartyHits=0,httpProxyAuthSeen=false,originAuthSeen=false;
  function serve(req,res){
    httpProxyAuthSeen||=Object.hasOwn(req.headers,"proxy-authorization");

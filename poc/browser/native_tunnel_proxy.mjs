@@ -70,8 +70,10 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    if(!entry.pending){
      // Keep stalled resolver calls bounded by the authority cap. A late answer
      // must never initiate a connection after the waiting client times out.
-     entry.pending=Promise.resolve().then(()=>publicContext?resolveDestination(entry.hostname,{publicContext:true}):resolveDestination(entry.hostname)).then(address=>{
-       if(!net.isIP(address))return null;
+     entry.pending=Promise.resolve().then(()=>publicContext?resolveDestination(entry.hostname,{publicContext:true,all:true}):resolveDestination(entry.hostname)).then(address=>{
+       if(publicContext&&Array.isArray(address)){
+         if(!address.length||address.length>16||!address.every(ip=>typeof ip==="string"&&net.isIP(ip)))return null;
+       }else if(typeof address!=="string"||!net.isIP(address))return null;
        entry.address=address;
        entry.resolvedUntil=performance.now()+5000;
        return address;
@@ -85,6 +87,19 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
        deadline.unref();
      })]);
    }finally{entry.waiters--;clearTimeout(deadline);}
+ }
+
+ function dialOptions(entry,addresses){
+   if(!Array.isArray(addresses)||addresses.length===1)
+     return {host:Array.isArray(addresses)?addresses[0]:addresses,port:entry.port};
+   // Node races address families using this fixed numeric list. No system DNS
+   // lookup can run between admission and the individual connection attempts.
+   const candidates=addresses.map(address=>({address,family:net.isIP(address)}));
+   return {host:entry.hostname,port:entry.port,autoSelectFamily:true,
+     lookup(_host,options,callback){
+       if(options.all)callback(null,candidates);
+       else callback(null,candidates[0].address,candidates[0].family);
+     }};
  }
 
  function preflight(entry,address){
@@ -146,7 +161,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    if(!address)return fail(403,{"X-Isoc-Destination-Denied":"1"});
    if(sockets.size+pendingHttp>=MAX_SOCKETS)return fail(503);
    pendingHttp++;
-   const upstream=http.request({host:address,port:entry.port,path:url.pathname+url.search,
+   const upstream=http.request({...dialOptions(entry,address),path:url.pathname+url.search,
      method:req.method,agent:false,headers:{...relayHeaders(req.headers),host:url.host}},response=>{
      const headers=relayHeaders(response.headers);
      delete headers["x-isoc-destination-denied"];
@@ -211,7 +226,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
      return reject(client,"503 Service Unavailable");
    }
    if(publicContext)entry.deniedAt=undefined;
-   const upstream=net.createConnection({host:address,port:entry.port,allowHalfOpen:true});
+   const upstream=net.createConnection({...dialOptions(entry,address),allowHalfOpen:true});
    track(upstream);
    const deadline=setTimeout(()=>{
      diagnostic("deadline",start,"upstream");

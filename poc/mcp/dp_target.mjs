@@ -131,7 +131,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   return true;
  }
 
- async function resolveDestination(hostname,{publicContext=false}={}){
+ async function resolveDestination(hostname,{publicContext=false,all=false}={}){
   const ip=isIP(hostname)!==0;
   let addresses;
   if(ip)addresses=[hostname];
@@ -152,7 +152,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
    const high=parseInt(embedded[1]??"0",16),low=parseInt(embedded[2]??"0",16);
    return permitted([high>>8,high&255,low>>8,low&255].join("."));
   }))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
-  return normalize(addresses[0]);
+  return all?[...new Set(addresses.map(normalize))]:normalize(addresses[0]);
  }
 
  async function validate(input,mode){

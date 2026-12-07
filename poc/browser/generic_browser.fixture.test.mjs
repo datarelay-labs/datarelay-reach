@@ -1522,9 +1522,9 @@ test("UB01 dense and virtualized tables stay readable through the universal bind
      for(const view of ["compact","interactive"]){
        const observed=await ui.observe({view});
        assert.equal(observed.status,"OK");
-       assert.deepEqual(observed.data.items,[]);
+       if(view==="compact")assert.deepEqual(observed.data.items,[]);
        assert.equal(observed.data.truncated,true);
-       assert.equal(observed.data.reason,"dense_page");
+       assert.equal(observed.data.reason,view==="interactive"?"viewport_scope":"dense_page");
        assert.ok(observed.data.counts.dom_nodes>6000);
        t.diagnostic(JSON.stringify({view,dom_nodes:observed.data.counts.dom_nodes,snapshot_ms:observed.data.snapshot_ms}));
      }

@@ -125,10 +125,32 @@ test("PC1 HTTP forwards only to the checked address and removes proxy credential
    assert.equal(await send("http://plain.example:8080/a?x=1","Basic eA=="),407);
    assert.equal(lookups.length,0);
    await send("http://plain.example:8080/a?x=1",auth);
-   assert.deepEqual(lookups,[["plain.example",{publicContext:true}]]);
+   assert.deepEqual(lookups,[["plain.example",{publicContext:true,all:true}]]);
    assert.deepEqual(forwarded,{host:"8.8.8.8",port:8080,path:"/a?x=1",method:"GET",agent:false,headers:{host:"plain.example:8080"}});
    assert.equal(await send("http://blocked.example/",auth),403);
    assert.equal(await send("http://user:secret@plain.example/",auth),403);
    assert.equal(lookups.length,2);
  }finally{await proxy.close();}
+});
+
+test("PC1 dual-stack CONNECT supplies only the validated addresses to TCP fallback",async t=>{
+ let server,dial;
+ t.mock.method(http.Server.prototype,"listen",function(_port,_host,callback){server=this;callback();});
+ t.mock.method(http.Server.prototype,"address",()=>({port:40000}));
+ t.mock.method(http.Server.prototype,"close",function(callback){callback();});
+ const socket=()=>new Duplex({read(){},write(_chunk,_encoding,callback){callback();}});
+ t.mock.method(net,"createConnection",options=>{dial=options;return socket();});
+ const policy=createDpTargetPolicy({resolve:async()=>["2606:4700:4700::1111","8.8.8.8"]});
+ const proxy=await openNativeTunnelProxy({publicContext:true,resolveDestination:policy.resolveDestination});
+ const client=socket();
+ try{
+   const authorization="Basic "+Buffer.from(proxy.proxy.username+":"+proxy.proxy.password).toString("base64");
+   await server.listeners("connect")[0]({url:"dual.example:443",headers:{"proxy-authorization":authorization}},
+     client,Buffer.alloc(0));
+   assert.equal(dial.autoSelectFamily,true);
+   dial.lookup(dial.host,{all:true},(error,addresses)=>{
+     assert.ifError(error);
+     assert.deepEqual(addresses,[{address:"2606:4700:4700::1111",family:6},{address:"8.8.8.8",family:4}]);
+   });
+ }finally{client.destroy();await proxy.close();}
 });

@@ -1,3 +1,4 @@
+import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -695,7 +696,7 @@ test("adaptive observe validates view-specific inputs before dispatch and preser
 
 test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
  let nodes=501,snapshots=0,budget,timeout=true;
- const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),evaluate:async()=>nodes,
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),evaluate:async()=>nodes,
    async ariaSnapshotJSON(options){
      snapshots++;
      budget=options.timeout;
@@ -709,12 +710,12 @@ test("universal snapshot measures budget and skips AX above the configurable DOM
    const dense=await ui.observe({view});
    assert.equal(dense.status,"OK");
    assert.deepEqual(dense.data.items,[]);
-   assert.equal(dense.data.reason,"dense_page");
+   assert.equal(dense.data.reason,view==="interactive"?"viewport_scope":"dense_page");
    assert.equal(dense.data.truncated,true);
    assert.equal(dense.data.next_cursor,null);
-   assert.equal(dense.data.snapshot_ms,0);
+   if(view==="compact")assert.equal(dense.data.snapshot_ms,0);
    assert.equal(dense.data.counts.dom_nodes,501);
-   assert.equal(dense.data.hint,"use overview, rows, content or region");
+   assert.match(dense.data.hint,view==="interactive"?/browser_scroll/u:/use overview, rows, content or region/u);
  }
  assert.equal(snapshots,0);
  nodes=500;
@@ -1170,4 +1171,59 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
  assert.equal((await ui.act_ref(drag)).data.outcome_facts.drop_observed,true);
  assert.equal(fallbacks,1);
  assert.equal(pressed,false);
+});
+
+test("universal interactive pages deliver all 400 controls through noninteractive wrappers",async()=>{
+ const tree=Array.from({length:400},(_,i)=>({role:"group",children:[{
+   role:"button",name:"Control "+i,ref:"e"+(i+1),box:{x:1,y:i,width:20,height:20}
+ }]}));
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),evaluate:async()=>805,
+   ariaSnapshotJSON:async()=>tree};
+ const ui=adaptiveUi(page,{resolveMode:"snapshot"});
+ const names=[];
+ let cursor,revision;
+ do{
+   const result=await ui.observe({view:"interactive",...(cursor?{cursor}:{})});
+   assert.equal(result.status,"OK");
+   const data=result.data;
+   revision??=data.revision;
+   assert.equal(data.revision,revision);
+   assert.ok(data.items.length>0&&data.items.length<=160);
+   assert.ok(Buffer.byteLength(JSON.stringify(data))<=16384);
+   assert.equal(data.truncated,Boolean(data.next_cursor));
+   names.push(...data.items.map(item=>item.name));
+   cursor=data.next_cursor;
+ }while(cursor);
+ assert.deepEqual(names,tree.map(node=>node.children[0].name));
+});
+
+test("late frames are rescanned and unreadable credential isolation fails closed",async()=>{
+ for(const count of [0,1,null]){
+   let children=[];
+   const frame={
+     childFrames:()=>[],
+     locator:selector=>({count:async()=>{
+       if(selector!==credentialFields)return 0;
+       if(count===null)throw Error("Frame unavailable");
+       return count;
+     }})
+   };
+   const main={childFrames:()=>children};
+   const page={
+     mainFrame:()=>main,
+     frames:()=>[main,...children],
+     locator:selector=>({count:async()=>{
+       if(selector===credentialFields)return 0;
+       children=[frame];
+       return 1;
+     }})
+   };
+   const result=await protectedBrowserView(page,{universal:true});
+   if(count===null)assert.equal(result.denial?.data.credential_isolation,"unavailable");
+   else{
+     assert.equal(result.denial,undefined);
+     assert.equal(result.count,count);
+     assert.equal(result.mask.length,2);
+   }
+ }
 });

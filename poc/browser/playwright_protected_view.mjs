@@ -38,21 +38,39 @@ export async function protectedBrowserView(page,options){
  const {approvedFrame,universal,overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
  try{
    const main=page.mainFrame?.()??page;
-   const entries=[];
-   async function enumerate(frame,path){
-     const document=path.length?frame:page;
-     const locator=document.locator(credentialFields);
-     entries.push({frame,path,locator,count:await locator.count()});
-     if(page.frames){
-       const children=frame.childFrames();
-       const count=await document.locator(frames).count();
-       if(count!==children.length)throw new Error("Frame enumeration changed");
-       for(const [index,child] of children.entries())
-         await enumerate(child,[...path,index]);
+   let entries;
+   // DOM frame owners and Playwright's frame tree can advance independently.
+   // Retry the scan on churn. Every successful scan still checks every document.
+   for(let attempt=0;attempt<(universal?3:1);attempt++){
+     const topology=[];
+     function enumerate(frame,path){
+       const children=page.frames?frame.childFrames():[];
+       topology.push({frame,path,children});
+       for(const [index,child] of children.entries())enumerate(child,[...path,index]);
+     }
+     enumerate(main,[]);
+     try{
+       const scanned=[];
+       for(let start=0;start<topology.length;start+=16){
+         scanned.push(...await Promise.all(topology.slice(start,start+16).map(async({frame,path,children})=>{
+           const document=path.length?frame:page;
+           const locator=document.locator(credentialFields);
+           const [count,owners]=await Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
+           if(owners!==children.length)throw new Error("Frame enumeration changed");
+           return {frame,path,locator,count};
+         })));
+       }
+       if(page.frames&&(page.frames().length!==scanned.length||topology.some(({frame,children})=>{
+         const current=frame.childFrames();
+         return current.length!==children.length||current.some((child,index)=>child!==children[index]);
+       })))throw new Error("Frame enumeration changed");
+       entries=scanned;
+       break;
+     }catch{
+       if(attempt+1<(universal?3:1))await new Promise(resolve=>setTimeout(resolve,25));
      }
    }
-   await enumerate(main,[]);
-   if(page.frames&&page.frames().length!==entries.length)return {denial:isolationUnavailable()};
+   if(!entries)return {denial:isolationUnavailable()};
    if(!universal){
      if(await page.locator("frameset").count()||entries.length>1&&!approvedFrame)
        return {denial:{status:"FORBIDDEN"}};

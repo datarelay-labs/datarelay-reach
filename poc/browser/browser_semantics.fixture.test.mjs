@@ -7,6 +7,7 @@ import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {publicSiteMatcher} from "./same_site.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const origin="https://fixture.invalid";
@@ -670,26 +671,34 @@ test("T05 adaptive document and region text page across revision-checked offsets
  }finally{await browser.close();}
 });
 
-test("UB01 interactive cursor pages preserve refs across the revision",{timeout:30000},async()=>{
+test("UB01 interactive cursor pages preserve refs across the revision",{timeout:90000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
-     "<!doctype html><main>"+Array.from({length:220},(_,index)=>`<button>Button ${index}</button>`).join("")+"</main>"}));
+     "<!doctype html><style>main{display:grid;grid-template-columns:repeat(20,1fr)}button{font-size:10px}</style><main>"+
+     Array.from({length:240},(_,index)=>`<div role="group" aria-label="Group ${index}"><button>Button ${index}</button></div>`).join("")+"</main>"}));
    await page.goto(origin+"/controls");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000});
    const first=(await ui.observe({view:"interactive"})).data;
    assert.equal(first.truncated,true);
    assert.ok(first.next_cursor);
    let current=first;
+   const checkPage=page=>{
+     assert.equal(page.truncated,Boolean(page.next_cursor));
+     assert.ok(page.items.length>0&&page.items.length<=160);
+     assert.ok(Buffer.byteLength(JSON.stringify(page))<=16384);
+   };
+   checkPage(first);
    const seen=[...first.items];
    while(current.next_cursor){
      current=(await ui.observe({view:"interactive",cursor:current.next_cursor})).data;
      assert.equal(current.revision,first.revision);
+     checkPage(current);
      seen.push(...current.items);
    }
-   assert.equal(seen.length,220);
+   assert.deepEqual(seen.map(item=>item.name),Array.from({length:240},(_,i)=>"Button "+i));
    assert.equal(current.truncated,false);
    for(const item of [seen.at(0),seen.at(-1)]){
      const inspected=await ui.inspect_ref({revision:first.revision,ref:item.ref});
@@ -1141,5 +1150,80 @@ test("T12 point actions use the existing reviewed effect confirmation boundary",
    assert.equal(await page.locator("output").textContent(),"saved");
    assert.equal((await click()).status,"EFFECT_BLOCKED");
    assert.equal(saves,1);
+ }finally{await browser.close();}
+});
+
+test("A1 dense interactive observation returns operable viewport controls",{timeout:90000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage({viewport:{width:1200,height:800}});
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+     "<!doctype html>"+'<span></span>'.repeat(7000)+
+     Array.from({length:60},(_,i)=>`<button>In view ${i}</button>`).join("")+
+     '<div style="height:900px"></div>'+
+     Array.from({length:300},(_,i)=>`<button>Below ${i}</button>`).join("")}));
+   await page.goto(origin+"/dense");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000});
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK");
+   assert.ok(observed.data.counts.dom_nodes>=7000);
+   assert.equal(observed.data.items.filter(item=>item.name?.startsWith("In view ")).length,60);
+   assert.ok(!observed.data.items.some(item=>item.name?.startsWith("Below ")));
+   const {revision,items}=observed.data;
+   assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
+   await page.getByRole("button",{name:"In view 0",exact:true}).evaluate(node=>node.replaceWith(node.cloneNode(true)));
+   assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"STALE_REFERENCE");
+   await page.evaluate(()=>window.scrollTo(0,950));
+   const next=await ui.observe({view:"interactive"});
+   assert.ok(next.data.items.some(item=>item.name?.startsWith("Below ")&&item.ref));
+ }finally{await browser.close();}
+});
+
+test("O-03 navigation isolates credential fields during late cross-origin frame insertion",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   for(const credential of [false,true]){
+     const page=await browser.newPage();
+     const remote="https://frames.invalid";
+     await page.route(remote+"/**",route=>route.fulfill({contentType:"text/html",body:
+       route.request().url().endsWith("/14")&&credential?
+         '<input type="password" aria-label="Private canary" value="Secret canary">':
+         '<button>Frame control</button>'}));
+     await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+       '<!doctype html><button>Main control</button>'}));
+     const locator=page.locator.bind(page);
+     let inserted=false;
+     page.locator=(selector,...args)=>{
+       const result=locator(selector,...args);
+       if(selector==="iframe, frame"&&!inserted){
+         const count=result.count.bind(result);
+         result.count=async()=>{
+           inserted=true;
+           await page.evaluate(async remote=>{
+             await Promise.all(Array.from({length:15},(_,i)=>new Promise(resolve=>{
+               const frame=document.createElement("iframe");
+               frame.onload=resolve;
+               frame.src=remote+"/"+i;
+               document.body.append(frame);
+             })));
+           },remote);
+           return count();
+         };
+       }
+       return result;
+     };
+     const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+       {publicContext:true,policyProfile:"universal",effectGate:createEffectGate(),siteMatcher:publicSiteMatcher});
+     const result=await ui.navigate({surface:"page",url:origin+"/frames"});
+     assert.equal(result.status,"OK",JSON.stringify(result));
+     assert.equal(page.frames().length,16);
+     const observed=await ui.observe({view:"interactive"});
+     assert.equal(observed.status,"OK");
+     assert.equal(observed.data.credential_fields,Number(credential));
+     assert.ok(observed.data.items.some(item=>item.name==="Main control"&&item.ref));
+     assert.doesNotMatch(JSON.stringify(observed),/Private canary|Secret canary/u);
+     if(credential)assert.ok(observed.data.items.some(item=>item.credential&&!item.ref&&!item.value));
+     await page.close();
+   }
  }finally{await browser.close();}
 });
