@@ -72,7 +72,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null,publicRoute=false}={}){
  const reviewed=!useDefaultPolicy&&!genericTarget&&!profileChange;
  const [gatewayPort,frontPort,dpPortA,dpPortB,callbackPort]=
   [await freePort(),await freePort(),await freePort(),await freePort(),reviewed?null:await freePort()];
@@ -1668,6 +1668,72 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      // Leave one partial transaction for logout to clean up.
      assert.equal((await put(0,bytes.subarray(0,size))).status,"OK");
     }
+    if(publicRoute){
+     // PC2: the flow of a real ChatGPT client. The public context is returned by Navigate and must stay usable by the
+     // next call, even when the client refreshes its token, opens a new MCP session or ends the old one.
+     const publicApp=http.createServer((request,response)=>{
+      response.writeHead(200,{"Content-Type":"text/html; charset=utf-8"});
+      response.end(request.url==="/next"?"<!doctype html><title>Public next</title><h1>Next page</h1><a href=\"/\">Back</a>":
+       "<!doctype html><title>Public fixture</title><h1>Public page</h1><a href=\"/next\">Open next</a><button>Public action</button>");
+     });
+     servers.push(publicApp);
+     const publicPort=await freePort();
+     await listen(publicApp,publicPort);
+     const publicUrl="http://127.0.0.1:"+publicPort+"/";
+     const outcome=[];
+     const step=async(label,run)=>{try{const value=await run();outcome.push([label,value]);return value;}catch(error){outcome.push([label,"THROWN "+String(error.message).slice(0,120)]);return null;}};
+     const names=data=>data?.items?.map(item=>item.name)??[];
+     const opened=parse(await call(a,"browser_navigate",{surface:"page",url:publicUrl}));
+     assert.equal(opened.status,"OK",JSON.stringify(opened));
+     assert.equal(opened.site_id,opened.context_id);
+     const ids={site_id:opened.site_id,page_id:opened.page_id};
+     const observeWith=async(argument=ids)=>{const result=parse(await call(a,"browser_observe",{view:"interactive",...argument}));return [result.status,names(result.data).includes("Public action")];};
+     await step("observe in the same session",()=>observeWith());
+     const refreshed=await a.context.request.post(origin+"/token",{ignoreHTTPSErrors:true,form:{
+      grant_type:"refresh_token",client_id:clientId,refresh_token:a.refreshToken,resource:config.resource}});
+     assert.equal(refreshed.status(),200);
+     const rotated=await refreshed.json();
+     a.token=rotated.access_token;a.refreshToken=rotated.refresh_token;
+     await step("observe after a token refresh",()=>observeWith());
+     const reconnect=async()=>{
+      const init=await rpc(a,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"pc2-fixture",version:"1"}},{sessionId:null});
+      if(init.status()!==200)throw Error("initialize "+init.status());
+      a.sessionId=init.headers()["mcp-session-id"];
+      assert.equal((await rpc(a,"notifications/initialized",undefined,{notification:true})).status(),202);
+     };
+     await step("new MCP session replaces the old one",reconnect);
+     await step("observe in the replacement session",()=>observeWith());
+     const ended=await a.context.request.delete(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
+      Authorization:"Bearer "+a.token,"Mcp-Session-Id":a.sessionId,"MCP-Protocol-Version":"2025-06-18"}});
+     outcome.push(["client ends its session",ended.status()]);
+     await step("new MCP session after the old one ended",reconnect);
+     await step("observe after an ended session",()=>observeWith());
+     await step("capture by returned ids",async()=>parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd",...ids})).status);
+     const link=parse(await call(a,"browser_observe",{view:"interactive",...ids})).data?.items?.find(item=>item.name==="Open next");
+     await step("click a link by returned ids",async()=>{
+      const current=parse(await call(a,"browser_observe",{view:"interactive",...ids}));
+      const target=current.data?.items?.find(item=>item.name==="Open next");
+      const result=parse(await call(a,"browser_act_ref",{kind:"click",revision:current.data.revision,ref:target.ref,...ids}));
+      return result.status;
+     });
+     await step("batch navigates and observes the public page",async()=>{
+      const result=parse(await call(a,"browser_batch",{steps:[{op:"navigate",args:{surface:"page",url:publicUrl}},{op:"observe",args:{view:"interactive"}}]}));
+      return [result.status,result.site_id===ids.site_id,JSON.stringify(result).includes("Public action")];
+     });
+     assert.deepEqual(outcome,[
+      ["observe in the same session",["OK",true]],
+      ["observe after a token refresh",["OK",true]],
+      ["new MCP session replaces the old one",undefined],
+      ["observe in the replacement session",["OK",true]],
+      ["client ends its session",200],
+      ["new MCP session after the old one ended",undefined],
+      ["observe after an ended session",["OK",true]],
+      ["capture by returned ids","OK"],
+      ["click a link by returned ids","OK"],
+      ["batch navigates and observes the public page",["OK",true,true]]
+     ],JSON.stringify(outcome));
+     assert.ok(link);
+    }
     assert.equal(parse(await call(a,"logout",{})).status,"OK");
     const loggedOut=parse(await call(a,"auth_status",{}));
     assert.equal(loggedOut.state,"none");
@@ -2766,6 +2832,9 @@ test("D09 idle real sessions are closed by the inactivity limit with DP logout a
 for(const [direction,genericTarget] of [["DP to generic",false],["generic to DP",true]])
  test("D09 profile changes while approval is pending: "+direction,{timeout:180000},
   t=>runService(t,{authenticate:true,genericTarget,profileChange:direction}));
+
+test("PC2 a public context stays usable across token refresh, MCP session replacement and an ended session, and routes inside a batch",
+ {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,publicRoute:true}));
 
 test("UB10 universal service stages, attaches and fetches opaque chunks over MCP HTTP",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,transferRoundTrip:true}));

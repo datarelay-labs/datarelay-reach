@@ -516,6 +516,17 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      return toolResult({status:typeof page_id==="string"?"ROUTE_UNAVAILABLE":"INVALID_INPUT"});
    const registeredPage=routeByPage&&!routeByPage.site.publicContext?routeByPage.site.id:null;
    const byPublicId=site_id!==undefined&&site_id===status.context_id;
+   // A batch that starts with an absolute public URL is a public browse. Without this it fell through to the
+   // registered site (INVALID_INPUT, or AUTH_REQUIRED while that site is not signed in).
+   if(name==="browser_batch"&&site_id===undefined&&page_id===undefined){
+     const first=Array.isArray(input.steps)?input.steps[0]:null;
+     const destination=first?.op==="navigate"&&typeof first.args?.url==="string"&&first.args.url.length<=2048&&publicWebUrl(first.args.url);
+     if(destination&&!publicContext.registeredOrigin(destination.origin)){
+       const opened=await publicContext.open();
+       if(opened.status!=="OK")return toolResult(opened);
+       return dispatchPublic(workspace.resolve(opened.id,publicContext.status().page_ids[0],true),name,input,context);
+     }
+   }
    if(name==="browser_navigate"&&Object.hasOwn(input,"url")){
      const destination=typeof input.url==="string"&&input.url.length<=2048&&publicWebUrl(input.url);
      if(!destination||
@@ -603,7 +614,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(name==="site_close"||name==="logout"){
        const cleanup=registered.close(id,name==="logout"?"closed_logout":"closed_revoked");
        const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
-       return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
+       // A logout that names no site ends the whole connection's browser state, public context included.
+       const publicClean=name==="logout"&&site_id===undefined&&page_id===undefined&&publicContext?await publicContext.disconnect():true;
+       return toolResult({status:clean===true&&publicClean!==false?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
      }
      if(name==="auth_status"){
        if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready"});
@@ -695,7 +708,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(name==="site_close"||name==="logout"&&(Object.hasOwn(args,"site_id")||workspace.siteLifecycle&&!workspace.qualified())){
        const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite?.id);
        if(typeof id!=="string"||Object.keys(args).some(key=>key!=="site_id"))return toolResult({status:"INVALID_INPUT"});
-       return closeSite(id,name==="logout"?"closed_logout":"closed_revoked",!!registered&&args.site_id===undefined);
+       const closing=await closeSite(id,name==="logout"?"closed_logout":"closed_revoked",!!registered&&args.site_id===undefined);
+       if(name==="logout"&&!Object.hasOwn(args,"site_id")&&publicContext)await publicContext.disconnect();
+       return closing;
      }
      const kind=browserRoute(name);
      const explicit=Object.hasOwn(args,"site_id")||Object.hasOwn(args,"page_id");
@@ -728,6 +743,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        if(!lifecycle&&!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
        const result=lifecycle?await local.callTool(request,context):
          await workspace.track(route,()=>local.callTool(request,context,page?.ui));
+       // A plain logout ends the connection's browser state, including the public context (it is no longer
+       // closed as a side effect of the MCP session ending).
+       if(name==="logout"&&publicContext)await publicContext.disconnect();
        // A closure during the call may still deliver the call's own error (for example UPSTREAM_TIMEOUT), never late data.
        if(!lifecycle&&(!result||(!stillLive(route)&&result.isError!==true)))
          return toolResult({status:"ROUTE_UNAVAILABLE"});

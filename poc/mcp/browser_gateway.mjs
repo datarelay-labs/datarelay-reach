@@ -390,7 +390,10 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
            const result=await b.logoutCurrent();
            return deleted?result:null;
          }finally{invalidate("DISPOSED");}
-       }:undefined,dispose:async()=>{await entry.workspace.publicContext?.disconnect();}};
+       }:undefined,// The OAuth connection owns the public context like it owns the registered sites. An MCP session ends whenever a
+       // client replaces or closes it (ChatGPT opens a new one per request burst), so ending it must not close the
+       // context the client was just given. The connection's close, idle expiry and site_close end the context.
+       dispose:async()=>{}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
      // is already being disposed by a concurrent revocation.
