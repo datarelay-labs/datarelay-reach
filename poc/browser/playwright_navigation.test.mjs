@@ -985,3 +985,99 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  assert.equal(interrupted.data.outcome_facts.value_confirmed,"unknown");
  assert.deepEqual(typed,["!","!","a"]);
 });
+
+test("complex ref actions refuse stale or protected endpoints and do not replay uncertain input",async()=>{
+ const origin="https://fixture.invalid",page=new EventEmitter(),frame={};
+ const boxes=[{x:10,y:10,width:40,height:20},{x:150,y:10,width:40,height:20},{x:10,y:60,width:40,height:20}];
+ let protectedIndex=-1,pressed=false,failMove=false,failDown=false,dragStarted=false,changed=false,dropped=false;
+ let moves=[],downs=0,ups=0,fallbacks=0,keys=0;
+ const slider={native:false,min:0,max:10,now:2};
+ const locators=boxes.map((box,i)=>{
+   const node={isConnected:true,closest:()=>i===protectedIndex?node:null,
+     getRootNode:()=>({activeElement:node}),ownerDocument:{hasFocus:()=>true}};
+   const element={
+     ownerFrame:async()=>frame,dispose:async()=>{},isEnabled:async()=>true,focus:async()=>{},
+     scrollIntoViewIfNeeded:async()=>{},boundingBox:async()=>box,
+     evaluate:async(fn,arg)=>fn.toString().includes("valueAsNumber")?{...slider}:
+       fn.toString().includes("elementFromPoint")?true:fn(node,arg),
+     evaluateHandle:async()=>({
+       evaluate:async fn=>fn({read:()=>({started:dragStarted,dropped,targetDropped:dropped,changed,draggable:true}),stop(){}}),
+       dispose:async()=>{}
+     })
+   };
+   return {count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null,
+     dragTo:async()=>{fallbacks++;dropped=true;}};
+ });
+ Object.assign(page,{
+   url:()=>origin+"/",mainFrame:()=>frame,evaluate:async()=>({origin:1,count:0,idle:1000,loading:false}),
+   ariaSnapshotJSON:async()=>boxes.map((box,i)=>({role:i===2?"slider":"button",
+     name:"Control "+i,ref:"e"+(i+1),box})),
+   locator:selector=>locators[Number(selector.slice("aria-ref=e".length))-1]??{count:async()=>0},
+   mouse:{
+     move:async(x,y)=>{
+       moves.push({x,y,pressed});
+       if(pressed&&failMove)throw Error("fixture move failure");
+     },
+     down:async()=>{downs++;pressed=true;if(failDown)throw Error("fixture down failure");},
+     up:async()=>{ups++;pressed=false;}
+   },
+   keyboard:{press:async()=>{keys++;}}
+ });
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ const observed=await ui.observe({view:"interactive"});
+ const newer=await ui.observe({view:"interactive"});
+ const refs=data=>data.items.map(item=>item.ref);
+ const [source,target,range]=refs(newer.data),revision=newer.data.revision;
+ const drag={kind:"drag",revision,ref:source,target_ref:target};
+ for(const input of [{...drag,revision:observed.data.revision},{...drag,target_ref:refs(observed.data)[1]},
+   {...drag,ref:refs(observed.data)[0]}])
+   assert.equal((await ui.act_ref(input)).status,"STALE_REFERENCE");
+ for(const index of [0,1]){
+   protectedIndex=index;
+   assert.equal((await ui.act_ref(drag)).status,"STALE_REFERENCE");
+ }
+ for(const kind of ["dblclick","contextclick","slide"]){
+   protectedIndex=2;
+   assert.equal((await ui.act_ref({kind,revision,ref:range,...(kind==="slide"?{value:3}:{})})).status,"STALE_REFERENCE");
+ }
+ assert.equal(downs,0);
+ assert.equal(keys,0);
+ protectedIndex=-1;
+ const slide={kind:"slide",revision,ref:range,value:8};
+ for(const value of [NaN,Infinity,-Infinity,11])
+   assert.equal((await ui.act_ref({...slide,value})).status,"INVALID_INPUT");
+ const unverified=await ui.batch({steps:[{op:"act_ref",args:slide},{op:"act_ref",args:drag}]});
+ assert.equal(unverified.data.results[0].status,"OUTCOME_UNVERIFIED");
+ assert.equal(unverified.data.results[0].data.outcome_facts.value_confirmed,false);
+ assert.equal(keys,1);
+ assert.equal(downs,0);
+
+ dragStarted=true;
+ for(const failure of ["down","move"]){
+   failDown=failure==="down";
+   failMove=failure==="move";
+   assert.equal((await ui.act_ref(drag)).status,"OUTCOME_UNVERIFIED");
+   assert.equal(pressed,false);
+   assert.equal(ups,downs);
+   assert.equal(fallbacks,0);
+ }
+ failMove=false;
+ moves=[];
+ dragStarted=false;
+ const noChange=await ui.act_ref(drag);
+ assert.equal(noChange.status,"OUTCOME_UNVERIFIED");
+ assert.equal(noChange.data.outcome_facts.dispatched,true);
+ const heldMoves=moves.filter(move=>move.pressed);
+ assert.ok(heldMoves.length>=7);
+ assert.deepEqual(heldMoves.at(-1),{x:170,y:20,pressed:true});
+ assert.equal(fallbacks,0);
+ dragStarted=true;
+ changed=true;
+ assert.equal((await ui.act_ref(drag)).status,"OK");
+ assert.equal(fallbacks,0);
+ changed=false;
+ assert.equal((await ui.act_ref(drag)).data.outcome_facts.drop_observed,true);
+ assert.equal(fallbacks,1);
+ assert.equal(pressed,false);
+});

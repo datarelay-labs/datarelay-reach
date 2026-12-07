@@ -332,10 +332,16 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
     const ref={revision:token,ref:token};
     for(const action of [
       {kind:"type",text:"a"},{kind:"type",text:"😀".repeat(1000)},
+      {kind:"dblclick"},{kind:"contextclick"},{kind:"drag",target_ref:token},{kind:"slide",value:0.5},
       {kind:"press",key:"Enter"},{kind:"press",key:"Tab",modifiers:["Shift"]},
       {kind:"press",key:"a",modifiers:["Control"]},{kind:"press",key:"c",modifiers:["Shift","Alt"]}
     ])assert.equal(validateAction({...ref,...action}).valid,true,action.kind);
     for(const action of [
+      {kind:"drag"},{kind:"drag",target_ref:"invalid"},{kind:"drag",target_ref:token,value:1},
+      {kind:"slide"},{kind:"slide",target_ref:token,value:0},{kind:"slide",value:"2"},
+      ...[NaN,Infinity,-Infinity].map(value=>({kind:"slide",value})),
+      {kind:"click",value:0},{kind:"fill",text:"x",target_ref:token},
+      {kind:"dblclick",text:"x"},{kind:"contextclick",key:"Enter"},
       {kind:"type"},{kind:"type",text:""},{kind:"type",text:"a".repeat(1001)},
       {kind:"press",key:"a"},{kind:"press",key:"a",modifiers:[]},
       {kind:"press",key:"F1",modifiers:["Alt"]},{kind:"press",key:"Enter",modifiers:["Shift","Shift"]},
@@ -344,6 +350,12 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       ...["c","x","v"].map(key=>({kind:"press",key,modifiers:["Control"]})),
       {kind:"press",key:"v",modifiers:["Meta","Shift"]}
     ])assert.equal(validateAction({...ref,...action}).valid,false,JSON.stringify(action));
+    const validateBatch=new AjvJsonSchemaValidator().getValidator(tool("batch").inputSchema);
+    for(const action of [{kind:"dblclick"},{kind:"contextclick"},{kind:"drag",target_ref:token},{kind:"slide",value:3}]){
+      const step={op:"act_ref",args:{...ref,...action}};
+      assert.equal(validateBatch({steps:[step]}).valid,true,action.kind);
+      assert.equal(validateBatch({steps:[{...step,args:{...step.args,text:"extra"}}]}).valid,false,action.kind);
+    }
     assert.match(tool("act_ref").description,/outcome_facts.*legacy outcome/u);
     assert.match(tool("ready").description,/quiet_ms.*matched witnesses.*busy regions/u);
     assert.match(tool("navigate").description,/url_after.*reloads only if/u);

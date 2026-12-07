@@ -841,3 +841,160 @@ test("T11 type and chords use native input in a mixed settings form",{timeout:30
    assert.equal(JSON.stringify(results).includes(canary),false);
  }finally{await browser.close();}
 });
+
+test("T12 complex ref actions use native events and verify observable outcomes",{timeout:45000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const canary="r20-c-password-canary";
+   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`
+     <!doctype html><meta charset="utf-8"><main><h1>Dashboard settings</h1>
+     <button id="clicks">Edit widget</button>
+     <button id="context">Widget options</button>
+     <div role="menu" aria-label="Existing menu"><button role="menuitem">Existing action</button></div>
+     <div role="menu" id="menu" aria-label="Widget menu" hidden><button role="menuitem">Move widget</button></div>
+     <ol id="widgets"><li><button id="first">First widget</button></li><li><button id="second">Second widget</button></li></ol>
+     <button draggable="true" id="native-source">Native source</button>
+     <button id="native-target">Native target</button>
+     <input id="range" type="range" min="0" max="10" step="0.5" value="1" aria-label="Range">
+     <div id="aria" role="slider" tabindex="0" aria-label="Threshold"
+       aria-valuemin="0" aria-valuemax="10" aria-valuenow="1"></div>
+     <input id="former" aria-label="Editable setting" value="ordinary">
+     <form onsubmit="return false"><input id="secret" type="password" aria-label="Private field" value="${canary}"></form>
+     </main><style>
+       #widgets {display:flex; gap:180px; list-style:none;}
+       button {min-width:100px; min-height:28px;}
+       #native-target {margin-left:180px;}
+       #aria {width:150px;height:25px;background:#595;}
+     </style><script>
+       const get=id=>document.getElementById(id);
+       const first=get("first"),second=get("second"),widgets=get("widgets");
+       window.events={click:0,dblclick:0,context:0,moves:0,starts:0,drops:0,range:[],buttons:1};
+       get("clicks").addEventListener("click",()=>events.click++);
+       get("clicks").addEventListener("dblclick",()=>events.dblclick++);
+       get("context").addEventListener("contextmenu",event=>{
+         event.preventDefault();
+         events.context++;
+         if(events.context===1)get("menu").hidden=false;
+       });
+       let dragging=false;
+       first.addEventListener("pointerdown",()=>{dragging=true;events.moves=0;});
+       document.addEventListener("pointermove",event=>{
+         events.buttons=event.buttons;
+         if(dragging&&event.buttons===1)events.moves++;
+       });
+       document.addEventListener("pointerup",event=>{
+         if(dragging&&events.moves>=7&&second.contains(event.target))widgets.prepend(second.parentElement);
+         dragging=false;
+       });
+       get("native-source").addEventListener("dragstart",event=>{
+         events.starts++;
+         event.dataTransfer.setData("text/plain","widget");
+       });
+       get("native-target").addEventListener("dragover",event=>event.preventDefault());
+       get("native-target").addEventListener("drop",event=>{
+         event.preventDefault();
+         if(event.dataTransfer.getData("text/plain")==="widget")events.drops++;
+       });
+       const range=get("range"),aria=get("aria");
+       for(const type of ["input","change"])range.addEventListener(type,event=>events.range.push([event.type,range.value]));
+       aria.addEventListener("keydown",event=>{
+         const value=Number(aria.getAttribute("aria-valuenow"));
+         const next={ArrowRight:value+1,ArrowLeft:value-1,Home:0,End:10}[event.key];
+         if(next!==undefined)aria.setAttribute("aria-valuenow",String(Math.max(0,Math.min(10,next))));
+       });
+     </script>`}));
+   await page.goto(origin+"/complex-controls");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+     {policyProfile:"universal",effectGate:createEffectGate()});
+   const results=[];
+   let observed;
+   const observe=async()=>{
+     observed=await ui.observe({view:"compact"});
+     assert.equal(observed.status,"OK");
+     results.push(observed);
+   };
+   await observe();
+   const ref=name=>{
+     const item=observed.data.items.find(item=>item.name===name);
+     assert.ok(item?.ref,name);
+     return item.ref;
+   };
+   const act=async(name,kind,args={})=>{
+     const result=await ui.act_ref({kind,revision:observed.data.revision,ref:ref(name),...args});
+     results.push(result);
+     return result;
+   };
+   for(let i=0;i<2;i++)assert.equal((await act("Edit widget","click")).status,"OK");
+   assert.deepEqual(await page.evaluate(()=>[events.click,events.dblclick]),[2,0]);
+   const double=await act("Edit widget","dblclick");
+   assert.equal(double.status,"OK");
+   assert.equal(double.data.outcome_facts.dispatched,true);
+   assert.deepEqual(await page.evaluate(()=>[events.click,events.dblclick]),[4,1]);
+
+   const context=await act("Widget options","contextclick");
+   assert.equal(context.status,"OK");
+   assert.equal(context.data.outcome_facts.menu_or_dialog_appeared,true);
+   await observe();
+   assert.ok(observed.data.items.some(item=>item.role==="menu"&&item.name==="Widget menu"));
+   assert.equal((await act("Widget options","contextclick")).data.outcome_facts.menu_or_dialog_appeared,false);
+
+   const drag=await act("First widget","drag",{target_ref:ref("Second widget")});
+   assert.equal(drag.status,"OK");
+   assert.equal(drag.data.outcome_facts.dispatched,true);
+   assert.deepEqual(await page.locator("#widgets button").allTextContents(),["Second widget","First widget"]);
+   assert.ok(await page.evaluate(()=>events.moves)>=7);
+   await observe();
+   const native=await act("Native source","drag",{target_ref:ref("Native target")});
+   assert.equal(native.status,"OK");
+   assert.equal(native.data.outcome_facts.drop_observed,true);
+   const [starts,drops]=await page.evaluate(()=>[events.starts,events.drops]);
+   assert.ok(starts===1||starts===2);
+   assert.equal(drops,1);
+   await page.mouse.move(12,12);
+   assert.equal(await page.evaluate(()=>events.buttons),0);
+
+   const move=page.mouse.move.bind(page.mouse);
+   let calls=0;
+   page.mouse.move=async(...args)=>{
+     if(++calls===3)throw Error("fixture move failure");
+     return move(...args);
+   };
+   try{
+     await observe();
+     assert.equal((await act("First widget","drag",{target_ref:ref("Second widget")})).status,"OUTCOME_UNVERIFIED");
+   }finally{page.mouse.move=move;}
+   await page.mouse.move(20,20);
+   assert.equal(await page.evaluate(()=>events.buttons),0);
+
+   for(const [name,value] of [["Range",5.5],["Threshold",7]]){
+     const slide=await act(name,"slide",{value});
+     assert.equal(slide.status,"OK");
+     assert.equal(slide.data.outcome_facts.value_confirmed,true);
+     assert.equal((await act(name,"slide",{value:11})).status,"INVALID_INPUT");
+   }
+   assert.equal(await page.locator("#range").inputValue(),"5.5");
+   assert.deepEqual(await page.evaluate(()=>events.range),[["input","5.5"],["change","5.5"]]);
+   assert.equal(await page.locator("#aria").getAttribute("aria-valuenow"),"7");
+   await page.locator("#range").evaluate(node=>{
+     node.addEventListener("change",()=>{node.value="5.5";},{once:true});
+   });
+   const reverted=await act("Range","slide",{value:8});
+   assert.equal(reverted.status,"OUTCOME_UNVERIFIED");
+   assert.equal(reverted.data.outcome_facts.value_confirmed,false);
+   assert.equal(await page.locator("#range").inputValue(),"5.5");
+   assert.deepEqual(await page.evaluate(()=>events.range.slice(2)),[["input","8"],["change","8"]]);
+
+   assert.ok(!observed.data.items.some(item=>item.name==="Private field"));
+   const former=ref("Editable setting");
+   await page.locator("#former").evaluate((node,value)=>{node.type="password";node.value=value;},canary);
+   for(const [kind,args] of [["dblclick",{}],["contextclick",{}],["slide",{value:1}],
+     ["drag",{target_ref:ref("First widget")}]]){
+     assert.deepEqual(await act("Editable setting",kind,args),{status:"STALE_REFERENCE"});
+   }
+   assert.deepEqual(await act("First widget","drag",{target_ref:former}),{status:"STALE_REFERENCE"});
+   assert.equal(await page.locator("#former").inputValue(),canary);
+   assert.equal(await page.locator("#secret").inputValue(),canary);
+   assert.equal(JSON.stringify(results).includes(canary),false);
+ }finally{await browser.close();}
+});

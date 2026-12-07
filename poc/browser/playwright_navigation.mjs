@@ -25,13 +25,15 @@ const witnessRoles=new Set(["heading","tab","region","status","columnheader","ro
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
-const actionFields={type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
+const complexRefActions=new Set(["dblclick","contextclick","drag","slide"]);
+const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[]),
     ...(input.kind==="press"&&Object.hasOwn(input,"modifiers")?["modifiers"]:[])])&&
   opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
   (input.kind!=="type"||typeof input.text==="string"&&input.text.length>0&&
     input.text.length<=2*refTypeMaxLength&&Array.from(input.text).length<=refTypeMaxLength)&&
+  (input.kind!=="drag"||opaque(input.target_ref))&&(input.kind!=="slide"||Number.isFinite(input.value))&&
   (input.kind!=="press"||validPress(input))&&(input.kind!=="check"||typeof input.checked==="boolean");
 // An approved document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
@@ -114,7 +116,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     exact(input,["kind","revision","ref","file_ids",...(Object.hasOwn(input,"drop")?["drop"]:[])])&&
       (!Object.hasOwn(input,"drop")||input.drop===true)&&opaque(input.revision)&&opaque(input.ref)&&
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
-    validAction(input)&&(!universal||universalRefActions.includes(input.kind));
+    validAction(input)&&(universal?universalRefActions.includes(input.kind):!complexRefActions.has(input.kind));
   const validateObserve=universal?validUniversalObserve:validObserve;
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
     observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
@@ -395,12 +397,213 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     return {expected:before===false?null:before+input.text};
   }
-  async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation){
+  const disposeHandles=handles=>Promise.allSettled(handles.map(handle=>handle.dispose()));
+  const visibleMenus=frame=>frame.getByRole("menu").or(frame.getByRole("dialog"))
+    .or(frame.getByRole("alertdialog")).filter({visible:true});
+  async function contextClick(frame,element,stillCurrent,actionTimeout,reservation){
+    const menus=visibleMenus(frame);
+    const before=await menus.elementHandles();
+    try{
+      const mark=await tracker?.begin();
+      if(!await stillCurrent())return null;
+      await element.click({button:"right",timeout:actionTimeout()});
+      const facts=await settleOutcome(mark,reservation);
+      facts.dispatched=true;
+      let after=[];
+      try{
+        after=await menus.elementHandles();
+        facts.menu_or_dialog_appeared=facts.document_changed?after.length>0:
+          await frame.evaluate(({before,after})=>after.some(node=>!before.includes(node)),{before,after});
+      }catch{facts.menu_or_dialog_appeared="unknown";}
+      finally{await disposeHandles(after);}
+      return facts;
+    }finally{await disposeHandles(before);}
+  }
+  const readSlider=element=>element.evaluate((node,selector)=>{
+    if(!node.isConnected||node.closest(selector))return null;
+    const number=(attribute,fallback)=>{
+      const value=node.getAttribute(attribute);
+      return value?.trim()?Number(value):fallback;
+    };
+    const native=node instanceof HTMLInputElement&&node.type==="range";
+    if(!native&&node.getAttribute("role")?.trim().split(/\s+/u)[0]!=="slider")return null;
+    let min=number(native?"min":"aria-valuemin",0),max=number(native?"max":"aria-valuemax",100);
+    if(native){
+      if(!Number.isFinite(min))min=0;
+      if(!Number.isFinite(max))max=100;
+      max=Math.max(min,max);
+    }
+    const now=native?node.valueAsNumber:number("aria-valuenow",NaN);
+    return [min,max,now].every(Number.isFinite)&&min<=max&&now>=min&&now<=max?{native,min,max,now}:null;
+  },credentialFields);
+  async function slideTo(value,initial,element,stillCurrent,actionTimeout){
+    const result={dispatched:false,tolerance:0,eventsConfirmed:true};
+    if(initial.native){
+      await element.focus({timeout:actionTimeout()});
+      if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
+      const watch=await element.evaluateHandle(node=>{
+        const events={input:false,change:false};
+        const record=event=>{events[event.type]=true;};
+        for(const type of ["input","change"])node.addEventListener(type,record,true);
+        return {stop(){
+          for(const type of ["input","change"])node.removeEventListener(type,record,true);
+          return events.input&&events.change;
+        }};
+      });
+      try{
+        if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
+        await element.fill(String(value),{timeout:actionTimeout()});
+        result.dispatched=true;
+      }finally{
+        result.eventsConfirmed=await watch.evaluate(state=>state.stop()).catch(()=>false);
+        await disposeHandles([watch]);
+      }
+      return result;
+    }
+    if(initial.now===value)return result;
+    const deadline=performance.now()+actionTimeout();
+    await element.focus({timeout:actionTimeout()});
+    let current=initial.now;
+    for(let step=0;step<64&&performance.now()<deadline;step++){
+      if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)break;
+      const increasing=value>current;
+      const key=value===initial.min?"Home":value===initial.max?"End":increasing?"ArrowRight":"ArrowLeft";
+      await page.keyboard.press(key);
+      result.dispatched=true;
+      const actual=await readSlider(element);
+      if(!actual||actual.native||actual.min!==initial.min||actual.max!==initial.max)break;
+      if(actual.now===value)break;
+      if(increasing?actual.now<=current:actual.now>=current)break;
+      if((increasing?actual.now>value:actual.now<value)&&key.startsWith("Arrow")){
+        result.tolerance=Math.abs(actual.now-current);
+        break;
+      }
+      current=actual.now;
+    }
+    return result;
+  }
+  // The handles stay pinned under the same observation while both centres are measured.
+  async function dragRef(source,target,actionTimeout,reservation){
+    const shown={surface:source.data.surface,ref:source.data.ref};
+    const current=async()=>await source.stillCurrent()&&await target.stillCurrent();
+    if(source.frame!==target.frame||!await current())return {status:"STALE_REFERENCE"};
+    if([source,target].some(entry=>!entry.locator||entry.data.role==="file"||!entry.data.enabled))
+      return {status:"CONTROL_NOT_READY"};
+    return leased(async()=>{
+      let watch,dispatched=false,mark;
+      let requested=false;
+      const onRequest=()=>{requested=true;};
+      const pointerDeadline=performance.now()+actionTimeout();
+      const expired=()=>performance.now()>=pointerDeadline;
+      const centre=box=>({x:box.x+box.width/2,y:box.y+box.height/2});
+      const hittable=entry=>entry.element.evaluate(node=>{
+        const box=node.getBoundingClientRect();
+        const hit=node.getRootNode().elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+        return hit&&node.contains(hit);
+      });
+      try{
+        await source.element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
+        if(!await current())return {status:"STALE_REFERENCE"};
+        const [fromBox,toBox]=await Promise.all([source,target].map(entry=>
+          entry.element.boundingBox({timeout:actionTimeout()})));
+        if(!fromBox||!toBox||!await hittable(source)||!await hittable(target))
+          return {status:"CONTROL_NOT_READY"};
+        const from=centre(fromBox),to=centre(toBox);
+        await page.mouse.move(from.x,from.y);
+        if(!await current())return {status:"STALE_REFERENCE"};
+        watch=await source.element.evaluateHandle((node,destination)=>{
+          const doc=node.ownerDocument;
+          const state={started:false,dropped:false,targetDropped:false,changed:false};
+          const isSource=event=>event.composedPath().includes(node);
+          const start=event=>{if(isSource(event))state.started=true;};
+          const drop=event=>{
+            state.dropped=true;
+            if(event.composedPath().includes(destination))state.targetDropped=true;
+          };
+          const observer=new MutationObserver(()=>{state.changed=true;});
+          for(const root of new Set([doc,node.getRootNode(),destination.getRootNode()]))
+            observer.observe(root,{subtree:true,childList:true,attributes:true,characterData:true});
+          doc.addEventListener("dragstart",start,true);
+          doc.addEventListener("drop",drop,true);
+          return {
+            read(){
+              if(observer.takeRecords().length)state.changed=true;
+              return {...state,draggable:node.draggable===true&&destination.isConnected};
+            },
+            stop(){
+              observer.disconnect();
+              doc.removeEventListener("dragstart",start,true);
+              doc.removeEventListener("drop",drop,true);
+            }
+          };
+        },target.element);
+        page.on("request",onRequest);
+        mark=await tracker?.begin();
+        if(!await current())return {status:"STALE_REFERENCE"};
+        const sameCentre=async(entry,point)=>{
+          const box=await entry.element.boundingBox({timeout:actionTimeout()});
+          if(!box)return false;
+          const next=centre(box);
+          return next.x===point.x&&next.y===point.y&&await hittable(entry);
+        };
+        if(!await sameCentre(source,from)||!await sameCentre(target,to))return {status:"CONTROL_NOT_READY"};
+        if(!await current())return {status:"STALE_REFERENCE"};
+        if(expired())return {status:"DEADLINE_REACHED"};
+        try{
+          await page.mouse.down();
+          for(let i=1;i<=8;i++){
+            if(expired())throw Error("Drag deadline reached");
+            await page.mouse.move(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8);
+          }
+          await new Promise(resolve=>setTimeout(resolve,50));
+        }finally{await page.mouse.up();}
+        dispatched=true;
+        let facts={...await settleOutcome(mark,reservation),dispatched};
+        const read=()=>watch.evaluate(state=>state.read()).catch(()=>null);
+        let events=await read();
+        const observedDocumentChange=()=>facts.document_changed&&page.evaluate(()=>performance.timeOrigin)
+          .then(epoch=>mark.origin!==null&&epoch!==mark.origin).catch(()=>false);
+        let documentChanged=await observedDocumentChange();
+        const changed=()=>events?.changed||events?.targetDropped||facts.dom_changed||facts.route_changed||documentChanged;
+        // A completed pointer sequence that started native DnD without a drop can use
+        // one native fallback, provided there was no other evidence of an effect.
+        const canFallBack=()=>events?.started&&!events.dropped&&events.draggable&&!changed()&&
+          !facts.document_changed&&!facts.loading&&!requested&&!expired();
+        if(canFallBack()&&await current()){
+          events=await read();
+          if(canFallBack()){
+            try{
+              await source.locator.dragTo(target.locator,{timeout:actionTimeout(),steps:8});
+            }catch(error){
+              await page.mouse.up();
+              throw error;
+            }
+            facts={...await settleOutcome(mark,reservation),dispatched};
+            documentChanged=await observedDocumentChange();
+            events=await read();
+          }
+        }
+        const outcome_facts={...facts,drag_started:events?.started??"unknown",drop_observed:events?.targetDropped??"unknown"};
+        return changed()?{status:"OK",data:{...shown,outcome:"DISPATCHED",outcome_facts}}:
+          {status:"OUTCOME_UNVERIFIED",data:{outcome_facts}};
+      }catch{
+        return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched}}};
+      }finally{
+        page.off("request",onRequest);
+        if(watch){
+          await watch.evaluate(state=>state.stop()).catch(()=>{});
+          await disposeHandles([watch]);
+        }
+      }
+    },shown,reservation);
+  }
+  async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame){
     const role=data.role,kind=input.kind;
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
     const applicable=["hover","scroll"].includes(kind)||(
-      kind==="click"?clickable.has(role)||data.clickable===true:kind==="fill"?fillable.has(role):
+      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||data.clickable===true:
+      kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
       kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
     if(!applicable)return unsupportedAction();
@@ -419,9 +622,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true}}}:{status:"STALE_REFERENCE"};
         if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"CONTROL_NOT_READY"};
-        const mark=await tracker?.begin();
-        let chosen,typed;
+        const slider=kind==="slide"?await readSlider(element):null;
+        if(kind==="slide"){
+          if(!slider)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
+          if(input.value<slider.min||input.value>slider.max)return {status:"INVALID_INPUT"};
+        }
+        const mark=kind==="contextclick"?null:await tracker?.begin();
+        let chosen,typed,slide,contextFacts;
+        if(complexRefActions.has(kind)&&!await stillCurrent())return {status:"STALE_REFERENCE"};
         if(kind==="click"||kind==="select")await element.click({timeout:actionTimeout()});
+        else if(kind==="dblclick")await element.dblclick({timeout:actionTimeout()});
+        else if(kind==="contextclick"){
+          contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation);
+          if(!contextFacts)return {status:"STALE_REFERENCE"};
+        }
+        else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
         else if(kind==="hover")await element.hover({timeout:actionTimeout()});
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
         else if(kind==="fill")await element.fill(input.text,{timeout:actionTimeout()});
@@ -432,9 +647,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
         else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
-        const facts=await settleOutcome(mark,reservation);
-        if(kind==="press"&&input.modifiers?.length)facts.dispatched=true;
+        const facts=contextFacts??await settleOutcome(mark,reservation);
+        if(kind==="press"&&input.modifiers?.length||kind==="dblclick")facts.dispatched=true;
         if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
+        if(kind==="slide"){
+          const actual=await stillCurrent()?await readSlider(element).catch(()=>null):null;
+          facts.dispatched=slide.dispatched;
+          facts.value_confirmed=actual&&actual.native===slider.native?
+            slide.eventsConfirmed&&Math.abs(actual.now-input.value)<=slide.tolerance:"unknown";
+          if(facts.value_confirmed!==true)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:facts}};
+        }
         if(kind==="type"){
           const confirmed=typed.expected===null||!await stillCurrent()?"unknown":
             await element.evaluate((node,{selector,expected})=>
@@ -459,8 +681,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return (node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement)&&node.value===expected;
         },input.text)||!await stillCurrent()))return {status:"OUTCOME_UNVERIFIED"};
         if(kind==="check"&&await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};
-        const outcome=(["click","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
-          kind==="scroll"?"IN_VIEW":(kind==="fill"||kind==="type")?"VALUE_CONFIRMED":kind==="check"?"STATE_CONFIRMED":
+        const outcome=(["click","dblclick","contextclick","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
+          kind==="scroll"?"IN_VIEW":(["fill","type","slide"].includes(kind))?"VALUE_CONFIRMED":kind==="check"?"STATE_CONFIRMED":
           kind==="choose"?"OPTION_CONFIRMED":tab?"TAB_SELECTED":"SELECTED";
         const shownAfter=scope();
         if(!shownAfter)return {status:"SURFACE_NOT_OBSERVED"};
@@ -472,7 +694,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           outcome,
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
       }catch{
-        return {status:"OUTCOME_UNVERIFIED",...(kind==="type"?{data:{outcome_facts:{value_confirmed:"unknown"}}}:{})};
+        return {status:"OUTCOME_UNVERIFIED",...(["type","slide"].includes(kind)?{data:{outcome_facts:{value_confirmed:"unknown"}}}:{})};
       }
     },shown,reservation);
   }
@@ -505,7 +727,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return downloadBrowserOriginal(checked,frame,current,data.surface,actionTimeout(),
           registeredSite?nativeSignIn:async()=>null);
       }
-      if(data.clickable&&!["click","hover"].includes(input.kind))return unsupportedAction();
+      if(input.kind==="drag"){
+        selectAllTarget=null;
+        const source={data,element,locator,frame,stillCurrent};
+        return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
+          navigationResult(()=>dragRef(source,target,actionTimeout,reservation),reservation,{unapprovedOnly:true}));
+      }
+      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
       if(input.kind==="upload"&&universal){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
@@ -622,8 +850,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           {surface:data.surface},reservation,true),reservation,{document:true});
       }
       if(!universal&&!effectGate)return unsupportedAction();
-      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation),reservation,{unapprovedOnly:true});
-    }):{status:"SURFACE_NOT_OBSERVED"},reservation,!universal||input.kind!=="download");
+      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame),reservation,{unapprovedOnly:true});
+    }):{status:"SURFACE_NOT_OBSERVED"},reservation,!universal||!["download","drag","slide"].includes(input.kind));
   }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();
