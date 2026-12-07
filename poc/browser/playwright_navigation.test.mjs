@@ -9,6 +9,96 @@ import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 const createDpNavigation=(page,origin,verify,options)=>
  createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
+function pointFixture(){
+ const origin="https://fixture.invalid";
+ const binding={viewport:{width:240,height:160},dpr:1,scroll:{x:0,y:0},documentId:1};
+ const state={hit:{node:{},control:{},inFrame:false,enabled:true},boxes:[],failMove:false},calls=[];
+ const handle=value=>({
+   evaluate:async(fn,arg)=>fn.name==="pointIdentity"?{role:"img",name:"Chart"}:
+     fn.name==="readProjection"?{safeName:true}:fn(value,arg?.value??arg),
+   value,getProperty:async name=>handle(value[name]),dispose:async()=>{}
+ });
+ const page={url:()=>origin+"/chart",ariaSnapshotJSON:async()=>[],
+   locator:()=>({count:async()=>state.boxes.length,
+     evaluateAll:async(fn)=>fn.name==="credentialGeometry"?state.boxes:4,
+     nth:i=>({boundingBox:async()=>state.boxes[i]})}),
+   evaluate:async fn=>fn.name==="pointBinding"?structuredClone(binding):0,
+   evaluateHandle:async(fn,args)=>{
+     if(!state.credentialNode)return handle(state.hit);
+     const prior=globalThis.document;
+     globalThis.document={elementFromPoint:()=>state.credentialNode};
+     try{return handle(fn(args));}
+     finally{globalThis.document=prior;}
+   },
+   mouse:{
+     move:async(x,y)=>{
+       calls.push(["move",x,y]);
+       if(state.failMove&&calls.some(call=>call[0]==="down"))throw Error("Renderer failed during the drag");
+     },
+     down:async()=>calls.push(["down"]),
+     up:async()=>calls.push(["up"])
+   }};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+   {policyProfile:"universal",effectGate:createEffectGate()});
+ const observe=async()=>({revision:(await ui.observe({view:"compact"})).data.revision,x:20,y:30,kind:"click"});
+ return {binding,state,calls,ui,observe};
+}
+
+test("point actions reject stale bindings and malformed or out-of-range points before dispatch",async()=>{
+ const {binding,ui,calls,observe}=pointFixture();
+ let point=await observe();
+ await observe();
+ const stale=async input=>{
+   const result=await ui.act_point(input);
+   assert.equal(result.status,"STALE_REFERENCE");
+   assert.match(result.data.hint,/reobserve/iu);
+ };
+ await stale(point);
+ for(const mutate of [
+   ()=>binding.viewport.width++,()=>binding.dpr++,()=>binding.scroll.y+=120,()=>binding.documentId++
+ ]){
+   point=await observe();
+   mutate();
+   await stale(point);
+ }
+ point=await observe();
+ for(const changes of [{kind:"scroll"},{x:3.5},{y:"2"},{frame:[]},{ref:point.revision},
+   {to:{x:2,y:2}},{kind:"drag"},{kind:"drag",to:{x:2,y:3,extra:true}},
+   {x:-1},{y:binding.viewport.height},{x:binding.viewport.width},{kind:"drag",to:{x:240,y:160}}])
+   assert.equal((await ui.act_point({...point,...changes})).status,"INVALID_INPUT",JSON.stringify(changes));
+ assert.deepEqual(calls,[]);
+});
+
+test("point actions refuse credential hits and overlay boxes without echoing data",async()=>{
+ const {state,ui,calls,observe}=pointFixture();
+ const point=await observe();
+ state.credentialNode={matches:selector=>selector.includes('input[type="password"]'),
+   closest:()=>null,getRootNode:()=>({}),value:"fixture-secret"};
+ assert.deepEqual(await ui.act_point(point),{status:"FORBIDDEN"});
+ delete state.credentialNode;
+ state.boxes=[{x:20,y:30,width:50,height:20}];
+ assert.deepEqual(await ui.act_point(point),{status:"FORBIDDEN"});
+ assert.deepEqual(calls,[]);
+});
+
+test("point drag releases the button after a failed move and batch dispatches without replay",async()=>{
+ const {state,ui,calls,observe}=pointFixture();
+ const point=await observe();
+ state.failMove=true;
+ const args={...point,kind:"drag",to:{x:100,y:110}};
+ const result=await ui.batch({steps:[{op:"act_point",args},{op:"act_point",args:point}]});
+ assert.equal(result.status,"OK");
+ assert.equal(result.data.stop_reason,"OUTCOME_UNVERIFIED");
+ assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["up"]]);
+ state.failMove=false;
+ calls.length=0;
+ const fresh=await observe();
+ const success=await ui.batch({steps:[{op:"act_point",args:{...fresh,kind:"hover"}}]});
+ assert.equal(success.data.complete,true);
+ assert.equal(success.data.results[0].data.outcome_facts.dispatched,true);
+ assert.deepEqual(calls,[["move",20,30]]);
+});
+
 test("universal snapshot projects a mixed page and refuses unavailable frame isolation",async()=>{
  const origin="https://fixture.invalid";
  let credential=false,enumerable=true;

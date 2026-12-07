@@ -467,3 +467,25 @@ test("browser_act_ref advertises and dispatches download for an observed image",
  assert.equal(observed.data.items[0].role,"img");
  assert.equal((await api.call("browser_act_ref",{kind:"download",revision,ref})).status,"OK");
 });
+
+test("browser_act_point routes to the selected page with only point arguments",async t=>{
+ const f=fixture(t);
+ const point={revision:randomUUID(),x:33,y:44,kind:"click"};
+ f.primaryBinding.ui.act_point=()=>assert.fail("Point routed to the primary page");
+ const other=fakeBinding("two");
+ let calls=0;
+ other.ui.act_point=args=>{
+   assert.deepEqual(args,point);
+   calls++;
+   return {status:"OK",data:{outcome:"DISPATCHED"}};
+ };
+ const api=await f.connect();
+ const route=await f.add(api,other);
+ const {tools}=await api.client.listTools();
+ const {inputSchema}=tools.find(tool=>tool.name==="browser_act_point");
+ assert.ok(inputSchema.properties.site_id);
+ assert.ok(inputSchema.properties.page_id);
+ assert.equal((await api.call("browser_act_point",{...point,...route})).status,"OK");
+ assert.equal((await api.call("browser_act_point",{...point,site_id:route.site_id,page_id:f.primaryPage()})).status,"ROUTE_UNAVAILABLE");
+ assert.equal(calls,1);
+});

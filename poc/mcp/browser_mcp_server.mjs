@@ -63,6 +63,9 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const instructions=browserFirst?[
    universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
    "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
+   ...(universal&&typeof browserUi.act_point==="function"?[
+     "For visual targets without a ref, use browser_act_point with CSS viewport coordinates from a capture or preview of the same observation revision."
+   ]:[]),
    ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
  ].join(" "):undefined;

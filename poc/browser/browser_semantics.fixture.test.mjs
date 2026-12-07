@@ -998,3 +998,148 @@ test("T12 complex ref actions use native events and verify observable outcomes",
    assert.equal(JSON.stringify(results).includes(canary),false);
  }finally{await browser.close();}
 });
+
+test("T12 point actions dispatch at exact CSS viewport coordinates at DPR 1 and 2",{timeout:45000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const canary="r20-c2-password-canary";
+ try{
+   for(const dpr of [1,2]){
+     const context=await browser.newContext({viewport:{width:540,height:400},deviceScaleFactor:dpr});
+     try{
+       const page=await context.newPage();
+       await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+         new URL(route.request().url()).pathname==="/child"?
+           '<button style="position:absolute;left:10px;top:10px" onclick="this.dataset.clicked=1">Frame control</button>':`
+         <!doctype html><meta charset="utf-8">
+         <style>
+           body {height:1400px;margin:0}
+           canvas {position:absolute;left:20px;top:140px;border:0}
+           #secret,#cover {position:absolute;left:350px;top:150px;width:100px;height:24px;box-sizing:border-box}
+           #cover {background:#bbb}
+           iframe {position:absolute;left:350px;top:210px;width:155px;height:90px;border:0}
+         </style>
+         <canvas width="280" height="160" aria-label="Chart"></canvas>
+         <form onsubmit="return false"><input id="secret" type="password" value="${canary}"></form>
+         <div id="cover" hidden>Overlay</div>
+         <iframe src="/child"></iframe>
+         <div style="position:absolute;left:20px;top:330px"><button>Save</button> <button>Reset</button> <button>Export</button> <button>Share</button></div>
+         <script>
+           const canvas=document.querySelector("canvas");
+           const ctx=canvas.getContext("2d"),box=canvas.getBoundingClientRect();
+           window.events=[];
+           for(const name of ["click","dblclick","contextmenu","pointermove","pointerdown","pointerup"]){
+             canvas.addEventListener(name,event=>{
+               if(name==="contextmenu"){
+                 event.preventDefault();
+                 const menu=document.createElement("div");
+                 menu.setAttribute("role","menu");
+                 menu.textContent="Chart menu";
+                 document.body.append(menu);
+               }
+               events.push([name,event.clientX,event.clientY,event.button,event.buttons]);
+               if(name==="click")ctx.fillRect(event.clientX-box.left,event.clientY-box.top,1,1);
+             });
+           }
+         </script>`}));
+       await page.goto(origin+"/point-controls");
+       assert.equal(await page.evaluate(()=>devicePixelRatio),dpr);
+       const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+         {policyProfile:"universal",effectGate:createEffectGate()});
+       const observe=async()=>{
+         const observed=await ui.observe({view:"compact"});
+         assert.equal(observed.status,"OK");
+         return observed.data.revision;
+       };
+       let revision=await observe();
+       const act=(kind,x,y,extra={})=>ui.act_point({revision,kind,x,y,...extra});
+       const events=()=>page.evaluate(()=>window.events);
+       for(const [kind,x,y,event] of [
+         ["click",46,163,"click"],["dblclick",69,173,"dblclick"],
+         ["contextclick",81,183,"contextmenu"],["hover",104,192,"pointermove"]
+       ]){
+         const result=await act(kind,x,y);
+         assert.equal(result.status,"OK",JSON.stringify(result));
+         assert.equal(result.data.outcome,"DISPATCHED");
+         assert.equal(result.data.outcome_facts.dispatched,true);
+         if(kind==="contextclick")assert.equal(result.data.outcome_facts.menu_or_dialog_appeared,true);
+         assert.equal(result.data.name,"Chart");
+         assert.deepEqual((await events()).filter(item=>item[0]===event).at(-1).slice(0,3),[event,x,y]);
+       }
+       assert.equal(await page.locator("canvas").evaluate(canvas=>
+         canvas.getContext("2d").getImageData(26,23,1,1).data[3]),255);
+       const drag=await act("drag",120,201,{to:{x:216,y:249}});
+       assert.equal(drag.status,"OK",JSON.stringify(drag));
+       const dragged=await events();
+       assert.deepEqual(dragged.filter(item=>item[0]==="pointerdown").at(-1),["pointerdown",120,201,0,1]);
+       assert.deepEqual(dragged.filter(item=>item[0]==="pointerup").at(-1),["pointerup",216,249,0,0]);
+       assert.ok(dragged.filter(item=>item[0]==="pointermove"&&item[4]===1).length>=7);
+
+       const refused=await act("click",363,160);
+       assert.deepEqual(refused,{status:"FORBIDDEN"});
+       await page.locator("#cover").evaluate(node=>{node.hidden=false;});
+       assert.deepEqual(await act("click",363,160),{status:"FORBIDDEN"});
+       assert.equal(await page.locator("#secret").inputValue(),canary);
+       const framed=await act("click",390,232);
+       assert.equal(framed.status,"OK",JSON.stringify(framed));
+       assert.equal(framed.data.in_frame,true);
+       assert.equal(framed.data.role,"button");
+       assert.equal(framed.data.name,"Frame control");
+       assert.equal(await page.frameLocator("iframe").getByRole("button").getAttribute("data-clicked"),"1");
+
+       const beforeScroll=await events();
+       await page.evaluate(()=>scrollTo(0,120));
+       assert.equal(await page.evaluate(()=>scrollY),120);
+       const stale=await act("click",45,67);
+       assert.equal(stale.status,"STALE_REFERENCE");
+       assert.match(stale.data.hint,/reobserve/iu);
+       assert.deepEqual(await events(),beforeScroll);
+       revision=await observe();
+       assert.equal((await act("click",45,67)).status,"OK");
+       assert.deepEqual((await events()).at(-1).slice(0,3),["click",45,67]);
+       await page.setViewportSize({width:510,height:400});
+       assert.equal((await act("click",46,67)).status,"STALE_REFERENCE");
+       assert.deepEqual((await events()).at(-1).slice(0,3),["click",45,67]);
+     }finally{await context.close();}
+   }
+ }finally{await browser.close();}
+});
+
+test("T12 point actions use the existing reviewed effect confirmation boundary",{timeout:20000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   const gate=createEffectGate();
+   let saves=0;
+   await page.route(origin+"/**",async route=>{
+     const request=route.request(),url=new URL(request.url());
+     if(url.pathname==="/save"){
+       const body=request.postDataBuffer();
+       if(!gate.allow({url,method:request.method(),body,fetchDest:"empty"}))return route.abort();
+       saves++;
+       return route.fulfill({status:200,body:"saved"});
+     }
+     return route.fulfill({contentType:"text/html",body:`
+       <!doctype html><button style="position:absolute;left:40px;top:40px"
+         onclick="fetch('/save',{method:'POST',body:'widget'}).then(r=>r.text()).then(text=>document.querySelector('output').textContent=text).catch(()=>{})">
+         Save widget
+       </button><output></output>`});
+   });
+   await page.goto(origin+"/effects");
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+   const click=async()=>{
+     const observation=await ui.observe({view:"compact"});
+     assert.equal(observation.status,"OK");
+     return ui.act_point({revision:observation.data.revision,x:64,y:49,kind:"click"});
+   };
+   const denied=await click();
+   assert.equal(denied.status,"EFFECT_BLOCKED",JSON.stringify(denied));
+   assert.equal(saves,0);
+   assert.equal(await page.locator("output").textContent(),"");
+   gate.grant({method:"POST",path:"/save",body:"widget"});
+   assert.equal((await click()).status,"OK");
+   assert.equal(saves,1);
+   assert.equal(await page.locator("output").textContent(),"saved");
+   assert.equal((await click()).status,"EFFECT_BLOCKED");
+   assert.equal(saves,1);
+ }finally{await browser.close();}
+});

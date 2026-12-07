@@ -119,6 +119,77 @@ function changes(previous,next){
 }
 
 const stale=()=>({status:"STALE_REFERENCE"});
+const stalePoint=()=>({status:"STALE_REFERENCE",data:{hint:"Reobserve the page and use a fresh viewport capture or preview."}});
+const pointBinding=()=>({
+ viewport:{width:innerWidth,height:innerHeight},dpr:devicePixelRatio,
+ scroll:{x:scrollX,y:scrollY},documentId:performance.timeOrigin
+});
+const coversPoint=(box,{x,y})=>box&&box.width>0&&box.height>0&&
+ x>=box.x&&y>=box.y&&x<box.x+box.width&&y<box.y+box.height;
+
+function pointHit({x,y,selector}){
+ let root=document,node,inFrame=false;
+ const parent=element=>element.assignedSlot??element.parentElement??element.getRootNode().host;
+ for(;;){
+   node=root.elementFromPoint(x,y);
+   if(!node)return {node:null,inFrame};
+   for(let ancestor=node;ancestor;ancestor=parent(ancestor))
+     if(ancestor.matches(selector))return {credential:true};
+   if(node.shadowRoot&&root!==node.shadowRoot){
+     const inner=node.shadowRoot.elementFromPoint(x,y);
+     if(inner&&inner!==node){root=node.shadowRoot;continue;}
+   }
+   if(!node.matches("iframe,frame"))break;
+   inFrame=true;
+   const child=node.contentDocument;
+   if(!child)break;
+   const box=node.getBoundingClientRect();
+   if(!box.width||!box.height||!node.offsetWidth||!node.offsetHeight)break;
+   const style=node.ownerDocument.defaultView.getComputedStyle(node);
+   x=(x-box.x)*node.offsetWidth/box.width-node.clientLeft-parseFloat(style.paddingLeft);
+   y=(y-box.y)*node.offsetHeight/box.height-node.clientTop-parseFloat(style.paddingTop);
+   if(x<0||y<0||x>=child.defaultView.innerWidth||y>=child.defaultView.innerHeight)break;
+   root=child;
+ }
+ let control=node;
+ for(let ancestor=node;ancestor;ancestor=parent(ancestor)){
+   if(ancestor.matches("button,a[href],area[href],input,textarea,select,[role]")){control=ancestor;break;}
+ }
+ return {node,control,inFrame,
+   enabled:!control.matches(":disabled")&&!control.closest('[aria-disabled="true"],[inert]')};
+}
+
+function pointIdentity({node,control},selector){
+ // Opaque frames have no safe local name. For readable targets, use only
+ // attributes and text that cannot inherit a credential field's value.
+ if(!node||node.matches("iframe,frame"))return {};
+ const role=control.getAttribute("role")?.trim().split(/\s+/u)[0]||
+   (control.matches("button,input[type=button],input[type=submit],input[type=reset]")?"button":
+    control.matches("a[href],area[href]")?"link":
+    control.matches("input[type=checkbox]")?"checkbox":
+    control.matches("input[type=radio]")?"radio":
+    control.matches("input[type=range]")?"slider":
+    control.matches("input,textarea")?"textbox":
+    control.matches("select")?"combobox":
+    control.matches("img")?"img":"generic");
+ const excluded=selector+", input, textarea, select, [contenteditable], [data-secret], [role=textbox], [hidden], [aria-hidden=true]";
+ const plainText=element=>{
+   if(!element||element.closest(excluded)||element.querySelector(excluded)||element.shadowRoot)return "";
+   const walker=element.ownerDocument.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+   let label="";
+   for(let text=walker.nextNode();text&&label.length<360;text=walker.nextNode())
+     if(!text.parentElement?.closest("script,style"))label+=" "+text.nodeValue.slice(0,360-label.length);
+   return label.trim();
+ };
+ const labelledBy=control.getAttribute("aria-labelledby")?.trim().split(/\s+/u).filter(Boolean)??[];
+ const labels=labelledBy.map(id=>plainText(control.getRootNode().getElementById(id)));
+ const explicit=control.getAttribute("aria-label")||control.getAttribute("alt")||control.getAttribute("title");
+ const name=labelledBy.length?(labels.every(Boolean)?labels.join(" "):""):
+   explicit||Array.from(control.labels??[],plainText).filter(Boolean).join(" ")||
+   (["button","link"].includes(role)?plainText(control):"");
+ return {role,name};
+}
+
 const adaptiveHint="use overview, rows, content or region";
 const domNodeCount=()=>document.querySelectorAll("*").length;
 const browserDiagnostics=new WeakMap();
@@ -180,6 +251,10 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  const stableIsolation=(before,after)=>before.entries.length===after.entries.length&&
    before.entries.every(({frame,path,count})=>after.entries.some(entry=>
      entry.frame===frame&&sameScope(entry.path,path)&&entry.count===count));
+ const readBinding=async()=>{
+   try{return await page.evaluate(pointBinding);}
+   catch{return null;}
+ };
  const readLimit=(items,start)=>{
    let end=start,total=0;
    while(end<items.length&&end-start<caps.nodes){
@@ -309,7 +384,8 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const isolation=await protectedView();
    if(isolation.denial)return isolation.denial;
    const {entries,count}=isolation;
-   const comparable=previous?.revision===since&&previous?.view===view&&previous.documentEpoch===documentEpoch&&
+   const binding=await readBinding();
+   const comparable=previous?.items&&previous.revision===since&&previous.view===view&&previous.documentEpoch===documentEpoch&&
      Date.now()<previous.expires&&sameScope(previous.observed,observed);
    const priorRefs=new Map(comparable?[...previous.refs].filter(([,value])=>value.path)
      .map(([ref,value])=>[refKey(value.ref,value.path),{...value,opaque:ref}]):[]);
@@ -322,6 +398,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      if(after.denial)return after.denial;
      if(!current())return {status:"SURFACE_NOT_OBSERVED"};
      if(!stableIsolation(isolation,after))return isolationUnavailable();
+     const sameBinding=sameScope(binding,await readBinding());
+     if(current()&&sameBinding)
+       active={revision,observed,documentEpoch,refs:new Map(),view,binding,expires:Date.now()+caps.ttlMs};
      return {status:"OK",data:{...observed,revision,view,items:[],truncated:true,reason,counts,
        credential_fields:count,next_cursor:null,hint:adaptiveHint,snapshot_ms:snapshotMs,
        ...(since===undefined?{}:{format:"full"})}};
@@ -480,7 +559,13 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        return verified.denial??{status:"SURFACE_NOT_OBSERVED"};
      }
    }
-   const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,expires:Date.now()+caps.ttlMs};
+   const sameBinding=sameScope(binding,await readBinding());
+   if(!current()){
+     release({refs});
+     return {status:"SURFACE_NOT_OBSERVED"};
+   }
+   const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,
+     binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
    let pageData={items,truncated};
    if(paged){
      state.pendingRefs=new Map(refs);
@@ -663,5 +748,70 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      throw error;
    }finally{await element?.dispose();}
  }
- return Object.freeze({observe,snapshot,resolve,invalidate});
+ async function resolvePoint({revision,x,y,to},scope,usePoint){
+   const state=active;
+   const valid=()=>active===state&&live(state,scope)&&state.revision===revision;
+   const binding=state?.binding;
+   const current=async()=>valid()&&!!binding?.viewport&&sameScope(binding,await readBinding())&&valid();
+   if(!await current())return stalePoint();
+   const source={x,y},points=to?[source,to]:[source];
+   if(points.some(point=>!coversPoint({x:0,y:0,...binding.viewport},point)))return {status:"INVALID_INPUT"};
+   const handles=[];
+   async function inspect(point,expected=null,pin=false){
+     if(!valid())return stalePoint();
+     const isolation=await protectedView();
+     if(isolation.denial)return isolation.denial;
+     for(const {locator,count,path} of isolation.entries){
+       if(!count)continue;
+       try{
+         if(!path.length&&(await locator.evaluateAll(credentialGeometry,count)).some(box=>coversPoint(box,point)))
+           return {status:"FORBIDDEN"};
+         // Native bounding boxes use top-frame CSS coordinates even for an
+         // opaque child frame. Keep fractional bounds for the overlay check.
+         for(let i=0;i<count;i++){
+           if(coversPoint(await locator.nth(i).boundingBox({timeout:caps.timeout}),point))
+             return {status:"FORBIDDEN"};
+         }
+       }catch{return isolationUnavailable();}
+     }
+     if(!await current())return stalePoint();
+     let hit;
+     try{
+       hit=await page.evaluateHandle(pointHit,{...point,selector:credentialFields});
+       const {credential,inFrame,enabled,same,found}=await hit.evaluate((value,previous)=>({
+         credential:value.credential,inFrame:value.inFrame,enabled:value.enabled,
+         same:!previous||value.node===previous.node&&value.control===previous.control&&value.inFrame===previous.inFrame,
+         found:!!value.node
+       }),expected);
+       if(credential)return {status:"FORBIDDEN"};
+       if(!await current()||!same)return stalePoint();
+       if(!found)return {status:"CONTROL_NOT_READY"};
+       if(!pin)return {in_frame:inFrame,enabled};
+       const nameData=await hit.evaluate(pointIdentity,credentialFields);
+       const control=await hit.getProperty("control");
+       let safeName;
+       try{
+         ({safeName}=await control.evaluate(readProjection,{selector:credentialFields,mixed:!!isolation.count}));
+       }finally{await control.dispose();}
+       const role=roles.has(nameData.role)||nameData.role==="generic"?nameData.role:undefined;
+       const name=safeName?clean(nameData.name):"";
+       const target=hit;
+       handles.push(target);
+       hit=null;
+       return {target,in_frame:inFrame,enabled,
+         ...(role?{role}:{}),...(name?{name}:{})};
+     }catch{return stalePoint();}
+     finally{await hit?.dispose().catch(()=>{});}
+   }
+   try{
+     const hits=[];
+     for(const point of points){
+       const hit=await inspect(point,null,true);
+       if(hit.status)return hit;
+       hits.push(hit);
+     }
+     return await usePoint({hits,inspect,stalePoint});
+   }finally{await Promise.allSettled(handles.map(handle=>handle.dispose()));}
+ }
+ return Object.freeze({observe,snapshot,resolve,resolvePoint,invalidate});
 }

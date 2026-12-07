@@ -1,7 +1,7 @@
 import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
-import {refPressKeys,refPressModifiers,refTypeMaxLength,universalRefActions} from "./universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
@@ -35,6 +35,11 @@ const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(in
     input.text.length<=2*refTypeMaxLength&&Array.from(input.text).length<=refTypeMaxLength)&&
   (input.kind!=="drag"||opaque(input.target_ref))&&(input.kind!=="slide"||Number.isFinite(input.value))&&
   (input.kind!=="press"||validPress(input))&&(input.kind!=="check"||typeof input.checked==="boolean");
+const pointCoordinates=({x,y})=>Number.isSafeInteger(x)&&Number.isSafeInteger(y);
+const validPointAction=input=>universalPointActions.includes(input?.kind)&&
+  exact(input,["kind","revision","x","y",...(input.kind==="drag"?["to"]:[])])&&
+  opaque(input.revision)&&pointCoordinates(input)&&
+  (input.kind!=="drag"||exact(input.to,["x","y"])&&pointCoordinates(input.to));
 // An approved document addressed without a product-specific surface name. An explicit path must be reviewed.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
 const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&input.surface==="page"&&
@@ -118,7 +123,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
     validAction(input)&&(universal?universalRefActions.includes(input.kind):!complexRefActions.has(input.kind));
   const validateObserve=universal?validUniversalObserve:validObserve;
-  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,
+  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPointAction,
     observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
@@ -400,6 +405,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const disposeHandles=handles=>Promise.allSettled(handles.map(handle=>handle.dispose()));
   const visibleMenus=frame=>frame.getByRole("menu").or(frame.getByRole("dialog"))
     .or(frame.getByRole("alertdialog")).filter({visible:true});
+  async function menuAppeared(frame,menus,before,documentChanged){
+    let after=[];
+    try{
+      after=await menus.elementHandles();
+      return documentChanged?after.length>0:
+        await frame.evaluate(({before,after})=>after.some(node=>!before.includes(node)),{before,after});
+    }catch{return "unknown";}
+    finally{await disposeHandles(after);}
+  }
   async function contextClick(frame,element,stillCurrent,actionTimeout,reservation){
     const menus=visibleMenus(frame);
     const before=await menus.elementHandles();
@@ -409,15 +423,87 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       await element.click({button:"right",timeout:actionTimeout()});
       const facts=await settleOutcome(mark,reservation);
       facts.dispatched=true;
-      let after=[];
-      try{
-        after=await menus.elementHandles();
-        facts.menu_or_dialog_appeared=facts.document_changed?after.length>0:
-          await frame.evaluate(({before,after})=>after.some(node=>!before.includes(node)),{before,after});
-      }catch{facts.menu_or_dialog_appeared="unknown";}
-      finally{await disposeHandles(after);}
+      facts.menu_or_dialog_appeared=await menuAppeared(frame,menus,before,facts.document_changed);
       return facts;
     }finally{await disposeHandles(before);}
+  }
+  async function actPoint(input,reservation=null){
+    if(!validPointAction(input))return invalid();
+    if(!universal&&!effectGate)return unsupportedAction();
+    const {x,y,kind,to}=input;
+    return run(()=>semantics.resolvePoint(input,scope,async({hits,inspect,stalePoint})=>{
+      const [source,destination]=hits;
+      const shown={...scope(),in_frame:source.in_frame||destination?.in_frame===true,
+        ...(source.role?{role:source.role}:{}),...(source.name?{name:source.name}:{})};
+      const generation=clientGeneration;
+      const deadline=performance.now()+budget(timeout,reservation);
+      const check=async(point,hit)=>{
+        const result=await inspect(point,hit?.target);
+        if(generation!==clientGeneration)return stalePoint();
+        if(result.status)return result;
+        if(kind!=="hover"&&result.enabled===false)return {status:"CONTROL_NOT_READY"};
+        return performance.now()>=deadline?{status:"DEADLINE_REACHED"}:null;
+      };
+      const move=point=>page.mouse.move(point.x,point.y);
+      const unverified=()=>({status:"OUTCOME_UNVERIFIED"});
+      const press=async(options,whilePressed)=>{
+        try{
+          await page.mouse.down(options);
+          await whilePressed?.();
+        }finally{await page.mouse.up(options);}
+      };
+      return leased(async()=>{
+        selectAllTarget=null;
+        let menus,frame,before=[];
+        try{
+          if(kind==="contextclick"){
+            const node=await source.target.getProperty("node");
+            try{
+              frame=await node.ownerFrame?.();
+              // Opaque frames expose only their owner element.
+              if(frame&&(!source.in_frame||frame!==page.mainFrame())){
+                menus=visibleMenus(frame);
+                before=await menus.elementHandles();
+              }
+            }finally{await node.dispose();}
+          }
+          const mark=await tracker?.begin();
+          const denied=await check(input,source)??(to?await check(to,destination):null);
+          if(denied)return denied;
+          await move(input);
+          if(kind!=="hover"){
+            // Moving can open a menu or displace the target before the first
+            // button event. Check the point again with the pointer in place.
+            const changed=await check(input,source)??(to?await check(to,destination):null);
+            if(changed)return changed;
+            if(kind==="drag"){
+              await press(undefined,async()=>{
+                for(let step=1;step<=8;step++){
+                  const point={x:x+(to.x-x)*step/8,y:y+(to.y-y)*step/8};
+                  if(await check(point,step===8?destination:null))throw Error("Drag point changed");
+                  await move(point);
+                }
+                if(await check(to,destination))throw Error("Drag destination changed");
+              });
+            }else{
+              await press({button:kind==="contextclick"?"right":"left",clickCount:1});
+              if(kind==="dblclick"){
+                if(await check(input,source))return unverified();
+                await press({button:"left",clickCount:2});
+              }
+            }
+          }
+          const facts={...await settleOutcome(mark,reservation),dispatched:true};
+          if(kind==="contextclick")facts.menu_or_dialog_appeared=menus?
+            await menuAppeared(frame,menus,before,facts.document_changed):"unknown";
+          const after=scope();
+          if(!after)return unverified();
+          return {status:"OK",data:{...shown,...after,outcome:"DISPATCHED",
+            ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
+        }catch{return unverified();}
+        finally{await disposeHandles(before);}
+      },shown,reservation);
+    }),reservation);
   }
   const readSlider=element=>element.evaluate((node,selector)=>{
     if(!node.isConnected||node.closest(selector))return null;
@@ -1090,7 +1176,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{return {status:"UPSTREAM_ERROR"};}
   }
   const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
-  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,observe,capture,...objectTool});
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,...(universal?{act_point:actPoint}:{}),observe,capture,...objectTool});
   async function batch(input){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
@@ -1114,7 +1200,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{batchReservation=null;}
   }
   return Object.freeze({
-    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,ready,observe,navigate,batch,clearClientState,...objectTool,
+    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,...objectTool,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

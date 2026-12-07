@@ -291,7 +291,7 @@ test("approved download artifacts keep original text bytes and reject wrong scop
 test("universal listing is product-agnostic and the reviewed listing preserves the catalog with updated artifact delivery",async()=>{
  const ok=async()=>({status:"OK"});
  const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:ok};
- const operations=["snapshot","observe","inspect_ref","act_ref","navigate","ready","inspect_object",
+ const operations=["snapshot","observe","inspect_ref","act_ref","act_point","navigate","ready","inspect_object",
    "search_events","count_events","preview_query","preview","post_install_audit","click","select","hover",
    "wait","fill","search","keypress","scroll","capture","batch"];
  const browserUi=Object.fromEntries(operations.map(operation=>[operation,ok]));
@@ -309,7 +309,7 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       "3279c45694ac4d739ae609c2e15a199b61865014c8814f10ce1537a14c7deea0");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
-      "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_navigate","browser_ready",
+      "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",
       "browser_preview","browser_scroll","browser_capture","browser_batch"]);
     assert.doesNotMatch(JSON.stringify(tools),/dashboard|content_search|threat_hunting|inspect_object|reviewed|effect_id|request_upload|\bDP\b/iu);
     assert.doesNotMatch(client.getInstructions(),/\bDP\b|Native operations/u);
@@ -351,6 +351,20 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       {kind:"press",key:"v",modifiers:["Meta","Shift"]}
     ])assert.equal(validateAction({...ref,...action}).valid,false,JSON.stringify(action));
     const validateBatch=new AjvJsonSchemaValidator().getValidator(tool("batch").inputSchema);
+    const validatePoint=new AjvJsonSchemaValidator().getValidator(tool("act_point").inputSchema);
+    const point={revision:token,x:10,y:20};
+    for(const action of [{kind:"click"},{kind:"hover"},{kind:"dblclick"},{kind:"contextclick"},{kind:"drag",to:{x:50,y:70}}]){
+      const args={...point,...action};
+      assert.equal(validatePoint(args).valid,true,action.kind);
+      assert.equal(validateBatch({steps:[{op:"act_point",args}]}).valid,true,action.kind);
+    }
+    for(const action of [{kind:"press"},{kind:"click",x:1.5},{kind:"click",y:"2"},{kind:"drag"},
+      {kind:"drag",to:{x:10,y:2.5}},{kind:"drag",to:{x:10,y:20,extra:true}},{kind:"hover",to:{x:10,y:20}},
+      {kind:"click",frame:[]},{kind:"click",ref:token}]){
+      const args={...point,...action};
+      assert.equal(validatePoint(args).valid,false,JSON.stringify(args));
+      assert.equal(validateBatch({steps:[{op:"act_point",args}]}).valid,false,JSON.stringify(args));
+    }
     for(const action of [{kind:"dblclick"},{kind:"contextclick"},{kind:"drag",target_ref:token},{kind:"slide",value:3}]){
       const step={op:"act_ref",args:{...ref,...action}};
       assert.equal(validateBatch({steps:[step]}).valid,true,action.kind);
