@@ -10,17 +10,22 @@ import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 const createDpNavigation=(page,origin,verify,options)=>
  createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
 
-function pointFixture(){
+function pointFixture({framed=false}={}){
  const origin="https://fixture.invalid";
  const binding={viewport:{width:240,height:160},dpr:1,scroll:{x:0,y:0},documentId:1};
- const state={hit:{node:{},control:{},inFrame:false,enabled:true},boxes:[],failMove:false},calls=[];
+ const child={childFrames:()=>[],locator:()=>({count:async()=>0})};
+ const children=framed?[child]:[];
+ const main={childFrames:()=>children};
+ const state={hit:{node:{},control:{},inFrame:framed,enabled:true},boxes:[],failMove:false},calls=[];
  const handle=value=>({
    evaluate:async(fn,arg)=>fn.name==="pointIdentity"?{role:"img",name:"Chart"}:
      fn.name==="readProjection"?{safeName:true}:fn(value,arg?.value??arg),
+   asElement:()=>({contentFrame:async()=>null,ownerFrame:async()=>child}),
    value,getProperty:async name=>handle(value[name]),dispose:async()=>{}
  });
- const page={url:()=>origin+"/chart",ariaSnapshotJSON:async()=>[],
-   locator:()=>({count:async()=>state.boxes.length,
+ const page=Object.assign(new EventEmitter(),{url:()=>origin+"/chart",ariaSnapshotJSON:async()=>[],
+   mainFrame:()=>main,frames:()=>[main,...children],
+   locator:selector=>({count:async()=>selector==="iframe, frame"?children.length:state.boxes.length,
      evaluateAll:async(fn)=>fn.name==="credentialGeometry"?state.boxes:4,
      nth:i=>({boundingBox:async()=>state.boxes[i]})}),
    evaluate:async fn=>fn.name==="pointBinding"?structuredClone(binding):0,
@@ -38,11 +43,11 @@ function pointFixture(){
      },
      down:async()=>calls.push(["down"]),
      up:async()=>calls.push(["up"])
-   }};
+   }});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
    {policyProfile:"universal",effectGate:createEffectGate()});
  const observe=async()=>({revision:(await ui.observe({view:"compact"})).data.revision,x:20,y:30,kind:"click"});
- return {binding,state,calls,ui,observe};
+ return {binding,state,calls,ui,observe,page,child,children};
 }
 
 test("point actions reject stale bindings and malformed or out-of-range points before dispatch",async()=>{
@@ -68,6 +73,20 @@ test("point actions reject stale bindings and malformed or out-of-range points b
    {x:-1},{y:binding.viewport.height},{x:binding.viewport.width},{kind:"drag",to:{x:240,y:160}}])
    assert.equal((await ui.act_point({...point,...changes})).status,"INVALID_INPUT",JSON.stringify(changes));
  assert.deepEqual(calls,[]);
+});
+
+test("framed point actions require the hit document and tolerate unrelated frame navigation",async()=>{
+ const {page,child,children,ui,calls,observe}=pointFixture({framed:true});
+ const point={...await observe(),kind:"hover"};
+ const ad={childFrames:()=>[],locator:()=>({count:async()=>0})};
+ children.push(ad);
+ page.emit("frameattached",ad);
+ page.emit("framenavigated",ad);
+ assert.equal((await ui.act_point(point)).status,"OK");
+ assert.deepEqual(calls,[["move",20,30]]);
+ page.emit("framenavigated",child);
+ assert.equal((await ui.act_point(point)).status,"STALE_REFERENCE");
+ assert.deepEqual(calls,[["move",20,30]]);
 });
 
 test("point actions refuse credential hits and overlay boxes without echoing data",async()=>{
@@ -846,7 +865,7 @@ function resolutionFixture(){
    locator(selector){
      if(selector==="iframe, frame")return {count:async()=>children.length};
      if(selector==="aria-ref=e1")return {elementHandle:async()=>({
-       contentFrame:async()=>children[0],dispose:async()=>{}
+       contentFrame:async()=>children.find(frame=>frame.locator("aria-ref=f1e2").elementHandle),dispose:async()=>{}
      })};
      const control=refs.find(entry=>selector==="aria-ref="+entry.ref);
      if(!control)return {count:async()=>0};
@@ -856,7 +875,8 @@ function resolutionFixture(){
          matches:()=>control.credential===true,closest:()=>null,getAttribute:()=>null,
          hasAttribute:()=>false,getRootNode:()=>({})
        },args),
-       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,dispose:async()=>{}
+       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,
+       waitForElementState:async()=>{},dispose:async()=>{}
      };
      return {
        count:async()=>control.matches??1,isVisible:async()=>true,elementHandle:async()=>element,
@@ -866,18 +886,21 @@ function resolutionFixture(){
      };
    }
  });
- const child=makeFrame([controls[1]]),main=makeFrame([controls[0]],[child]);
+ const child=makeFrame([controls[1]]),children=[child],main=makeFrame([controls[0]],children);
  // Main-frame locators belong to Page, but their handles belong to Frame.
- const page={
-   url:()=>adaptiveOrigin+"/home",mainFrame:()=>main,frames:()=>[main,child],
+ let url=adaptiveOrigin+"/home";
+ const page=Object.assign(new EventEmitter(),{
+   url:()=>url,mainFrame:()=>main,frames:()=>[main,...children],
    locator:main.locator.bind(main),evaluate:async()=>nodes,
    async ariaSnapshotJSON(){
      snapshots++;
      const toNode=control=>({role:control.role,name:control.name,ref:control.ref,box,url:control.href});
-     return [toNode(controls[0]),{role:"iframe",ref:"e1",children:[toNode(controls[1])]}];
+     return [toNode(controls[0]),...(children.includes(child)?
+       [{role:"iframe",ref:"e1",children:[toNode(controls[1])]}]:[])];
    }
- };
- return {page,controls,resize:value=>{nodes=value;},snapshots:()=>snapshots};
+ });
+ return {page,controls,main,child,children,changeUrl:value=>{url=value;},
+   resize:value=>{nodes=value;},snapshots:()=>snapshots};
 }
 
 test("resolveMode validates options and selects snapshot or fast at the live dense boundary",async()=>{
@@ -1226,4 +1249,177 @@ test("late frames are rescanned and unreadable credential isolation fails closed
      assert.equal(result.mask.length,2);
    }
  }
+});
+
+test("universal frame events stale only dependent refs, while main navigation stales all refs",async()=>{
+ for(const mode of ["fast","snapshot"]){
+   const {page,main,child,children,changeUrl}=resolutionFixture();
+   const ui=adaptiveUi(page,{resolveMode:mode});
+   const observe=async()=>{
+     const result=await ui.observe({view:"interactive"});
+     assert.equal(result.status,"OK");
+     const {revision,items}=result.data;
+     return items.map(({ref})=>({revision,ref}));
+   };
+   const [mainRef,childRef]=await observe();
+   const inspect=async(ref,status)=>assert.equal((await ui.inspect_ref(ref)).status,status);
+   const ad={childFrames:()=>[],locator:()=>({count:async()=>0})};
+   children.unshift(ad);
+   page.emit("frameattached",ad);
+   await inspect(mainRef,"OK");
+   assert.equal((await ui.act_ref({...mainRef,kind:"wait"})).status,"OK");
+   await inspect(childRef,"OK");
+   page.emit("framenavigated",ad);
+   await inspect(mainRef,"OK");
+   children.shift();
+   page.emit("framedetached",ad);
+   await inspect(mainRef,"OK");
+
+   page.emit("framenavigated",child);
+   await inspect(childRef,"STALE_REFERENCE");
+   await inspect(mainRef,"OK");
+   const [,newChildRef]=await observe();
+   children.pop();
+   page.emit("framedetached",child);
+   await inspect(newChildRef,"STALE_REFERENCE");
+   const [beforeHistory]=await observe();
+   changeUrl(adaptiveOrigin+"/home#history");
+   page.emit("framenavigated",main);
+   await inspect(beforeHistory,"STALE_REFERENCE");
+   const [beforeReload]=await observe();
+   page.emit("framenavigated",main);
+   await inspect(beforeReload,"STALE_REFERENCE");
+ }
+});
+
+function scanFixture(onOwners){
+ const page=new EventEmitter(),children=[];
+ const main={childFrames:()=>children};
+ const frame=(count=0)=>({
+   scans:0,childFrames:()=>[],
+   locator(selector){return {count:async()=>{
+     if(selector!==credentialFields)return 0;
+     this.scans++;
+     return typeof count==="function"?count():count;
+   }};}
+ });
+ Object.assign(page,{mainFrame:()=>main,frames:()=>[main,...children],locator:selector=>({
+   count:async()=>{
+     if(selector===credentialFields)return 0;
+     onOwners?.();
+     return children.length;
+   }
+ })});
+ return {page,main,children,frame};
+}
+
+test("frame scan retries additions and reuses stable frame proofs",async()=>{
+ let additions=0;
+ const {page,children,frame}=scanFixture(()=>{
+   if(additions++<5)children.push(frame(1));
+ });
+ children.push(frame());
+ const result=await protectedBrowserView(page,{universal:true});
+ assert.equal(result.denial,undefined);
+ assert.equal(result.count,5);
+ assert.equal(result.mask.length,7);
+ assert.deepEqual(result.entries.slice(1).map(entry=>entry.frame),children);
+ assert.ok(children.every(child=>child.scans===1));
+});
+
+test("frame scan rejects a credential frame attached after the topology snapshot",async()=>{
+ const {page,main,children,frame}=scanFixture();
+ const late=frame(1);
+ let reads=0;
+ // Read 1 is the scan topology, read 2 the post-count snapshot, read 3 the final proof.
+ main.childFrames=()=>{
+   if(++reads===3)children.push(late);
+   return children;
+ };
+ const result=await protectedBrowserView(page,{universal:true});
+ assert.equal(result.denial,undefined);
+ assert.equal(result.count,1);
+ assert.ok(result.entries.some(entry=>entry.frame===late));
+});
+
+test("frame scan fails closed on persistent churn and a stalled count",async()=>{
+ const {page,children,frame}=scanFixture(()=>children.push(frame()));
+ const unavailable={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
+ assert.deepEqual((await protectedBrowserView(page,{universal:true})).denial,unavailable);
+ const stalled=scanFixture();
+ stalled.children.push(frame(()=>new Promise(()=>{})));
+ assert.deepEqual((await protectedBrowserView(stalled.page,{universal:true})).denial,unavailable);
+});
+
+test("frame scan drops a detached frame and invalidates a navigated frame proof",async()=>{
+ let round=0;
+ const {page,children,frame}=scanFixture(()=>{
+   if(++round===2)page.emit("framenavigated",navigating);
+ });
+ const navigating=frame(()=>round<2?0:1);
+ const detaching=frame(()=>{
+   children.pop();
+   page.emit("framedetached",detaching);
+   throw Error("Frame detached");
+ });
+ children.push(navigating,detaching);
+ const result=await protectedBrowserView(page,{universal:true});
+ assert.equal(result.denial,undefined);
+ assert.equal(result.count,1);
+ assert.equal(navigating.scans,2);
+ assert.ok(!result.entries.some(entry=>entry.frame===detaching));
+});
+
+test("interactive bracket preserves main controls only when late frame isolation is proven",async()=>{
+ for(const mode of ["empty","credential","unreadable","navigated","detached"]){
+   const {page,children,frame}=scanFixture();
+   const late=frame(()=>{
+     if(mode==="unreadable")throw Error("Frame unreadable");
+     return Number(mode==="credential"||mode==="navigated");
+   });
+   const existing=frame(()=>Number(existing.changed));
+   existing.changed=false;
+   if(mode==="navigated"||mode==="detached")children.push(existing);
+   Object.assign(page,{url:()=>adaptiveOrigin+"/home",evaluate:async()=>3,
+     ariaSnapshotJSON:async()=>{
+       if(mode==="navigated"){
+         existing.changed=true;
+         page.emit("framenavigated",existing);
+       }else if(mode==="detached"){
+         children.pop();
+         page.emit("framedetached",existing);
+       }else{
+         children.push(late);
+         page.emit("frameattached",late);
+       }
+       return [{role:"button",name:"Main",ref:"e1",box:{x:1,y:2,width:80,height:24}}];
+     }});
+   const result=await adaptiveUi(page,{resolveMode:"snapshot"}).observe({view:"interactive"});
+   if(mode==="empty"||mode==="detached"){
+     assert.equal(result.status,"OK");
+     assert.equal(result.data.items[0].name,"Main");
+     assert.ok(result.data.items[0].ref);
+   }else assert.deepEqual(result,{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+ }
+});
+
+test("interactive projection drops items from a frame lost before the closing scan",async()=>{
+ const {page,child,children}=resolutionFixture();
+ const locator=page.locator;
+ let ownerChecks=0;
+ page.locator=selector=>{
+   const original=locator(selector);
+   if(selector!=="iframe, frame")return original;
+   return {count:async()=>{
+     if(++ownerChecks===2){
+       children.pop();
+       page.emit("framedetached",child);
+     }
+     return original.count();
+   }};
+ };
+ const result=await adaptiveUi(page,{resolveMode:"snapshot"}).observe({view:"interactive"});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.items.map(({name})=>name),["Main"]);
+ assert.equal(result.data.truncated,true);
 });

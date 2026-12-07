@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from "node:crypto";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
-import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,frameVersion,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
 // URLs, raw markup, or frame identifiers. A pinned document ref is private.
@@ -283,9 +283,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  }
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
- page.on?.("framenavigated",invalidate);
- page.on?.("frameattached",invalidate);
- page.on?.("framedetached",invalidate);
+ const main=page.mainFrame?.()??page;
+ if(universal)frameVersion(page,main);
+ const frameChanged=frame=>{
+   if(!universal||!frame||frame===main)invalidate();
+ };
+ for(const event of ["framenavigated","frameattached","framedetached"])page.on?.(event,frameChanged);
  const protectedView=(overview=false)=>protectedBrowserView(page,{approvedFrame,universal,overview,loginDominanceK,mainStatus});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
  const refKey=(ref,path)=>path.join(".")+"/"+ref;
@@ -293,9 +296,21 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
 
  const inScope=(state,scope)=>state?.documentEpoch===epoch&&sameScope(scope(),state.observed);
  const live=(state,scope)=>inScope(state,scope)&&Date.now()<state.expires;
- const stableIsolation=(before,after)=>before.entries.length===after.entries.length&&
-   before.entries.every(({frame,path,count})=>after.entries.some(entry=>
-     entry.frame===frame&&sameScope(entry.path,path)&&entry.count===count));
+ const sameEntry=(left,right)=>left&&right&&left.frame===right.frame&&left.version===right.version&&
+   (universal||sameScope(left.path,right.path))&&left.count===right.count;
+ const proofCurrent=entry=>!universal||frameVersion(page,entry.frame)===entry.version;
+ const stableIsolation=(before,after,dependencies=[])=>{
+   const earlier=new Map(before.entries.map(entry=>[entry.frame,entry]));
+   const later=new Map(after.entries.map(entry=>[entry.frame,entry]));
+   if(!universal)return earlier.size===later.size&&before.entries.every(entry=>sameEntry(entry,later.get(entry.frame)));
+   // A new or navigated document can be ignored only after the second
+   // scan proves it has no credential fields and no data from it was projected.
+   return after.entries.every(entry=>!entry.count||sameEntry(earlier.get(entry.frame),entry))&&
+     before.entries.every(entry=>!entry.count||sameEntry(entry,later.get(entry.frame)))&&
+     [...dependencies].every(entry=>sameEntry(entry,later.get(entry.frame)));
+ };
+ const selectionCurrent=selected=>!universal||!selected?.frame||proofCurrent(selected);
+ const projectionCurrent=state=>!state.dependencies||[...state.dependencies].every(proofCurrent);
  const readBinding=async()=>{
    try{return await page.evaluate(pointBinding);}
    catch{return null;}
@@ -335,11 +350,11 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const context={observed:scope(),documentEpoch:epoch,expires:Date.now()+caps.ttlMs};
    const isolation=await protectedView(view==="overview");
    if(isolation.denial)return isolation.denial;
-   const finish=async()=>{
+   const finish=async(dependencies)=>{
      const after=await protectedView(view==="overview");
      if(after.denial)return after.denial;
      if(!inScope(context,scope))return {status:"SURFACE_NOT_OBSERVED"};
-     if(!stableIsolation(isolation,after))return isolationUnavailable();
+     if(!stableIsolation(isolation,after,dependencies))return isolationUnavailable();
      return null;
    };
    const counts={credential_fields:isolation.count};
@@ -349,10 +364,11 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
      const mark=await mutationProbe?.();
      if(mark&&!sameMutation(mark,state.mark))return stale();
-     if(!stableIsolation(state.isolation,isolation))return stale();
-     const denial=await finish();
+     if(!projectionCurrent(state)||!stableIsolation(state.isolation,isolation,state.dependencies))return stale();
+     if(mark&&!sameMutation(mark,await mutationProbe()))return stale();
+     const denial=await finish(state.dependencies);
      if(denial)return denial;
-     if(!live(state,scope)||mark&&!sameMutation(mark,await mutationProbe()))return stale();
+     if(!live(state,scope)||!projectionCurrent(state))return stale();
      return {status:"OK",data:{...shown,revision:state.revision,credential_fields:isolation.count,
        ...interactivePage(state,state.next)}};
    }
@@ -401,7 +417,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      if(!live(previous,scope)||revision!==previous.revision)return stale();
      source=previous.source;
    }
-   const sourceCurrent=()=>!source||active===source.state&&live(source.state,scope);
+   const sourceCurrent=()=>!source||active===source.state&&live(source.state,scope)&&selectionCurrent(source.selected);
    if(source){
      if(!sourceCurrent())return stale();
      target=refLocator(source.selected.ref,source.selected.frame);
@@ -434,23 +450,24 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const isolation=await protectedView();
    if(isolation.denial)return isolation.denial;
    const {entries,count}=isolation;
+   const pointFrames=universal?new Map(entries.map(({frame,version})=>[frame,version])):null;
    const binding=await readBinding();
    const comparable=previous?.items&&previous.revision===since&&previous.view===view&&previous.documentEpoch===documentEpoch&&
-     Date.now()<previous.expires&&sameScope(previous.observed,observed);
-   const priorRefs=new Map(comparable?[...previous.refs].filter(([,value])=>value.path)
+     Date.now()<previous.expires&&sameScope(previous.observed,observed)&&projectionCurrent(previous);
+   const priorRefs=new Map(comparable?[...previous.refs].filter(([,value])=>value.path&&selectionCurrent(value))
      .map(([ref,value])=>[refKey(value.ref,value.path),{...value,opaque:ref}]):[]);
    const current=()=>epoch===documentEpoch&&sameScope(scope(),observed);
    const counts=universal?{dom_nodes:await page.evaluate(domNodeCount),credential_fields:count}:null;
    let snapshotMs=0;
    const fallback=async reason=>{
      recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
+     const sameBinding=sameScope(binding,await readBinding());
      const after=await protectedView();
      if(after.denial)return after.denial;
      if(!current())return {status:"SURFACE_NOT_OBSERVED"};
      if(!stableIsolation(isolation,after))return isolationUnavailable();
-     const sameBinding=sameScope(binding,await readBinding());
      if(current()&&sameBinding)
-       active={revision,observed,documentEpoch,refs:new Map(),view,binding,expires:Date.now()+caps.ttlMs};
+       active={revision,observed,documentEpoch,refs:new Map(),view,binding,pointFrames,expires:Date.now()+caps.ttlMs};
      return {status:"OK",data:{...observed,revision,view,items:[],truncated:true,reason,counts,
        credential_fields:count,next_cursor:null,hint:paged?interactiveHint:adaptiveHint,snapshot_ms:snapshotMs,
        ...(since===undefined?{}:{format:"full"})}};
@@ -493,16 +510,22 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      return true;
    };
    const byFrame=new Map(entries.map(entry=>[entry.frame,entry]));
+   const itemEntries=new Map();
    try{
      await Promise.all(entries.map(async entry=>{
        entry.boxes=entry.count?await entry.locator.evaluateAll(credentialGeometry,caps.nodes):[];
      }));
    }catch{return isolationUnavailable();}
-   for(const {path,boxes,count:fieldCount} of entries){
+   for(const entry of entries){
+     const {path,boxes,count:fieldCount}=entry;
      if(fieldCount>boxes.length)truncated=true;
      for(const box of boxes){
        const bounds=geometry(box);
-       if(bounds&&!append({role:"textbox",credential:true,box:bounds,...frameField(path)}))break;
+       if(bounds){
+         const item={role:"textbox",credential:true,box:bounds,...frameField(path)};
+         if(!append(item))break;
+         itemEntries.set(item,entry);
+       }
      }
    }
    let exhausted=false,frameUnavailable=false;
@@ -531,10 +554,11 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
            await owner?.dispose();
            const target=byFrame.get(child);
            if(!target||target.path.length!==path.length+1||!path.every((index,i)=>target.path[i]===index)){
-             frameUnavailable=true;
-             return;
+             if(!universal){frameUnavailable=true;return;}
+             continue;
            }
-           frameRefs.set(refKey(ref,path),target.path);
+           if(!proofCurrent(target))continue;
+           frameRefs.set(refKey(ref,path),target);
            await project(node.children,target,depth+1);
          }
        }else if(role==="document"){
@@ -579,7 +603,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
              const pinned=viewportLocator&&identity?
                await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
              if(viewportLocator&&!pinned)continue;
-             selected={ref,frame,path,role,nameDigest,link,clickable:generic,name,identity,
+             selected={ref,frame,path,version:entry.version,role,nameDigest,link,clickable:generic,name,identity,
                ...(pinned?{pinned,locator:viewportLocator}:{}),
                ...(identity&&safeRaw?{expectedName:rawName}:{}),
                ...(identity&&generic?{textDigest:digest(text)}:{})};
@@ -589,6 +613,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
              if(detail?.truncated)truncated=true;
              if(selected)generics.push({item,selected});
            }else if(!append(item,selected)){exhausted=true;return;}
+           else itemEntries.set(item,entry);
          }
          if(!form&&!viewportLocator)await project(node.children,entry,depth+1);
        }
@@ -612,16 +637,21 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    // Prefer smaller and deeper targets when the remaining item budget is tight.
    const area=({item:{box}})=>box.width*box.height;
    generics.sort((left,right)=>area(left)-area(right)||right.item.depth-left.item.depth);
-   for(const {item,selected} of generics)if(!append(item,selected))break;
-   const after=await protectedView();
+   for(const {item,selected} of generics){
+     if(!append(item,selected))break;
+     itemEntries.set(item,byFrame.get(selected.frame));
+   }
    const discard=result=>{
      release({refs});
      return result;
    };
-   if(after.denial)return discard(after.denial);
-   if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
-   if(!entries.every(({frame,path,count:fields})=>after.entries.some(entry=>
-     entry.frame===frame&&sameScope(entry.path,path)&&entry.count===fields)))return discard(isolationUnavailable());
+   if(!universal){
+     const after=await protectedView();
+     if(after.denial)return discard(after.denial);
+     if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+     if(!entries.every(entry=>after.entries.some(candidate=>sameEntry(entry,candidate))))
+       return discard(isolationUnavailable());
+   }
    if(fileTransfer&&!truncated){
      const inputs=page.locator('input[type="file"]');
      const count=Math.min(16,await inputs.count());
@@ -642,19 +672,39 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        items.push(item);
        refs.set(ref,{handle,name});
      }
-     const verified=await protectedView();
-     if(verified.denial||!current()){
-       release({refs});
-       return verified.denial??{status:"SURFACE_NOT_OBSERVED"};
+     if(!universal){
+       const verified=await protectedView();
+       if(verified.denial)return discard(verified.denial);
+       if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
      }
    }
    const sameBinding=sameScope(binding,await readBinding());
-   if(!current()){
-     release({refs});
-     return {status:"SURFACE_NOT_OBSERVED"};
+   if(universal){
+     const after=await protectedView();
+     if(after.denial)return discard(after.denial);
+     if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+     if(!stableIsolation(isolation,after))return discard(isolationUnavailable());
+     // A credential-free frame can disappear or change while projecting.
+     // Retain only items backed by the same document in both scans. Frame
+     // paths in the response describe the original projection.
+     const verified=new Map(after.entries.map(entry=>[entry.frame,entry]));
+     let retained=0;
+     for(const item of items){
+       const entry=itemEntries.get(item);
+       if(entry&&!sameEntry(entry,verified.get(entry.frame))){
+         const selected=refs.get(item.ref);
+         if(selected?.pinned)void selected.pinned.dispose().catch(()=>{});
+         refs.delete(item.ref);
+         itemEntries.delete(item);
+         truncated=true;
+       }else items[retained++]=item;
+     }
+     items.length=retained;
    }
+   if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+   const dependencies=universal?new Set(itemEntries.values()):null;
    const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,
-     depthLimit,visitLimit,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
+     depthLimit,visitLimit,dependencies,pointFrames,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
    let pageData={items,truncated};
    if(paged){
      state.pendingRefs=new Map(refs);
@@ -729,7 +779,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
      await sameElement().catch(()=>false)&&valid();
    try{
-     if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame&&sameScope(entry.path,selected.path))&&
+     if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame&&(universal||sameScope(entry.path,selected.path)))&&
         await stillCurrent())return {element,frame,locator,stillCurrent};
    }catch(error){
      await element.dispose();
@@ -741,12 +791,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
 
  async function resolveCurrent({revision,ref},scope,useElement,selectMode){
    const current=active,before=scope();
-   const valid=()=>active===current&&current?.revision===revision&&Date.now()<current.expires&&
+   const selected=current?.refs.get(ref);
+   const valid=()=>active===current&&selectionCurrent(selected)&&current?.revision===revision&&Date.now()<current.expires&&
      epoch===current.documentEpoch&&sameScope(scope(),current.observed)&&sameScope(before,current.observed);
    const isolation=await protectedView();
    if(isolation.denial)return isolation.denial;
    if(!valid())return {status:"STALE_REFERENCE"};
-   const selected=current.refs.get(ref);
    if(!selected)return {status:"STALE_REFERENCE"};
    if(selected.handle){
      const element=selected.handle;
@@ -790,8 +840,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        if(++visited>current.visitLimit)return null;
        if(!plain(node)||(typeof node.ref==="string"&&!internalRef.test(node.ref)))continue;
        if(node.role==="iframe"){
-         const next=current.frameRefs.get(refKey(node.ref,path));
-         if(next&&next.every((index,i)=>selected.path[i]===index)){
+         const target=current.frameRefs.get(refKey(node.ref,path));
+         const next=target?.path;
+         if(next&&proofCurrent(target)&&next.every((index,i)=>selected.path[i]===index)){
            const child=find(node.children,next);
            if(child)return child;
          }
@@ -815,7 +866,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        await element.evaluate((node,selector)=>node.isConnected&&!node.closest?.(selector),credentialFields)&&valid();
      const frame=await element?.ownerFrame();
      const expectedFrame=frame===selected.frame&&verified.entries.some(entry=>
-       entry.frame===frame&&sameScope(entry.path,selected.path));
+       entry.frame===frame&&(universal||sameScope(entry.path,selected.path)));
      if(!expectedFrame||node.role!==selected.role||digest(node.name??"")!==selected.nameDigest||
         (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return {status:"STALE_REFERENCE"};
      // ARIA child boxes use the frame viewport. ElementHandle returns coordinates in the main viewport.
@@ -877,6 +928,16 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        if(credential)return {status:"FORBIDDEN"};
        if(!await current()||!same)return stalePoint();
        if(!found)return {status:"CONTROL_NOT_READY"};
+       if(universal&&inFrame){
+         const node=await hit.getProperty("node");
+         try{
+           const element=node.asElement();
+           const frame=await element?.contentFrame()??await element?.ownerFrame();
+           if(!await current()||!frame||frame===main||state.pointFrames?.get(frame)!==frameVersion(page,frame)||
+              !isolation.entries.some(entry=>entry.frame===frame&&proofCurrent(entry)))
+             return stalePoint();
+         }finally{await node.dispose();}
+       }
        if(!pin)return {in_frame:inFrame,enabled};
        const nameData=await hit.evaluate(pointIdentity,credentialFields);
        const control=await hit.getProperty("control");

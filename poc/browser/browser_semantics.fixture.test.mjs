@@ -1227,3 +1227,48 @@ test("O-03 navigation isolates credential fields during late cross-origin frame 
    }
  }finally{await browser.close();}
 });
+
+test("F5 ordinary page with rotating ad frames stays observable; credential frames stay isolated",{timeout:90000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   for(const credential of [false,true]){
+     const page=await browser.newPage();
+     const remote="https://ads.invalid";
+     let served=0;
+     await page.route(remote+"/**",route=>{
+       served++;
+       return route.fulfill({contentType:"text/html",body:
+         credential&&route.request().url().endsWith("/pw")?
+           '<input type="password" aria-label="Private canary" value="Secret canary">':
+           `<button>Ad ${served}</button>`});
+     });
+     await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
+       '<!doctype html><main><button>Main control</button><a href="/next">Next page</a></main><div id="ads"></div>'+
+       '<script>let n=0;setInterval(()=>{const ads=document.getElementById("ads");'+
+       'while(ads.children.length>12)ads.firstChild.remove();'+
+       'for(let i=0;i<4;i++){const f=document.createElement("iframe");f.src="'+remote+'/"+(n++);ads.append(f);}},1000);'+
+       (credential?'{const f=document.createElement("iframe");f.src="'+remote+'/pw";document.body.append(f);}':'')+
+       '</script>'}));
+     const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+       {publicContext:true,policyProfile:"universal",effectGate:createEffectGate(),siteMatcher:publicSiteMatcher,snapshotBudgetMs:30000});
+     {const nv=await ui.navigate({surface:"page",url:origin+"/ads"});assert.equal(nv.status,"OK","NAV "+JSON.stringify(nv));}
+     await page.waitForFunction(()=>document.querySelectorAll("iframe").length>=8);
+     let observed;
+     for(let attempt=0;attempt<3;attempt++){
+       observed=await ui.observe({view:"interactive"});
+       if(observed.status==="OK")break;
+     }
+     assert.equal(observed.status,"OK",JSON.stringify(observed));
+     assert.equal(observed.data.credential_fields,Number(credential));
+     const main=observed.data.items.find(item=>item.name==="Main control"&&item.ref);
+     assert.ok(main,"main-document control stays operable");
+     assert.doesNotMatch(JSON.stringify(observed),/Private canary|Secret canary/u);
+     if(credential)assert.ok(observed.data.items.some(item=>item.credential&&!item.ref&&!item.value));
+     // Ad frames keep rotating; main-document refs of the observation stay valid.
+     await page.waitForTimeout(400);
+     const inspected=await ui.inspect_ref({revision:observed.data.revision,ref:main.ref});
+     assert.equal(inspected.status,"OK",JSON.stringify(inspected));
+     await page.close();
+   }
+ }finally{await browser.close();}
+});
