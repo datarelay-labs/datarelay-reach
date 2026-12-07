@@ -6,8 +6,8 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 
 | Capability | Interface intent | Stage | Status |
 |---|---|---|---|
-| Connect and discover | One MCP; registered sites, public context and live page handles listed separately; no site needed to connect. | A2 | PARTIAL (first connection still asks for a site; site tools exist; registry uncommitted) |
-| Public access | Public HTTP/HTTPS and cross-domain links without per-site registration; private sites within existing authorized network scope (O-02). | A2 | NEW (bindings are single-site) |
+| Connect and discover | One MCP; registered sites, public context and live page handles listed separately; no site needed to connect. | A2 | Implemented in A2 PC1. `site_list` returns `sites`, `public_context` and `pages`; the member can connect before opening a browser. |
+| Public access | Public HTTP/HTTPS and cross-domain links without per-site registration; private sites within existing authorized network scope (O-02). | A2 | Implemented in A2 PC1. The public context supports ordinary cross-domain browsing and is created on the first URL-only navigation. Registered sites use separate contexts. |
 | Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive central browser independent of local user input (O-06); reuse of a valid session; encrypted state persistence and restoration across process close and restart, native expiry and logout/revocation respected (O-04). | A2 | PARTIAL (live reuse implemented; restart restoration NEW; mechanism selected, verification pending) |
 | Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists; adopt) |
 | Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |

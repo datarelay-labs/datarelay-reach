@@ -7,7 +7,9 @@ import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {browserRoute,browserTools,routedBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
+import {publicWebUrl} from "../browser/same_site.mjs";
 import {siteAliasLimit} from "./site_registry.mjs";
+import {bindingReadiness} from "./native_login_ready.mjs";
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
@@ -68,7 +70,8 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    ]:[]),
    ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
- ].join(" "):undefined;
+ ].join(" "):workspace?.publicContext?
+   "Use browser_navigate with an absolute HTTP or HTTPS URL to open a public page. Use site_list for registered sites and page handles.":undefined;
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact||workspace?{resources:{}}:{})},instructions});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;
@@ -374,7 +377,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          if(!transportClosed&&!logoutResult){
            available=await browserControlAvailable()===true;
            recoverable=!available&&params.name==="auth_status"&&
-             (navigationRecoverable()===true||workspace?.authStatus(primarySite.id)?.action==="NAVIGATE_TO_APPROVED_SITE");
+             (navigationRecoverable()===true||workspace?.authStatus(primarySite?.id)?.action==="NAVIGATE_TO_APPROVED_SITE");
          }
        }catch{}
        body=transportClosed||logoutResult?{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"}:
@@ -397,14 +400,21 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  }
  const local={listed,callTool,readResource,close:()=>gateway.close()};
- const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,
-   createSiteServer:async(binding,site)=>createBrowserMcpServer(binding.proof,{
-     browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
-     browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
-     ...(typeof binding.browserControlAvailable==="function"?{logoutBrowser:()=>workspace.closeBinding(site,"closed_logout")}:{}),
-     initiallyAuthenticated:true,
-     onInvalidated:()=>void workspace.closeBinding(site),onAudit:event=>onAudit({...event,site_id:site.id})
-   },typeof binding.browserControlAvailable==="function"?null:adapter??null).handlers}):local;
+ const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,
+   createSiteServer(binding,site){
+     const universalSite=binding.policyProfile==="universal";
+     // Registered DP bindings retain account proof and exact-origin navigation.
+     const controlAvailable=universalSite?
+       binding.browserControlAvailable??(async()=>await bindingReadiness(binding)===true):
+       binding.browserControlAvailable;
+     return createBrowserMcpServer(binding.proof,{
+       browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
+       browserControlAvailable:controlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
+       ...(universalSite?{logoutBrowser:()=>workspace.closeBinding(site,"closed_logout")}:{}),
+       initiallyAuthenticated:true,
+       onInvalidated:()=>void workspace.closeBinding(site),onAudit:event=>onAudit({...event,site_id:site.id})
+     },universalSite?null:adapter).handlers;
+   }}):local;
  if(readArtifact||workspace){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
    server.setRequestHandler(ReadResourceRequestSchema,handlers.readResource);
@@ -421,8 +431,8 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
 const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|download|upload)\/)/u,"$1"+site+"/");
 const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]});
 
-function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,createSiteServer}){
- const children=new Map(),active=workspace.access(),registered=workspace.registered;
+function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,createSiteServer}){
+ const children=new Map(),active=workspace.access(),registered=workspace.registered,publicContext=workspace.publicContext;
  let closed=false;
  async function serverFor(site){
    if(site===primarySite)return local;
@@ -432,8 +442,16 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        children.delete(site);
        if(entry)void entry.child.then(child=>child?.close());
      };
-     const child=site.binding.then(binding=>closed||!workspace.live({site})?null:createSiteServer(binding,site))
-       .catch(()=>{void workspace.closeBinding(site);return null;});
+     const child=site.binding.then(binding=>{
+       if(closed||!workspace.live({site}))return null;
+       try{return createSiteServer(binding,site);}
+       catch{
+         try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:null,operation:null,
+           status:"SITE_SERVER_INIT_FAILED",site_id:site.id});}catch{}
+         void workspace.closeBinding(site,"closed_error");
+         return null;
+       }
+     },()=>{void workspace.closeBinding(site);return null;});
      children.set(site,{child,remove});
      site.controller.signal.addEventListener("abort",remove,{once:true});
    }
@@ -448,7 +466,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    return toolResult({status:clean===true?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
  }
  function annotate(result,{site,page},name){
-   const scope={site_id:site.id,...(page===undefined?{}:{page_id:page})};
+   const scope={site_id:site.id,...(site.publicContext?{context_id:site.id}:{}),...(page===undefined?{}:{page_id:page})};
    function artifact(item){
      if(typeof item?.uri==="string"&&item.uri.startsWith("isoc-artifact://")){
        item.uri=qualifiedUri(item.uri,site.id);
@@ -478,15 +496,81 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      // The delivery contract names the next resource and the next request; both must stay inside this site.
      if(typeof body.resource_uri==="string")body.resource_uri=qualifiedUri(body.resource_uri,site.id);
      if(body.continuation)body.continuation={...body.continuation,site_id:site.id};
-     annotated={...body,...scope};
+     annotated={...body,...scope,...(site.publicContext&&name==="browser_navigate"&&body.data?{facts:body.data}:{})};
      return {...item,text:JSON.stringify(annotated)};
    });
    if(!hasText)content.push({type:"text",text:JSON.stringify({status:"OK",...scope})});
    // structuredContent is the same object as the text block, so a client reading either sees one qualified contract.
    return {...result,content,...(result.structuredContent!==undefined&&annotated?{structuredContent:annotated}:{})};
  }
+ async function publicCall(name,args,context){
+   const {site_id,page_id,...input}=args;
+   const kind=browserRoute(name);
+   const status=publicContext.status();
+   if(name==="site_close"&&site_id&&site_id===status.context_id){
+     if(Object.keys(input).length||page_id!==undefined)return toolResult({status:"INVALID_INPUT"});
+     return closeSite(site_id,"closed_revoked");
+   }
+   const routeByPage=page_id!==undefined&&site_id===undefined&&workspace.resolve(undefined,page_id,true);
+   if(page_id!==undefined&&site_id===undefined&&!routeByPage)
+     return toolResult({status:typeof page_id==="string"?"ROUTE_UNAVAILABLE":"INVALID_INPUT"});
+   const registeredPage=routeByPage&&!routeByPage.site.publicContext?routeByPage.site.id:null;
+   const byPublicId=site_id!==undefined&&site_id===status.context_id;
+   if(name==="browser_navigate"&&Object.hasOwn(input,"url")){
+     const destination=typeof input.url==="string"&&input.url.length<=2048&&publicWebUrl(input.url);
+     if(!destination||
+        Object.keys(input).some(key=>!["url","surface"].includes(key))||
+        Object.hasOwn(input,"surface")&&input.surface!=="page"||
+        page_id!==undefined&&typeof page_id!=="string")return toolResult({status:"INVALID_INPUT"});
+     input.surface="page";
+     if(registeredPage||site_id!==undefined&&!byPublicId)
+       return callRegistered(name,{...args,...input,site_id:registeredPage??site_id},context);
+     if(page_id!==undefined&&!routeByPage&&!workspace.resolve(site_id,page_id,true))
+       return toolResult({status:"ROUTE_UNAVAILABLE"});
+     const registeredId=publicContext.registeredOrigin(destination.origin);
+     if(registeredId)return callRegistered(name,{...input,site_id:registeredId},context);
+     if(!byPublicId&&!routeByPage){
+       const opened=await publicContext.open();
+       if(opened.status!=="OK")return toolResult(opened);
+       return dispatchPublic(workspace.resolve(opened.id,publicContext.status().page_ids[0],true),name,input,context);
+     }
+   }else if(!byPublicId&&!routeByPage&&!(site_id===undefined&&status.context_id&&
+     (kind==="page"||["artifact_fetch","artifact_view","artifact_list","file_put"].includes(name))&&
+     !registered.list().some(site=>site.active)))return null;
+   if(!kind||page_id!==undefined&&kind!=="page")return toolResult({status:"INVALID_INPUT"});
+   if(registeredPage)return callRegistered(name,{...args,site_id:registeredPage},context);
+   return dispatchPublic(routeByPage||workspace.resolve(status.context_id,page_id,kind==="page"),name,input,context);
+ }
+ async function dispatchPublic(route,name,input,context){
+   if(!route?.site.publicContext)return toolResult({status:"ROUTE_UNAVAILABLE"});
+   const target=await serverFor(route.site);
+   if(!target||!stillLive(route)||!target.listed.some(tool=>tool.name===name))return toolResult({status:"ROUTE_UNAVAILABLE"});
+   const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+   if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+   const payload=JSON.parse(result.content.find(item=>item.type==="text")?.text??"null");
+   if(payload?.registered_site_id){
+     const id=payload.registered_site_id;
+     if(!active()||closed)return toolResult({status:"AUTH_REQUIRED"});
+     const destination=publicWebUrl(payload.registered_url);
+     if(destination&&publicContext.registeredOrigin(destination.origin)===id)
+       return callRegistered("browser_navigate",{site_id:id,surface:"page",url:destination.href},context);
+     const site=await registered.activate(id);
+     if(site.status!=="OK")return toolResult(site);
+     return toolResult(site.auth_state==="ready"?
+       {status:"ROUTE_UNAVAILABLE",site_id:id,reason:"use_registered_context",page_ids:site.page_ids}:
+       {status:"AUTH_REQUIRED",site_id:id,login_url:site.login_url??registered.loginLink(id)});
+   }
+   return annotate(result,route,name);
+ }
  async function callRegistered(name,args,context){
-   if(name==="site_list")return toolResult(Object.keys(args).length?{status:"INVALID_INPUT"}:{status:"OK",sites:registered.list()});
+   if(name==="site_list"){
+     if(Object.keys(args).length)return toolResult({status:"INVALID_INPUT"});
+     const sites=registered.list(),publicStatus=publicContext?.status();
+     return toolResult({status:"OK",sites,...(publicStatus?{public_context:publicStatus,pages:[
+       ...sites.flatMap(site=>site.page_ids.map(page_id=>({page_id,site_id:site.site_id}))),
+       ...publicStatus.page_ids.map(page_id=>({page_id,context_id:publicStatus.context_id}))
+     ]}:{})});
+   }
    if(name==="site_add"){
      const batch=Object.hasOwn(args,"sites");
      if(batch&&Object.keys(args).length!==1)return toolResult({status:"INVALID_INPUT"});
@@ -505,7 +589,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    const id=selected.site.site_id;
    const current=registered.status(id);
    // Keep the primary connection's wire format until the caller uses workspace routing.
-   const implicit=site_id===undefined&&page_id===undefined&&id===primarySite.id&&!workspace.qualified();
+   const implicit=site_id===undefined&&page_id===undefined&&id===primarySite?.id&&!workspace.qualified();
    if(name==="site_update"||name==="site_remove"){
      if(site_id===undefined||name==="site_remove"&&Object.keys(input).length)return toolResult({status:"INVALID_INPUT"});
      const result=await registered.change(id,name==="site_remove"?null:input,{
@@ -513,7 +597,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      return toolResult(result.site?{status:"OK",...registered.status(id)}:result);
    }
    if(["site_close","site_login","auth_status","authenticate","logout"].includes(name)){
-     if(site_id===undefined&&page_id===undefined&&id===primarySite.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id)&&(!workspace.canRestore||workspace.resolve(id,undefined,false)?.site===primarySite))return null;
+     if(site_id===undefined&&page_id===undefined&&id===primarySite?.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id)&&(!workspace.canRestore||workspace.resolve(id,undefined,false)?.site===primarySite))return null;
      if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
        return toolResult({status:"INVALID_INPUT"});
      if(name==="site_close"||name==="logout"){
@@ -540,8 +624,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    }
    const unavailable=()=>toolResult(implicit?{status:"ROUTE_UNAVAILABLE"}:{status:"ROUTE_UNAVAILABLE",site_id:id});
    if(current.auth_state!=="ready"){
-     if(kind!=="page"||implicit&&primarySite.reason&&primarySite.reason!=="closed_expired"&&
-        !(workspace.canRestore&&primarySite.reason==="closed_idle"))
+     if(kind!=="page"||implicit&&primarySite?.reason&&primarySite?.reason!=="closed_expired"&&
+        !(workspace.canRestore&&primarySite?.reason==="closed_idle"))
        return unavailable();
      const activated=await registered.activate(id);
      if(activated.status!=="OK"||activated.auth_state!=="ready")
@@ -559,12 +643,16 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    const body=result?.content.find(item=>item.type==="text");
    const payload=body&&JSON.parse(body.text);
    if(payload?.status==="AUTH_REQUIRED"&&(!implicit||payload.native_sign_in===true||
-      primarySite.reason==="closed_expired")){
+      primarySite?.reason==="closed_expired")){
      if(payload.native_sign_in!==true&&workspace.resolve(id,page_id,true,true)?.recovering)
        return toolResult({status:"ROUTE_UNAVAILABLE",site_id:id});
      if(!active()||closed)return toolResult({status:"AUTH_REQUIRED",site_id:id});
      return requiresLogin(workspace.live({site:route.site}));
    }
+   // A renderer timeout synchronously retires its route. Return the bounded
+   // deadline result to the active caller even though that route has closed.
+   if(payload?.status==="OPERATION_TIMEOUT"&&result.isError===true&&active()&&!closed)
+     return toolResult({status:"OPERATION_TIMEOUT",...(implicit?{}:{site_id:id,...(route.page===undefined?{}:{page_id:route.page})})});
    if(!result||!stillLive(route)&&!(implicit&&result.isError===true))return unavailable();
    return implicit?result:annotate(result,route,name);
  }
@@ -572,12 +660,16 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
    listTools:async()=>{
      if(closed||!active())return [];
      const primary=registered||workspace.live({site:primarySite})?local.listed:local.listed.filter(tool=>["auth_status","authenticate"].includes(tool.name));
-     const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool,!!registered)]));
+     const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool,!!registered,!!publicContext)]));
+     if(publicContext){
+       for(const {operation,...tool} of browserTools)
+         if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,true,true));
+     }
      for(const {site_id} of workspace.list()){
        const route=workspace.resolve(site_id,undefined,false);
        if(!route||route.site===primarySite)continue;
        const child=await serverFor(route.site);
-       if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,!!registered));
+       if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,!!registered,!!publicContext));
      }
      return [...tools.values(),...(registered?registeredWorkspaceTools:workspaceTools)];
    },
@@ -589,6 +681,10 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        return toolResult(request.params.name==="auth_status"?{status:"OK",authenticated:false}:{status:"AUTH_REQUIRED"});
      const {name}=request.params,args=request.params.arguments??{};
      if(registered){
+       if(publicContext){
+         const result=await publicCall(name,args,context);
+         if(result)return result;
+       }
        const result=await callRegistered(name,args,context);
        if(result)return result;
      }
@@ -597,7 +693,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
        return toolResult(name==="site_add"?workspace.requestSite():{status:"OK",sites:workspace.list()});
      }
      if(name==="site_close"||name==="logout"&&(Object.hasOwn(args,"site_id")||workspace.siteLifecycle&&!workspace.qualified())){
-       const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite.id);
+       const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite?.id);
        if(typeof id!=="string"||Object.keys(args).some(key=>key!=="site_id"))return toolResult({status:"INVALID_INPUT"});
        return closeSite(id,name==="logout"?"closed_logout":"closed_revoked",!!registered&&args.site_id===undefined);
      }
@@ -610,7 +706,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
           signed_out!==undefined&&(name!=="authenticate"||signed_out!==true))return toolResult({status:"INVALID_INPUT"});
        // With no live site to resolve, a lone remaining (closed) site is still the one the caller means.
        const known=workspace.list();
-       const id=site_id??(!workspace.qualified()?primarySite.id:workspace.resolve(undefined,undefined,false)?.site.id??
+       const id=site_id??(!workspace.qualified()?primarySite?.id:workspace.resolve(undefined,undefined,false)?.site.id??
         (known.length===1?known[0].site_id:undefined));
        if(!id)return toolResult({status:"SITE_REQUIRED"});
        const site=signed_out?await workspace.reauthenticate(id):workspace.authStatus(id);
@@ -622,10 +718,10 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      if(!kind&&explicit)return toolResult({status:"INVALID_INPUT"});
      // Keep the original proof/lifecycle handlers on the primary binding.
      if(!scoped){
-       const page=kind==="page"?workspace.resolve(primarySite.id,undefined,true,true):null;
+       const page=kind==="page"?workspace.resolve(primarySite?.id,undefined,true,true):null;
        if(page?.recovering&&name!=="browser_navigate")return toolResult({status:"AUTH_REQUIRED"});
-       if(kind==="page"&&!page&&primarySite.phase==="ai")return toolResult({status:"ROUTE_UNAVAILABLE"});
-       const route=page??workspace.resolve(primarySite.id,undefined,false);
+       if(kind==="page"&&!page&&primarySite?.phase==="ai")return toolResult({status:"ROUTE_UNAVAILABLE"});
+       const route=page??workspace.resolve(primarySite?.id,undefined,false);
        // Lifecycle tools keep the original proof/lifecycle handlers even when the primary site is not routable
        // (for example an expired grant before the first call still reports authenticated:false).
        const lifecycle=["logout","auth_status","authenticate"].includes(name);
@@ -639,7 +735,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      }
      if(name==="logout")return toolResult({status:"SITE_REQUIRED"});
      const {site_id,page_id,...input}=args;
-     const route=workspace.resolve(kind?site_id:primarySite.id,page_id,kind==="page",true);
+     const route=workspace.resolve(kind?site_id:primarySite?.id,page_id,kind==="page",true);
      if(route?.recovering&&name!=="browser_navigate")return toolResult({status:"AUTH_REQUIRED"});
      if(!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
      const target=await serverFor(route.site);
@@ -653,8 +749,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,creat
      if(!active())throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      const uri=request.params.uri;
      const match=/^(isoc-artifact:\/\/(?:capture|download|upload)\/)([a-f0-9-]{36})\/(.+)$/u.exec(uri);
-     if(!match&&!workspace.qualified()&&!closed){
-       const route=workspace.resolve(primarySite.id,undefined,false);
+     if(!match&&primarySite&&!workspace.qualified()&&!closed){
+       const route=workspace.resolve(primarySite?.id,undefined,false);
        const result=route&&await workspace.track(route,()=>local.readResource(request));
        if(result&&stillLive(route))return result;
        throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");

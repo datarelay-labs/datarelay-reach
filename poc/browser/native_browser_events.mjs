@@ -1,3 +1,4 @@
+import {publicWebUrl} from "./same_site.mjs";
 import {createRequestDiagnostics} from "./request_diagnostics.mjs";
 
 const fetchDestinations={document:"document",script:"script",stylesheet:"style",font:"font",
@@ -5,13 +6,13 @@ const fetchDestinations={document:"document",script:"script",stylesheet:"style",
 const sameOrigin=(url,origin)=>url.startsWith("https:")&&URL.canParse(url)&&new URL(url).origin===origin;
 const attachment=value=>typeof value==="string"&&/^\s*attachment(?:\s*;|\s*$)/iu.test(value);
 
-export function observeNativeBrowser(context,{origin,mode,labelPath,onDiagnostic,onFailure,onLoginResourceFailure,downloadResponses}){
+export function observeNativeBrowser(context,{origin,publicContext=false,mode,labelPath,onDiagnostic,onFailure,onLoginResourceFailure,downloadResponses}){
  const report=createRequestDiagnostics(onDiagnostic,{labelPath,onFailure});
  const started=new WeakMap(),reported=new Map();
  context.on("request",request=>started.set(request,{time:performance.now(),mode:mode()}));
 
  function record(request,source,reason,status){
-   if(!sameOrigin(request.url(),origin))return;
+   if(!(publicContext?publicWebUrl(request.url()):sameOrigin(request.url(),origin)))return;
    const info=started.get(request);
    const fetchDest=fetchDestinations[request.resourceType()]??"other";
    const requestMode=info?.mode??mode();
@@ -23,7 +24,7 @@ export function observeNativeBrowser(context,{origin,mode,labelPath,onDiagnostic
 
  context.on("response",response=>{
    const request=response.request(),status=response.status(),url=response.url();
-   if(mode()==="AI"&&status>=200&&status<300&&sameOrigin(url,origin)){
+   if(mode()==="AI"&&status>=200&&status<300&&(publicContext?publicWebUrl(url):sameOrigin(url,origin))){
      const headers=response.headers();
      downloadResponses.note(url,headers["content-type"],attachment(headers["content-disposition"]));
    }
@@ -33,7 +34,7 @@ export function observeNativeBrowser(context,{origin,mode,labelPath,onDiagnostic
  context.on("requestfailed",request=>{
    const failure=request.failure()?.errorText;
    // Chromium reports a navigation handed to the download manager as aborted.
-   if(failure==="net::ERR_ABORTED"||!sameOrigin(request.url(),origin))return;
+   if(failure==="net::ERR_ABORTED"||!(publicContext?publicWebUrl(request.url()):sameOrigin(request.url(),origin)))return;
    const reason=failure==="net::ERR_TIMED_OUT"?"deadline":
      failure==="net::ERR_CONNECTION_RESET"?"connection_reset":"request_failed";
    const now=performance.now();
@@ -48,12 +49,12 @@ export function observeNativeBrowser(context,{origin,mode,labelPath,onDiagnostic
 
 // Chromium can hand a navigation to its download manager before Playwright
 // emits a response. Use network header evidence for that case when available.
-export async function observeNativeDownloadHeaders(context,page,{origin,mode,downloadResponses}){
+export async function observeNativeDownloadHeaders(context,page,{origin,publicContext=false,mode,downloadResponses}){
  const session=await context.newCDPSession(page);
  const requests=new Map();
  session.on("Network.requestWillBeSent",({requestId,request})=>{
    requests.delete(requestId);
-   if(mode()!=="AI"||!sameOrigin(request.url,origin))return;
+   if(mode()!=="AI"||!(publicContext?publicWebUrl(request.url):sameOrigin(request.url,origin)))return;
    if(requests.size>=128)requests.delete(requests.keys().next().value);
    requests.set(requestId,request.url);
  });

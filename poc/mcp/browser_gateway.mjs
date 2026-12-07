@@ -6,9 +6,9 @@ import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/serve
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
-import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createBrowserWorkspace,memberConnectionProfile} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
@@ -33,7 +33,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  const u=new URL(resource),issuer=new URL(u.origin+"/"),metadata=new URL("/.well-known/oauth-protected-resource/mcp",issuer).href;
  function attachWorkspace(entry,member,phase){
-   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxActiveSitesPerConnection,registry:typeof member==="string"?registry:null,requestTtlMs:siteRequestTtlMs,waitCleanup,sessionPersistence,prepareRegistered,
+   const workspace=createBrowserWorkspace({owner:entry.owner,member,resource,capacity:maxActiveSitesPerConnection,registry:typeof member==="string"?registry:null,requestTtlMs:siteRequestTtlMs,waitCleanup,sessionPersistence,prepareRegistered,preparePublic,
      siteLifecycle:!!siteConsentRouter&&typeof member==="string",
      onNoReady:()=>{if(entry.detached)void disposeNative(entry.owner);},
      reserve:()=>{if(closed||additionalSites>=maxAdditionalSites)return false;additionalSites++;return true;},
@@ -46,6 +46,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      if(registry&&site_id)profile={generic,pin,account:account??undefined,site_id,connectAddress,source};
    }catch{}
    entry.workspace=workspace;
+   if(entry.connectionOnly)return;
    entry.primary=workspace.addPrimary(Object.freeze({origin,trust:entry.profileKey,...profile}),entry.binding,async b=>{
      // The proof runtime owns native cleanup when it acknowledges disposal.
      let runtimeClean=true;
@@ -70,7 +71,11 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    const entry=native.get(owner);if(!entry)return;
    {const member=memberOf.get(owner);if(member!==undefined&&detached.get(member)===owner)detached.delete(member);}
    memberOf.delete(owner);entry.detached=false;
-   if(!entry.disposal)entry.disposal=entry.workspace.close(reason).then(clean=>{
+   if(!entry.disposal)entry.disposal=entry.workspace.close(reason).then(async clean=>{
+     if(clean&&entry.connectionOnly){
+       const lease=await entry.binding.catch(()=>null);
+       await lease?.dispose();
+     }
      if(clean&&native.get(owner)===entry){
        native.delete(owner);
        if(terminalOwners.has(owner))void enrollment.revokeConnection(owner).catch(()=>{});
@@ -128,6 +133,10 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
+   if(entry.connectionOnly){
+     try{return !!await entry.binding&&!entry.detached&&!entry.disposal&&!closed&&!signal?.aborted;}
+     catch{return false;}
+   }
    if(siteLifecycle(entry)&&(entry.adopted||enrollment.hasGrant(owner))){
      return !entry.detached&&!signal?.aborted&&(enrollment.hasGrant(owner)||entry.workspace.hasReadySite());
    }
@@ -183,12 +192,13 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    // Use the approval's captured target identity. Re-reading the current member profile here
    // could label an old binding with a profile saved while the approval reply was pending.
    let profileKey=null;
-   if(adoptionKey!==null&&typeof context.member==="string"){
+   if((approvedProfileKey!==null||adoptionKey!==null)&&typeof context.member==="string"){
      try{profileKey=approvedProfileKey===null?adoptionKey(context.member):approvedProfileKey(request);}
      catch{profileKey=undefined;}
    }
-   const entry={owner,profileKey,binding:Promise.resolve().then(async()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason),
-     await entry.workspace.primaryOptions(entry.primary)))};
+   const connectionOnly=preparePublic!==null&&profileKey===memberConnectionProfile;
+   const entry={owner,profileKey,connectionOnly,binding:Promise.resolve().then(async()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason),
+     connectionOnly?undefined:await entry.workspace.primaryOptions(entry.primary)))};
    attachWorkspace(entry,context.member,"human_login");
    native.set(owner,entry);preparing.add(owner);
    if(typeof context.member==="string")memberOf.set(owner,context.member);
@@ -328,6 +338,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      // Terminal native state belongs to the OAuth connection, not a
      // transient MCP transport. Keep its tombstone until grant revocation.
      const invalidate=reason=>{
+       if(entry.connectionOnly)return;
        const owner=entry.owner;
        if(native.get(owner)!==entry)return;
        if(siteLifecycle(entry)){
@@ -346,7 +357,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      const generic=typeof b.browserControlAvailable==="function";
      // The Rust proof runtime is for bindings that supply native DP witnesses.
      let executionBackend=null;
-     if(createExecutionBackend&&!generic&&entry.primary.phase==="ai"){
+     if(createExecutionBackend&&!generic&&entry.primary?.phase==="ai"){
        try{
          if(!entry.backend)entry.backend=Promise.resolve().then(()=>{if(closed||entry.disposal||invalidOwners.has(owner))throw Error("Native execution closed");return createExecutionBackend(b,{onInvalidated:invalidate});});
          executionBackend=await entry.backend;
@@ -359,7 +370,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        }
      }
      return {proof:b.proof,executionBackend,workspace:entry.workspace,primarySite:entry.primary,closeWorkspaceSite:waitCleanup,readArtifact:b.readArtifact??null,browserUi:b.ui??null,policyProfile:b.policyProfile,browserControlAvailable:b.browserControlAvailable,navigationRecoverable:b.navigationRecoverable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
-       logoutBrowser:generic?()=>{
+       logoutBrowser:generic&&!entry.connectionOnly?()=>{
          if(!entry.browserLogout){
            const owner=entry.owner;
            if(native.get(owner)!==entry||entry.disposal||invalidOwners.has(owner))return false;
@@ -379,7 +390,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
            const result=await b.logoutCurrent();
            return deleted?result:null;
          }finally{invalidate("DISPOSED");}
-       }:undefined,dispose:async()=>{}};
+       }:undefined,dispose:async()=>{await entry.workspace.publicContext?.disconnect();}};
    }catch(e){
      // Remove failed allocation, not a successfully allocated binding that
      // is already being disposed by a concurrent revocation.

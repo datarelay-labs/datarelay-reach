@@ -75,7 +75,6 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  const registry=registryDirectory&&createSiteRegistry({directory:registryDirectory,dpPolicy,identity:member=>roster.get(member),clock,
   removeState:(member,siteId)=>persistence?.store.remove({member,siteId})});
  let workingSites;
- const primary=member=>registry?.list(member)[0];
  const decoy=digest("not-a-member");
  const state=new Map([...roster.keys()].map(id=>[id,{profile:null,validating:false,failures:0,lockedUntil:0}]));
  const consoles=new Map();   // session key -> {member, expires}
@@ -140,8 +139,8 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     "<p>Use your own invitation code here. Never enter your DP password on this page.</p>");
   }
   const mine=state.get(current.member);
-  const profile=primary(current.member)??mine.profile;
-  if(profile&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
+  const profile=mine.profile;
+  if((registry||profile)&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
   const field=(name,value)=>'<input type="hidden" name="'+name+'" value="'+esc(value)+'">';
   const manager=registry?'<h2>Registered sites</h2>'+registry.list(current.member).map(site=>{
    const auth=workingSites?.status(current.member,site.site_id)?.auth_state??"none";
@@ -322,17 +321,17 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    const member=context?.member;
    if(closed||typeof member!=="string"||!state.has(member))return null;
    const mine=state.get(member);
-   const registered=primary(member);
-   const profile=registered??mine.profile;
-   if(!profile||registered&&registry.changing(member,registered.site_id)||leases.has(member)||leases.size>=maxSessions)return null;
+   const profile=mine.profile;
+   if((!registry&&!profile)||leases.has(member)||leases.size>=maxSessions)return null;
    let released=false;
    const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(member)===lease)leases.delete(member);}});
    leases.set(member,lease);                    // reserved before any await: pending counts as capacity
+   if(registry)return {connectionOnly:true,owner:member,release:lease.release};
    try{
-    const fresh=registered?await registry.prepare(registered):await (profile.generic?dpPolicy.validateSite(profile.address):dpPolicy.validate(profile.address));
-    if(closed||state.get(member)!==mine||(registered?(registry.changing(member,registered.site_id)||primary(member)?.site_id!==registered.site_id||primary(member)?.origin!==registered.origin):(mine.profile!==profile||fresh.pin!==profile.pin))||fresh.origin!==profile.origin){lease.release();return null;}
-    return {origin:profile.origin,pin:fresh.pin,connectAddress:fresh.connectAddress,nativeCertificateException:fresh.source!=="ca",owner:member,...((registered?fresh.generic:profile.generic)?{generic:true}:{account:profile.account}),
-     captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(registered?fresh:profile),release:lease.release};
+    const fresh=await (profile.generic?dpPolicy.validateSite(profile.address):dpPolicy.validate(profile.address));
+    if(closed||state.get(member)!==mine||mine.profile!==profile||fresh.pin!==profile.pin||fresh.origin!==profile.origin){lease.release();return null;}
+    return {origin:profile.origin,pin:fresh.pin,connectAddress:fresh.connectAddress,nativeCertificateException:fresh.source!=="ca",owner:member,...(profile.generic?{generic:true}:{account:profile.account}),
+     captureSurfaces:[...captureSurfaces],profileKey:keyForProfile(profile),release:lease.release};
    }catch{lease.release();return null;}
   },
   publishLogin:async({owner,url,signal})=>{

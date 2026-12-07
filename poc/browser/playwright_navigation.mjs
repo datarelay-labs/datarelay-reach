@@ -3,7 +3,7 @@ import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
-import {createExactOriginMatcher} from "./same_site.mjs";
+import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -86,7 +86,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -106,6 +106,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&genericPathAllowed(input.path)?input.path:null;
   function absoluteTarget(input){
+    if(publicContext)return exact(input,["surface","url"])&&input.surface==="page"&&input.url?.length<=2048?publicWebUrl(input.url)?.href:null;
     if(!universal||!exact(input,["surface","url"])||input.surface!=="page"||typeof input.url!=="string"||
        input.url.length>2048||/[\s#\\]/u.test(input.url))return null;
     try{
@@ -113,7 +114,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return url.protocol==="https:"&&siteMatcher.contains(url)?url.href:null;
     }catch{return null;}
   }
-  const navigationTarget=input=>product?.navigationTarget(input)??genericPath(input)??absoluteTarget(input);
+  const navigationTarget=input=>publicContext?absoluteTarget(input):product?.navigationTarget(input)??genericPath(input)??absoluteTarget(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
@@ -145,7 +146,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function nativeSignIn(){
     const {loginPage,denial}=await protectedBrowserView(page,{approvedFrame,universal,loginDominanceK,mainStatus,
       overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
-    return denial??(loginPage?{status:"AUTH_REQUIRED",native_sign_in:true}:null);
+    return denial??(loginPage?publicContext?{status:"AUTH_REQUIRED",reason:"site_registration_required"}:{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
   function clearClientState(){
     clientGeneration++;
@@ -156,7 +157,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // The generic core observes in-scope pages. A product may require a reviewed surface before exposing data.
   function scope(){
     const url=new URL(page.url());
-    if(!siteMatcher.contains(url))return null;
+    if(!siteMatcher.contains(url)||publicContext&&registeredOrigin(url.origin))return null;
     const described=product?.describeSurface(url);
     if(described)return described;
     return !product||approvedPage(url.pathname+url.search)?{surface:"page"}:null;
@@ -186,8 +187,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     busy=true;
     try{
       const ready=await authorized();
+      if(publicContext){
+        const current=publicWebUrl(page.url()),site=current&&registeredOrigin(current.origin);
+        if(site&&!allowNavigationRecovery)return {status:"AUTH_REQUIRED",registered_site_id:site};
+        publicNavigation();
+      }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
-      if(registeredSite&&universal&&ready&&!overview){
+      if((registeredSite&&universal&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
         const denial=await nativeSignIn();
         if(denial)return denial;
       }
@@ -196,6 +202,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const mark=trackFiles?transfer?.mark():undefined;
       const prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
       let result=await action();
+      if(publicContext){
+        const outcome=publicNavigation();
+        if(outcome)return outcome;
+      }
       if(mark!==undefined){
         if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
         const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
@@ -207,7 +217,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const page_ids=openedPages().filter(entry=>!prior.has(entry.id)).map(entry=>entry.id);
         if(page_ids.length)result={...result,data:{...result.data,page_ids}};
       }
-      if(registeredSite&&universal&&!overview){
+      if(registeredSite&&universal&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
         if(denial)return denial;
       }
@@ -221,7 +231,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!["https:","http:"].includes(url.protocol))return null;
     url.username="";
     url.password="";
-    if(!siteMatcher.contains(url)){
+    if(publicContext||!siteMatcher.contains(url)){
       url.search="";
       url.hash="";
     }
@@ -231,6 +241,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // state is kept). The previously authorized document is revisited only when the page left that set (for example a
   // blocked document request), and the reviewed product profile keeps its original recovery contract.
   async function navigationResult(perform,reservation,{unapprovedOnly=false,document=false}={}){
+    if(publicContext)return perform();
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;
     let success=false;
     let landed,blockedDocument=false;
@@ -802,7 +813,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const kind=data.role==="link"?"link":"image";
         if(!source)return {status:"FILE_TRANSFER_UNAVAILABLE"};
         if(kind==="link"&&!matchesLink(source.href))return {status:"STALE_REFERENCE"};
-        const checked=originalDownloadTarget(source.url,kind,origin,new URL(frame.url()).origin);
+        const checked=originalDownloadTarget(source.url,kind,publicContext?new URL(frame.url()).origin:origin,new URL(frame.url()).origin);
         if(checked.status)return checked;
         const current=async()=>{
           if(!await stillCurrent())return false;
@@ -811,7 +822,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         };
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
         return downloadBrowserOriginal(checked,frame,current,data.surface,actionTimeout(),
-          registeredSite?nativeSignIn:async()=>null);
+          registeredSite||publicContext?nativeSignIn:async()=>null);
       }
       if(input.kind==="drag"){
         selectAllTarget=null;
@@ -913,7 +924,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           // Generic page: follow the observed in-scope link target as an explicit navigation inside an effect lease.
           let destination;
           try{destination=new URL(link.resolved);}catch{return unsupportedAction();}
-          if(!siteMatcher.contains(destination)||destination.hash||
+          if(!siteMatcher.contains(destination)||(!publicContext&&destination.hash)||
              !genericPathAllowed(destination.pathname+destination.search))return unsupportedAction();
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
@@ -921,7 +932,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const path=destination.pathname+destination.search;
           const linkTarget=universal?{surface:"page",url:destination.href}:{surface:"page",path};
           return navigationResult(()=>leased(async()=>{
-            const result=await followTarget(linkTarget,universal?destination.href:path,reservation,true);
+            const result=await followTarget(linkTarget,universal?destination.href:path,reservation,!publicContext);
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
           },{surface:data.surface},reservation,true),reservation,{document:true});
         }
@@ -1093,7 +1104,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       });
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    if(output.status!=="OK")return {status:output.status,...(output.data?{data:output.data}:{})};
+    if(output.status!=="OK")return {status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
     const {surface,object}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
@@ -1111,7 +1122,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"OK",image,size};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status,...(output.data?{data:output.data}:{})};
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
   }
   function inspectObject(input,reservation=null){
     if(!product?.validObject(input))return invalid();
@@ -1149,14 +1160,27 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const path=navigationTarget(parameters);
     if(!path)return invalid();
     return run(()=>navigationResult(()=>leased(()=>followTarget(parameters,path,reservation),
-      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,universal&&reservation===null);
+      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||universal&&reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false){
     try{
-      const destination=new URL(path,origin);
-      if(!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
+      const destination=publicContext?publicWebUrl(path):new URL(path,origin);
+      if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
+      const registered=publicContext&&registeredOrigin(destination.origin);
+      if(registered)return {status:"AUTH_REQUIRED",registered_site_id:registered,registered_url:destination.href};
       const mark=reviewedProduct?null:await tracker?.begin();
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      if(publicContext){
+        const denied=publicNavigation();
+        if(denied)return denied;
+        const landed=publicWebUrl(page.url()),site=landed&&registeredOrigin(landed.origin);
+        if(site)return {status:"AUTH_REQUIRED",registered_site_id:site};
+        if(response?.status()===401)return {status:"AUTH_REQUIRED",reason:"site_registration_required"};
+        if(response&&!response.ok())return {status:response.status()===403?"FORBIDDEN":"UPSTREAM_ERROR",
+          data:{http_status:response.status()}};
+        if(!landed||response&&response.url().split("#")[0]!==landed.href.split("#")[0])
+          return {status:"SURFACE_NOT_OBSERVED"};
+      }
       const outcomeFacts=tracker&&!reviewedProduct?{outcome_facts:await settleOutcome(mark,reservation)}:{};
       if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()){
         const shown=scope(),failure={source:"upstream",status:response.status(),category:"navigation"};
@@ -1170,10 +1194,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
       if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
-      if(response?.ok()!==true||!targetIsCurrent(parameters)||(exactAddress&&page.url()!==destination.href))
+      const fragmentNavigation=publicContext&&response===null&&page.url()===destination.href&&!!destination.hash;
+      if(response?.ok()!==true&&!fragmentNavigation||!(publicContext?scope():targetIsCurrent(parameters))||(exactAddress&&page.url()!==destination.href))
         return {status:"SURFACE_NOT_OBSERVED"};
-      return {status:"OK",data:{...scope(),...outcomeFacts}};
-    }catch{return {status:"UPSTREAM_ERROR"};}
+      return {status:"OK",data:{...scope(),...outcomeFacts,...(publicContext&&response?{http_status:response.status()}:{})}};
+    }catch(error){
+      if(publicContext){
+        const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));
+        if(nativeError)return {status:"UPSTREAM_ERROR",reason:nativeError[1]};
+      }
+      return {status:"UPSTREAM_ERROR"};
+    }
   }
   const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
   const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,...(universal?{act_point:actPoint}:{}),observe,capture,...objectTool});

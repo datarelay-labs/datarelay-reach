@@ -212,3 +212,30 @@ test("failed session restoration disposes the attempted browser and reopens a fr
  assert.equal(opened[1].beforeIdleClose,opened[0].beforeIdleClose);
  assert.deepEqual(events,["deleted","closed","fresh"]);
 });
+
+test("PC1 trusted member approval leaves the public browser lazy",async t=>{
+ const resource="https://fixture.invalid/mcp";
+ let prepared=0,released=0;
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:null,idleTtlMs:30000,
+   policyProfile:"universal",authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
+   ownerChannelReady:async()=>true,registry:{},siteConsent:()=>{},
+   admit:async()=>({connectionOnly:true,owner:"alice",release:()=>{released++;}}),
+   openBinding:async options=>{prepared++;return options;}
+ });
+ t.after(()=>controller.close());
+ const request={resource,signal:new AbortController().signal};
+ assert.equal(await controller.approve(request,{member:"bob"}),false);
+ assert.equal(released,1);
+ assert.equal(await controller.approve(request,{member:"alice"}),true);
+ const lease=await controller.prepareNativeBinding(request,()=>assert.fail("unexpected site callback"));
+ assert.equal(prepared,0);
+ assert.equal(lease.browserControlAvailable(),false);
+ const options=await controller.preparePublic({signal:request.signal,registeredOrigin:()=>null,onEnded:()=>{}});
+ assert.equal(options.publicContext,true);
+ assert.equal(options.policyProfile,"universal");
+ for(const field of ["pin","restoreState","beforeIdleClose","attachHuman"])
+   assert.equal(Object.hasOwn(options,field),false);
+ assert.equal(prepared,1);
+ await lease.dispose();
+ assert.equal(released,2);
+});

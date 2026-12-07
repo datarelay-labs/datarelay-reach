@@ -119,9 +119,9 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
   }
 }
 
-export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
-  origin=settings(origin).origin;
+  if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
        (typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||typeof createSessionAuth!=="function"))||
@@ -129,7 +129,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
      !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
-  let phase="HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
+  let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let preserve=false;
   let reviewGeneration=randomUUID();
   let clientEpoch=0,initializationRecovery="SKIPPED";
@@ -210,6 +210,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }
   function browserControlAvailable(){
     if(phase!=="AI")return false;
+    if(publicContext)return tabs.list().length>0;
     if(tabs?tabs.app().length>0:onApprovedSite())return true;
     return false;
   }
@@ -418,9 +419,9 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   };
   function pageUi(candidate){
     if(navigation.has(candidate))return navigation.get(candidate).ui;
-    const verify=tabs?async()=>({authenticated:phase==="AI"&&onApprovedSite(candidate)}):verifyAI;
+    const verify=tabs?async()=>({authenticated:phase==="AI"&&(publicContext?!candidate.isClosed():onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {captureAllowed,artifacts,transfer,registeredSite,readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
+     {captureAllowed,artifacts,transfer,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
      ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      downloadBrowserOriginal:policyProfile==="universal"&&spool&&context?downloadBrowserOriginal:null,
@@ -434,7 +435,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }
   const ui=pageUi(page);
   const clearBrowserOutput=()=>{for(const entry of navigation.values())entry.clearClientState();};
-  const listPages=()=>phase==="AI"?tabs.app().map(({id,page})=>({id,ui:pageUi(page)})):[];
+  const listPages=()=>phase==="AI"?(publicContext?tabs.list():tabs.app()).map(({id,page})=>({id,ui:pageUi(page)})):[];
   const recoverablePages=()=>tabs.list().filter(({page})=>navigationRecoverable(page))
     .map(({id,page})=>({id,ui:pageUi(page)}));
   function returnControl(candidate=page){
@@ -535,14 +536,18 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       if(!removed)return;
       navigation.get(entry.page)?.clearClientState();
       navigation.delete(entry.page);
-      const remaining=phase==="HUMAN"?tabs.list():tabs.app();
+      const remaining=phase==="HUMAN"||publicContext?tabs.list():tabs.app();
       if(phase!=="CLOSED"&&!remaining.length&&!tabs.list().some(({page})=>navigationRecoverable(page)))browserClosed();
     });
   }else{
     page.once("close",browserClosed);
     page.once("crash",browserClosed);
   }
-  deadline(loginTtlMs);
+  if(publicContext){
+    absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
+    if(idleTtlMs===null)deadline(sessionTtlMs);
+    else touch();
+  }else deadline(loginTtlMs);
   return Object.freeze({policyProfile,proof:guarded,ui,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
     inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
     inspectPostInstall:ui.post_install_audit}:{}),readArtifact:markActivity(artifacts.read),humanReady,
@@ -587,7 +592,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    returnControl,restoreSession,captureState,dispose,
+    ...(!publicContext?{returnControl,restoreSession,captureState}:{}),dispose,
     ...(beforeIdleClose?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

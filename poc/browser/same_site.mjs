@@ -66,3 +66,18 @@ function createMatcher(approvedOrigin,allowSiblings){
 
 export const createExactOriginMatcher=origin=>createMatcher(origin,false);
 export const createSiteMatcher=origin=>createMatcher(origin,true);
+
+// URL syntax shared by the public tools and forward proxy. Network admission
+// happens in the proxy, after canonicalization.
+export function publicWebUrl(value){
+ const raw=value instanceof URL?value.href:value;
+ if(typeof raw!=="string"||!/^(?:https?):\/\/[^/]/iu.test(raw)||/[\\\s\x00-\x1f\x7f]/u.test(raw)||
+    /^https?:\/\/[^/?#]*@/iu.test(raw))return null;
+ const url=parseUrl(raw);
+ if(!url||!["http:","https:"].includes(url.protocol)||url.port==="0")return null;
+ const host=url.hostname.replace(/^\[|\]$/gu,"").replace(/\.$/u,"");
+ if(!isIP(host)&&(host.length>253||!host.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))))return null;
+ return url;
+}
+
+export const publicSiteMatcher=Object.freeze({origin:null,contains:value=>publicWebUrl(value)!==null});

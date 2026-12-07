@@ -115,11 +115,20 @@ export function browserRoute(name){
  if(siteTools.has(name))return "site";
  return name.startsWith("browser_")?"page":null;
 }
-export function routedBrowserTool(tool,registered=false){
+export function routedBrowserTool(tool,registered=false,publicContext=false){
  const route=browserRoute(tool.name);
  if(!route)return tool;
- const schema=tool.inputSchema;
- return {...tool,...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:registered?selector:handle,
+ const schema=publicContext&&tool.name==="browser_navigate"?{
+   ...tool.inputSchema,
+   properties:{...tool.inputSchema.properties,url:{...tool.inputSchema.properties.url,pattern:"^[Hh][Tt][Tt][Pp][Ss]?://[^/@?#\\s]+(?:[/?#]|$)"}},
+   required:[],oneOf:[
+     {required:["path","surface"],not:{required:["url"]}},
+     {required:["url"],not:{required:["path"]}}
+   ]
+ }:tool.inputSchema;
+ return {...tool,...(publicContext&&tool.name==="browser_navigate"?{
+   description:"Open an absolute HTTP or HTTPS URL in the public context, or navigate in a registered site with site_id."
+ }:{}),...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:registered?selector:handle,
    ...(tool.name==="authenticate"?{signed_out:{type:"boolean",const:true}}:{}),
    ...(route==="page"?{page_id:handle}:{})}}};
 }

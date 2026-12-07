@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {AjvJsonSchemaValidator} from "@modelcontextprotocol/sdk/validation/ajv";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
@@ -488,4 +489,174 @@ test("browser_act_point routes to the selected page with only point arguments",a
  assert.equal((await api.call("browser_act_point",{...point,...route})).status,"OK");
  assert.equal((await api.call("browser_act_point",{...point,site_id:route.site_id,page_id:f.primaryPage()})).status,"ROUTE_UNAVAILABLE");
  assert.equal(calls,1);
+});
+
+test("PC1 member workspace connects with zero registrations and allocates public context on demand",async t=>{
+ const allocations=[];
+ let reserve=0,stateCalls=0;
+ const registry={list:()=>[],select:()=>({status:"SITE_UNAVAILABLE"}),changing:()=>false};
+ const options={registry,resource:"https://service.test/mcp",capacity:1,
+   sessionPersistence:{store:{
+     save(){stateCalls++;},load(){stateCalls++;},remove(){stateCalls++;}
+   }},
+   reserve:()=>{reserve++;return false;},
+   preparePublic:async({signal,onEnded,...rest})=>{
+     assert.ok(!("restoreState" in rest));
+     assert.ok(!("beforeIdleClose" in rest));
+     assert.equal(signal.aborted,false);
+     const binding=fakeBinding("public");
+     binding.captureState=()=>{stateCalls++;};
+     binding.ui.navigate=({url})=>({status:"OK",data:{http_status:200,origin:new URL(url).origin}});
+     const id=randomUUID();
+     binding.listPages=()=>[{id,ui:binding.ui}];
+     allocations.push({binding,onEnded});
+     return binding;
+   }};
+ async function connect(member){
+   const workspace=createBrowserWorkspace({owner:member,member,...options});
+   const {handlers,server}=createBrowserMcpServer(null,{
+     workspace,policyProfile:"universal",browserControlAvailable:()=>false
+   });
+   t.after(async()=>{await server.close();await workspace.close();});
+   const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+   return {workspace,call,handlers};
+ }
+ const a=await connect("alice"),b=await connect("bob");
+ assert.deepEqual(await a.call("site_list"),{status:"OK",sites:[],public_context:{state:"idle",page_ids:[]},pages:[]});
+ const navigate=(await a.handlers.listTools()).find(tool=>tool.name==="browser_navigate");
+ assert.deepEqual(navigate.inputSchema.required,[]);
+ assert.ok(navigate.inputSchema.properties.site_id);
+ assert.ok(navigate.inputSchema.properties.url);
+ const validate=new AjvJsonSchemaValidator().getValidator(navigate.inputSchema);
+ for(const input of [{url:"https://one.test"},{site_id:"registered",surface:"page",path:"/dashboard"},
+   {url:"https://one.test",site_id:"registered"}])assert.equal(validate(input).valid,true,JSON.stringify(input));
+ for(const input of [{},{url:"file:///tmp/test"},{url:"https://user:secret@one.test"},
+   {url:"/relative"},{url:"http://one.test",path:"/other"}])assert.equal(validate(input).valid,false,JSON.stringify(input));
+ for(const url of ["ftp://one.test","https://name:secret@one.test","https://one.test:0","/relative"]){
+   const result=await a.call("browser_navigate",{url});
+   assert.deepEqual(result,{status:"INVALID_INPUT"});
+ }
+ assert.equal((await a.call("browser_navigate",{url:"http://one.test",site_id:"unknown"})).status,"SITE_UNAVAILABLE");
+ assert.equal(allocations.length,0);
+ const [first,second]=await Promise.all([
+   a.call("browser_navigate",{url:"http://one.test"}),a.call("browser_navigate",{url:"https://two.test"})
+ ]);
+ assert.equal(first.status,"OK");
+ assert.equal(second.page_id,first.page_id);
+ assert.deepEqual(first.facts,{http_status:200,origin:"http://one.test"});
+ assert.equal(allocations.length,1);
+ assert.deepEqual((await a.call("site_list")).pages,[{page_id:first.page_id,context_id:first.context_id}]);
+ assert.equal((await b.call("browser_snapshot",{page_id:first.page_id})).status,"ROUTE_UNAVAILABLE");
+ const other=await b.call("browser_navigate",{url:"http://one.test"});
+ assert.notEqual(other.page_id,first.page_id);
+ assert.equal(a.workspace.list().length,1);
+ assert.equal(reserve,0);
+ allocations[0].onEnded("idle");
+ const recreated=await a.call("browser_navigate",{url:"https://one.test"});
+ assert.equal(recreated.status,"OK");
+ assert.notEqual(recreated.context_id,first.context_id);
+ assert.equal(allocations[0].binding.closed,1);
+ assert.equal(allocations[1].binding.closed,0);
+ assert.equal(stateCalls,0);
+});
+
+test("PC1 public contexts share the registered context capacity and disconnect independently",async t=>{
+ const id=randomUUID(),origin="https://registered.test",record={site_id:id,origin,kind:"generic"};
+ const registry={list:()=>[record],select:()=>({status:"OK",site:record}),changing:()=>false};
+ let added=0,released=0,admitReservation=false;
+ const registeredBinding=fakeBinding("registered"),publicBinding=fakeBinding("public");
+ const workspace=createBrowserWorkspace({owner:"conn",member:"alice",registry,capacity:2,resource:"https://service.test/mcp",
+   reserve:()=>{added++;return admitReservation;},release:()=>{released++;},preparePublic:async()=>publicBinding});
+ t.after(()=>workspace.close());
+ workspace.addPrimary(record,Promise.resolve(registeredBinding),null,"ai");
+ assert.equal((await workspace.publicContext.open()).status,"LIMIT_EXCEEDED");
+ assert.equal(added,1);
+ admitReservation=true;
+ assert.equal((await workspace.publicContext.open()).status,"OK");
+ assert.equal(added,2);
+ assert.equal(workspace.list().length,2);
+ assert.equal(await workspace.publicContext.disconnect(),true);
+ assert.equal(publicBinding.closed,1);
+ assert.equal(registeredBinding.closed,0);
+ assert.equal(released,1);
+ assert.equal(workspace.list().length,1);
+});
+
+test("registered-site renderer timeout is reported when the timed-out site closes",async t=>{
+ const record={site_id:randomUUID(),origin:"https://registered.test",kind:"generic"};
+ const registry={list:()=>[record],select:()=>({status:"OK",site:record}),changing:()=>false};
+ const workspace=createBrowserWorkspace({owner:"conn",member:"alice",registry,resource:"https://service.test/mcp"});
+ const binding=fakeBinding("registered");
+ binding.ui.snapshot=()=>new Promise(()=>{});
+ const pending=await workspace.registered.activate(record.site_id);
+ const site=workspace.beginSite({connection:"conn",member:"alice",
+   request:new URL(pending.login_url).searchParams.get("request"),profile:record,prepare:()=>binding});
+ assert.equal(await site.verify(),true);
+ const [pageId]=workspace.authStatus(record.site_id).page_ids;
+ const {server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",
+   browserControlAvailable:()=>false,browserOperationTimeoutMs:20});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"timeout-test",version:"1"});
+ t.after(async()=>{await client.close();await server.close();await workspace.close();});
+ await server.connect(st);
+ await client.connect(ct);
+ const result=await client.callTool({name:"browser_snapshot",arguments:{site_id:record.site_id}});
+ assert.equal(result.isError,true);
+ assert.deepEqual(JSON.parse(result.content[0].text),{status:"OPERATION_TIMEOUT",site_id:record.site_id,
+   page_id:pageId});
+ assert.equal(workspace.authStatus(record.site_id).state,"closed_error");
+ assert.equal(binding.closed,1);
+});
+
+async function registeredDpRoute(t,binding,onAudit){
+ const record={site_id:randomUUID(),origin:"https://registered.test",kind:"dp",generic:false,account:"fixture"};
+ const registry={list:()=>[record],select:()=>({status:"OK",site:record}),changing:()=>false};
+ const workspace=createBrowserWorkspace({owner:"conn",member:"alice",registry,resource:"https://service.test/mcp"});
+ const {handlers,server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",
+   browserControlAvailable:()=>false,onAudit});
+ t.after(async()=>{await server.close();await workspace.close();});
+ const pending=await workspace.registered.activate(record.site_id);
+ const site=workspace.beginSite({connection:"conn",member:"alice",
+   request:new URL(pending.login_url).searchParams.get("request"),profile:record,prepare:()=>binding});
+ assert.equal(await site.verify(),true);
+ const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ const {sites:[ready]}=await call("site_list");
+ assert.equal(ready.kind,"dp");
+ assert.equal(ready.auth_state,"ready");
+ assert.equal(ready.active,true);
+ assert.equal(ready.page_ids.length,1);
+ return {workspace,call,id:record.site_id,pageId:ready.page_ids[0]};
+}
+
+function dpBinding(){
+ const binding=fakeBinding("registered DP");
+ delete binding.browserControlAvailable;
+ binding.proof={status:async()=>({authenticated:true,current_user_read:true})};
+ return binding;
+}
+
+test("a universal registered DP routes the first implicit snapshot after hand-back",async t=>{
+ const binding=dpBinding();
+ const {workspace,call,id,pageId}=await registeredDpRoute(t,binding);
+ const snapshot=await call("browser_snapshot");
+ assert.equal(snapshot.status,"OK",JSON.stringify({snapshot,state:workspace.authStatus(id).state}));
+ assert.equal(snapshot.data.label,"registered DP");
+ assert.equal(snapshot.site_id,id);
+ assert.equal(snapshot.page_id,pageId);
+ assert.equal(binding.closed,0);
+});
+
+test("registered site server initialization failure is sanitized and audited",async t=>{
+ const binding=dpBinding();
+ binding.readArtifact="invalid trusted dependency";
+ const audit=[];
+ const {workspace,call,id}=await registeredDpRoute(t,binding,event=>audit.push(event));
+ assert.deepEqual(await call("browser_snapshot"),{status:"ROUTE_UNAVAILABLE",site_id:id});
+ assert.equal(workspace.authStatus(id).state,"closed_error");
+ assert.equal(binding.closed,1);
+ const [{request_id,timestamp,...diagnostic}]=audit;
+ assert.equal(audit.length,1);
+ assert.ok(request_id);
+ assert.ok(timestamp);
+ assert.deepEqual(diagnostic,{tool:null,operation:null,status:"SITE_SERVER_INIT_FAILED",site_id:id});
 });

@@ -1,6 +1,6 @@
 // Private direct Playwright allocator for the existing native Gateway binding.
 // The composition root supplies its authenticated human channel and effect policy.
-import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
+import {createExactOriginMatcher,createSiteMatcher,publicSiteMatcher,publicWebUrl} from "./same_site.mjs";
 import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {addAbortListener} from "node:events";
 import {chromium} from "playwright";
@@ -19,11 +19,11 @@ import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
 import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions,
   restoreState,onRestoreResult,beforeIdleClose}){
- const target=settings(origin,pin);
- if(!target.pin||typeof allowRequest!=="function"||typeof attachHuman!=="function"||typeof headless!=="boolean"||
+ const target=publicContext?{origin:null}:settings(origin,pin);
+ if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
     (generic&&(policyProfile!=="universal"||account!==undefined))||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
@@ -35,13 +35,13 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  if(signal?.aborted)throw Error("Playwright allocation cancelled");
  // A crashed or killed earlier Gateway cannot remove its authenticated profile; do it now.
  await sweepStaleBrowserProfiles({root:memory});
- const profile=await mkdtemp(join(memory,"isoc-playwright-"));
- try{await markBrowserProfile(profile);}catch(error){
+ const profile=publicContext?null:await mkdtemp(join(memory,"isoc-playwright-"));
+ try{if(profile)await markBrowserProfile(profile);}catch(error){
    await rm(profile,{recursive:true,force:true});
    throw error;
  }
  const downloadResponses=universal?createDownloadResponses():null;
- let spool,proxy,context,page,binding,human,closeResult,mode="HUMAN",humanVerified=false,humanTenantDigest=null;
+ let spool,proxy,browser,context,page,binding,human,closeResult,mode=publicContext?"AI":"HUMAN",humanVerified=false,humanTenantDigest=null;
  const {isDownloadMarker=()=>false,validateDownload,recovery,reviewedScope,downloads,uploads,effects,createAdapter,reviewPath,projectObject,diagnosticLabels,
    labelPath=createRequestPathLabel()}=reviewed??{};
  const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
@@ -86,8 +86,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        catch(error){
          if(!universal||!/^browserContext\.close: Target page, context or browser has been closed(?:\r?\n|$)/u.test(error?.message))throw error;
        }finally{
-         try{await proxy?.close();}
-         finally{try{await spool?.close();}finally{await rm(profile,{recursive:true,force:true});}}
+         try{try{await browser?.close();}finally{await proxy?.close();}}
+         finally{try{await spool?.close();}finally{if(profile)await rm(profile,{recursive:true,force:true});}}
        }
      }
    })();
@@ -105,7 +105,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  try{
    requireActive();
    if(universal)spool=await createFileSpool();
-   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,onDiagnostic:noteRequest}):
+   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,publicContext,onDiagnostic:noteRequest}):
      await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
@@ -120,11 +120,21 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.
-   context=await chromium.launchPersistentContext(profile,{headless,chromiumSandbox:true,proxy:proxy.proxy,
+   // Playwright's proxy username/password also answer origin HTTP challenges.
+   // Public contexts supply the relay secret only to Chromium's proxy challenge.
+   const browserProxy=publicContext?{server:proxy.proxy.server,bypass:"<-loopback>"}:proxy.proxy;
+   const launchOptions={headless,chromiumSandbox:true,proxy:browserProxy,
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
-     args:[...proxy.args],serviceWorkers:"block",acceptDownloads:universal,...(spool?{downloadsPath:spool.downloads}:{}),timeout:15000});
+     args:[...proxy.args],timeout:15000};
+   const contextOptions={serviceWorkers:"block",acceptDownloads:universal};
+   if(spool)launchOptions.downloadsPath=spool.downloads;
+   if(publicContext){
+     // The public process uses a fresh, nonpersistent Chromium context.
+     browser=await chromium.launch(launchOptions);
+     context=await browser.newContext({...contextOptions,proxy:browserProxy});
+   }else context=await chromium.launchPersistentContext(profile,{...launchOptions,...contextOptions});
    requireActive();
-   const siteMatcher=generic?createSiteMatcher(target.origin):createExactOriginMatcher(target.origin);
+   const siteMatcher=publicContext?publicSiteMatcher:generic?createSiteMatcher(target.origin):createExactOriginMatcher(target.origin);
    if(restoreState!==undefined){
      const {cookies,items}=prepareRestore(restoreState,siteMatcher,target.origin);
      try{
@@ -137,7 +147,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      requireActive();
    }
    note("browser_started");
-   const nativeEvents={origin:target.origin,mode:()=>mode,labelPath,downloadResponses,
+   const nativeEvents={origin:target.origin,publicContext,mode:()=>mode,labelPath,downloadResponses,
      onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:()=>{loginResourceFailed=true;}};
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
@@ -149,7 +159,60 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    if(!tabs)for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
-   binding=bindPlaywrightSession({page,origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,
+   const publicNavigation=new WeakMap();
+   if(publicContext){
+     const record=(request,outcome)=>{
+       if(!request.isNavigationRequest())return;
+       try{
+         const frame=request.frame();
+         if(frame===frame.page().mainFrame())publicNavigation.set(frame.page(),outcome);
+       }catch{/* A popup can issue its first request before a frame exists. */}
+     };
+     context.on("request",request=>{
+       const url=publicWebUrl(request.url());
+       const site=url&&registeredOrigin(url.origin);
+       if(site)record(request,{status:"AUTH_REQUIRED",registered_site_id:site,
+         ...(request.method()==="GET"?{registered_url:url.href}:{})});
+     });
+     context.on("requestfailed",request=>{
+       const url=publicWebUrl(request.url());
+       if(url&&proxy.destinationDenied(url)&&request.failure()?.errorText==="net::ERR_TUNNEL_CONNECTION_FAILED")
+         record(request,{status:"FORBIDDEN",reason:"destination_not_permitted"});
+     });
+     context.on("response",response=>{
+       if(response.status()===403&&response.headers()["x-isoc-destination-denied"]==="1")
+         record(response.request(),{status:"FORBIDDEN",reason:"destination_not_permitted"});
+     });
+     const installPublicAdmission=async candidate=>{
+       const session=await context.newCDPSession(candidate);
+       let mainFrameId=(await session.send("Page.getFrameTree")).frameTree.frame.id;
+       session.on("Fetch.authRequired",({requestId,authChallenge,frameId,resourceType})=>{
+         const authChallengeResponse=proxy.challengeCredentials(authChallenge);
+         if(authChallenge.source==="Server"&&resourceType==="Document"&&frameId===mainFrameId)
+           publicNavigation.set(candidate,{status:"AUTH_REQUIRED",reason:"site_registration_required"});
+         void session.send("Fetch.continueWithAuth",{requestId,authChallengeResponse}).catch(()=>{});
+       });
+       session.on("Page.frameNavigated",({frame})=>{if(!frame.parentId)mainFrameId=frame.id;});
+       await session.send("Page.enable");
+       session.on("Fetch.requestPaused",({requestId,request,resourceType,frameId})=>{
+         const url=publicWebUrl(request.url);
+         const site=url&&resourceType==="Document"&&frameId===mainFrameId&&registeredOrigin(url.origin);
+         const invalid=/^https?:/iu.test(request.url)&&!url;
+         if(resourceType==="Document"&&frameId===mainFrameId&&(site||invalid))
+           publicNavigation.set(candidate,site?{status:"AUTH_REQUIRED",registered_site_id:site,
+             ...(request.method==="GET"?{registered_url:url.href}:{})}:
+             {status:"INVALID_INPUT",reason:"destination_not_permitted"});
+         const refuse=site||invalid;
+         void session.send(refuse?"Fetch.failRequest":"Fetch.continueRequest",
+           {requestId,...(refuse?{errorReason:"BlockedByClient"}:{})}).catch(()=>{});
+       });
+       await session.send("Fetch.enable",{patterns:[{urlPattern:"*"}],handleAuthRequests:true});
+     };
+     context.on("page",candidate=>void installPublicAdmission(candidate).catch(()=>{}));
+     await installPublicAdmission(page);
+   }
+   binding=bindPlaywrightSession({page,publicContext,registeredOrigin,
+     publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,validateDownload,context,tabs,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
@@ -169,6 +232,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        mode="VERIFYING";
        return true;
      },closeBrowser});
+   if(publicContext)return binding;
    const contentLoaded=()=>{
      if(!siteMatcher.contains(page.url()))return;
      page.off("domcontentloaded",contentLoaded);

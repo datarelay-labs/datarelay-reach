@@ -3,6 +3,7 @@
 // delivery channel. No client can select a DP, account, pin, or effect policy.
 import {isIP} from "node:net";
 import {settings} from "../browser/target_settings.mjs";
+import {memberConnectionProfile} from "../mcp/browser_workspace.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
@@ -87,6 +88,11 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    },
    ...(typeof siteConsent==="function"&&policyProfile==="universal"?{
      registry,attachWorkingSites,prepareRegistered,revokeSessionState,
+     ...(registry?{preparePublic:({signal,registeredOrigin,onEnded})=>{
+       if(closed||signal.aborted)throw Error("Native browser admission unavailable");
+       return openBinding({publicContext:true,generic:true,policyProfile:"universal",signal,registeredOrigin,
+         resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded});
+     }}:{}),
      siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered})
    }:{}),
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
@@ -99,6 +105,14 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      let freed=false;
      const release=()=>{if(freed)return;freed=true;outstanding.delete(release);try{target?.release?.();}catch{}};
      if(typeof target?.release==="function")outstanding.add(release);
+     if(target?.connectionOnly===true){
+       if(closed||request.signal.aborted||!registry||policyProfile!=="universal"||
+          typeof target.owner!=="string"||target.owner!==context?.member){release();return false;}
+       const entry={connectionOnly:true,profile:memberConnectionProfile,release};
+       approved.set(request,entry);
+       request.signal.addEventListener("abort",()=>{if(approved.get(request)===entry){approved.delete(request);release();}},{once:true});
+       return true;
+     }
      const generic=target?.generic===true;
      if(closed||request.signal.aborted||typeof target?.owner!=="string"||!target.owner||
         (generic?(policyProfile!=="universal"||target.account!==undefined):
@@ -119,6 +133,9 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      const target=approved.get(request);
      approved.delete(request);
      if(closed||!target||request.signal.aborted){target?.release();throw Error("Native login admission unavailable");}
+     if(target.connectionOnly)return Object.freeze({
+       policyProfile:"universal",browserControlAvailable:()=>false,dispose:async()=>target.release()
+     });
      try{
      const {review,guardedAllow,reviewedInitializationRead,contracts=[]}=policyProfile==="reviewed"?await reviewedController():{};
      let detachReview=()=>{};

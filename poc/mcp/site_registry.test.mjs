@@ -186,7 +186,7 @@ test("a retired primary handle can be activated again using the connection's bas
  assert.equal(workspace.registered.status(site.site_id).auth_state,"ready");
 });
 
-test("Member Console resumes OAuth with the first registered site after subsequent registrations",async t=>{
+test("Member Console resumes OAuth without selecting a registered site",async t=>{
  const {options,directory}=await fixture(t);
  const code="fixture-"+"x".repeat(40),origin="https://service.example";
  const channel=createMemberChannel({origin,members:[{id:"alice",codeHash:hashInvitation(code)}],dpPolicy:options.dpPolicy,
@@ -210,6 +210,14 @@ test("Member Console resumes OAuth with the first registered site after subseque
  const signed=await request("/member/session",{member:"alice",code,resume});
  assert.equal(signed.status,303);
  const cookie=signed.headers["Set-Cookie"].split(";")[0];
+ const resumed=await request("/member/?resume="+resume,null,cookie);
+ assert.equal(resumed.location,"/authorize?resume="+resume);
+ const empty=await channel.admit(null,{member:"alice"});
+ assert.equal(empty.connectionOnly,true);
+ assert.equal(empty.owner,"alice");
+ assert.equal(empty.origin,undefined);
+ assert.equal(await channel.admit(null,{member:"alice"}),null);
+ empty.release();
  const first=await request("/member/target",{genericOrigin:"https://first.example",resume},cookie);
  assert.equal(first.location,"/authorize?resume="+resume);
  const batch=await request("/member/batch",{origins:"https://second.example\nhttps://third.example",dp:"fourth.example fixture"},cookie);
@@ -219,7 +227,7 @@ test("Member Console resumes OAuth with the first registered site after subseque
  for(const name of ["first","second","third","fourth"])assert.match(screen.html,new RegExp("https://"+name+"\\.example","u"));
  assert.match(screen.html,/id="pending-logins"/u);
  const admitted=await channel.admit(null,{member:"alice"});
- assert.equal(admitted.origin,"https://first.example");
- assert.equal(admitted.generic,true);
+ assert.equal(admitted.origin,undefined);
+ assert.equal(admitted.connectionOnly,true);
  admitted.release();
 });

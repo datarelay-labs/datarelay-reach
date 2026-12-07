@@ -6,28 +6,34 @@ import {verifyPinnedPeer} from "./pinned_transport.mjs";
 import {randomBytes,timingSafeEqual} from "node:crypto";
 import {createDpTargetPolicy,canonicalSiteOrigin} from "../mcp/dp_target.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
+import {publicWebUrl} from "./same_site.mjs";
 import {settings} from "./target_settings.mjs";
 
 const defaultResolve=createDpTargetPolicy().resolveDestination;
 const MAX_AUTHORITIES=64;
 const MAX_SOCKETS=256;
 
-export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCertificateException=true,resolveDestination=defaultResolve,onDiagnostic}){
- const target=settings(origin,pin);
- const app=new URL(target.origin),appPort=Number(app.port||443);
- if(!appPort||(connectAddress!==undefined&&!net.isIP(connectAddress)))throw Error("Invalid TLS destination");
- const appAuthority=app.hostname+":"+appPort;
- const appEntry={hostname:app.hostname.replace(/^\[|\]$/gu,""),port:appPort,
+export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCertificateException=true,resolveDestination=defaultResolve,publicContext=false,onDiagnostic}){
+ const target=publicContext?null:settings(origin,pin);
+ const app=target&&new URL(target.origin),appPort=app&&Number(app.port||443);
+ if(!publicContext&&(!appPort||(connectAddress!==undefined&&!net.isIP(connectAddress))))throw Error("Invalid TLS destination");
+ const appAuthority=app?app.hostname+":"+appPort:null;
+ const appEntry=app&&{hostname:app.hostname.replace(/^\[|\]$/gu,""),port:appPort,
    // A CA-admitted app (no Chromium SPKI exception) is verified by Chromium's own CA and hostname checks.
    // Edge servers behind one name can present different leaf keys, so a leaf pin would only add false failures.
    verifier:target.pin&&nativeCertificateException!==false?createVerifier(target.origin,pin):null,approvedUntil:0};
- const entries=new Map([[appAuthority,appEntry]]);
+ const entries=new Map(app?[[appAuthority,appEntry]]:[]);
  const username="isoc",password=randomBytes(32).toString("base64url");
  const expected=Buffer.from("Basic "+Buffer.from(username+":"+password).toString("base64"));
  const sockets=new Set();
- let closed=false,closeResult;
+ let closed=false,closeResult,pendingHttp=0;
 
  function destination(raw){
+   if(publicContext){
+     if(!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):[0-9]{1,5}$/iu.test(raw))return null;
+     const url=publicWebUrl("https://"+raw);
+     return url&&publicEntry(url);
+   }
    if(!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\]):[0-9]{1,5}$/iu.test(raw))return null;
    let url;
    try{url=new URL(canonicalSiteOrigin(new URL("https://"+raw).origin));}catch{return null;}
@@ -42,14 +48,29 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    return entry;
  }
 
+ function publicEntry(url){
+   const port=Number(url.port||(url.protocol==="http:"?80:443));
+   const hostname=url.hostname.replace(/^\[|\]$/gu,"").replace(/\.$/u,"");
+   const key=hostname+":"+port;
+   if(entries.has(key))return entries.get(key);
+   if(entries.size>=MAX_AUTHORITIES){
+     const idle=[...entries].find(([,entry])=>!entry.pending&&!entry.waiters);
+     if(!idle)return null;
+     entries.delete(idle[0]);
+   }
+   const entry={hostname,port};
+   entries.set(key,entry);
+   return entry;
+ }
+
  async function resolveEntry(entry){
    // The caller already admitted the app origin; an IP-literal app needs no second answer.
    if(entry===appEntry&&(connectAddress||net.isIP(entry.hostname)))return connectAddress??entry.hostname;
-   if(performance.now()<entry.resolvedUntil)return entry.address;
+   if(!publicContext&&performance.now()<entry.resolvedUntil)return entry.address;
    if(!entry.pending){
      // Keep stalled resolver calls bounded by the authority cap. A late answer
      // must never initiate a connection after the waiting client times out.
-     entry.pending=Promise.resolve().then(()=>resolveDestination(entry.hostname)).then(address=>{
+     entry.pending=Promise.resolve().then(()=>publicContext?resolveDestination(entry.hostname,{publicContext:true}):resolveDestination(entry.hostname)).then(address=>{
        if(!net.isIP(address))return null;
        entry.address=address;
        entry.resolvedUntil=performance.now()+5000;
@@ -57,12 +78,13 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
      }).catch(()=>null).finally(()=>{entry.pending=null;});
    }
    let deadline;
+   entry.waiters=(entry.waiters??0)+1;
    try{
      return await Promise.race([entry.pending,new Promise(resolve=>{
        deadline=setTimeout(()=>resolve(null),5000);
        deadline.unref();
      })]);
-   }finally{clearTimeout(deadline);}
+   }finally{entry.waiters--;clearTimeout(deadline);}
  }
 
  function preflight(entry,address){
@@ -102,7 +124,47 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
      });
    }).catch(()=>({reason:"tls_verification"})).finally(()=>{entry.verification=undefined;});
  }
- const server=http.createServer((_req,res)=>res.writeHead(403,{Connection:"close"}).end());
+ // Chromium sends HTTP in absolute form to HTTP proxies and uses CONNECT
+ // for HTTPS. Relay HTTP to the admitted IP with the original Host header.
+ function authorized(req){
+   const actual=Buffer.from(req.headers["proxy-authorization"]??"");
+   return actual.length===expected.length&&timingSafeEqual(actual,expected);
+ }
+ function relayHeaders(headers){
+   const removed=new Set(["connection","proxy-connection","proxy-authorization","proxy-authenticate",
+     "keep-alive","te","trailer","transfer-encoding","upgrade",...(headers.connection??"").toLowerCase().split(",").map(value=>value.trim())]);
+   return Object.fromEntries(Object.entries(headers).filter(([name])=>!removed.has(name)));
+ }
+ const server=http.createServer(async(req,res)=>{
+   const fail=(status,headers={})=>res.writeHead(status,{Connection:"close",...headers}).end();
+   if(!publicContext)return fail(403);
+   if(!authorized(req))return fail(407,{"Proxy-Authenticate":'Basic realm="ISOC"'});
+   const url=publicWebUrl(req.url);
+   const entry=url?.protocol==="http:"&&publicEntry(url);
+   const address=entry&&await resolveEntry(entry);
+   if(closed||res.destroyed)return;
+   if(!address)return fail(403,{"X-Isoc-Destination-Denied":"1"});
+   if(sockets.size+pendingHttp>=MAX_SOCKETS)return fail(503);
+   pendingHttp++;
+   const upstream=http.request({host:address,port:entry.port,path:url.pathname+url.search,
+     method:req.method,agent:false,headers:{...relayHeaders(req.headers),host:url.host}},response=>{
+     const headers=relayHeaders(response.headers);
+     delete headers["x-isoc-destination-denied"];
+     res.writeHead(response.statusCode,headers);
+     response.on("error",()=>res.destroy());
+     response.pipe(res);
+   });
+   upstream.on("socket",socket=>{
+     pendingHttp--;
+     track(socket);
+     socket.setTimeout(10000,()=>upstream.destroy());
+     socket.once("connect",()=>socket.setTimeout(0));
+   });
+   upstream.on("error",()=>res.headersSent?res.destroy():fail(502));
+   res.on("close",()=>upstream.destroy());
+   req.on("error",()=>upstream.destroy());
+   req.pipe(upstream);
+ });
  function track(socket){
    sockets.add(socket);
    socket.once("close",()=>sockets.delete(socket));
@@ -115,7 +177,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    if(!closed)try{onDiagnostic?.({kind:"browser_relay",phase,reason,ms:Math.round(performance.now()-start)});}catch{}
  }
  server.on("connection",socket=>{
-   if(closed||sockets.size>=MAX_SOCKETS)return socket.destroy();
+   if(closed||sockets.size+pendingHttp>=MAX_SOCKETS)return socket.destroy();
    track(socket);
    socket.on("error",()=>socket.destroy());
    if(closed)socket.destroy();
@@ -124,8 +186,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
  server.on("connect",async(req,client,head)=>{
    const start=performance.now();
    if(closed)return client.destroy();
-   const actual=Buffer.from(req.headers["proxy-authorization"]??"");
-   if(actual.length!==expected.length||!timingSafeEqual(actual,expected))
+   if(!authorized(req))
      return reject(client,"407 Proxy Authentication Required",'Proxy-Authenticate: Basic realm="ISOC"\r\n');
    const entry=destination(req.url);
    client.allowHalfOpen=true;
@@ -133,6 +194,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    const address=entry&&await resolveEntry(entry);
    if(closed||client.destroyed)return client.destroy();
    if(!address){
+     if(publicContext&&entry)entry.deniedAt=performance.now();
      diagnostic("destination_denied",start);
      return reject(client,"403 Forbidden");
    }
@@ -144,10 +206,11 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
        return reject(client,"403 Forbidden");
      }
    }
-   if(sockets.size>=MAX_SOCKETS){
+   if(sockets.size+pendingHttp>=MAX_SOCKETS){
      diagnostic("destination_denied",start);
      return reject(client,"503 Service Unavailable");
    }
+   if(publicContext)entry.deniedAt=undefined;
    const upstream=net.createConnection({host:address,port:entry.port,allowHalfOpen:true});
    track(upstream);
    const deadline=setTimeout(()=>{
@@ -192,11 +255,28 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    for(const socket of sockets)socket.destroy();
    throw error;
  }
+ const relayOrigin="http://127.0.0.1:"+server.address().port;
  return Object.freeze({
-   proxy:Object.freeze({server:"http://127.0.0.1:"+server.address().port,username,password}),
+   proxy:Object.freeze({server:relayOrigin,username,password}),
    args:Object.freeze(["--proxy-bypass-list=<-loopback>",
      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-     ...(target.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[]),acceptCHFrameSwitch]),
+     ...(target?.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[]),acceptCHFrameSwitch]),
+   ...(publicContext?{
+     challengeCredentials(challenge){
+       if(challenge.source==="Proxy"&&challenge.realm==="ISOC"&&typeof challenge.origin==="string"){
+         const address=challenge.origin.startsWith("http://")?challenge.origin:"http://"+challenge.origin;
+         const challenger=URL.canParse(address)?new URL(address):null;
+         if(challenger?.origin===relayOrigin&&!challenger.username&&!challenger.password)
+           return {response:"ProvideCredentials",username,password};
+       }
+       return {response:"CancelAuth"};
+     },
+     destinationDenied(url){
+       const port=url.port||(url.protocol==="http:"?80:443);
+       const host=url.hostname.replace(/^\[|\]$/gu,"").replace(/\.$/u,"");
+       return performance.now()-(entries.get(host+":"+port)?.deniedAt??-Infinity)<5000;
+     }
+   }:{}),
    close(){
      if(closeResult)return closeResult;
      closed=true;

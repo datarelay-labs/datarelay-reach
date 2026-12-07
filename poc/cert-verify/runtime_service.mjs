@@ -38,7 +38,7 @@ export async function openNativeRuntime({resource,redirects,controller,port=0,ma
    // ready only attests controller availability. Actual native identity is
    // independently checked before issuing a code and again before token.
    gateway=await openRemoteGateway({resource,redirects,port,maxSessions,maxSitesPerConnection,maxActiveSitesPerConnection,approvalTimeoutMs,validationTimeoutMs,cleanupTimeoutMs,browserOperationTimeoutMs,nativeLoginWaitMs,nativeLoginPollMs,consentResumeTtlMs,browserConsent,onDiagnostic,
-     sessionPersistence,prepareRegistered:controller.prepareRegistered??null,revokeSessionState:controller.revokeSessionState,
+     sessionPersistence,preparePublic:controller.preparePublic??null,prepareRegistered:controller.prepareRegistered??null,revokeSessionState:controller.revokeSessionState,
      consentRouter:controller.consentRouter??null,nativeLoginRouter:controller.nativeLoginRouter??null,siteConsentRouter:controller.siteConsentRouter??null,registry:controller.registry??null,attachWorkingSites:controller.attachWorkingSites??null,
      consentIdentify:controller.consentIdentify??null,consentSignInPath:controller.consentSignInPath??null,consentLoginLink:controller.consentLoginLink??null,adoptionKey:controller.consentAdoptionKey??null,approvedProfileKey:controller.approvedProfileKey??null,matchSiteProfile:controller.matchSiteProfile??null,
      approve:(request,context)=>controller.approve(request,context),

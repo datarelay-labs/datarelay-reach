@@ -29,6 +29,9 @@ const forbidden=list([["0.0.0.0",8],["169.254.0.0",16],["224.0.0.0",4],["240.0.0
 const nonPublic=list([["10.0.0.0",8],["172.16.0.0",12],["192.168.0.0",16],["100.64.0.0",10],["127.0.0.0",8],
  ["192.0.0.0",24],["192.0.2.0",24],["198.18.0.0",15],["198.51.100.0",24],["203.0.113.0",24],["::1",128],["fc00::",7],["2001:db8::",32]]);
 
+// RFC 8215 translation is local to the operator's network.
+const localTranslation=list([["64:ff9b:1::",48]]);
+
 function family(ip){return isIP(ip)===6?"ipv6":"ipv4";}
 function normalize(ip){
  const lower=isIP(ip)===6?new URL("https://["+ip+"]").hostname.slice(1,-1):ip.toLowerCase();
@@ -128,7 +131,7 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   return true;
  }
 
- async function resolveDestination(hostname){
+ async function resolveDestination(hostname,{publicContext=false}={}){
   const ip=isIP(hostname)!==0;
   let addresses;
   if(ip)addresses=[hostname];
@@ -137,7 +140,18 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
    if(!Array.isArray(addresses)||addresses.length<1||addresses.length>16||!addresses.every(value=>typeof value==="string"))
     throw refuse("DP_ADDRESS_UNRESOLVED","DP address does not resolve");
   }
-  if(!addresses.every(permitted))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
+  if(!addresses.every(address=>{
+   if(!permitted(address))return false;
+   if(!publicContext||isIP(address)!==6)return true;
+   // RFC 6052 well-known prefix. Check the embedded IPv4 address as well.
+   const normalized=normalize(address);
+   if(isIP(normalized)!==6)return true;
+   if(localTranslation.check(normalized,"ipv6")&&!operator.check(normalized,"ipv6"))return false;
+   const embedded=/^64:ff9b::(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})?$/u.exec(normalized);
+   if(!embedded)return true;
+   const high=parseInt(embedded[1]??"0",16),low=parseInt(embedded[2]??"0",16);
+   return permitted([high>>8,high&255,low>>8,low&255].join("."));
+  }))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
   return normalize(addresses[0]);
  }
 
