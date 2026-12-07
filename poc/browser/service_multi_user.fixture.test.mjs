@@ -72,7 +72,7 @@ function percentiles(samples){
  return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
 }
 
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null,publicRoute=false}={}){
+async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null,publicRoute=false,publicSites=false}={}){
  const reviewed=!useDefaultPolicy&&!genericTarget&&!profileChange;
  const [gatewayPort,frontPort,dpPortA,dpPortB,callbackPort]=
   [await freePort(),await freePort(),await freePort(),await freePort(),reviewed?null:await freePort()];
@@ -1708,7 +1708,13 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      outcome.push(["client ends its session",ended.status()]);
      await step("new MCP session after the old one ended",reconnect);
      await step("observe after an ended session",()=>observeWith());
-     await step("capture by returned ids",async()=>parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd",...ids})).status);
+     let captured;
+     await step("capture by returned ids",async()=>{captured=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd",...ids}));return captured.status;});
+     // The registered site is active here, as it is for a real client that also has a DP registered.
+     await step("fetch the capture original",async()=>{
+      const reply=await call(a,"artifact_fetch",{id:captured.data.id});
+      return [reply.isError===true?"ERROR":"OK",reply.isError!==true&&Buffer.from(reply.content[0].resource.blob,"base64").subarray(1,4).toString()==="PNG"];
+     });
      const link=parse(await call(a,"browser_observe",{view:"interactive",...ids})).data?.items?.find(item=>item.name==="Open next");
      await step("click a link by returned ids",async()=>{
       const current=parse(await call(a,"browser_observe",{view:"interactive",...ids}));
@@ -1729,10 +1735,119 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
       ["new MCP session after the old one ended",undefined],
       ["observe after an ended session",["OK",true]],
       ["capture by returned ids","OK"],
+      ["fetch the capture original",["OK",true]],
       ["click a link by returned ids","OK"],
       ["batch navigates and observes the public page",["OK",true,true]]
      ],JSON.stringify(outcome));
      assert.ok(link);
+    }
+    if(publicSites){
+     // E2E-PUBLIC: the real service stack (launcher, OAuth, HTTP MCP, Chromium) against real public websites with the
+     // same call chain a real client uses: Navigate -> Observe -> Act -> Observe -> Capture -> Artifact Fetch.
+     const log=(...parts)=>console.error("E2EPUB",...parts.map(part=>typeof part==="string"?part:JSON.stringify(part)));
+     const clip=(value,size=300)=>JSON.stringify(value)?.slice(0,size);
+     const results=[];
+     const observe=async(ids,view="interactive",extra={})=>parse(await call(a,"browser_observe",{view,...ids,...extra}));
+     const act=async(ids,seen,item,kind,extra={})=>parse(await call(a,"browser_act_ref",{kind,revision:seen.data.revision,ref:item.ref,...ids,...extra}));
+     const fetchOriginal=async id=>{
+      const chunks=[];let info;
+      for(let offset=0;;){
+       const reply=await call(a,"artifact_fetch",{id,offset});
+       if(reply.isError)return {error:clip(reply,200)};
+       const chunk=Buffer.from(reply.content[0].resource.blob,"base64");
+       info=JSON.parse(reply.content[1].text);chunks.push(chunk);offset+=chunk.length;
+       if(info.complete)break;
+      }
+      return {bytes:Buffer.concat(chunks),info};
+     };
+     const captureAndFetch=async ids=>{
+      const capture=parse(await call(a,"browser_capture",{kind:"viewport",resolution:"fhd",...ids}));
+      const id=capture.data?.id??capture.data?.artifact_id;
+      log("capture",clip(capture,500));
+      if(capture.status!=="OK"||!id)return {capture:capture.status,fetched:false};
+      const original=await fetchOriginal(id);
+      if(original.error)return {capture:"OK",fetched:original.error};
+      const png=original.bytes.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+      return {capture:"OK",fetched:true,png,bytes:original.bytes.length,
+       sha256_matches:createHash("sha256").update(original.bytes).digest("hex")===original.info.sha256};
+     };
+     const textOf=value=>JSON.stringify(value??"").toLowerCase();
+     const scenario=async(name,run)=>{
+      const started=Date.now();
+      try{const outcome=await run();results.push({name,ms:Date.now()-started,...outcome});}
+      catch(error){results.push({name,ms:Date.now()-started,thrown:String(error.stack??error.message).slice(0,400)});}
+      log("scenario",results.at(-1));
+     };
+     const open=async url=>{
+      const nav=parse(await call(a,"browser_navigate",{surface:"page",url}));
+      log("navigate",url,clip(nav,400));
+      return {nav,ids:{site_id:nav.site_id,page_id:nav.page_id}};
+     };
+
+     await scenario("E2E-PUBLIC-01 example.com",async()=>{
+      const {nav,ids}=await open("https://example.com/");
+      const first=await observe(ids);log("observe",clip(first,700));
+      const link=first.data?.items?.find(item=>/more information|learn more/i.test(item.name??""));
+      const clicked=link?await act(ids,first,link,"click"):{status:"NO_LINK"};log("click",clip(clicked,300));
+      const second=await observe(ids,"overview");log("overview",clip(second,500));
+      const shot=await captureAndFetch(ids);
+      return {navigate:nav.status,observed:first.status,clicked:clicked.status,after:second.status,...shot};
+     });
+
+     await scenario("E2E-PUBLIC-02 naver search",async()=>{
+      const {nav,ids}=await open("https://www.naver.com/");
+      const first=await observe(ids);log("observe",clip(first,900));
+      const box=first.data?.items?.find(item=>["textbox","searchbox","combobox"].includes(item.role)&&/검색|search/i.test(item.name??"")) ??
+       first.data?.items?.find(item=>["textbox","searchbox","combobox"].includes(item.role));
+      const filled=box?await act(ids,first,box,"fill",{text:"Stellar Cyber"}):{status:"NO_SEARCH_BOX"};log("fill",clip(filled,300));
+      // The fill changes the page, so press on a fresh observation of the same field.
+      const again=await observe(ids);
+      const same=again.data?.items?.find(item=>item.role===box?.role&&item.name===box?.name);
+      const pressed=same?await act(ids,again,same,"press",{key:"Enter"}):{status:"NO_SEARCH_BOX"};log("press",clip(pressed,300));
+      const second=await observe(ids,"overview");log("overview",clip(second,600));
+      const shot=await captureAndFetch(ids);
+      return {navigate:nav.status,observed:first.status,filled:filled.status,pressed:pressed.status,after:second.status,
+       showsQuery:textOf(second).includes("stellar cyber"),...shot};
+     });
+
+     await scenario("E2E-PUBLIC-03 wikipedia network security",async()=>{
+      const {nav,ids}=await open("https://en.wikipedia.org/wiki/Network_security");
+      const content=await observe(ids,"content",{revision:undefined});log("content",clip(content,500));
+      const first=await observe(ids);log("observe",clip(first,500));
+      const link=first.data?.items?.find(item=>item.role==="link"&&/^(computer network|cryptography|firewall|authentication)/i.test(item.name??""));
+      const clicked=link?await act(ids,first,link,"click"):{status:"NO_LINK"};log("click",clip(clicked,300));
+      const second=await observe(ids,"overview");log("overview",clip(second,500));
+      const shot=await captureAndFetch(ids);
+      return {navigate:nav.status,observed:first.status,clicked:clicked.status,after:second.status,
+       titled:textOf(content).includes("network security"),...shot};
+     });
+
+     await scenario("E2E-PUBLIC-04 github public repository",async()=>{
+      const {nav,ids}=await open("https://github.com/octocat/Hello-World");
+      const first=await observe(ids);log("observe",clip(first,900));
+      const readme=first.data?.items?.find(item=>/^README/i.test(item.name??""));
+      const clicked=readme?await act(ids,first,readme,"click"):{status:"NO_README"};log("click",clip(clicked,300));
+      const second=await observe(ids);log("observe2",clip(second,900));
+      const raw=second.data?.items?.find(item=>/download raw|^raw$/i.test(item.name??""));
+      const downloaded=raw?await act(ids,second,raw,"download"):{status:"NO_RAW_LINK"};log("download",clip(downloaded,500));
+      const shot=await captureAndFetch(ids);
+      return {navigate:nav.status,observed:first.status,clicked:clicked.status,downloaded:downloaded.status,...shot};
+     });
+
+     console.error("E2EPUB-RESULT",JSON.stringify(results));
+     // A step that did not succeed is a failed scenario. HTTP 200 from Navigate alone is not success.
+     const expected={
+      "E2E-PUBLIC-01 example.com":{clicked:"OK"},
+      "E2E-PUBLIC-02 naver search":{filled:"OK",pressed:"OK",showsQuery:true},
+      "E2E-PUBLIC-03 wikipedia network security":{clicked:"OK",titled:true},
+      "E2E-PUBLIC-04 github public repository":{clicked:"OK"}
+     };
+     const failures=results.flatMap(result=>{
+      const want={navigate:"OK",observed:"OK",after:undefined,capture:"OK",fetched:true,png:true,sha256_matches:true,...expected[result.name]};
+      return Object.entries(want).filter(([key,value])=>value!==undefined&&result[key]!==value).map(([key,value])=>
+       result.name+" "+key+": expected "+JSON.stringify(value)+", got "+JSON.stringify(result[key]));
+     });
+     assert.deepEqual(failures,[],JSON.stringify(results));
     }
     assert.equal(parse(await call(a,"logout",{})).status,"OK");
     const loggedOut=parse(await call(a,"auth_status",{}));
@@ -2836,6 +2951,8 @@ for(const [direction,genericTarget] of [["DP to generic",false],["generic to DP"
 test("PC2 a public context stays usable across token refresh, MCP session replacement and an ended session, and routes inside a batch",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,publicRoute:true}));
 
+test("E2E-PUBLIC real public websites through the real service stack",{timeout:600000,skip:process.env.ISOC_E2E_PUBLIC!=="1"},
+ t=>runService(t,{authenticate:true,genericTarget:true,publicSites:true}));
 test("UB10 universal service stages, attaches and fetches opaque chunks over MCP HTTP",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,transferRoundTrip:true}));
 

@@ -549,6 +549,13 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        if(opened.status!=="OK")return toolResult(opened);
        return dispatchPublic(workspace.resolve(opened.id,publicContext.status().page_ids[0],true),name,input,context);
      }
+   }else if(!byPublicId&&!routeByPage&&["artifact_fetch","artifact_view"].includes(name)&&site_id===undefined&&page_id===undefined&&status.context_id){
+     // An artifact id names one file of this connection. The public context's captures live in its own store, so look
+     // there first even while a registered site is active, then fall back to the registered site.
+     const found=await dispatchPublic(workspace.resolve(status.context_id,undefined,false),name,input,context);
+     const reason=found.isError===true?(()=>{try{return JSON.parse(found.content.find(item=>item.type==="text")?.text??"null")?.status;}catch{return null;}})():null;
+     // Absent from the public store (or the context is closing): the registered site may own it.
+     return ["ARTIFACT_UNAVAILABLE","ROUTE_UNAVAILABLE"].includes(reason)?null:found;
    }else if(!byPublicId&&!routeByPage&&!(site_id===undefined&&status.context_id&&
      (kind==="page"||["artifact_fetch","artifact_view","artifact_list","file_put"].includes(name))&&
      !registered.list().some(site=>site.active)))return null;
