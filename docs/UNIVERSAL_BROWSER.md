@@ -11,7 +11,7 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive central browser independent of local user input (O-06); reuse of a valid session; encrypted state persistence and restoration across process close and restart, native expiry and logout/revocation respected (O-04). | A2 | PARTIAL (live reuse implemented; restart restoration NEW; mechanism selected, verification pending) |
 | Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists; adopt) |
 | Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |
-| Navigate and act | Native page, tab and element interaction by ref (and ref-relative point where needed); readiness; outcome facts. | A1 (B, C) | PARTIAL |
+| Navigate and act | Native page, tab and element interaction by ref (and ref-relative point where needed); readiness; outcome facts. | A1 (B, C) | IMPLEMENTED on fixtures (typing, chords, dblclick, contextclick, drag, slider, `browser_act_point`); real-DP T11/T12 pending |
 | Extract | Native search, text, rows and cells, pagination, original images and files with source and completeness. | A1, A3 | PARTIAL (files, downloads, references exist; rows and pagination NEW) |
 | Capture | Viewport, element, region, full page, tile PNG; readable layout and controls; resolution without reflow. | A3 | PARTIAL (VERIFY technique) |
 | File | Original bytes, chunked transfer, hash; chooser and drop upload. | A3, B | IMPLEMENTED (client materialization EXTERNAL, verify per client) |
@@ -27,7 +27,7 @@ Rule: extend existing tools with optional parameters and additive result fields;
 | `browser_observe` | extend (A1) | `view` adds `overview`, `content`, `rows`, `region`; optional `scope` (ref or rect), `cursor`, `limit`, `frames` (default true), existing `since`. Result envelope: `revision`, `view`, `scope`, `items` or `blocks` or `rows`, `counts`, `truncated`, `reason`, `next_cursor`, `complete`, `scroll`. Error and partial results never throw on a dense page. |
 | `browser_inspect_ref` | keep, extend | element detail adds description, link target, bounded attributes, `credential` state |
 | `browser_act_ref` | extend (A1 A, B, C) | A: `click` and `hover` accept `at:{x,y}` relative to the ref box (kept only if the A1 case discovery needs it); result adds `facts`. B: `type`, `press` with `modifiers`. C: `dblclick`, `contextclick`, `drag` (to ref), slider. The legacy `outcome` string is retained for one release. |
-| `browser_act_point` | new (C) | `{revision,x,y,kind,...}` bound to viewport, DPR, scroll and frame; separate because it has no ref |
+| `browser_act_point` | new (C), IMPLEMENTED | `{revision,x,y,kind,to?}` bound to viewport, DPR, scroll and frame; separate because it has no ref; kinds click, hover, dblclick, contextclick, drag |
 | `browser_navigate` | extend (A2) | absolute public `url` without a registered site opens or reuses the public context; `site_id` optional; returns `page_id` and `facts`; no automatic return after a non-OK result |
 | `browser_ready` | extend (A1) | witness `nth` or `scope`; quiet-period option; returns `facts` including loading |
 | `browser_preview` | extend (A1/A3) | description corrected (only credential fields are masked); optional `overlay:"refs"` (EXPERIMENT) |
