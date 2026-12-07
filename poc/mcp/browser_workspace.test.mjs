@@ -523,7 +523,9 @@ test("PC1 member workspace connects with zero registrations and allocates public
  }
  const a=await connect("alice"),b=await connect("bob");
  assert.deepEqual(await a.call("site_list"),{status:"OK",sites:[],public_context:{state:"idle",page_ids:[]},pages:[]});
- const navigate=(await a.handlers.listTools()).find(tool=>tool.name==="browser_navigate");
+ const idleTools=await a.handlers.listTools();
+ for(const name of ["logout","artifact_fetch","artifact_view"])assert.ok(idleTools.some(tool=>tool.name===name),name);
+ const navigate=idleTools.find(tool=>tool.name==="browser_navigate");
  assert.deepEqual(navigate.inputSchema.required,[]);
  assert.ok(navigate.inputSchema.properties.site_id);
  assert.ok(navigate.inputSchema.properties.url);
@@ -542,6 +544,7 @@ test("PC1 member workspace connects with zero registrations and allocates public
    a.call("browser_navigate",{url:"http://one.test"}),a.call("browser_navigate",{url:"https://two.test"})
  ]);
  assert.equal(first.status,"OK");
+ assert.deepEqual(await a.handlers.listTools(),idleTools);
  assert.equal(second.page_id,first.page_id);
  assert.deepEqual(first.facts,{http_status:200,origin:"http://one.test"});
  assert.equal(allocations.length,1);
@@ -558,6 +561,9 @@ test("PC1 member workspace connects with zero registrations and allocates public
  assert.equal(allocations[0].binding.closed,1);
  assert.equal(allocations[1].binding.closed,0);
  assert.equal(stateCalls,0);
+ assert.deepEqual(await a.call("logout"),{status:"OK"});
+ assert.deepEqual(await a.call("logout"),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await a.handlers.listTools(),idleTools);
 });
 
 test("PC1 public contexts share the registered context capacity and disconnect independently",async t=>{

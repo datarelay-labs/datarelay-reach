@@ -4,11 +4,16 @@ import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,un
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const choice=(...values)=>({type:"string",enum:values});
 const text={type:"string",maxLength:256};
-const opaque={type:"string",maxLength:36};
-const reference={revision:opaque,ref:opaque};
-const target=model({surface:choice("page"),path:{type:"string",maxLength:513},url:{type:"string",maxLength:2048}},["surface"]);
+export const refText={...text,pattern:"^[^\\x00-\\x1f\\x7f-\\x9f]*$"};
+export const opaque={type:"string",maxLength:36,pattern:"^[a-f0-9-]{36}$"};
+const fileId={type:"string",maxLength:36,pattern:"^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$"};
+export const reference={revision:opaque,ref:opaque};
+export const pagePath={type:"string",maxLength:513,pattern:"^/(?!/)[^\\s#\\\\]{0,512}$"};
+const target={...model({surface:choice("page"),path:pagePath,
+ url:{type:"string",minLength:1,maxLength:2048,pattern:"^[Hh][Tt][Tt][Pp][Ss]?:[^\\s#\\\\]+$"}},["surface"]),
+ not:{required:["path","url"]}};
 const addressRequired={oneOf:[{required:["path"]},{required:["url"]}]};
-const observeToken={type:"string",pattern:"^[a-f0-9-]{36}$"};
+const observeToken=opaque;
 const observeIndex={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const observeViews={
  compact:["since"],interactive:["since","cursor"],overview:[],
@@ -27,30 +32,68 @@ const observeSchema={...model(observeProperties,["view"]),oneOf:Object.entries(o
  ...(view==="interactive"?{not:{required:["since","cursor"]}}:{}),
  ...(view==="content"?{dependencies:{offset:["revision"]}}:{})
 }))};
+// Each field group belongs only to the indicated kinds.
+function fieldsFor(discriminator,kinds,required,optional=[]){
+ return {
+   if:{properties:{[discriminator]:{enum:kinds}}},
+   then:{required},
+   else:{properties:Object.fromEntries([...required,...optional].map(field=>[field,false]))}
+ };
+}
+const forKinds=(kinds,required,optional)=>fieldsFor("kind",kinds,required,optional);
+export const pressProperties={
+ key:{anyOf:[choice(...refPressKeys),{type:"string",pattern:"^[a-z0-9]$",maxLength:1}]},
+ modifiers:{type:"array",maxItems:3,uniqueItems:true,items:choice(...refPressModifiers)}
+};
+export const pressBranch={
+ ...forKinds(["press"],["key"],["modifiers"]),
+ then:{
+   required:["key"],
+   if:{required:["modifiers"],properties:{modifiers:{minItems:1}}},
+   then:{not:{properties:{key:{enum:["c","x","v"]},modifiers:{contains:choice("Control","Meta")}}}},
+   else:{properties:{key:choice(...refPressKeys)}}
+ }
+};
 const actSchema={
  ...model({...reference,kind:choice(...universalRefActions),text:{type:"string",maxLength:refTypeMaxLength},
-   key:{anyOf:[choice(...refPressKeys),{type:"string",pattern:"^[a-z0-9]$",maxLength:1}]},
-   modifiers:{type:"array",maxItems:3,uniqueItems:true,items:choice(...refPressModifiers)},
-   target_ref:observeToken,value:{type:"number",minimum:-Number.MAX_VALUE,maximum:Number.MAX_VALUE},
-   checked:{type:"boolean"},drop:{type:"boolean",const:true},file_ids:{type:"array",minItems:1,maxItems:16,items:opaque}},
+   ...pressProperties,target_ref:observeToken,value:{type:"number",minimum:-Number.MAX_VALUE,maximum:Number.MAX_VALUE},
+   checked:{type:"boolean"},drop:{type:"boolean",const:true},file_ids:{type:"array",minItems:1,maxItems:16,items:fileId}},
    ["revision","ref","kind"]),
  allOf:[
-   {if:{properties:{kind:{const:"type"}}},
-    then:{required:["text"],properties:{text:{minLength:1}}},else:{properties:{text}}},
-   {if:{properties:{kind:{const:"press"}}},then:{
-     required:["key"],
-     if:{required:["modifiers"],properties:{modifiers:{minItems:1}}},
-     then:{not:{properties:{key:{enum:["c","x","v"]},modifiers:{contains:choice("Control","Meta")}}}},
-     else:{properties:{key:choice(...refPressKeys)}}
-   },else:{properties:{modifiers:false}}},
-   ...Object.entries({dblclick:[],contextclick:[],drag:["target_ref"],slide:["value"]}).map(([kind,fields])=>({
-     if:{properties:{kind:{const:kind}}},
-     then:{required:fields,properties:Object.fromEntries(["text","key","modifiers","checked","drop","file_ids",
-       "target_ref","value"].filter(key=>!fields.includes(key)).map(key=>[key,false]))},
-     else:{properties:Object.fromEntries(fields.map(key=>[key,false]))}
-   }))
+   {...forKinds(["type","fill","choose"],["text"]),then:{
+     required:["text"],
+     if:{properties:{kind:{const:"type"}}},
+     then:{properties:{text:{minLength:1}}},else:{properties:{text:refText}}
+   }},
+   pressBranch,forKinds(["drag"],["target_ref"]),forKinds(["slide"],["value"]),
+   forKinds(["check"],["checked"]),forKinds(["upload"],["file_ids"],["drop"])
  ]
 };
+export const quietMs={type:"integer",minimum:0,maximum:2000};
+export const witnesses={type:"array",minItems:1,maxItems:3,items:{
+ ...model({
+   role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),
+   name:{...refText,minLength:1,allOf:[{pattern:"\\S"}]},selected:{type:"boolean"}
+ },["role","name"]),
+ if:{properties:{role:{const:"tab"}}},else:{properties:{selected:false}}
+}};
+export const scrollInput=model({pixels:{type:"integer",minimum:-2000,maximum:2000,not:{const:0}}});
+const rectPosition={type:"integer",minimum:0,maximum:2147483647};
+export function captureSchema(control){
+ return {
+   ...model({kind:choice("viewport","element","region","full_page","tile"),resolution:choice("fhd","qhd","uhd"),...reference,
+     ...(control?{control}:{}),
+     rect:model({x:rectPosition,y:rectPosition,width:{...rectPosition,minimum:1},height:{...rectPosition,minimum:1}})},["kind"]),
+   allOf:[
+     forKinds(["viewport"],[],["resolution"]),forKinds(["region","tile"],["rect"]),
+     {...forKinds(["element"],["revision","ref"],control?["control"]:[]),
+      then:control?{oneOf:[
+        {required:["control"],properties:{revision:false,ref:false}},
+        {required:["revision","ref"],properties:{control:false}}
+      ]}:{required:["revision","ref"]}}
+   ]
+ };
+}
 const coordinate={type:"integer",minimum:Number.MIN_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER};
 const point={x:coordinate,y:coordinate};
 const pointSchema={
@@ -65,16 +108,11 @@ const tools=[
  ["act_point","Operate a visual target using top-frame CSS viewport pixels from a viewport capture or preview of the same observation revision. Use browser_act_ref whenever a ref exists. Drag requires a destination to with x and y. Reobserve and capture again if the binding is stale. Point actions also work in batch.",pointSchema],
  ["navigate","Open an approved path or absolute URL. A refusal reports url_after and reloads only if the page left the permitted set.",{...target,...addressRequired}],
  ["ready","Check visible witnesses and wait for a quiet period (quiet_ms) within wait_ms. Returns readiness, matched witnesses, busy regions, and elapsed time.",model({
-   target,witnesses:{type:"array",minItems:1,maxItems:3,items:model({
-     role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),
-     name:text,selected:{type:"boolean"}},["role","name"])},wait_ms:{type:"integer",minimum:0,maximum:5000},
-   quiet_ms:{type:"integer",minimum:0,maximum:2000}},["target","witnesses","wait_ms"])],
+   target,witnesses,wait_ms:{type:"integer",minimum:0,maximum:5000},
+   quiet_ms:quietMs},["target","witnesses","wait_ms"])],
  ["preview","View a masked image of the current browser viewport",model()],
- ["scroll","Scroll the current browser viewport",model({pixels:{type:"integer",minimum:-2000,maximum:2000}})],
- ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference.",
-   model({kind:choice("viewport","element","region","full_page","tile"),resolution:choice("fhd","qhd","uhd"),...reference,
-     rect:model({x:{type:"integer",minimum:0},y:{type:"integer",minimum:0},
-       width:{type:"integer",minimum:1},height:{type:"integer",minimum:1}})},["kind"])]
+ ["scroll","Scroll the current browser viewport",scrollInput],
+ ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference.",captureSchema()]
 ];
 const batchable=new Set(["navigate","ready","act_ref","act_point","observe","capture"]);
 tools.push(["batch","Run browser steps in order, stopping at the first failed step or unmet readiness check.",
@@ -82,12 +120,14 @@ tools.push(["batch","Run browser steps in order, stopping at the first failed st
    model({op:choice(op),args,expect:target},["op","args"]))}}})]);
 
 tools.push(["artifact_list","List the current browser session's file and capture metadata.",model()],
- ["file_put","Stage one ordered base64 file chunk in the current browser session. Use a fresh upload_id for each file and repeat its name, MIME type, byte count and whole-file SHA-256 on every call.",model({
-   upload_id:opaque,name:{type:"string",minLength:1,maxLength:1024},
-   mime_type:{type:"string",maxLength:256},total_bytes:{type:"integer",minimum:0},
-   sha256:{type:"string",pattern:"^[a-f0-9]{64}$"},offset:{type:"integer",minimum:0},
-   data_base64:{type:"string",maxLength:699052}
- })]);
+ ["file_put","Stage one ordered base64 file chunk in the current browser session. Use a fresh upload_id for each file and repeat its name, MIME type, byte count and whole-file SHA-256 on every call.",{...model({
+   upload_id:fileId,name:{type:"string",minLength:1,maxLength:1024,pattern:"^[^\\x00-\\x1f\\x7f]+$"},
+   mime_type:{type:"string",maxLength:256,pattern:"^[\\w!#$&^.+*-]+/[\\w!#$&^.+*-]+(?:;[ -~]*)?$"},
+   total_bytes:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},
+   sha256:{type:"string",pattern:"^[a-f0-9]{64}$"},offset:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},
+   // The padded tail also constrains the unused bits to match Buffer's canonical encoding.
+   data_base64:{type:"string",maxLength:699052,pattern:"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"}
+ }),if:{properties:{total_bytes:{minimum:1}}},then:{properties:{data_base64:{minLength:1}}}}]);
 
 export const browserTools=Object.freeze(tools.map(([operation,description,inputSchema])=>
  Object.freeze({operation,name:["file_put","artifact_list"].includes(operation)?operation:"browser_"+operation,description,inputSchema})));
@@ -132,7 +172,7 @@ export function unionBrowserTool(first,second){
 export function routedBrowserTool(tool,registered=false,publicContext=false){
  const route=browserRoute(tool.name);
  if(!route)return tool;
- const schema=publicContext&&tool.name==="browser_navigate"?{
+ const schema=publicContext&&tool.name==="browser_navigate"&&tool.inputSchema.properties?.url?{
    ...tool.inputSchema,
    properties:{...tool.inputSchema.properties,url:{...tool.inputSchema.properties.url,pattern:"^[Hh][Tt][Tt][Pp][Ss]?://[^/@?#\\s]+(?:[/?#]|$)"}},
    required:[],oneOf:[

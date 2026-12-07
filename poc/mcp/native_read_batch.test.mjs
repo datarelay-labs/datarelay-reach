@@ -304,9 +304,9 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
    await client.connect(ct);
    const {tools}=await client.listTools();
    if(policyProfile==="reviewed"){
-    // Ordered Rev18 tool catalog with the shared artifact delivery schema and descriptions updated.
+    // Ordered reviewed catalog, including the D5 input constraints.
     assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
-      "3279c45694ac4d739ae609c2e15a199b61865014c8814f10ce1537a14c7deea0");
+      "8e79c832582fbf3a95f48f53bf7ae1a2457ae1aa5751efd49a94b9f771768ec4");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",

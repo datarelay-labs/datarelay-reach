@@ -91,6 +91,10 @@ test("PC3 tools/list of a DP reviewed primary plus the public context keeps the 
   const byName=new Map(tools.map(tool=>[tool.name,tool]));
   assert.ok(byName.has("browser_act_point"),"universal-only tools are listed");
   assert.ok(byName.has("browser_click"),"reviewed-only tools stay listed");
+  for(const name of ["logout","artifact_fetch","artifact_view"])assert.ok(byName.has(name),name);
+  const navigate=validator(byName.get("browser_navigate"));
+  for(const input of [{url:"http://public.test/"},{site_id:"reviewed",surface:"case_detail",id:"case-1"}])
+    assert.equal(navigate(input).valid,true,JSON.stringify(input));
   const validate=new AjvJsonSchemaValidator().getValidator(byName.get("browser_observe").inputSchema);
   for(const view of ["overview","compact","interactive"])assert.equal(validate({view}).valid,true,view);
   assert.ok(kinds(byName.get("browser_act_ref")).has("drag"));

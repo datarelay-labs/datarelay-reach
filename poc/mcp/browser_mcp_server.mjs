@@ -13,6 +13,15 @@ import {bindingReadiness} from "./native_login_ready.mjs";
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
+const genericLogoutTool={name:"logout",description:"Revoke this connection and remove its isolated browser profile",inputSchema:empty};
+const artifactTools=[
+ {name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images.",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},
+     offset:{type:"integer",minimum:0,maximum:Math.max(8388608,fileLimits.file-1)},
+     limit:{type:"integer",minimum:artifactChunkMin,maximum:artifactChunkLimit}},required:["id"],additionalProperties:false}},
+ {name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes.",
+   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}}
+];
 export async function openSessionPersistence({directory,registry,memberIds,maxAgeMs,periodicMs,onDiagnostic}){
  try{
    if(!directory||!registry||typeof memberIds!=="function")throw Error();
@@ -114,16 +123,11 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  }):tools;
  const listed=generic?[...runtimeTools,
   {name:"authenticate",description:"Check browser control. Sign in to the web application through the trusted viewer",inputSchema:empty},
-  ...(logoutBrowser?[{name:"logout",description:"Revoke this connection and remove its isolated browser profile",inputSchema:empty}]:[])]:
+  ...(logoutBrowser?[genericLogoutTool]:[])]:
  lifecycle?[...runtimeTools,
   {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
   {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]: [...runtimeTools];
- if(readArtifact)listed.push({name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images.",
-   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},
-     offset:{type:"integer",minimum:0,maximum:Math.max(8388608,fileLimits.file-1)},
-     limit:{type:"integer",minimum:artifactChunkMin,maximum:artifactChunkLimit}},required:["id"],additionalProperties:false}});
- if(readArtifact)listed.push({name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes.",
-   inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}});
+ if(readArtifact)listed.push(...artifactTools);
  for(const {operation,...tool} of availableBrowserTools.values())listed.push(tool);
  const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
  async function lifecycleCall(name,args){
@@ -607,7 +611,17 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    if(site_id!==undefined&&(typeof site_id!=="string"||site_id.length>siteAliasLimit)||
       page_id!==undefined&&(kind!=="page"||typeof page_id!=="string"))return toolResult({status:"INVALID_INPUT"});
    const selected=registered.select(site_id);
-   if(selected.status!=="OK")return toolResult(selected);
+   if(selected.status!=="OK"){
+     if(publicContext&&site_id===undefined&&!registered.list().some(site=>site.active)){
+       if(["artifact_fetch","artifact_view"].includes(name))return toolResult({status:"ARTIFACT_UNAVAILABLE"});
+       if(name==="logout"){
+         if(Object.keys(input).length||page_id!==undefined)return toolResult({status:"INVALID_INPUT"});
+         if(!publicContext.status().context_id)return toolResult({status:"AUTH_REQUIRED"});
+         return toolResult({status:await publicContext.disconnect()===true?"OK":"OUTCOME_UNKNOWN"});
+       }
+     }
+     return toolResult(selected);
+   }
    const id=selected.site.site_id;
    const current=registered.status(id);
    // Keep the primary connection's wire format until the caller uses workspace routing.
@@ -690,6 +704,12 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
          const routed=routedBrowserTool(tool,true,true),existing=tools.get(tool.name);
          tools.set(tool.name,existing?unionBrowserTool(routed,existing):routed);
        }
+     }
+     if(publicContext){
+       // Public browsing and registered secondary bindings use the universal profile.
+       // Advertise their lifecycle and artifact operations before a binding opens.
+       for(const tool of [genericLogoutTool,...artifactTools])
+         if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,true,true));
      }
      for(const {site_id} of workspace.list()){
        const route=workspace.resolve(site_id,undefined,false);
