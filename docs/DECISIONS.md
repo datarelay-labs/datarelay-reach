@@ -40,7 +40,7 @@ Taken from source reading and the bounded fixture experiments in DESIGN. They ar
 ## Genuine remaining dependencies
 | Item | Owner or environment action | Needed before |
 |---|---|---|
-| Report request content for E2E-01 to E2E-03 (topic, template if any, time window, required fields), per O-01 | Owner supplies | R20-A4 |
+| Report request content for E2E-01 to E2E-03 (topic, template if any, time window, required fields), per O-01 | Supplied by the Owner 2026-12-07; frozen in `docs/A4_E2E_REQUESTS.md` | R20-A4 |
 | Human native sign-in on Docs (email OTP) and on DP for the real runs and the restart matrix | Owner or a delegated human at the viewer | A1 real cases, A2 |
 | Authority for any runtime, service-setting, permission or admission change (public destination class, state directory and key, deployment) | Separate Owner approval and applicable review | A2 deployment |
 | Owner command to start implementation | Required; none given | all stages |

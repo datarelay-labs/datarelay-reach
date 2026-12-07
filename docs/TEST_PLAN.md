@@ -5,7 +5,7 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
-- Report workflows E2E-01 to E2E-03 are frozen from the Owner-supplied report requests (topic, template when supplied, time window, required fields) and the data actually present in the lab. Nothing is invented. These are needed before R20-A4 only; they do not block A1 to A3.
+- Report workflows E2E-01 to E2E-03 are frozen in `docs/A4_E2E_REQUESTS.md` (Owner-supplied 2026-12-07) from the Owner-supplied report requests (topic, template when supplied, time window, required fields) and the data actually present in the lab. Nothing is invented. These are needed before R20-A4 only; they do not block A1 to A3.
 Thresholds are adopted by engineering at the baseline review of the first measurement, recorded in Issue #2 with the data, and not changed afterward merely to pass a failed case. The Owner is informed, and is asked only to waive a requirement.
 
 ## Stage A representative missions — owner-confirmed 2026-12-06
