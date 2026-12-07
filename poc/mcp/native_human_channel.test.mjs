@@ -316,3 +316,29 @@ test("UB13 queued popup input cannot move to the opener after the popup closes",
  assert.equal(openerInputs,0);
  assert.equal((await (await fetch(base+"tabs")).json()).selected,opener.id);
 });
+
+test("login load advisory reports bounded automatic retry without weakening readiness",async()=>{
+ const channel=createNativeHumanChannel({origin:"https://fixture.invalid",authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ let issue="retry:2";
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async()=>{},stop:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>false,loadIssue:()=>issue,returnControl:async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+   await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+   const ready=async()=>fetch("http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/ready",{headers:{"x-fixture-owner":"owner-a"}});
+   let response=await ready();
+   assert.equal(response.status,425);
+   assert.equal(response.headers.get("X-ISOC-Login-Load"),"upstream-retrying");
+   assert.equal(response.headers.get("X-ISOC-Login-Retry"),"2");
+   for(const bad of ["retry:0","retry:10","retry:x",false,null]){
+     issue=bad;
+     response=await ready();
+     assert.equal(response.status,425);
+     assert.equal(response.headers.get("X-ISOC-Login-Load"),null);
+     assert.equal(response.headers.get("X-ISOC-Login-Retry"),null);
+   }
+ }finally{controller.abort();await new Promise(resolve=>listener.close(resolve));}
+});

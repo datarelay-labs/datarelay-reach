@@ -185,6 +185,8 @@ test("login links are listed only to the member they belong to",async()=>{
   const b=(await web.call("GET","/native-login/member/",{headers:{Cookie:bob}})).text;
   assert.ok(a.includes(uuid(1))&&a.includes(uuid(2))&&!a.includes(uuid(4)));
   assert.ok(b.includes(uuid(4))&&!b.includes(uuid(1))&&!b.includes(uuid(2)));
+  assert.match(a,/reloads itself up to three times/);   // retry guidance accompanies pending links
+  assert.doesNotMatch(await (async()=>(await web.call("GET","/native-login/member/pending",{headers:{Cookie:"x"}})).text)(),/reloads itself/);
   one.abort();
   assert.ok(!(await web.call("GET","/native-login/member/",{headers:{Cookie:alice}})).text.includes(uuid(1)));
   advance(60001);

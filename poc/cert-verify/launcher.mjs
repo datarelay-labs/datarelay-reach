@@ -106,7 +106,7 @@ export function diagnosticLogger(write){
   }
   if(event?.kind==="login_render"){
    if(["browser_started","document_committed","document_cancelled","document_failed","dom_content_loaded",
-      "viewer_attached","viewer_cancelled","viewer_attach_failed"].includes(event.reason)&&
+      "viewer_attached","viewer_cancelled","viewer_attach_failed","login_retry"].includes(event.reason)&&
       Number.isSafeInteger(event.ms)&&event.ms>=0)
     write(JSON.stringify({event:"login_render",reason:event.reason,ms:event.ms}));
    return;

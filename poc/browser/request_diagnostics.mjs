@@ -29,7 +29,7 @@ export function sanitizeRequestDiagnostic(event,{validPath=isRequestPathLabel,va
   ...(event.shape===undefined?{}:{shape:event.shape})};
 }
 
-export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null,labelPath=createRequestPathLabel(),routeShape=()=>null,validPath=isRequestPathLabel,validShape=()=>false}={}){
+export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,onFailure=null,onLoginResourceError=null,labelPath=createRequestPathLabel(),routeShape=()=>null,validPath=isRequestPathLabel,validShape=()=>false}={}){
  const binding=randomBytes(12).toString("hex"),seen=new Set();
  // Reserve a separate fixed budget for each phase: pre-login resources cannot
  // exhaust the evidence for authenticated initialization or hand-back.
@@ -46,6 +46,9 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
     ...(shape===null?{}:{shape})};
    const validated=sanitizeRequestDiagnostic(event,{validPath,validShape});
    if(!validated)return;
+   // Not subject to journal deduplication: a repeated login-resource 5xx must stay visible to recovery.
+   if(event.mode==="HUMAN"&&source==="upstream"&&code>=500&&["document","script"].includes(event.destination))
+     try{onLoginResourceError?.();}catch{}
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
    // of the journal's deduplication or exhausted logging quota.

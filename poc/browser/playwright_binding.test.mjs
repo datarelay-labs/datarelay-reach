@@ -200,14 +200,48 @@ test("G01 real Chromium reports same-origin login script HTTP 522 separately fro
    const origin="https://127.0.0.1:"+server.address().port;
    binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:8000,sessionTtlMs:8000,
      allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/fixture-boot.js"].includes(url.pathname),
+     loginRetryDelays:[100,100,100],
      onDiagnostic:e=>events.push(e),attachHuman:async info=>{human=info;return {revoke:async()=>{returns++;return false;},close:async()=>{}};}});
    await human.page.waitForLoadState("domcontentloaded");
+   assert.ok(human.loadIssue());
+   // Bounded automatic recovery: three reloads, then the failure stays visible.
+   for(let i=0;i<50&&human.loadIssue()!==true;i++)await new Promise(r=>setTimeout(r,100));
    assert.equal(human.loadIssue(),true);
    assert.equal(await human.page.locator("main").innerText(),"Loading");
    assert.equal(await human.ready(),false);
    assert.equal(returns,0);
-   assert.equal(hits.filter(path=>path==="/fixture-boot.js").length,1);
+   await new Promise(r=>setTimeout(r,600));
+   assert.equal(hits.filter(path=>path==="/fixture-boot.js").length,4);
+   assert.equal(events.filter(e=>e.kind==="login_render"&&e.reason==="login_retry").length,3);
    assert.ok(events.some(e=>e.kind==="browser_request"&&e.source==="upstream"&&e.status===522&&e.destination==="script"));
+ }finally{
+   await binding?.dispose();server.closeAllConnections();await new Promise(r=>server.close(r));
+ }
+});
+
+test("G01 login page recovers from a transient script HTTP 522 by reloading, without bypassing readiness",{timeout:20000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ let bootHits=0;
+ const server=https.createServer({key,cert},(req,res)=>{
+   if(req.url==="/")return res.writeHead(200,{"content-type":"text/html"}).end('<script defer src="/fixture-boot.js"></script><main>Loading</main>');
+   if(req.url==="/fixture-boot.js"){
+     if(++bootHits===1)return res.writeHead(522).end();
+     return res.writeHead(200,{"content-type":"text/javascript"}).end('document.querySelector("main").innerHTML=\'<input type="password" aria-label="pw">\'');
+   }
+   return res.writeHead(404).end();
+ });
+ let binding,human;
+ try{
+   await new Promise(r=>server.listen(0,"127.0.0.1",r));
+   const origin="https://127.0.0.1:"+server.address().port;
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:15000,
+     loginRetryDelays:[100,100,100],
+     allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/fixture-boot.js"].includes(url.pathname),
+     attachHuman:async info=>{human=info;return {revoke:async()=>false,close:async()=>{}};}});
+   await human.page.locator("input[type=password]").waitFor({timeout:8000});
+   assert.equal(bootHits,2);
+   assert.equal(human.loadIssue(),false);
+   assert.equal(await human.ready(),false);
  }finally{
    await binding?.dispose();server.closeAllConnections();await new Promise(r=>server.close(r));
  }

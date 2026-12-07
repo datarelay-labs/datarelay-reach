@@ -202,7 +202,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    // Never weaken the native identity readiness check. Only the owner sees
    // this advisory, and only while authentication is still unverified.
    if(!ready)try{
-     if(entry.loadIssue?.()===true)res.set("X-ISOC-Login-Load","upstream-error");
+     const issue=entry.loadIssue?.();
+     if(issue===true)res.set("X-ISOC-Login-Load","upstream-error");
+     else if(typeof issue==="string"&&/^retry:[1-9]$/u.test(issue)){
+       res.set("X-ISOC-Login-Load","upstream-retrying");res.set("X-ISOC-Login-Retry",issue.slice(6));
+     }
    }catch{}
    return res.sendStatus(ready?204:425);
  });

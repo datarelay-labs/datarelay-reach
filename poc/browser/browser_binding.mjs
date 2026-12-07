@@ -21,7 +21,7 @@ import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions,
-  restoreState,onRestoreResult,beforeIdleClose}){
+  restoreState,onRestoreResult,beforeIdleClose,loginRetryDelays=[1000,2500,5000]}){
  const target=publicContext?{origin:null}:settings(origin,pin);
  if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
@@ -51,11 +51,43 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  // Keep only bounded non-secret counts, never request payloads or user URLs.
  const recentFailures=[];
  let loginResourceFailed=false;
+ // A same-target document/script 5xx (for example a transient edge 522) leaves
+ // a healthy viewer on an incomplete login page. Recover with a bounded number
+ // of reloads of the login page, only while no sign-in input is visible.
+ const loginRetryMax=Math.min(3,loginRetryDelays.length);
+ let loginRetries=0,loginRetryPending=false,loginRetryTimer=null,loginPage=null,loginNote=()=>{};
+ const loginLoadIssue=()=>loginRetryPending?"retry:"+loginRetries:loginResourceFailed;
+ const scheduleLoginRetry=()=>{
+   if(loginRetryPending||loginRetries>=loginRetryMax||!loginPage||lifecycle.signal.aborted||mode!=="HUMAN")return;
+   const attempt=++loginRetries;
+   loginRetryPending=true;
+   loginRetryTimer=setTimeout(async()=>{
+     let again=true;
+     try{
+       if(lifecycle.signal.aborted||mode!=="HUMAN"||!loginPage){again=false;return;}
+       const visible=await loginPage.locator("input:visible").count().catch(()=>0);
+       if(visible>0){again=false;return;}
+       loginResourceFailed=false;
+       loginNote("login_retry");
+       await loginPage.reload({waitUntil:"commit",timeout:15000});
+       // Let the reloaded document's scripts settle so a repeated 5xx is seen.
+       await loginPage.waitForLoadState("load",{timeout:10000}).catch(()=>{});
+     }catch{loginResourceFailed=true;}
+     finally{
+       loginRetryPending=false;loginRetryTimer=null;
+       if(again&&loginResourceFailed)scheduleLoginRetry();
+     }
+   },loginRetryDelays[attempt-1]);
+   loginRetryTimer.unref?.();
+ };
+ const markLoginFailure=()=>{
+   loginResourceFailed=true;
+   scheduleLoginRetry();
+ };
  const noteRequest=event=>{
-   // A same-target document/script server error can leave a healthy viewer
-   // showing an incomplete login page. Retain only a binding-local boolean.
+   // Retain only binding-local state, never request payloads or user URLs.
    if(event.kind==="browser_request"&&event.mode==="HUMAN"&&event.source==="upstream"&&
-      event.status>=500&&["document","script"].includes(event.destination))loginResourceFailed=true;
+      event.status>=500&&["document","script"].includes(event.destination))markLoginFailure();
    try{onDiagnostic?.(event);}catch{}
  };
  const noteFailure=event=>{
@@ -102,11 +134,12 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  const note=reason=>{
    try{onDiagnostic?.({kind:"login_render",reason,ms:Math.round(performance.now()-loginStarted)});}catch{}
  };
+ loginNote=note;
  try{
    requireActive();
    if(universal)spool=await createFileSpool();
    proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,publicContext,onDiagnostic:noteRequest}):
-     await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,labelPath,diagnosticLabels,
+     await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,onLoginResourceError:markLoginFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
        const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&
@@ -148,10 +181,11 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    note("browser_started");
    const nativeEvents={origin:target.origin,publicContext,mode:()=>mode,labelPath,downloadResponses,
-     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:()=>{loginResourceFailed=true;}};
+     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure};
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
+   loginPage=page;
    if(universal){
      await observeNativeDownloadHeaders(context,page,nativeEvents);
      context.on("page",candidate=>void observeNativeDownloadHeaders(context,candidate,nativeEvents).catch(()=>{}));
@@ -246,7 +280,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    requireActive();
    note("document_committed");
    const attached=Promise.resolve().then(()=>attachHuman({page,tabs,signal:lifecycle.signal,
-     ready:binding.humanReady,loadIssue:()=>loginResourceFailed,
+     ready:binding.humanReady,loadIssue:loginLoadIssue,
      cancelSignIn:binding.cancelHuman,returnControl:async candidate=>{
      await attached;
      return binding.returnControl(candidate);
@@ -283,13 +317,16 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(!binding.beginReauthentication())throw Error("Native reauthentication unavailable");
    mode="HUMAN";
    loginResourceFailed=false;
+   loginRetries=0;
+   clearTimeout(loginRetryTimer);loginRetryTimer=null;loginRetryPending=false;
    recentFailures.length=0;
    const candidate=tabs?.app()[0]?.page??tabs?.list()[0]?.page??page;
+   loginPage=candidate;
    if(new URL(candidate.url()).origin!==target.origin)
      await candidate.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
    requireActive();
    const channel=await attachReauthentication({page:candidate,tabs,signal:lifecycle.signal,ready:binding.humanReady,
-     loadIssue:()=>loginResourceFailed,cancelSignIn:binding.cancelHuman,
+     loadIssue:loginLoadIssue,cancelSignIn:binding.cancelHuman,
      returnControl:selected=>verify(()=>binding.returnControl(selected))});
    if(lifecycle.signal.aborted){
      await channel?.close?.();

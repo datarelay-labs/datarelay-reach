@@ -949,7 +949,7 @@ test("UB11 native login viewer records upstream script errors and masked network
  try{
    await withUniversalBinding(app,async(_binding,viewer)=>{
      await viewer.page.goto(app.origin+"/fixture-boot-error");
-     assert.equal(viewer.loadIssue(),true);
+     assert.ok(viewer.loadIssue());
      assert.ok(events.some(event=>event.kind==="browser_request"&&event.source==="upstream"&&
        event.status===522&&event.destination==="script"));
      await viewer.page.evaluate(()=>fetch("/fixture-network-error?secret=fixture-secret").catch(()=>null));

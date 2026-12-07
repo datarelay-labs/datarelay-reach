@@ -155,6 +155,14 @@ test("a viewer whose sign-in session ended, or could not be verified, says so an
  }finally{await v.close();}
 });
 
+test("G01 viewer shows bounded automatic reload progress for a login resource failure",{timeout:15000},async()=>{
+ const r=await viewer({ready:async()=>false,loadIssue:()=>"retry:2",returnControl:async()=>true});
+ try{
+   await r.view.getByText("A page resource returned a server error. Reloading the sign-in page automatically (attempt 2 of 3).",{exact:true}).waitFor();
+   assert.equal(await r.view.getByRole("button",{name:"Return control"}).isDisabled(),true);
+ }finally{await r.close();}
+});
+
 test("G01 viewer reports upstream resource failure without bypassing native readiness",{timeout:15000},async()=>{
  let signedIn=false,returned=0;
  const v=await viewer({ready:async()=>signedIn,loadIssue:()=>true,returnControl:async()=>{returned++;return true;}});

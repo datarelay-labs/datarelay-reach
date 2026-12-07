@@ -340,14 +340,17 @@ document.getElementById("input").addEventListener("submit",event=>{
   input.value = "";
   sendText(text);
 });
-function setReady(ready,loadIssue=false) {
+function setReady(ready,loadIssue=false,retry=0) {
   submit.disabled = !ready || switching || returning || stopped;
+  const retrying = retry > 0 ? "A page resource returned a server error. Reloading the sign-in page automatically (attempt " + retry + " of 3)." : null;
   if (GENERIC) {
     readiness.textContent = ready ? "The approved page is loaded. Complete any sign-in before returning control." :
+      retrying ? retrying :
       loadIssue ? "A web application resource returned a server error." : "Waiting for the approved page to load.";
     return;
   }
   readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." :
+    retrying ? retrying :
     loadIssue ? "A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect." :
     "Waiting for Stellar Cyber to confirm sign-in.";
 }
@@ -394,7 +397,9 @@ async function checkReadiness() {
         await refreshTabs();
         const response = await fetch("ready",{cache:"no-store"});
         if (!returning && !stopped) {
-          setReady(response.status === 204,response.status === 425 && response.headers.get("X-ISOC-Login-Load") === "upstream-error");
+          const load = response.status === 425 ? response.headers.get("X-ISOC-Login-Load") : null;
+          const attempt = load === "upstream-retrying" ? Number(response.headers.get("X-ISOC-Login-Retry")) : 0;
+          setReady(response.status === 204,load === "upstream-error",attempt >= 1 && attempt <= 3 ? attempt : 0);
 
         }
       } catch { if (!returning && !stopped) setReady(false); }

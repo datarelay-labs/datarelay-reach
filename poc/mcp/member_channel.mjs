@@ -112,13 +112,16 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title>'+body);
  }
+ // Plain-language sign-in state for the registered-site list; the raw state stays in data-auth.
+ const authLabel=auth=>({ready:"Signed in",expired:"Session expired. Use Start or redo sign-in.",
+  login_required:"Sign-in in progress. Open the trusted login below, or start again."}[auth]??"Not signed in");
  const router=express.Router();
  const outer=express.Router();
  outer.use("/member",router);
  function pendingLinks(member){
   const links=[...pending.values()].filter(entry=>entry.member===member)
    .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
-  return (links?"<ul>"+links+"</ul>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>");
+  return (links?"<ul>"+links+"</ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>");
  }
  router.get("/pending",(req,res)=>{
   headers(res);
@@ -148,7 +151,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     '<label>Alias <input name="alias" maxlength="'+siteAliasLimit+'" value="'+esc(site.alias)+'"></label> '+
     '<label>HTTPS origin <input name="origin" value="'+esc(site.origin)+'"></label> '+
     (site.kind==="dp"?'DP account '+esc(site.account)+' ':"")+
-    '<span>'+esc(auth)+'</span> <button name="action" value="update">Save changes</button> '+
+    '<span data-auth="'+esc(auth)+'">'+esc(authLabel(auth))+'</span> <button name="action" value="update">Save changes</button> '+
     '<button name="action" value="login">Start or redo sign-in</button> '+
     '<button name="action" value="close">End working session</button> '+
     '<button name="action" value="remove">Delete</button></form>';
