@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {chromium} from "playwright";
-import {contentPageSize,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {contentLinksDefault,contentPageSize,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 
 const canary={password:"canary-password-value",otp:"canary-otp-123456",field:"canary-text-field-value"};
 const article=`<!doctype html><title>Guide</title><base href="https://fixture.invalid/"><body>
@@ -41,7 +41,7 @@ test("overview counts structure, reports credential fields and never reads value
 
 test("content returns ordered visible text with headings and never form values", async()=>{
  await withPage(article,async page=>{
-  const result=await extractContent(page);
+  const result=await extractContent(page,{links:true});
   assert.equal(result.status,"OK");assert.equal(result.complete,true);assert.equal(result.next_offset,null);
   assert.match(result.text,/^Home\n# Install guide\nFirst paragraph with a link\./u);
   assert.match(result.text,/## Steps\n- Download\n- Install/u);
@@ -50,15 +50,28 @@ test("content returns ordered visible text with headings and never form values",
   for(const value of Object.values(canary))assert.equal(JSON.stringify(result).includes(value),false,value);
   assert.ok(result.links.some(link=>link.text==="a link"&&link.href==="https://fixture.invalid/more"));
   assert.equal(result.links_truncated,false);
+  const {links,links_truncated,...textOnly}=result;
+  const off=await extractContent(page,{links:false});
+  assert.deepEqual(off,textOnly);
+  assert.deepEqual(await extractContent(page),contentLinksDefault?result:off);
  });
 });
 
 test("content pagination is revision-checked and detects a changed page", async()=>{
  const paragraphs=Array.from({length:1200},(_,i)=>`<p>paragraph ${i} ${"x".repeat(40)}</p>`).join("");
- await withPage("<!doctype html><body>"+paragraphs,async page=>{
-  const first=await extractContent(page,{limit:contentPageSize});
+ const anchors=Array.from({length:201},(_,i)=>`<a href="https://fixture.invalid/${i}">Link ${i}</a>`).join(" ");
+ await withPage("<!doctype html><body>"+anchors+paragraphs,async page=>{
+  const first=await extractContent(page,{links:true});
+  assert.equal(first.links.length,200);
+  assert.equal(first.links_truncated,true);
+  const {links,links_truncated,...textOnly}=first;
+  const off=await extractContent(page,{links:false});
+  assert.deepEqual(off,textOnly);
   assert.equal(first.complete,false);assert.equal(first.next_offset,contentPageSize);
-  const second=await extractContent(page,{offset:first.next_offset,limit:contentPageSize,revision:first.revision});
+  const second=await extractContent(page,{offset:first.next_offset,revision:first.revision,links:false});
+  assert.deepEqual(await extractContent(page,{offset:off.next_offset,revision:off.revision,links:true}),second);
+  assert.equal(Object.hasOwn(second,"links"),false);
+  assert.equal(Object.hasOwn(second,"links_truncated"),false);
   assert.equal(second.status,"OK");assert.equal(second.offset,contentPageSize);
   let joined=first.text+second.text,next=second.next_offset;
   while(next!==null){
@@ -67,6 +80,10 @@ test("content pagination is revision-checked and detects a changed page", async(
    joined+=page_.text;next=page_.next_offset;
   }
   assert.equal(joined.length,first.total_chars);
+  await page.locator("a").first().evaluate(node=>node.href="https://fixture.invalid/changed");
+  assert.equal((await extractContent(page,{offset:off.next_offset,revision:off.revision,links:false})).status,"REVISION_CHANGED");
+  await page.locator("a").first().evaluate(node=>node.href="https://fixture.invalid/0");
+  assert.equal((await extractContent(page,{offset:first.next_offset,revision:first.revision})).status,"OK");
   await page.evaluate(()=>{document.body.append(Object.assign(document.createElement("p"),{textContent:"new content"}));});
   assert.equal((await extractContent(page,{offset:contentPageSize,revision:first.revision})).status,"REVISION_CHANGED");
   const current=await extractContent(page);

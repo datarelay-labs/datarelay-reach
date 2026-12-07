@@ -4,6 +4,7 @@
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 export const contentPageSize=20000;
+export const contentLinksDefault=false;
 export const rowLimits=Object.freeze({default:50,max:200});
 const skipSelector="script,style,noscript,template,input,textarea,select,option,[hidden],[aria-hidden='true'],"+credentialSelector;
 
@@ -177,19 +178,20 @@ export async function extractOverview(target){
 }
 
 // Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete).
-export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false}={}){
+export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false,links:includeLinks=contentLinksDefault}={}){
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>contentPageSize)return {status:"INVALID_INPUT"};
  const result=scoped?
   await target.evaluate(pageContent,[skipSelector],{timeout:2000}):
   await target.locator("body").evaluate(pageContent,[skipSelector],{timeout:2000});
  if(!result)return {status:"STALE_REFERENCE"};
  const {text,links,links_truncated}=result;
+ // Links remain part of the revision even when the response omits them.
  const current=await revisionOf(JSON.stringify([text,links,links_truncated]));
  if(revision!==null&&revision!==current)return {status:"REVISION_CHANGED",revision:current,total_chars:text.length};
  if(offset>text.length)return {status:"INVALID_OFFSET",revision:current,total_chars:text.length};
  const end=Math.min(text.length,offset+limit);
  return {status:"OK",revision:current,offset,next_offset:end<text.length?end:null,complete:end>=text.length,total_chars:text.length,
-  text:text.slice(offset,end),...(offset===0?{links,links_truncated}:{})};
+  text:text.slice(offset,end),...(includeLinks&&offset===0?{links,links_truncated}:{})};
 }
 
 export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default}={}){

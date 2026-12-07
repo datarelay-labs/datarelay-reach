@@ -621,6 +621,7 @@ test("T05 adaptive document and region text page across revision-checked offsets
  try{
    const page=await browser.newPage();
    const paragraphs=Array.from({length:310},(_,index)=>`<p>Paragraph ${index} ${"x".repeat(130)}</p>`).join("");
+   const links=Array.from({length:201},(_,index)=>`<a href="/guide/${index}">Guide ${index}</a>`).join(" ");
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
      '<!doctype html><title>Installation guide</title><main><h1>Manual</h1>'+
      '<section aria-label="Appendix">'+paragraphs+'</section><p>Outside the appendix</p></main>'}));
@@ -642,12 +643,15 @@ test("T05 adaptive document and region text page across revision-checked offsets
    assert.equal(region.status,"OK");
    assert.equal(region.data.truncated,true);
    assert.equal(region.data.next_offset,20000);
-   const readRemaining=async first=>{
+   const readRemaining=async (first,links)=>{
      let page=first,joined=first.text;
      while(page.next_offset!==null){
-       const next=await ui.observe({view:"content",revision:first.revision,offset:page.next_offset});
+       const next=await ui.observe({view:"content",revision:first.revision,offset:page.next_offset,links});
        assert.equal(next.status,"OK");
        page=next.data;
+       assert.equal(page.revision,first.revision);
+       assert.equal(Object.hasOwn(page,"links"),false);
+       assert.equal(Object.hasOwn(page,"links_truncated"),false);
        joined+=page.text;
      }
      assert.equal(page.complete,true);
@@ -655,13 +659,23 @@ test("T05 adaptive document and region text page across revision-checked offsets
      assert.equal(joined.length,first.total_chars);
      return joined;
    };
-   const scoped=await readRemaining(region.data);
+   const scoped=await readRemaining(region.data,true);
    assert.match(scoped,/Paragraph 309/u);
    assert.doesNotMatch(scoped,/Outside the appendix|Manual/u);
-   const first=(await ui.observe({view:"content"})).data;
+   await page.locator("main").evaluate((node,links)=>node.insertAdjacentHTML("beforeend",links),links);
+   const on=(await ui.observe({view:"content",links:true})).data;
+   assert.equal(on.links.length,200);
+   assert.equal(on.links_truncated,true);
+   const onText=await readRemaining(on,false);
+   const first=(await ui.observe({view:"content",links:false})).data;
+   assert.equal(Object.hasOwn(first,"links"),false);
+   assert.equal(Object.hasOwn(first,"links_truncated"),false);
+   for(const key of ["text","total_chars","offset","next_offset","complete"])assert.equal(first[key],on[key],key);
    assert.equal(first.truncated,true);
    assert.equal(first.next_offset,20000);
-   assert.match(await readRemaining(first),/Outside the appendix/u);
+   const offText=await readRemaining(first,true);
+   assert.equal(offText,onText);
+   assert.match(offText,/Outside the appendix/u);
    await page.locator("h1").evaluate(node=>node.textContent="Edited");
    assert.deepEqual(await ui.observe({view:"content",revision:first.revision,offset:first.next_offset}),
      {status:"STALE_REFERENCE"});

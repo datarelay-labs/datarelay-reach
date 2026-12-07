@@ -49,7 +49,7 @@ const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since
 const index=value=>Number.isSafeInteger(value)&&value>=0;
 const observeFields={
   compact:{since:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
-  content:{offset:index,revision:opaque},
+  content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
   rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
   region:{revision:opaque,ref:opaque}
 };

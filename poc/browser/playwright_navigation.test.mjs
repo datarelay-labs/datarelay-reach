@@ -692,7 +692,7 @@ test("adaptive observe validates view-specific inputs before dispatch and preser
  const universal=adaptiveUi(page);
  const valid=[
    {view:"compact"},{view:"interactive",since:opaqueToken},{view:"interactive",cursor:opaqueToken},
-   {view:"overview"},{view:"content"},{view:"content",revision:opaqueToken,offset:0},
+   {view:"overview"},{view:"content"},{view:"content",links:true},{view:"content",revision:opaqueToken,offset:0,links:false},
    {view:"rows"},{view:"rows",table:2,row_cursor:opaqueToken,limit:200},
    {view:"region",ref:opaqueToken,revision:opaqueToken}
  ];
@@ -700,6 +700,7 @@ test("adaptive observe validates view-specific inputs before dispatch and preser
    null,{},{view:["overview"]},{view:"detail"},{view:"compact",cursor:opaqueToken},{view:"interactive",since:opaqueToken,cursor:opaqueToken},
    {view:"interactive",cursor:"bad"},{view:"overview",since:opaqueToken},{view:"content",offset:0},
    {view:"content",offset:-1,revision:opaqueToken},{view:"content",limit:200},{view:"content",revision:null},
+   {view:"content",links:"yes"},{view:"rows",links:true},{view:"region",ref:opaqueToken,revision:opaqueToken,links:false},
    {view:"rows",table:0.5},{view:"rows",table:-1},{view:"rows",row_cursor:50},{view:"rows",limit:0},
    {view:"rows",limit:201},{view:"rows",revision:opaqueToken},{view:"region",ref:opaqueToken},
    {view:"region",ref:opaqueToken,revision:opaqueToken,offset:0},{view:"region",revision:opaqueToken},
@@ -810,12 +811,12 @@ test("adaptive content exposes capped pages and rejects mismatched, changed and 
  const page={url:()=>adaptiveOrigin+"/home",locator:selector=>selector==="body"?
    {evaluate:async()=>({text,links:[]})}:{count:async()=>0}};
  const ui=adaptiveUi(page);
- const first=(await ui.observe({view:"content"})).data;
+ const first=(await ui.observe({view:"content",links:true})).data;
  assert.equal(first.text.length,20000);
  assert.equal(first.truncated,true);
  assert.equal(first.next_offset,20000);
  assert.equal(first.counts.characters,20003);
- const params={view:"content",revision:first.revision,offset:first.next_offset};
+ const params={view:"content",revision:first.revision,offset:first.next_offset,links:false};
  const second=(await ui.observe(params)).data;
  assert.equal(second.text,"end");
  assert.equal(second.truncated,false);
@@ -826,6 +827,27 @@ test("adaptive content exposes capped pages and rejects mismatched, changed and 
  text=text.slice(0,-1);
  Date.now.mock.mockImplementation(()=>now+120000);
  assert.deepEqual(await ui.observe(params),stale);
+});
+
+test("adaptive content reports link truncation only when returning link addresses",async t=>{
+ const links=Array.from({length:200},(_,i)=>({text:`Guide ${i}`,href:`${adaptiveOrigin}/guide/${i}`}));
+ const text=links.map(link=>link.text).concat("Guide 200").join(" ");
+ const page={url:()=>adaptiveOrigin+"/manual",locator:selector=>selector==="body"?
+   {evaluate:async()=>({text,links,links_truncated:true})}:{count:async()=>0}};
+ const ui=adaptiveUi(page);
+ const on=await ui.observe({view:"content",links:true});
+ const off=await ui.observe({view:"content",links:false});
+ assert.equal(on.status,"OK");
+ assert.equal(off.status,"OK");
+ assert.equal(on.data.links.length,200);
+ assert.equal(on.data.links_truncated,true);
+ assert.equal(on.data.truncated,true);
+ assert.equal(off.data.complete,true);
+ assert.equal(off.data.truncated,false);
+ assert.notEqual(on.data.revision,off.data.revision);
+ const {links:_links,links_truncated:_linksTruncated,...onData}=on.data;
+ assert.deepEqual(off.data,{...onData,revision:off.data.revision,truncated:false});
+ t.diagnostic(JSON.stringify({links_on_bytes:Buffer.byteLength(JSON.stringify(on)),links_off_bytes:Buffer.byteLength(JSON.stringify(off))}));
 });
 
 test("adaptive row pages expose only extracted cells and reject foreign or expired cursors",async t=>{

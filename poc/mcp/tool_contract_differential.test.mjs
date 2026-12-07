@@ -169,7 +169,7 @@ function examples(operation, schema) {
         const discriminator = discriminatorFor(operation, schema);
         const fields = discriminator && index > 0
           ? new Set([...Object.keys(seed), ...(operation === "observe" ? {
-            interactive: ["since", "cursor"], content: ["offset"], rows: ["table", "row_cursor", "limit"]
+            interactive: ["since", "cursor"], content: ["offset", "links"], rows: ["table", "row_cursor", "limit", "links"]
           }[seed.view] ?? [] : []), ...(operation === "act_ref" && seed.kind === "press" ? ["modifiers"] : [])])
           : null;
         return [seed, ...mutations(schema, seed, undefined, fields, discriminator)];

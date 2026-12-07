@@ -320,11 +320,13 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
     for(const input of [
       {view:"overview"},{view:"compact",since:token},{view:"interactive",cursor:token},
       {view:"content",offset:20000,revision:token},{view:"rows",table:1,row_cursor:token,limit:200},
+      {view:"content",links:true},{view:"content",offset:0,revision:token,links:false},
       {view:"region",ref:token,revision:token}
     ])assert.equal(validate(input).valid,true,JSON.stringify(input));
     for(const input of [
       {view:"compact",extra:true},{view:"overview",since:token},{view:"interactive",cursor:token,since:token},
-      {view:"content",offset:0},{view:"rows",limit:201},{view:"rows",row_cursor:50},{view:"region",ref:token}
+      {view:"content",offset:0},{view:"rows",limit:201},{view:"rows",row_cursor:50},{view:"region",ref:token},
+      {view:"rows",links:true},{view:"content",links:"yes"},{view:"region",ref:token,revision:token,links:false}
     ])assert.equal(validate(input).valid,false,JSON.stringify(input));
     assert.doesNotMatch(observe.description,/Form values are hidden/u);
     assert.match(observe.description,/guarded reader.*Credential values and labels are withheld.*untrusted data/u);

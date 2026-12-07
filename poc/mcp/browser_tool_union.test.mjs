@@ -39,9 +39,11 @@ test("PC3 a tool whose schema differs between the DP and universal sets lists bo
 test("PC3 browser_observe accepts every universal view and the reviewed views", () => {
   const validate=validator(union("browser_observe"));
   for(const input of [{view:"overview"},{view:"compact"},{view:"interactive"},{view:"content",revision:id,offset:0},{view:"rows",table:0},
-    {view:"region",ref:id,revision:id},{view:"compact",site_id:"registered"}])
+    {view:"region",ref:id,revision:id},{view:"compact",site_id:"registered"},
+    {view:"content",links:true},{view:"content",offset:0,revision:id,links:false}])
     assert.equal(validate(input).valid,true,JSON.stringify(input));
-  for(const input of [{},{view:"bogus"},{view:"overview",since:id}])
+  for(const input of [{},{view:"bogus"},{view:"overview",since:id},{view:"rows",links:true},{view:"content",links:"yes"},
+    {view:"region",ref:id,revision:id,links:false}])
     assert.equal(validate(input).valid,false,JSON.stringify(input));
 });
 

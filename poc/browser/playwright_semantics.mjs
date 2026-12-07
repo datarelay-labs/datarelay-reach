@@ -344,7 +344,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  }
 
  async function observe(input,scope,mutationProbe){
-   const {view,cursor,revision,ref,offset,table,row_cursor,limit}=input;
+   const {view,cursor,revision,ref,offset,table,row_cursor,limit,links}=input;
    if((view==="compact"||view==="interactive")&&cursor===undefined)
      return snapshot(input,scope,mutationProbe);
    const context={observed:scope(),documentEpoch:epoch,expires:Date.now()+caps.ttlMs};
@@ -426,7 +426,8 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const continuing=!region&&revision!==undefined;
    let result;
    try{
-     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source});
+     // The initial region view retains its existing link projection.
+     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source,links:region||links});
    }catch(error){
      if(!source)throw error;
      result=stale();
@@ -438,6 +439,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const contentRevision=continuing?revision:randomUUID();
    if(!continuing)contentPage={...context,revision:contentRevision,digest,source};
    return {status,data:{...shown,...data,revision:contentRevision,next_offset,total_chars,
+     ...(!region&&links_truncated!==undefined?{links_truncated}:{}),
      truncated:!data.complete||!!links_truncated,counts:{...counts,characters:total_chars}}};
  }
 
