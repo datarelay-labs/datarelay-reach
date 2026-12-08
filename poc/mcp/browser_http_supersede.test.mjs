@@ -1,0 +1,70 @@
+// D8: a same-identity initialize supersedes the old MCP session. A tools/call that is still running
+// on the old session must be answered (never left hanging) and must not leak its late result.
+// Real SDK Streamable HTTP transport, synthetic loopback fixture only.
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
+import {openBrowserHttp} from "./browser_http.mjs";
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const INIT={jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"d8",version:"1"}}};
+
+async function harness(){
+ let release,entered,disposed=0,bindings=0;
+ const gate=new Promise(resolve=>{release=resolve;});
+ const inTool=new Promise(resolve=>{entered=resolve;});
+ const events=[];
+ const h=await openBrowserHttp({
+  authorize:async()=>"owner",
+  onReject:event=>events.push(event),
+  createBinding:async()=>{bindings++;return {proof:{},dispose:async()=>{disposed++;}};},
+  createProductMcpServer:async()=>{
+   const server=new McpServer({name:"d8",version:"1"});
+   server.registerTool("slow",{description:"d",inputSchema:{}},async()=>{entered();await gate;return {content:[{type:"text",text:"LATE-RESULT"}]};});
+   server.registerTool("fast",{description:"d",inputSchema:{}},async()=>({content:[{type:"text",text:"fast"}]}));
+   return {server,gateway:{close(){}}};
+  }
+ });
+ const post=(body,sid)=>fetch(h.url,{method:"POST",headers:{"content-type":"application/json",accept:"application/json, text/event-stream",
+  authorization:"Bearer fixture",...(sid?{"mcp-session-id":sid}:{})},body:JSON.stringify(body)});
+ const open=async()=>{
+  const response=await post(INIT);const sid=response.headers.get("mcp-session-id");await response.text();
+  assert.equal((await post({jsonrpc:"2.0",method:"notifications/initialized"},sid).then(r=>r.status)),202);
+  return sid;
+ };
+ return {h,post,open,inTool,release,events,counts:()=>({bindings,disposed})};
+}
+
+test("D8 a tools/call in flight when the same identity re-initializes is answered, not left hanging",{timeout:20000},async()=>{
+ const {h,post,open,inTool,release,events,counts}=await harness();
+ try{
+  const first=await open();
+  const slow=post({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"slow",arguments:{}}},first)
+   .then(async r=>({status:r.status,body:await r.text()}),error=>({error:String(error.cause?.code||error.message)}));
+  await inTool;
+
+  const second=await post(INIT);
+  assert.equal(second.status,200);
+  const next=second.headers.get("mcp-session-id");
+  await second.text();
+  assert.notEqual(next,first);
+  assert.deepEqual(counts(),{bindings:2,disposed:1});
+
+  // The superseded request is answered promptly with fixed guidance while its tool is still running.
+  const answered=await Promise.race([slow,sleep(2000).then(()=>({hung:true}))]);
+  assert.equal(answered.hung,undefined,"in-flight tools/call stayed pending after supersession");
+  assert.equal(answered.status,404);
+  assert.match(answered.body,/send a new initialize request/);
+
+  // A late tool result never reaches any client, and the new session is unaffected.
+  release();
+  await sleep(50);
+  assert.equal(answered.body.includes("LATE-RESULT"),false);
+  assert.equal((await post({jsonrpc:"2.0",method:"notifications/initialized"},next).then(r=>r.status)),202);
+  const fast=await post({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"fast",arguments:{}}},next);
+  assert.equal(fast.status,200);
+  assert.match(await fast.text(),/"text":"fast"/);
+  assert.equal(h.cleanupStatus().active_transports,1);
+  assert.equal(events.some(event=>event.reason==="superseded"),true);
+ }finally{release();await h.close();}
+});

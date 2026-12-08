@@ -107,8 +107,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        if(req.method==="POST"){
          let finish;
          const completed=new Promise(resolve=>{finish=resolve;});
-         const settled=()=>{res.off("finish",settled);res.off("close",settled);entry.responses.delete(completed);finish();};
-         entry.responses.add(completed);
+         const settled=()=>{res.off("finish",settled);res.off("close",settled);entry.responses.delete(completed);entry.inflight.delete(res);finish();};
+         entry.responses.add(completed);entry.inflight.add(res);
          res.once("finish",settled);
          res.once("close",settled);
        }
@@ -127,8 +127,12 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
        if(previous){
          diagnostic({kind:"mcp_session",reason:"superseded"});
+         // A tool call still running on the old session can never be delivered once its transport closes:
+         // answer it with the fixed stale-session guidance instead of leaving the client's request hanging.
+         const stranded=[...previous.inflight];
          await previous.server.close().catch(()=>{});
          await previous.dispose().catch(()=>{});
+         for(const stale of stranded)if(!stale.headersSent&&!stale.writableEnded&&!stale.destroyed)reject(stale,404,"session_superseded",SESSION_GONE);
          if(clientGone||res.destroyed)return reject(res,408,"client_disconnected");
          if(closing)return reject(res,503);
          try{if(await authorize(auth.slice(7))!==owner)return reject(res,401);}catch{return reject(res,401);}
@@ -183,7 +187,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
          }});
        let disposePromise;
        fresh={owner,server,gateway,transport,workspace:binding.workspace,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",
-         responses:new Set(),dispose:()=>{
+         responses:new Set(),inflight:new Set(),dispose:()=>{
          if(!disposePromise){
            diagnostic({kind:"mcp_session",reason:"closed"});
            gateway.close();
