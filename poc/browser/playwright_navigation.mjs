@@ -130,17 +130,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
     throw Error("Invalid loginDominanceK");
   let busy=false,batchReservation=null,clientGeneration=0,mainDocumentStatus;
+  let responseSequence=0;
+  // The navigation timing URL survives same-document route changes. Match it to the response.
+  const documentResponses=new Map();
+  const documentAddress=url=>url.split("#")[0];
+  function mainDocumentResponse(url){
+    return url===undefined?{sequence:responseSequence}:documentResponses.get(documentAddress(url));
+  }
   if(universal)page.on?.("response",response=>{
     try{
       const request=response.request();
-      if(request.isNavigationRequest()&&request.resourceType()==="document"&&request.frame()===page.mainFrame())
-        mainDocumentStatus=response.status();
+      if(request.isNavigationRequest()&&request.resourceType()==="document"&&request.frame()===page.mainFrame()){
+        const status=response.status();
+        mainDocumentStatus=status;
+        if([204,205].includes(status)||[301,302,303,307,308].includes(status)&&response.headers()["location"])return;
+        const address=documentAddress(response.url());
+        documentResponses.delete(address);
+        documentResponses.set(address,{sequence:++responseSequence,status});
+        if(documentResponses.size>8)documentResponses.delete(documentResponses.keys().next().value);
+      }
     }catch{/* Playwright may not have a frame for an early navigation request. */}
   });
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,
     {snapshotBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,mainStatus});
-  const tracker=typeof page.on==="function"?createOutcomeTracker(page):null;
+  const tracker=typeof page.on==="function"?createOutcomeTracker(page,{mainDocumentResponse}):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
   async function nativeSignIn(){
@@ -219,23 +233,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(registeredSite&&universal&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
-        if(denial)return denial;
+        if(denial)return publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined?
+          {...denial,data:publicResponseFacts(result.data.http_status)}:denial;
       }
       return await authorized()?result:{status:"AUTH_REQUIRED"};
     }catch{
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{busy=false;}
   }
-  function reportedUrl(address){
+  function reportedUrl(address,redaction){
     const url=new URL(address);
     if(!["https:","http:"].includes(url.protocol))return null;
+    const original=url.href;
     url.username="";
     url.password="";
     if(publicContext||!siteMatcher.contains(url)){
       url.search="";
       url.hash="";
     }
+    if(redaction&&url.href!==original)redaction.url_redacted=true;
     return url.href;
+  }
+  function publicResponseFacts(status){
+    const redaction={};
+    const url_after=reportedUrl(page.url(),redaction);
+    return {http_status:status,url_after,...redaction};
   }
   // A refused or failed navigation never reloads a page that is still inside the permitted destination set (client
   // state is kept). The previously authorized document is revisited only when the page left that set (for example a
@@ -270,7 +292,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function settleOutcome(mark,reservation){
     if(!tracker)return {};
     const {dispatched,...facts}=await tracker.settle(mark,{maxMs:budget(3000,reservation)});
-    return {...facts,url_before:reportedUrl(facts.url_before),url_after:reportedUrl(facts.url_after)};
+    const redaction={};
+    const url_before=reportedUrl(facts.url_before,redaction),url_after=reportedUrl(facts.url_after,redaction);
+    return {...facts,url_before,url_after,...redaction};
   }
   function action(parameters,fields,validate,perform){
     if(!exact(parameters,["control",...fields])||typeof parameters.control!=="string"||
@@ -323,6 +347,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function leased(operation,describe,reservation=null,keepNavigation=false){
     if(universal){
+      requestFailures();
       const result=await operation();
       if(result.status!=="OK")return result;
       if(!reservation||performance.now()<reservation.expires)
@@ -332,7 +357,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const failures=recent.filter(item=>
         !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
       if(documentFailure)failures.push(documentFailure);
-      return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"recent_session"}}:result;
+      return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"this_request"}}:result;
     }
     if(!effectGate)return operation();
     effectGate.drainBlocked();
@@ -1011,13 +1036,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           ...(universal?{busy_regions:regions,elapsed_ms:Math.ceil(performance.now()-started),
             witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)}:{}),
           ...(["REFRESHED","FAILED","DOCUMENT_CHANGED"].includes(recovery)?{initialization_recovery:recovery}:{})};
-        // A delayed data request can fail after the preceding action's lease.
-        // Report it as recent session evidence, not proof of causality.
+        // Keep reviewed readiness diagnostics compatible with background requests between calls.
         if(state!=="READY"){
           const blocked=blockedRequests();
           const failures=requestFailures();
-          const diagnostic=failures.length?{request_failures:failures.slice(-8),diagnostic_scope:"recent_session"}:{};
-          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope:"recent_session",denial:denialSummary(blocked),blocked}};
+          // Readiness keeps failures from background requests that finished after the previous operation.
+          const diagnostic_scope=universal?"since_previous_operation":"recent_session";
+          const diagnostic=failures.length?{request_failures:failures.slice(-8),diagnostic_scope}:{};
+          if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope,denial:denialSummary(blocked),blocked}};
           if(failures.length)return {status:"OK",data:{...data,...diagnostic}};
 
         }
@@ -1170,16 +1196,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(registered)return {status:"AUTH_REQUIRED",registered_site_id:registered,registered_url:destination.href};
       const mark=reviewedProduct?null:await tracker?.begin();
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){
         const denied=publicNavigation();
-        if(denied)return denied;
+        if(denied)return {...denied,...failureFacts};
         const landed=publicWebUrl(page.url()),site=landed&&registeredOrigin(landed.origin);
-        if(site)return {status:"AUTH_REQUIRED",registered_site_id:site};
-        if(response?.status()===401)return {status:"AUTH_REQUIRED",reason:"site_registration_required"};
+        if(site)return {status:"AUTH_REQUIRED",registered_site_id:site,...failureFacts};
+        if(response?.status()===401)return {status:"AUTH_REQUIRED",reason:"site_registration_required",...failureFacts};
         if(response&&!response.ok())return {status:response.status()===403?"FORBIDDEN":"UPSTREAM_ERROR",
-          data:{http_status:response.status()}};
+          ...failureFacts};
         if(!landed||response&&response.url().split("#")[0]!==landed.href.split("#")[0])
-          return {status:"SURFACE_NOT_OBSERVED"};
+          return {status:"SURFACE_NOT_OBSERVED",...failureFacts};
       }
       const outcomeFacts=tracker&&!reviewedProduct?{outcome_facts:await settleOutcome(mark,reservation)}:{};
       if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()){
@@ -1196,7 +1223,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
       const fragmentNavigation=publicContext&&response===null&&page.url()===destination.href&&!!destination.hash;
       if(response?.ok()!==true&&!fragmentNavigation||!(publicContext?scope():targetIsCurrent(parameters))||(exactAddress&&page.url()!==destination.href))
-        return {status:"SURFACE_NOT_OBSERVED"};
+        return {status:"SURFACE_NOT_OBSERVED",...failureFacts};
       return {status:"OK",data:{...scope(),...outcomeFacts,...(publicContext&&response?{http_status:response.status()}:{})}};
     }catch(error){
       if(publicContext){

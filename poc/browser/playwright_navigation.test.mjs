@@ -618,7 +618,7 @@ test("generic actions report route, document and no-op facts and verify selectio
   evaluate:async(fn,value)=>value==="tab"?selected:fn({isConnected:true,selectedOptions:[{label:"First"}]},value)
  };
  Object.assign(page,{url:()=>current,mainFrame:()=>frame,
-  evaluate:async()=>({origin:epoch,count,idle:1000,loading:false}),
+  evaluate:async()=>({origin:epoch,documentUrl:current,count,idle:1000,loading:false}),
   locator:selector=>selector==="aria-ref=e1"?{count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null}:{count:async()=>0},
   ariaSnapshotJSON:async()=>[{role,name:"Fixture control",ref:"e1",box}]});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
@@ -633,7 +633,7 @@ test("generic actions report route, document and no-op facts and verify selectio
  const {waited_ms,...stable}=noop.data.outcome_facts;
  assert.ok(waited_ms>=0);
  assert.deepEqual(stable,{document_changed:false,route_changed:false,dom_changed:false,loading:false,
-  url_before:current,url_after:current});
+  url_before:current,url_after:current,http_status:null});
  role="tab";
  dispatch=()=>{current=origin+"/spa";selected=true;count++;page.emit("framenavigated",frame);};
  const route=await act("select");
@@ -644,11 +644,23 @@ test("generic actions report route, document and no-op facts and verify selectio
  assert.equal(route.data.outcome_facts.dom_changed,true);
  assert.equal(route.data.outcome_facts.selected_confirmed,true);
  role="button";
- dispatch=()=>{current=origin+"/new";epoch++;page.emit("framenavigated",frame);};
+ dispatch=()=>{
+  const response=(url,status,owner=frame,headers={})=>page.emit("response",{
+   url:()=>url,status:()=>status,headers:()=>headers,
+   request:()=>({isNavigationRequest:()=>true,resourceType:()=>"document",frame:()=>owner})
+  });
+  response(origin+"/redirect",302,frame,{location:"/new"});
+  current=origin+"/new";
+  response(current,418);
+  response(current,503,{});
+  epoch++;
+  page.emit("framenavigated",frame);
+ };
  const full=await act("click");
  assert.equal(full.status,"OK");
  assert.equal(full.data.outcome_facts.document_changed,true);
  assert.equal(full.data.outcome_facts.route_changed,false);
+ assert.equal(full.data.outcome_facts.http_status,418);
  role="combobox";
  const contradicted=await act("choose",{text:"Second"});
  assert.equal(contradicted.status,"OUTCOME_UNVERIFIED");
@@ -1444,4 +1456,67 @@ test("interactive projection drops items from a frame lost before the closing sc
  assert.equal(result.status,"OK");
  assert.deepEqual(result.data.items.map(({name})=>name),["Main"]);
  assert.equal(result.data.truncated,true);
+});
+
+test("public navigation failures with a response report the sanitized final URL",async()=>{
+ const origin="https://fixture.invalid";
+ let current=origin+"/start",status=418,responsePath="/landed";
+ const page={url:()=>current,locator:()=>({count:async()=>0}),goto:async()=>{
+   if(status===null)throw Error("net::ERR_CONNECTION_RESET");
+   current=origin+"/landed?code=fixture-canary#fragment";
+   return {status:()=>status,ok:()=>status===200,url:()=>origin+responsePath+"?code=fixture-canary"};
+ }};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",publicContext:true,effectGate:createEffectGate()});
+ const input={surface:"page",url:origin+"/start"};
+ for(const [httpStatus,expected] of [[418,"UPSTREAM_ERROR"],[502,"UPSTREAM_ERROR"],[403,"FORBIDDEN"],[401,"AUTH_REQUIRED"],[200,"SURFACE_NOT_OBSERVED"]]){
+  status=httpStatus;
+  if(status===200)responsePath="/elsewhere";
+  const result=await ui.navigate(input);
+  assert.equal(result.status,expected);
+  assert.deepEqual(result.data,{http_status:httpStatus,url_after:origin+"/landed",url_redacted:true});
+ }
+ status=null;
+ assert.deepEqual(await ui.navigate(input),{status:"UPSTREAM_ERROR"});
+});
+
+test("universal navigation reports failures observed during its own operation and settle wait",async()=>{
+ const origin="https://fixture.invalid";
+ const older={source:"upstream",status:404,category:"read"};
+ const during={source:"upstream",status:403,category:"read"};
+ const settling={source:"upstream",status:502,category:"read"};
+ const failures=[older];
+ let current=origin+"/home";
+ const page={url:()=>current,goto:async destination=>{
+   current=destination;
+   if(destination.endsWith("/first")){
+     failures.push(during);
+     setTimeout(()=>failures.push(settling),25);
+   }
+   return {ok:()=>true,status:()=>200};
+ }};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
+ const first=await ui.navigate({surface:"page",path:"/first"});
+ assert.deepEqual(first.data.request_failures,[during,settling]);
+ assert.equal(first.data.diagnostic_scope,"this_request");
+
+ failures.push(older);
+ const later=await ui.navigate({surface:"page",path:"/unrelated"});
+ assert.deepEqual(later,{status:"OK",data:{surface:"page"}});
+});
+
+test("universal readiness reports delayed failures from after the previous operation, once",async()=>{
+ const {page}=pointFixture(),origin="https://fixture.invalid";
+ const absent={count:async()=>0};
+ const delayed={source:"upstream",status:418,category:"read"};
+ const failures=[delayed];
+ page.getByRole=()=>({filter:()=>({...absent,and:()=>absent})});
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
+ const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const first=await ui.ready(input);
+ assert.deepEqual(first.data.request_failures,[delayed]);
+ assert.equal(first.data.diagnostic_scope,"since_previous_operation");
+ assert.equal((await ui.ready(input)).data.request_failures,undefined);
 });

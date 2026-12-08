@@ -192,6 +192,19 @@ $("panel").textContent="Overview of the application";load();`;
  app.get("/",(_q,r)=>r.redirect(cfg.start));
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
  app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));
+ app.get("/outcome-facts",(_q,r)=>r.type("html").send(`<!doctype html><h1>Outcome facts</h1>
+   <button>No-op</button>
+   <button onclick="history.pushState({}, '', '/outcome-spa?private=route#section')">SPA route</button>
+   <a href="/outcome-redirect">Redirect</a>
+   <a href="/outcome-document/200">New document</a>
+   ${[418,403,502].map(status=>`<a href="/outcome-document/${status}">HTTP ${status}</a>`).join("")}`));
+ app.get("/outcome-redirect",(_q,r)=>r.redirect("/outcome-document/200?private=redirect#section"));
+ app.get("/outcome-login",(_q,r)=>r.redirect("/login?private=redirect#section"));
+ app.get("/outcome-document/:status",(q,r)=>{
+   const status=Number(q.params.status);
+   if(![200,418,403,502].includes(status))return r.sendStatus(404);
+   r.status(status).type("html").send(`<!doctype html><h1>Document ${status}</h1>`);
+ });
  app.get("/login",(_q,r)=>r.type("html").send('<!doctype html><h1>Sign in</h1><input type="password" aria-label="Password">'));
  const credentialFixture=(canary,ordinary=0)=>
    '<!doctype html><h1>Account</h1><form id="account"><input type="password" value="'+canary+

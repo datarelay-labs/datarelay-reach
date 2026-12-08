@@ -8,9 +8,9 @@ const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key
 const state={count:0,last:performance.now()};const stamp=()=>{state.count+=1;state.last=performance.now();};
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
-const read=`(()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,count:s?s.count:-1,idle:s?performance.now()-s.last:-1,loading:document.readyState!=="complete"};})()`;
+const read=`(()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,idle:s?performance.now()-s.last:-1,loading:document.readyState!=="complete"};})()`;
 
-export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now()}={}){
+export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null}={}){
  const pending=new Map();
  const onRequest=request=>{if(!ignoredTypes.has(request.resourceType()))pending.set(request,now());};
  const onDone=request=>{pending.delete(request);};
@@ -42,7 +42,7 @@ const onNavigated=frame=>{
  async function begin(){
   let origin=null,count=0;
   try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;}catch{}
-  return {url:page.url(),origin,count,startedAt:now()};
+  return {url:page.url(),origin,count,startedAt:now(),responseSequence:mainDocumentResponse()?.sequence??0};
  }
 
  // Call after the dispatch. Waits for a quiet period (no request in flight, no mutation) or maxMs.
@@ -64,9 +64,11 @@ const onNavigated=frame=>{
   const documentChanged=mark.origin===null?url!==mark.url:(unreadable||value.origin!==mark.origin);
   const sameDocument=!documentChanged;
   const stillBusy=inFlight()>0||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
+  const response=mainDocumentResponse(value?.documentUrl);
   return {
    dispatched:true,
    document_changed:documentChanged,
+   http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:sameDocument&&url!==mark.url,
    dom_changed:!documentChanged&&value!==null&&value.count>mark.count,
    loading:stillBusy,

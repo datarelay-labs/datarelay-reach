@@ -115,3 +115,51 @@ test("a navigating frame abandons its own unfinished subresource requests", asyn
  tracker.dispose();
  assert.equal(page.listenerCount("framenavigated"),0);
 });
+
+test("main-document status follows the final response and never leaks into a later action",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter(),origin="https://fixture.invalid";
+ let url=origin+"/start",documentUrl=url,epoch=1,sequence=1;
+ const responses=new Map([[documentUrl,{sequence,status:200}]]);
+ page.url=()=>url;
+ page.evaluate=async()=>({origin:epoch,documentUrl,count:0,idle:1000,loading:false});
+ const tracker=createOutcomeTracker(page,{
+  mainDocumentResponse:address=>address===undefined?{sequence}:responses.get(address)
+ });
+ const settle=mark=>tracker.settle(mark,{quietMs:0,maxMs:0});
+ const respond=(address,status)=>responses.set(address,{sequence:++sequence,status});
+
+ let mark=await tracker.begin();
+ url=documentUrl=origin+"/teapot";
+ respond(documentUrl,418);
+ epoch++;
+ const error=await settle(mark);
+ assert.equal(error.document_changed,true);
+ assert.equal(error.http_status,418);
+
+ mark=await tracker.begin();
+ respond(origin+"/redirect",302);
+ url=documentUrl=origin+"/final";
+ respond(documentUrl,200);
+ epoch++;
+ assert.equal((await settle(mark)).http_status,200);
+
+ const noop=await settle(await tracker.begin());
+ assert.equal(noop.document_changed,false);
+ assert.equal(noop.http_status,null);
+
+ mark=await tracker.begin();
+ url=origin+"/spa";
+ const route=await settle(mark);
+ assert.equal(route.route_changed,true);
+ assert.equal(route.http_status,null);
+
+ mark=await tracker.begin();
+ // A restored document can change the time origin without a fresh response.
+ url=documentUrl=origin+"/teapot";
+ epoch=2;
+ const restored=await settle(mark);
+ assert.equal(restored.document_changed,true);
+ assert.equal(restored.http_status,null);
+ tracker.dispose();
+});

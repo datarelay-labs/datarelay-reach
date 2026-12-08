@@ -47,7 +47,7 @@ async function startPartner(host="127.0.0.1",credentials=null,port=0,respond=(_r
 }
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
-async function openSession(app){
+async function openSession(app,options={}){
  const gate=createEffectGate();
  const blockedAtRelay=[];
  const failures=[];
@@ -66,7 +66,7 @@ async function openSession(app){
   const verify=async()=>({authenticated:true});
   const artifacts=createSessionArtifacts({origin:app.origin,verify});
   const ui=createBrowserNavigation(page,app.origin,verify,{artifacts,effectGate:gate,
-    requestFailures:()=>failures.splice(0),captureAllowed:surface=>surface==="page"});
+    requestFailures:()=>failures.splice(0),captureAllowed:surface=>surface==="page",...options});
   return {gate,page,ui,artifacts,blockedAtRelay,setPhase:value=>{phase=value;},
     async close(){gate.close();artifacts.close();try{await browser.close();}finally{await relay.close();}}};
  }catch(error){
@@ -85,6 +85,38 @@ async function find(ui,role,name){
  return {revision:seen.data.revision,ref:item.ref};
 }
 const act=async(ui,role,name,kind,extra={})=>ui.act_ref({kind,...await find(ui,role,name),...extra});
+
+test("D2 Chromium outcome facts distinguish documents, redirects, and same-document actions",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ let session;
+ try{
+  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  const {ui}=session;
+  const navigate=path=>ui.navigate({surface:"page",url:app.origin+path});
+  const check=(facts,{document=false,route=false,status=null,path="/outcome-facts",redacted}={})=>{
+   assert.equal(facts.document_changed,document);
+   assert.equal(facts.route_changed,route);
+   assert.equal(facts.dom_changed,false);
+   assert.equal(facts.http_status,status);
+   assert.equal(facts.url_after,app.origin+path);
+   assert.equal(facts.url_redacted,redacted);
+  };
+
+  await navigate("/outcome-facts");
+  check((await act(ui,"button","No-op","click")).data.outcome_facts);
+  check((await act(ui,"button","SPA route","click")).data.outcome_facts,
+   {route:true,path:"/outcome-spa",redacted:true});
+  for(const [label,status,redacted] of [["Redirect",200,true],["New document",200],["HTTP 418",418],["HTTP 403",403],["HTTP 502",502]]){
+   await navigate("/outcome-facts");
+   check((await act(ui,"link",label,"click")).data.outcome_facts,
+    {document:true,status,path:"/outcome-document/"+status,redacted});
+  }
+  const login=await navigate("/outcome-login");
+  assert.deepEqual(login.data,{http_status:200,url_after:app.origin+"/login",url_redacted:true});
+ }finally{
+  try{await session?.close();}finally{await app.close();}
+ }
+});
 
 test("UB09 generic production binding observes, acts and captures without adapter modules",{timeout:60000},async()=>{
  const {registerHooks}=await import("node:module");
