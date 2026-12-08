@@ -193,6 +193,7 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(cfg.start,(_q,r)=>r.type("html").send(page));
  app.get(cfg.reports,(_q,r)=>r.type("html").send(`<!doctype html><title>R</title><h1>${cfg.reports==="/docs"?"Documents":"Reports"} page</h1><a href="${cfg.start}">Back</a>`));
  app.get("/source-facts",(_q,r)=>r.type("html").send('<!doctype html><title> Source\n   facts </title><h1>Source facts</h1>'));
+ app.get("/late-table",(_q,r)=>r.type("html").send('<!doctype html><title>Late table</title><h1>Late alerts</h1><table><caption>Alerts</caption><thead><tr><th>Alert</th></tr></thead><tbody aria-busy="true"></tbody></table><script>setTimeout(()=>{const body=document.querySelector("tbody");body.innerHTML="<tr><td>Alert-1</td></tr><tr><td>Alert-2</td></tr>";body.removeAttribute("aria-busy");},2500)</script>'));
  app.get("/outcome-facts",(_q,r)=>r.type("html").send(`<!doctype html><h1>Outcome facts</h1>
    <button>No-op</button>
    <button onclick="history.pushState({}, '', '/outcome-spa?private=route#section')">SPA route</button>

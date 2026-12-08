@@ -86,6 +86,26 @@ async function find(ui,role,name){
 }
 const act=async(ui,role,name,kind,extra={})=>ui.act_ref({kind,...await find(ui,role,name),...extra});
 
+test("CS-A1 a table that is empty at first and populated later is reported as it is, then as ready",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ let session;
+ try{
+  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  const {ui}=session;
+  assert.equal((await ui.navigate({surface:"page",url:app.origin+"/late-table"})).status,"OK");
+  const early=await ui.observe({view:"rows"});
+  assert.equal(early.status,"OK",JSON.stringify(early));
+  assert.deepEqual(early.data.rows,[],"no rows are invented before the page has them");
+  const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"cell",name:"Alert-2"}],wait_ms:5000});
+  assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
+  assert.deepEqual(ready.data.busy_regions,[]);
+  const late=await ui.observe({view:"rows"});
+  assert.equal(late.status,"OK");
+  assert.deepEqual(late.data.rows.map(row=>row.cells),[["Alert-1"],["Alert-2"]]);
+  assert.equal(late.data.complete,true);
+ }finally{await session?.close();await app.close();}
+});
+
 test("D6 Chromium captures record the page url and title they show",{timeout:60000},async()=>{
  const app=await startApp("a");
  let session;
