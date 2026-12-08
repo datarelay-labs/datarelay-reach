@@ -14,12 +14,13 @@ const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
 const genericLogoutTool={name:"logout",description:"Revoke this connection and remove its isolated browser profile",inputSchema:empty};
+const artifactLifetimeDescription="Successful reads refresh the idle lifetime within a fixed cap from creation (both default to 60 minutes), and expired or capacity-evicted IDs from this binding return ARTIFACT_EXPIRED.";
 const artifactTools=[
- {name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images.",
+ {name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images. "+artifactLifetimeDescription,
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},
      offset:{type:"integer",minimum:0,maximum:Math.max(8388608,fileLimits.file-1)},
      limit:{type:"integer",minimum:artifactChunkMin,maximum:artifactChunkLimit}},required:["id"],additionalProperties:false}},
- {name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes.",
+ {name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes. "+artifactLifetimeDescription,
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}}
 ];
 export async function openSessionPersistence({directory,registry,memberIds,maxAgeMs,periodicMs,onDiagnostic}){
@@ -221,6 +222,11 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      result=universal?await readArtifact(id,{deferDelivery:true,
        ...(typeof browserUi?.file_put==="function"?{offset:whole?undefined:offset??0,limit:readSize}:{})}):await readArtifact(id);
    }catch{return {status:"ARTIFACT_UNAVAILABLE"};}
+   if(result?.status==="ARTIFACT_EXPIRED"&&canReadArtifact()&&
+      (uri===null||uri==="isoc-artifact://"+result.kind+"/"+id)){
+     const {status,expired_at,message}=result;
+     return {status,expired_at,message};
+   }
    if(result?.status==="ARTIFACT_READ_BUSY")return {status:result.status,use:"artifact_fetch"};
    if(["INVALID_OFFSET","AUTH_REQUIRED"].includes(result?.status)&&typeof browserUi?.file_put==="function")
      return {status:result.status};
@@ -257,13 +263,14 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    const range=universal&&scheme!==artifactScheme&&typeof query==="string"&&/^offset=(?:0|[1-9][0-9]{0,15})$/u.test(query);
    if(query!==undefined&&!range)return null;
    const read=await artifactRead(id,range?{offset:Number(query.slice(7)),uri:scheme+id}:{whole:true,uri});
-   if(read.status==="ARTIFACT_READ_BUSY")return read;
+   if(["ARTIFACT_READ_BUSY","ARTIFACT_EXPIRED"].includes(read.status))return read;
    return read.status==="OK"&&read.resource.uri===uri?read.resource:null;
  }
  async function readResource({params}){
    const scheme=[artifactScheme,downloadScheme,...(universal?[uploadScheme]:[])].find(s=>params.uri.startsWith(s));
    const resource=scheme?await artifactResource(params.uri,scheme):null;
    if(resource?.status==="ARTIFACT_READ_BUSY")throw new McpError(ErrorCode.InternalError,"Artifact read busy; fetch large artifacts in chunks with artifact_fetch",{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
+   if(resource?.status==="ARTIFACT_EXPIRED")throw new McpError(ErrorCode.InvalidParams,resource.message,resource);
    if(!resource)throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
    return {contents:[resource]};
  }
@@ -297,7 +304,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit,whole:true}:{offset:args.offset,limit:args.limit});
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status,...(read.use?{use:read.use}:{})})}]};
+     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify(read)}]};
      if(view)return {isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]};
      const info=deliveryInfo(args.id,read,args.limit??artifactChunkLimit);

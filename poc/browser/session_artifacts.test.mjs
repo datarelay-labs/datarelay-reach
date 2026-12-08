@@ -48,19 +48,6 @@ test("artifact store bounds capture and rejects malformed or over-capacity input
 });
 
 
-test("artifact expiry discards stored bytes without extending the TTL",async t=>{
- const now=Date.now();
- const clock=t.mock.method(Date,"now",()=>now);
- const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
- try{
-   const artifact=store.store(png,"dashboard",true,1).data;
-   clock.mock.mockImplementation(()=>now+4*60*1000);
-   assert.equal((await store.read(artifact.id)).status,"OK");
-   clock.mock.mockImplementation(()=>now+5*60*1000);
-   assert.deepEqual(await store.read(artifact.id),{status:"NOT_OBSERVED"});
- }finally{store.close();}
-});
-
 test("clearing client artifacts discards a read that is still verifying and preserves future captures",async()=>{
  let resume;
  const pending=new Promise(resolve=>{resume=resolve;});
@@ -87,15 +74,15 @@ test("capture capacity evicts the oldest fully read item and keeps unread or par
    await store.read(ids[2]);
    await store.read(ids[1]);
    assert.equal(store.store(png,"page",true,1).status,"OK");
-   assert.equal((await store.read(ids[1])).status,"NOT_OBSERVED");
+   assert.equal((await store.read(ids[1])).status,"ARTIFACT_EXPIRED");
    assert.equal(store.store(png,"page",true,1).status,"OK");
-   assert.equal((await store.read(ids[2])).status,"NOT_OBSERVED");
+   assert.equal((await store.read(ids[2])).status,"ARTIFACT_EXPIRED");
    assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    acknowledge?.(11,png.length-11);
    assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    acknowledge?.(10,1);
    assert.equal(store.store(png,"page",true,1).status,"OK");
-   assert.equal((await store.read(ids[0])).status,"NOT_OBSERVED");
+   assert.equal((await store.read(ids[0])).status,"ARTIFACT_EXPIRED");
    assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
  }finally{store.close();}
 });
@@ -111,11 +98,11 @@ test("capture byte capacity reclaims delivered bytes and keeps accurate accounti
    assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    await store.read(first);
    assert.equal(store.store(png,"page",true,1).status,"OK");
-   assert.equal((await store.read(first)).status,"NOT_OBSERVED");
+   assert.equal((await store.read(first)).status,"ARTIFACT_EXPIRED");
    assert.equal(store.store(large,"page",true,1).status,"ARTIFACT_LIMIT");
    await store.read(second);
    assert.equal(store.store(large,"page",true,1).status,"OK");
-   assert.equal((await store.read(second)).status,"NOT_OBSERVED");
+   assert.equal((await store.read(second)).status,"ARTIFACT_EXPIRED");
    assert.equal(store.store(Buffer.concat([large.subarray(0,large.length-png.length)]),"page",true,1).status,"OK");
    assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
  }finally{store.close();}

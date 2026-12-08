@@ -1,6 +1,8 @@
+import {createSessionArtifacts} from "../browser/session_artifacts.mjs";
+import {fileLimits} from "../browser/file_spool.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {runNativeReadBatch,createReadMcpServer} from "./native_read_batch.mjs";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {AjvJsonSchemaValidator} from "@modelcontextprotocol/sdk/validation/ajv";
@@ -327,7 +329,7 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
    if(policyProfile==="reviewed"){
     // Ordered reviewed catalog, including the D5 input constraints.
     assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
-      "8e79c832582fbf3a95f48f53bf7ae1a2457ae1aa5751efd49a94b9f771768ec4");
+      "260b47ac6066cd52adf677ae3036b547dc9424e2fc5ca35c56d72f686e522bb2");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",
@@ -761,4 +763,46 @@ test("artifact_fetch reports the completion contract verified on the Web MCP, in
    assert.equal(limited.structuredContent.chunk_bytes,8192);
    assert.equal(file.sha256,info.revision);
  }finally{await client.close();await server.close();}
+});
+
+test("artifact reads expose only the current binding's expiry record",async t=>{
+ let now=0;
+ t.mock.method(Date,"now",()=>now);
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})};
+ const make=()=>createSessionArtifacts({origin:"https://fixture.invalid",verify:proof.status,
+   limits:{...fileLimits,ttl:5000,maxLifetime:5000}});
+ const store=make(),foreign=make();
+ const own=store.store(png,"page",false,0).data;
+ now=10_000;
+ const other=foreign.store(png,"page",false,0).data;
+ const {server}=await createReadMcpServer(proof,{readArtifact:store.read});
+ const [ct,st]=InMemoryTransport.createLinkedPair();
+ const client=new Client({name:"artifact-expiry-fixture",version:"0.0.1"});
+ try{
+   await server.connect(st);
+   await client.connect(ct);
+   const expired={status:"ARTIFACT_EXPIRED",expired_at:new Date(5000).toISOString(),message:"Capture it again."};
+   const missing=randomUUID();
+   for(const name of ["artifact_fetch","artifact_view"]){
+     for(const [id,expected] of [[own.id,expired],[missing,{status:"ARTIFACT_UNAVAILABLE"}],
+       [other.id,{status:"ARTIFACT_UNAVAILABLE"}]]){
+       const result=await client.callTool({name,arguments:{id}});
+       assert.equal(result.isError,true);
+       assert.deepEqual(result.content,[{type:"text",text:JSON.stringify(expected)}]);
+     }
+   }
+   await assert.rejects(client.readResource({uri:own.uri}),error=>{
+     assert.deepEqual(error.data,expired);
+     return /Capture it again/.test(error.message);
+   });
+   for(const uri of [other.uri,"isoc-artifact://capture/"+missing,own.uri.replace("/capture/","/download/")]){
+     await assert.rejects(client.readResource({uri}),error=>error.data===undefined&&/Artifact unavailable/.test(error.message));
+   }
+   store.clear();
+   assert.equal(JSON.parse((await client.callTool({name:"artifact_fetch",arguments:{id:own.id}})).content[0].text).status,
+     "ARTIFACT_UNAVAILABLE");
+ }finally{
+   store.close();foreign.close();await client.close();await server.close();
+ }
 });

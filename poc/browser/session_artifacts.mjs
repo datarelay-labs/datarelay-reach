@@ -13,7 +13,8 @@ const maxBytes=8*1024*1024;
 const maxStoredBytes=24*1024*1024;
 const maxItems=8;
 export const captureArtifactLimits=Object.freeze({maxBytes,maxStoredBytes,maxItems});
-const artifactTtlMs=5*60*1000;
+const maxExpiredRecords=64;
+const maxTimerDelay=2**31-1;
 
 export const originalDownloadLimit=(kind,limits=fileLimits)=>kind==="image"?Math.min(maxBytes,limits.file):limits.file;
 
@@ -46,8 +47,9 @@ function readRange(path,buffer,start=0){
 
 export function createSessionArtifacts({origin,verify,evictDelivered=false,projectObject=()=>null,validateDownload=()=>false,spool=null,limits=fileLimits}){
   const entries=new Map();
+  const expired=new Map();
   let closed=false,total=0,fileBytes=0,fileItems=0,reading=false,generation=0;
-  function remove(id){
+  function remove(id,expiredAt){
     const entry=entries.get(id);
     if(!entry)return;
     clearTimeout(entry.timer);
@@ -55,6 +57,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     if(entry.data){
       total-=entry.data.length;
       entry.data.fill(0);
+    }
+    if(expiredAt!==undefined&&entry.metadata){
+      expired.set(id,{kind:entry.kind,expired_at:new Date(expiredAt).toISOString()});
+      if(expired.size>maxExpiredRecords)expired.delete(expired.keys().next().value);
     }
     if(!entry.uses)removeFile(entry);
   }
@@ -136,6 +142,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     finally{if(entry&&!entry.metadata)remove(entry.id);}
   }
   function reserveMemory(count,bytes){
+    const now=Date.now();
+    for(const [id,entry] of entries){
+      if(entry.data&&entry.expiresAt<=now)remove(id,entry.expiresAt);
+    }
     const memory=[...entries].filter(([,entry])=>entry.data);
     let remaining=total;
     const evictions=[];
@@ -146,7 +156,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
       remaining-=entry.data.length;
     }
     if(memory.length-evictions.length+count>maxItems||remaining+bytes>maxStoredBytes)return false;
-    for(const id of evictions)remove(id);
+    for(const id of evictions)remove(id,now);
     return true;
   }
   function save(bytes,kind,fields){
@@ -155,14 +165,13 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
   function saveMemory(bytes,kind,fields){
     const id=randomUUID(),capturedAt=Date.now();
     const data=Buffer.from(bytes);
-    const metadata=Object.freeze({id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
-      sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString(),
-      expires_at:new Date(capturedAt+artifactTtlMs).toISOString()});
-    const timer=setTimeout(()=>remove(id),artifactTtlMs);
-    timer.unref?.();
-    entries.set(id,{data,metadata,timer,expiresAt:capturedAt+artifactTtlMs,delivered:false,ranges:[]});
+    const entry={id,kind,data,created:capturedAt,delivered:false,ranges:[],
+      metadata:{id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
+        sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString()}};
+    refresh(entry,capturedAt);
+    entries.set(id,entry);
     total+=data.length;
-    return {status:"OK",data:metadata};
+    return {status:"OK",data:entry.metadata};
   }
   // Merge successful response ranges. Receiving the final chunk alone does
   // not make a capture eligible for eviction.
@@ -196,10 +205,15 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     try{
       if((await verify()).authenticated!==true||closed)return {status:"AUTH_REQUIRED"};
       if(generation!==expectedGeneration)return {status:"NOT_OBSERVED"};
-      const entry=entries.get(id);
-      if(!entry||entry.expiresAt<=Date.now()){
-        remove(id);
-        return {status:"NOT_OBSERVED"};
+      let entry=entries.get(id);
+      if(entry&&entry.expiresAt<=Date.now()){
+        remove(id,entry.expiresAt);
+        entry=undefined;
+      }
+      if(!entry){
+        const record=expired.get(id);
+        return record?{status:"ARTIFACT_EXPIRED",...record,
+          message:record.kind==="capture"?"Capture it again.":"Create or download the file again."}:{status:"NOT_OBSERVED"};
       }
       if(!entry.metadata)return {status:"NOT_OBSERVED"};
       if(entry.path){
@@ -208,7 +222,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
         if(offset===undefined&&size>limit)return {status:"ARTIFACT_READ_BUSY"};
         const bytes=Buffer.alloc(Math.min(limit,size-start));
         try{readRange(entry.path,bytes,start);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
-        refresh(entry,Math.min(entry.created+limits.lifetime,Date.now()+limits.ttl));
+        refresh(entry,Date.now());
         const result={status:"OK",data:{metadata:entry.metadata,bytes,range_start:start}};
         if(deferDelivery)result.acknowledge=(at,length)=>{
           if(entries.get(id)===entry)recordDelivery(entry,at,length);
@@ -216,6 +230,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
         else recordDelivery(entry,start,bytes.length);
         return result;
       }
+      if(offset===undefined||Number.isSafeInteger(offset)&&offset>=0&&offset<entry.data.length)refresh(entry,Date.now());
       const result={status:"OK",data:{metadata:entry.metadata,bytes:Buffer.from(entry.data)}};
       if(evictDelivered){
         if(deferDelivery){
@@ -228,11 +243,20 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }catch{return {status:"AUTH_REQUIRED"};}
     finally{reading=false;}
   }
-  function refresh(entry,expiresAt){
+  function scheduleExpiry(entry){
+    const remaining=entry.expiresAt-Date.now();
+    entry.timer=setTimeout(()=>{
+      if(entry.expiresAt<=Date.now())remove(entry.id,entry.expiresAt);
+      else scheduleExpiry(entry);
+    },Math.min(maxTimerDelay,Math.max(0,remaining)));
+    entry.timer.unref();
+  }
+  function refresh(entry,now){
+    const expiresAt=Math.min(entry.created+limits.maxLifetime,now+limits.ttl);
+    if(entry.expiresAt===expiresAt)return;
     clearTimeout(entry.timer);
     entry.expiresAt=expiresAt;
-    entry.timer=setTimeout(()=>remove(entry.id),Math.max(0,expiresAt-Date.now()));
-    entry.timer.unref();
+    scheduleExpiry(entry);
     if(entry.metadata)entry.metadata=Object.freeze({...entry.metadata,expires_at:new Date(expiresAt).toISOString()});
   }
   const fileUsage=()=>({binding:fileBytes,global:globalFileBytes});
@@ -252,7 +276,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     const entry={id,directory,path,leaf,reserved:0,created:Date.now(),ranges:[],size:0,hash:createHash("sha256")};
     fileItems++;
     entries.set(id,entry);
-    refresh(entry,entry.created+limits.ttl);
+    refresh(entry,entry.created);
     return {status:"OK",entry};
   }
   function append(entry,bytes){
@@ -268,6 +292,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     entry.hash.update(bytes);
   }
   function commit(entry,kind,name,mime,sha256,scope=Object.freeze({origin})){
+    entry.kind=kind;
     entry.metadata=Object.freeze({id:entry.id,uri:"isoc-artifact://"+kind+"/"+entry.id,kind,name,
       ...(entry.leaf!==name?{name_adjusted:true}:{}),...mime,bytes:entry.size,sha256,
       scope,captured_at:new Date(entry.created).toISOString(),
@@ -420,6 +445,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
   }
   function clear(){
     generation++;
+    expired.clear();
     for(const id of entries.keys())remove(id);
   }
   function close(){

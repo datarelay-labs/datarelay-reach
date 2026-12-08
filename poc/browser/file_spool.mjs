@@ -8,10 +8,11 @@ const setting=(key,fallback)=>{
  if(!Number.isSafeInteger(value)||value<1)throw Error("Invalid file transfer limit");
  return value;
 };
+// Lifetime defaults come from the workflow in artifact_lifetime_measurement.test.mjs.
 export const fileLimits=Object.freeze({
  file:setting("MAX_BYTES",64*MiB),binding:setting("BINDING_BYTES",128*MiB),
  global:setting("GLOBAL_BYTES",1024*MiB),items:setting("ITEMS",16),
- ttl:setting("TTL_MS",300000),lifetime:setting("MAX_LIFETIME_MS",1800000),
+ ttl:setting("TTL_MS",3600000),maxLifetime:setting("MAX_LIFETIME_MS",3600000),
  relay:setting("RELAY_BYTES",512*MiB)
 });
 export const fileChunk=512*1024;

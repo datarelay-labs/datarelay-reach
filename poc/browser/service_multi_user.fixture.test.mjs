@@ -1630,7 +1630,9 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
      assert.equal(parse(await captureSmall()).status,"OK","complete delivery makes room for a new capture");
      const evicted=await call(a,"artifact_fetch",{id:big.data.id});
      assert.equal(evicted.isError,true);
-     assert.deepEqual(parse(evicted),{status:"ARTIFACT_UNAVAILABLE",site_id:big.site_id});
+     const {expired_at,...expiry}=parse(evicted);
+     assert.ok(Number.isFinite(Date.parse(expired_at)));
+     assert.deepEqual(expiry,{status:"ARTIFACT_EXPIRED",message:"Capture it again.",site_id:big.site_id});
     }
     const spoolDirs=()=>owned(pid,{root:process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm",prefix:"isoc-files-"});
     if(transferRoundTrip){

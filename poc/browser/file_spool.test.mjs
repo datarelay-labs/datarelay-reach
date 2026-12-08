@@ -58,7 +58,7 @@ test("file quota, item cap, bad digest, unsafe leaves and expiry produce typed o
  const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
  t.after(()=>rm(root,{recursive:true,force:true}));
  const spool=await createFileSpool(root), second=await createFileSpool(root);
- const limits={file:4,binding:5,global:5,items:2,ttl:2000,lifetime:4000};
+ const limits={file:4,binding:5,global:5,items:2,ttl:2000,maxLifetime:4000};
  const verify=async()=>({authenticated:true});
  const store=createSessionArtifacts({origin:"https://example.test",verify,spool,limits});
  const other=createSessionArtifacts({origin:"https://example.test",verify,spool:second,limits});
@@ -83,7 +83,7 @@ test("file quota, item cap, bad digest, unsafe leaves and expiry produce typed o
  const {data:afterClear}=await put(other);
  assert.equal(afterClear.kind,"upload");
  const ttlStore=createSessionArtifacts({origin:"https://example.test",verify,spool,
-   limits:{...limits,ttl:30,lifetime:100}});
+   limits:{...limits,ttl:30,maxLifetime:100}});
  const partialExpiry=await put(ttlStore,{total_bytes:2,data_base64:"AA=="});
  assert.equal(partialExpiry.status,"OK");
  await new Promise(resolve=>setTimeout(resolve,60));
@@ -99,7 +99,7 @@ test("download ingest moves opaque bytes, preserves names and rejects oversized 
  const bytes=Buffer.from([255,20,1,0,0]);
  await writeFile(file,bytes);
  const store=createSessionArtifacts({origin:"https://example.test",verify:async()=>({authenticated:true}),spool,
-   limits:{file:5,binding:8,global:10,items:2,ttl:5000,lifetime:10000}});
+   limits:{file:5,binding:8,global:10,items:2,ttl:5000,maxLifetime:10000}});
  t.after(()=>store.close());
  const saved=await store.ingest(file,"libellé.zip","application/custom");
  assert.equal(saved.status,"OK");
@@ -143,7 +143,7 @@ test("temporary download accounting includes staged files and transfers reservat
  t.after(()=>rm(root,{recursive:true,force:true}));
  const first=await createFileSpool(root),second=await createFileSpool(root);
  t.after(()=>Promise.all([first.close(),second.close()]));
- const limits={file:8,binding:10,global:12,items:3,ttl:5000,lifetime:10000};
+ const limits={file:8,binding:10,global:12,items:3,ttl:5000,maxLifetime:10000};
  const store=spool=>createSessionArtifacts({origin:"https://example.test",
    verify:async()=>({authenticated:true}),spool,limits});
  const a=store(first),b=store(second);
