@@ -208,6 +208,17 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       return await candidate.evaluate(origin=>location.origin===origin&&document.readyState!=="loading",expected)===true&&onApprovedSite(candidate);
     }catch{return false;}
   }
+  // Return control is one-shot, so a page that is still loading (or between two documents) must not end the hand-back:
+  // wait a bounded time for the approved document to settle, but refuse at once when the page left the approved site.
+  async function genericSettled(candidate=page,waitMs=5000){
+    const end=Date.now()+waitMs;
+    for(;;){
+      if(!onApprovedSite(candidate))return false;
+      if(await genericReady(candidate))return true;
+      if(phase!=="VERIFYING"||Date.now()>=end)return false;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  }
   function browserControlAvailable(){
     if(phase!=="AI")return false;
     if(publicContext)return tabs.list().length>0;
@@ -446,12 +457,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
         phase="VERIFYING";
         if(generic){
-          if(!await genericReady(candidate)||phase!=="VERIFYING")return false;
+          if(!await genericSettled(candidate)||phase!=="VERIFYING")return false;
           if(tabs){
             const authenticationOnly=other=>!onApprovedSite(other)||
               other!==candidate&&tabs.find(other)?.visitedExternal;
             await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
-            if(!await genericReady(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return false;
+            if(!await genericSettled(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return false;
           }
         }else{
           const result=await auth.identity();

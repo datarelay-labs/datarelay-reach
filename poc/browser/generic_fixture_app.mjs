@@ -240,6 +240,9 @@ $("panel").textContent="Overview of the application";load();`;
   ["/missing-404",404,"This report does not exist"],
   ["/failed-500",500,"The report could not be generated"]
  ])app.get(path,(_q,r)=>r.status(status).type("html").send("<h1>"+message+"</h1>"));
+ // The heading is painted while a blocking script keeps document.readyState at "loading".
+ app.get("/slow-document",(_req,res)=>res.type("html").send('<!doctype html><title>Slow document</title><h1>Slow document</h1><script src="/fixture-slow.js"></script>'));
+ app.get("/fixture-slow.js",(_req,res)=>{setTimeout(()=>res.type("js").send("window.slowLoaded=true;"),1500);});
  app.get(["/stalled","/delayed"],(req,res)=>res.type("html").send(
   '<h1>Report shell</h1><section aria-busy="true" aria-label="Report results"><h2>Report data</h2></section>'+
   (req.path==="/delayed"?'<script>setTimeout(()=>document.querySelector("section").removeAttribute("aria-busy"),1500)</script>':"")));

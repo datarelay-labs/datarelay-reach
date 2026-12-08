@@ -571,6 +571,20 @@ test("UB04 readiness after hand-back reports stalled content and waits for delay
  }finally{await app.close();}
 });
 
+test("UB15 returning control while the page is still loading waits for the document instead of ending the session",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ try{
+  await withUniversalBinding(app,async({browserControlAvailable},viewer)=>{
+   await viewer.page.goto(app.origin+"/slow-document",{waitUntil:"commit"});
+   await viewer.page.getByRole("heading",{name:"Slow document"}).waitFor();
+   assert.equal(await viewer.page.evaluate(()=>document.readyState),"loading");
+   // A person can press Return control as soon as the page shows; a first false must not be permanent.
+   assert.equal(await viewer.returnControl(),true);
+   assert.equal(await browserControlAvailable(),true);
+  });
+ }finally{await app.close();}
+});
+
 test("UB02 universal direct and batched download on a link reference is valid input and needs a signed-in session",{timeout:60000},async()=>{
  const app=await startApp("a");
  try{
