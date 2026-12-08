@@ -45,7 +45,7 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
      const {data}=result;
      assert.equal(data.render.method,input.resolution?"C0":input.kind==="tile"?"scroll_clip":"native");
      assert.equal(data.render.layout_changed,!!input.resolution);
-     assert.deepEqual([data.width,data.height,data.masked],[width,height,true]);
+     assert.deepEqual([data.width,data.height,data.masked,data.masked_regions],[width,height,false,0]);
      const downloaded=await artifacts.read(data.id);
      assert.equal(downloaded.status,"OK");
      const bytes=downloaded.data.bytes;

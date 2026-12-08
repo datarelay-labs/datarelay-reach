@@ -238,11 +238,12 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      const summary={id,bytes:metadata.bytes};
      for(const key of ["width","height","sha256"])if(metadata[key]!==undefined)summary[key]=metadata[key];
      if(descriptor.spec||descriptor.spooled)Object.assign(summary,{name:descriptor.name,mime_type:descriptor.mimeType,uri:descriptor.uri});
+     if(!whole&&!descriptor.spooled&&summary.sha256===undefined)summary.sha256=createHash("sha256").update(bytes).digest("hex");
      const partial=!whole&&(descriptor.spooled||offset!==undefined||limit!==undefined||bytes.length>chunkSize);
      const start=partial?offset??0:0;
      const body=partial&&!descriptor.spooled?bytes.subarray(start,Math.min(bytes.length,start+chunkSize)):bytes;
      const next=start+body.length<metadata.bytes?start+body.length:null;
-     const read={status:"OK",summary,mimeType:descriptor.mimeType,
+     const read={status:"OK",summary,uri:descriptor.uri,mimeType:descriptor.mimeType,
        // A partial payload is an opaque chunk, as on the Web MCP: never label it as a decodable PNG or document.
        resource:{uri:descriptor.uri+(partial?"?offset="+start:""),mimeType:partial&&!(start===0&&next===null)?"application/octet-stream":descriptor.mimeType,blob:body.toString("base64")},
        chunk:partial?{offset:start,length:body.length,chunk_sha256:createHash("sha256").update(body).digest("hex"),next_offset:next,complete:next===null}:null};
@@ -274,7 +275,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    const chunk=read.chunk??{offset:0,length:summary.bytes,chunk_sha256:summary.sha256,next_offset:null,complete:true};
    const whole=chunk.offset===0&&chunk.complete;
    const filename=summary.name??id+".png";
-   return {status:"OK",...summary,...chunk,
+   return {status:"OK",...summary,...chunk,uri:read.uri,name:filename,width:summary.width??null,height:summary.height??null,
      content_kind:"file",offset_unit:"bytes",filename,mime_type:read.mimeType,
      total_bytes:summary.bytes,revision:summary.sha256,chunk_bytes:chunk.length,truncated:!chunk.complete,
      payload_filename:whole?filename:filename+"."+(summary.sha256===undefined?"":summary.sha256+".")+chunk.offset+".bin",
@@ -299,7 +300,6 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify({status:read.status,...(read.use?{use:read.use}:{})})}]};
      if(view)return {isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]};
-     if(!read.chunk&&!read.summary.name)return {isError:false,content:[{type:"resource",resource:read.resource}]};
      const info=deliveryInfo(args.id,read,args.limit??artifactChunkLimit);
      return {isError:false,content:[{type:"resource",resource:read.resource},{type:"text",text:JSON.stringify(info)}],structuredContent:info};
    }

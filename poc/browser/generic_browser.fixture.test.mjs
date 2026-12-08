@@ -451,6 +451,10 @@ test("UB01 top-document controls work beside ordinary and credential frames",{ti
    const captured=await ui.capture({kind:"viewport"});
    assert.equal(captured.status,"OK");
    const native=await viewer.page.screenshot({type:"png",scale:"device",animations:"disabled"});
+   assert.deepEqual([captured.data.masked,captured.data.masked_regions],[false,0]);
+   const preview=await ui.preview({});
+   assert.equal(preview.status,"OK");
+   assert.deepEqual([preview.data.masked,preview.data.masked_regions],[false,0]);
    assert.equal(captured.data.sha256,createHash("sha256").update(native).digest("hex"),
      "the generic viewport preserves the ordinary frame");
    assert.equal((await ui.navigate({surface:"page",path:"/credential-frame"})).status,"OK");
@@ -1626,7 +1630,8 @@ test("G02 T05 credential-only observation is refused except for overview",{timeo
 test("G02 T07 registered binding distinguishes mixed settings, dominant login and 401",{timeout:60000},async t=>{
  const app=await startApp("a");
  try{
-   await withUniversalBinding(app,async({ui},viewer)=>{
+   await withUniversalBinding(app,async(binding,viewer)=>{
+     const {ui}=binding;
      assert.equal(await viewer.returnControl(),true);
      const outputs=[];
      const navigate=async path=>{
@@ -1648,6 +1653,16 @@ test("G02 T07 registered binding distinguishes mixed settings, dominant login an
      const captured=await ui.capture({kind:"viewport"});
      outputs.push(captured);
      assert.equal(captured.status,"OK");
+     assert.deepEqual([captured.data.masked,captured.data.masked_regions],[true,1]);
+     const original=await binding.readArtifact(captured.data.id);
+     assert.equal(original.status,"OK");
+     assert.doesNotMatch(JSON.stringify(original.data.metadata),/b4-settings-canary/u);
+     assert.equal(original.data.bytes.includes(Buffer.from("b4-settings-canary")),false);
+     assert.equal(createHash("sha256").update(original.data.bytes).digest("hex"),captured.data.sha256);
+     const preview=await ui.preview({});
+     assert.equal(preview.status,"OK");
+     assert.deepEqual([preview.data.masked,preview.data.masked_regions],[true,1]);
+     outputs.push(preview.data);
      const auth={status:"AUTH_REQUIRED",native_sign_in:true};
      assert.deepEqual(await navigate("/b4-dominant"),auth);
      const overview=await ui.observe({view:"overview"});

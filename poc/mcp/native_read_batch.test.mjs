@@ -94,7 +94,11 @@ test("authenticated MCP resource delivery preserves original PNG bytes and does 
      [{type:"text",text:JSON.stringify(capture)}]);
    assert.deepEqual(await client.readResource({uri}),{contents:[{uri,mimeType:"image/png",blob:png.toString("base64")}]});
    const byTool=await client.callTool({name:"artifact_fetch",arguments:{id}});
-   assert.deepEqual(byTool,{isError:false,content:[{type:"resource",resource:{uri,mimeType:"image/png",blob:png.toString("base64")}}]});
+   assert.equal(byTool.isError,false);
+   assert.deepEqual(byTool.content.map(item=>item.type),["resource","text"]);
+   assert.deepEqual(byTool.content[0],{type:"resource",resource:{uri,mimeType:"image/png",blob:png.toString("base64")}});
+   assert.deepEqual(byTool.structuredContent,JSON.parse(byTool.content[1].text));
+   assert.equal(byTool.structuredContent.sha256,createHash("sha256").update(Buffer.from(byTool.content[0].resource.blob,"base64")).digest("hex"));
    await assert.rejects(client.readResource({uri:"https://fixture.invalid/other"}),/Artifact unavailable/);
    assert.equal(calls,2);
    await assert.rejects(client.readResource({uri:"isoc-artifact://capture/12345678-aaaa-bbbb-cccc-123456789001"}),/Artifact unavailable/);
@@ -266,10 +270,16 @@ test("approved download artifacts keep original text bytes and reject wrong scop
  const original=Buffer.from("severity,count\nHigh,2\n");
  const metadata={id,uri,name:"report.csv",mime_type:"text/csv",bytes:original.length,
    sha256:createHash("sha256").update(original).digest("hex")};
+ const captureId="12345678-aaaa-bbbb-cccc-1234567890ae";
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
  let auth=true,corrupt=false;
  const proof={status:async()=>({authenticated:auth}),compareVisibleIdentifier:async()=>({authenticated:auth,current_user_read:auth})};
- const {server}=await createReadMcpServer(proof,{readArtifact:async requested=>requested===id&&auth?
-   {status:"OK",data:{metadata,bytes:corrupt?Buffer.alloc(original.length,65):Buffer.from(original)}}:{status:"NOT_OBSERVED"}});
+ const {server}=await createReadMcpServer(proof,{readArtifact:async requested=>{
+   if(requested===captureId&&auth)return {status:"OK",data:{metadata:{id:captureId,mime_type:"image/png",bytes:png.length,
+     width:1,height:1,sha256:createHash("sha256").update(png).digest("hex")},bytes:Buffer.from(png)}};
+   return requested===id&&auth?
+   {status:"OK",data:{metadata,bytes:corrupt?Buffer.alloc(original.length,65):Buffer.from(original)}}:{status:"NOT_OBSERVED"};
+ }});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"download-fixture",version:"0.0.1"});
  try{
@@ -278,6 +288,17 @@ test("approved download artifacts keep original text bytes and reject wrong scop
    assert.equal(fetched.isError,false);
    assert.deepEqual(fetched.content[0].resource,{uri,mimeType:"text/csv",blob:original.toString("base64")});
    assert.equal(JSON.parse(fetched.content[1].text).sha256,metadata.sha256);
+   const captured=await client.callTool({name:"artifact_fetch",arguments:{id:captureId}});
+   assert.equal(captured.isError,false);
+   const info=captured.structuredContent;
+   assert.deepEqual(info,JSON.parse(captured.content[1].text));
+   assert.deepEqual(Object.keys(info).sort(),Object.keys(fetched.structuredContent).sort());
+   assert.equal(info.filename,captureId+".png");
+   assert.equal(info.uri,captured.content[0].resource.uri);
+   assert.equal(info.resource_uri,info.uri);
+   assert.equal(info.total_bytes,png.length);
+   assert.equal(info.payload_complete,true);
+   assert.equal(info.transfer_complete,true);
    assert.deepEqual((await client.readResource({uri})).contents,[fetched.content[0].resource]);
    await assert.rejects(client.readResource({uri:"isoc-artifact://capture/"+id}),/Artifact unavailable/);
    assert.equal((await client.callTool({name:"artifact_view",arguments:{id}})).isError,true);
@@ -701,6 +722,7 @@ test("artifact_fetch reports the completion contract verified on the Web MCP, in
    await client.connect(ct);
    const {sha256:whole}=files.get(big);
    let offset=0;
+   const parts=[];
    for(let index=0;index<3;index++){
      const result=await client.callTool({name:"artifact_fetch",arguments:{id:big,offset}});
      const info=JSON.parse(result.content[1].text),bytes=Buffer.from(result.content[0].resource.blob,"base64"),last=index===2;
@@ -721,8 +743,12 @@ test("artifact_fetch reports the completion contract verified on the Web MCP, in
      });
      // A partial image is an opaque chunk; it must never be labelled as a decodable PNG.
      assert.equal(result.content[0].resource.mimeType,"application/octet-stream");
+     parts.push(bytes);
      offset+=bytes.length;
    }
+   const joined=Buffer.concat(parts);
+   assert.deepEqual(joined,files.get(big).bytes);
+   assert.equal(sha(joined),whole);
    const single=await client.callTool({name:"artifact_fetch",arguments:{id:small,offset:0}});
    const info=JSON.parse(single.content[1].text),file=files.get(small);
    assert.deepEqual(single.structuredContent,info);

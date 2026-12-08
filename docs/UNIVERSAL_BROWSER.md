@@ -30,11 +30,11 @@ Rule: extend existing tools with optional parameters and additive result fields;
 | `browser_act_point` | new (C), IMPLEMENTED | `{revision,x,y,kind,to?}` bound to viewport, DPR, scroll and frame; separate because it has no ref; kinds click, hover, dblclick, contextclick, drag |
 | `browser_navigate` | extend (A2) | absolute public `url` without a registered site opens or reuses the public context; `site_id` optional; returns `page_id` and `facts`; no automatic return after a non-OK result |
 | `browser_ready` | extend (A1) | witness `nth` or `scope`; quiet-period option; returns `facts` including loading |
-| `browser_preview` | extend (A1/A3) | description corrected (only credential fields are masked); optional `overlay:"refs"` (EXPERIMENT) |
+| `browser_preview` | extend (A1/A3) | reports whether credential regions were masked and how many; optional `overlay:"refs"` (EXPERIMENT) |
 | `browser_scroll` | extend (A1) | `ref` of a container, `to` (`top`, `bottom`, offset), returns scroll position and height |
 | `browser_capture` | extend (A3) | output `resolution` is pixels; optional explicit `layout_width`; result `render:{css_viewport,dpr,scale,method,upscaled,layout_changed}`; tiles carry overlap metadata |
 | `browser_batch` | keep | allowed steps unchanged; the observe views are batchable |
-| `artifact_list`, `artifact_fetch`, `artifact_view`, `file_put` | keep | contract unchanged (512 KiB chunks, chunk and whole SHA-256); verify per client |
+| `artifact_list`, `artifact_fetch`, `artifact_view`, `file_put` | keep | fetch returns the original bytes or a 512 KiB chunk in the first resource block, then matching JSON text and structured metadata with size, hashes and completion |
 | `site_list`, `site_add`, `site_update`, `site_remove`, `site_login`, `site_close` | adopt the uncommitted tools (A2) | `site_add` batch with per-entry result; aliases; registry and active-context limits separate |
 | `auth_status`, `authenticate`, `logout` | keep | auth state also reports `auth_required` with a login link and `state:"restored"` after restoration |
 | tab handling | decide in A2 | popups already register as page handles; add a `browser_tab` list, select and close action only if the Docs and DP workflows need it |

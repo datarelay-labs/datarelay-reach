@@ -178,7 +178,9 @@ test("UB12 legacy resource and tool compatibility, qualified artifact ownership 
  assert.equal((await api.call("browser_act_ref",{site_id:f.primary.id,file_ids:[b.data.id]})).status,"ARTIFACT_UNAVAILABLE");
  const fetched=await api.raw("artifact_fetch",{site_id:second.site_id,id:b.data.id});
  assert.equal(fetched.content[0].resource.uri,b.data.uri);
- assert.equal(JSON.parse(fetched.content[1].text).site_id,second.site_id);
+ assert.deepEqual(fetched.structuredContent,JSON.parse(fetched.content[1].text));
+ assert.equal(fetched.structuredContent.site_id,second.site_id);
+ assert.equal(fetched.structuredContent.resource_uri,b.data.uri);
  // The structured copy of the delivery contract is qualified exactly like the text copy: site, resource and next request.
  const ranged=await api.raw("artifact_fetch",{site_id:second.site_id,id:b.data.id,offset:0,limit:1024});
  const info=JSON.parse(ranged.content[1].text);

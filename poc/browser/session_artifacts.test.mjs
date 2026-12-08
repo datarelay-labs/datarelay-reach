@@ -15,8 +15,8 @@ test("artifact retrieval preserves PNG bytes and rechecks the current session",a
  const make=()=>createSessionArtifacts({origin,projectObject:projectReviewedObject,verify:async()=>({authenticated})});
  const first=make(),other=make();
  try{
-   const result=first.store(png,"dashboard",true);
-   const caseArtifact=first.store(png,"case_detail",true,{kind:"case",id:"case-1",private:"discard"});
+   const result=first.store(png,"dashboard",true,1);
+   const caseArtifact=first.store(png,"case_detail",true,1,{kind:"case",id:"case-1",private:"discard"});
    assert.deepEqual(caseArtifact.data.scope,{origin,surface:"case_detail",object:{kind:"case",id:"case-1"}});
    assert.equal(result.status,"OK");
    const {id,scope,width,height,bytes,sha256,masked}=result.data;
@@ -40,10 +40,10 @@ test("artifact store bounds capture and rejects malformed or over-capacity input
  try{
    const tooLarge=Buffer.from(png);
    tooLarge.writeUInt32BE(100000,16);
-   assert.deepEqual(store.store(tooLarge,"dashboard",true),{status:"INVALID_CAPTURE"});
-   assert.deepEqual(store.store(Buffer.from("not png"),"dashboard",true),{status:"INVALID_CAPTURE"});
-   for(let i=0;i<8;i++)assert.equal(store.store(png,"dashboard",true).status,"OK");
-   assert.deepEqual(store.store(png,"dashboard",true),{status:"ARTIFACT_LIMIT"});
+   assert.deepEqual(store.store(tooLarge,"dashboard",true,1),{status:"INVALID_CAPTURE"});
+   assert.deepEqual(store.store(Buffer.from("not png"),"dashboard",true,1),{status:"INVALID_CAPTURE"});
+   for(let i=0;i<8;i++)assert.equal(store.store(png,"dashboard",true,1).status,"OK");
+   assert.deepEqual(store.store(png,"dashboard",true,1),{status:"ARTIFACT_LIMIT"});
  }finally{store.close();}
 });
 
@@ -53,7 +53,7 @@ test("artifact expiry discards stored bytes without extending the TTL",async t=>
  const clock=t.mock.method(Date,"now",()=>now);
  const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
  try{
-   const artifact=store.store(png,"dashboard",true).data;
+   const artifact=store.store(png,"dashboard",true,1).data;
    clock.mock.mockImplementation(()=>now+4*60*1000);
    assert.equal((await store.read(artifact.id)).status,"OK");
    clock.mock.mockImplementation(()=>now+5*60*1000);
@@ -66,12 +66,12 @@ test("clearing client artifacts discards a read that is still verifying and pres
  const pending=new Promise(resolve=>{resume=resolve;});
  const store=createSessionArtifacts({origin,verify:()=>pending});
  try{
-   const previous=store.store(png,"dashboard",true).data;
+   const previous=store.store(png,"dashboard",true,1).data;
    const reading=store.read(previous.id);
    store.clear();
    resume({authenticated:true});
    assert.deepEqual(await reading,{status:"NOT_OBSERVED"});
-   const fresh=store.store(png,"dashboard",true).data;
+   const fresh=store.store(png,"dashboard",true,1).data;
    assert.notEqual(fresh.id,previous.id);
    assert.deepEqual((await store.read(fresh.id)).data.bytes,png);
  }finally{store.close();}
@@ -80,23 +80,23 @@ test("clearing client artifacts discards a read that is still verifying and pres
 test("capture capacity evicts the oldest fully read item and keeps unread or partly read items",async()=>{
  const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true}),evictDelivered:true});
  try{
-   const ids=Array.from({length:8},()=>store.store(png,"page",true).data.id);
+   const ids=Array.from({length:8},()=>store.store(png,"page",true,1).data.id);
    const {acknowledge}=await store.read(ids[0],{deferDelivery:true});
    acknowledge?.(0,10);
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    await store.read(ids[2]);
    await store.read(ids[1]);
-   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"OK");
    assert.equal((await store.read(ids[1])).status,"NOT_OBSERVED");
-   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"OK");
    assert.equal((await store.read(ids[2])).status,"NOT_OBSERVED");
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    acknowledge?.(11,png.length-11);
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    acknowledge?.(10,1);
-   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"OK");
    assert.equal((await store.read(ids[0])).status,"NOT_OBSERVED");
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
  }finally{store.close();}
 });
 
@@ -105,19 +105,19 @@ test("capture byte capacity reclaims delivered bytes and keeps accurate accounti
  try{
    const large=Buffer.alloc(8*1024*1024);
    png.copy(large);
-   const first=store.store(large,"page",true).data.id;
-   const second=store.store(large,"page",true).data.id;
-   assert.equal(store.store(large,"page",true).status,"OK");
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   const first=store.store(large,"page",true,1).data.id;
+   const second=store.store(large,"page",true,1).data.id;
+   assert.equal(store.store(large,"page",true,1).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
    await store.read(first);
-   assert.equal(store.store(png,"page",true).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"OK");
    assert.equal((await store.read(first)).status,"NOT_OBSERVED");
-   assert.equal(store.store(large,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(large,"page",true,1).status,"ARTIFACT_LIMIT");
    await store.read(second);
-   assert.equal(store.store(large,"page",true).status,"OK");
+   assert.equal(store.store(large,"page",true,1).status,"OK");
    assert.equal((await store.read(second)).status,"NOT_OBSERVED");
-   assert.equal(store.store(Buffer.concat([large.subarray(0,large.length-png.length)]),"page",true).status,"OK");
-   assert.equal(store.store(png,"page",true).status,"ARTIFACT_LIMIT");
+   assert.equal(store.store(Buffer.concat([large.subarray(0,large.length-png.length)]),"page",true,1).status,"OK");
+   assert.equal(store.store(png,"page",true,1).status,"ARTIFACT_LIMIT");
  }finally{store.close();}
 });
 
@@ -128,19 +128,20 @@ test("tile artifacts commit together and project only bounded render and tile fi
  const tile=index=>({index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0,text:"private"});
  const captures=[0,1].map(index=>({bytes:png,expected:{width:1,height:1},tile:tile(index)}));
  try{
-   assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",true,undefined,render),
+   assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",true,1,undefined,render),
      {status:"INVALID_CAPTURE"});
    assert.deepEqual((await store.list()).data.artifacts,[]);
-   const result=store.storeCaptures(captures,"page",true,undefined,render);
+   const result=store.storeCaptures(captures,"page",true,1,undefined,render);
    assert.equal(result.status,"OK");
    const {tiles}=result.data;
    assert.equal(tiles.length,2);
    assert.deepEqual(tiles.map(item=>item.tile.index),[0,1]);
+   assert.deepEqual(tiles.map(item=>[item.masked,item.masked_regions]),[[true,1],[true,1]]);
    assert.match(tiles[0].uri,/^isoc-artifact:\/\/capture\//);
    assert.equal(JSON.stringify(result).includes("private"),false);
    assert.deepEqual((await store.list()).data.artifacts,tiles);
-   for(let i=0;i<5;i++)assert.equal(store.store(png,"page",true).status,"OK");
-   assert.deepEqual(store.storeCaptures(captures,"page",true,undefined,render),{status:"ARTIFACT_LIMIT"});
+   for(let i=0;i<5;i++)assert.equal(store.store(png,"page",true,1).status,"OK");
+   assert.deepEqual(store.storeCaptures(captures,"page",true,1,undefined,render),{status:"ARTIFACT_LIMIT"});
    assert.equal((await store.list()).data.artifacts.length,7);
  }finally{store.close();}
 });

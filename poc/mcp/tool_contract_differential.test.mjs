@@ -456,12 +456,10 @@ test("artifact_fetch and browser_preview expose the measured response shapes", a
   const fetch = arguments_ => client.callTool({name: "artifact_fetch", arguments: {id, ...arguments_}});
   const small = await fetch();
   assert.equal(small.isError, false);
-  assert.deepEqual(small.content.map(item => item.type), ["resource"]);
-  assert.equal(small.structuredContent, undefined);
   const explicit = await fetch({limit: 1024});
   size = 512 * 1024 + 1;
   const large = await fetch();
-  for (const [result, complete, nextOffset] of [[explicit, true, null], [large, false, 512 * 1024]]) {
+  for (const [result, complete, nextOffset] of [[small, true, null], [explicit, true, null], [large, false, 512 * 1024]]) {
     assert.equal(result.isError, false);
     assert.deepEqual(result.content.map(item => item.type), ["resource", "text"]);
     assert.deepEqual(result.structuredContent, JSON.parse(result.content[1].text));
@@ -473,5 +471,6 @@ test("artifact_fetch and browser_preview expose the measured response shapes", a
   assert.equal(preview.isError, false);
   assert.deepEqual(preview.content.map(item => item.type), ["image", "text"]);
   assert.deepEqual(masks, [[0]]);
-  assert.equal(JSON.parse(preview.content[1].text).data.masked, true);
+  const {masked, masked_regions} = JSON.parse(preview.content[1].text).data;
+  assert.deepEqual([masked, masked_regions], [false, 0]);
 });

@@ -275,18 +275,19 @@ test("capture applies only credential masks to reviewed surfaces and stores only
  const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),
    getByRole:()=>locator,locator:locatorFor,mainFrame:()=>mainFrame,frames:()=>[mainFrame,childFrame],
    screenshot:async options=>{calls.push(["viewport",options]);return png;}};
- const artifacts={store:(bytes,surface,masked)=>{
+ const artifacts={store:(bytes,surface,masked,maskedRegions)=>{
    reported++;
    assert.equal(bytes,png);
    assert.equal(surface,"dashboard");
-   assert.equal(masked,true);
+   assert.equal(masked,credential);
+   assert.equal(maskedRegions,Number(credential));
    return {status:"OK",data:{id:"opaque"}};
  }};
  const verify=async()=>({authenticated:guarded});
  const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts,approvedFrame:url=>url===origin+"/panel"});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
- assert.equal((await browser.preview({})).status,"OK");
+ assert.deepEqual((await browser.preview({})).data,{surface:"dashboard",width:640,height:480,masked:false,masked_regions:0});
  assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
    ["viewport","png","device",[secretControls,frameMask]],["element","png","device",[secretControls,frameMask]],
    ["viewport","jpeg","css",[secretControls,frameMask]]
@@ -297,6 +298,9 @@ test("capture applies only credential masks to reviewed surfaces and stores only
  const universal=createDpNavigation(page,origin,verify,{policyProfile:"universal",captureAllowed:()=>true,artifacts});
  secretControls.evaluateAll=async()=>4;
  assert.equal((await universal.capture({kind:"viewport"})).status,"OK");
+ const preview=await universal.preview({});
+ assert.equal(preview.status,"OK");
+ assert.deepEqual([preview.data.masked,preview.data.masked_regions],[true,1]);
  assert.deepEqual(calls.at(-1)[1].mask,[secretControls,frameMask]);
  credential=false;
  page.screenshot=async()=>{guarded=false;return png;};

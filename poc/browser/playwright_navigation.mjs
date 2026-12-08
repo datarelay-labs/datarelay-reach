@@ -1078,7 +1078,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!await stillCurrent())return isolationDenial??{status:"FORBIDDEN"};
         const output=await render({locator:control?.locator(page),mask,maskCounts:entries?.map(entry=>entry.count),dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
-        return await stillCurrent()?{...output,shown}:isolationDenial??{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown,masked:count>0,masked_regions:count}:isolationDenial??{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
@@ -1134,8 +1134,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {surface,object}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
-      ({...capture,expected:expected(capture.expected)})),surface,true,object,output.render);
-    return artifacts.store(output.bytes,surface,true,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
+      ({...capture,expected:expected(capture.expected)})),surface,output.masked,output.masked_regions,object,output.render);
+    return artifacts.store(output.bytes,surface,output.masked,output.masked_regions,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
@@ -1148,7 +1148,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"OK",image,size};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:true}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:output.masked,masked_regions:output.masked_regions}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
   }
   function inspectObject(input,reservation=null){
     if(!product?.validObject(input))return invalid();
