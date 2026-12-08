@@ -18,8 +18,7 @@ function validPress({key,modifiers=[]}){
   if(!Array.isArray(modifiers)||modifiers.length>3||new Set(modifiers).size!==modifiers.length||
      !Array.from(modifiers).every(modifier=>refPressModifiers.includes(modifier)))return false;
   if(refPressKeys.includes(key))return true;
-  return modifiers.length>0&&typeof key==="string"&&key.length===1&&/[a-z0-9]/u.test(key)&&
-    (!/[cxv]/u.test(key)||!modifiers.some(modifier=>modifier==="Control"||modifier==="Meta"));
+  return modifiers.length>0&&typeof key==="string"&&key.length===1&&/[a-z0-9]/u.test(key);
 }
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);

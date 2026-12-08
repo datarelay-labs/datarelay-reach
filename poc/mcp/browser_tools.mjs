@@ -50,7 +50,6 @@ export const pressBranch={
  then:{
    required:["key"],
    if:{required:["modifiers"],properties:{modifiers:{minItems:1}}},
-   then:{not:{properties:{key:{enum:["c","x","v"]},modifiers:{contains:choice("Control","Meta")}}}},
    else:{properties:{key:choice(...refPressKeys)}}
  }
 };

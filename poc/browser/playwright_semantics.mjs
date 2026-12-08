@@ -303,10 +303,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const earlier=new Map(before.entries.map(entry=>[entry.frame,entry]));
    const later=new Map(after.entries.map(entry=>[entry.frame,entry]));
    if(!universal)return earlier.size===later.size&&before.entries.every(entry=>sameEntry(entry,later.get(entry.frame)));
-   // A new or navigated document can be ignored only after the second
-   // scan proves it has no credential fields and no data from it was projected.
-   return after.entries.every(entry=>!entry.count||sameEntry(earlier.get(entry.frame),entry))&&
-     before.entries.every(entry=>!entry.count||sameEntry(entry,later.get(entry.frame)))&&
+   // The main document must keep its proof when it holds credential fields. A child frame that changed, appeared
+   // or could not be proven is never a reason to refuse the page: nothing it holds is read once its proof is gone
+   // (items from it are dropped at the closing scan), and a read that depended on it is reported stale.
+   const top=isolation=>isolation.entries.find(entry=>!entry.path.length);
+   const [first,second]=[top(before),top(after)];
+   return !!first&&!!second&&(!(first.count||second.count)||sameEntry(first,second))&&
      [...dependencies].every(entry=>sameEntry(entry,later.get(entry.frame)));
  };
  const selectionCurrent=selected=>!universal||!selected?.frame||proofCurrent(selected);
@@ -354,7 +356,8 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      const after=await protectedView(view==="overview");
      if(after.denial)return after.denial;
      if(!inScope(context,scope))return {status:"SURFACE_NOT_OBSERVED"};
-     if(!stableIsolation(isolation,after,dependencies))return isolationUnavailable();
+     if(!stableIsolation(isolation,after))return isolationUnavailable();
+     if(!stableIsolation(isolation,after,dependencies))return stale();
      return null;
    };
    const counts={credential_fields:isolation.count};

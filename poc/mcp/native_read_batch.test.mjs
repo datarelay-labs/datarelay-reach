@@ -329,7 +329,7 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
    if(policyProfile==="reviewed"){
     // Ordered reviewed catalog, including the D5 input constraints.
     assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
-      "d0e62a3c03e6a8a7570ec003b9780044e2395143d865898f018357f2666cb175");
+      "e12fd379da81f1dc94070597224aac3cea1fe77d62878ad90e88580eef2eddd7");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",
@@ -359,7 +359,10 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       {kind:"type",text:"a"},{kind:"type",text:"😀".repeat(1000)},
       {kind:"dblclick"},{kind:"contextclick"},{kind:"drag",target_ref:token},{kind:"slide",value:0.5},
       {kind:"press",key:"Enter"},{kind:"press",key:"Tab",modifiers:["Shift"]},
-      {kind:"press",key:"a",modifiers:["Control"]},{kind:"press",key:"c",modifiers:["Shift","Alt"]}
+      {kind:"press",key:"a",modifiers:["Control"]},{kind:"press",key:"c",modifiers:["Shift","Alt"]},
+      // Ordinary copy, cut and paste chords: each Chromium process keeps its own clipboard (see the clipboard isolation test).
+      ...["c","x","v"].flatMap(key=>[{kind:"press",key,modifiers:["Control"]},{kind:"press",key,modifiers:["Meta"]}]),
+      {kind:"press",key:"v",modifiers:["Meta","Shift"]}
     ])assert.equal(validateAction({...ref,...action}).valid,true,action.kind);
     for(const action of [
       {kind:"drag"},{kind:"drag",target_ref:"invalid"},{kind:"drag",target_ref:token,value:1},
@@ -372,8 +375,7 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
       {kind:"press",key:"F1",modifiers:["Alt"]},{kind:"press",key:"Enter",modifiers:["Shift","Shift"]},
       {kind:"press",key:"Enter",modifiers:["Control","Shift","Alt","Meta"]},
       {kind:"press",key:"Enter",modifiers:["Super"]},
-      ...["c","x","v"].map(key=>({kind:"press",key,modifiers:["Control"]})),
-      {kind:"press",key:"v",modifiers:["Meta","Shift"]}
+      {kind:"press",key:"Enter",modifiers:["Control","Control"]}
     ])assert.equal(validateAction({...ref,...action}).valid,false,JSON.stringify(action));
     const validateBatch=new AjvJsonSchemaValidator().getValidator(tool("batch").inputSchema);
     const validatePoint=new AjvJsonSchemaValidator().getValidator(tool("act_point").inputSchema);

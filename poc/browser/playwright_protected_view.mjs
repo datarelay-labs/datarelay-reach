@@ -51,6 +51,14 @@ export function frameVersion(page,frame){
 
 const sameFrames=(left,right)=>left.length===right.length&&left.every((frame,index)=>frame===right[index]);
 
+// A frame that does not answer in time is left out of what is read; it never holds the page.
+const FRAME_SCAN_MS=1500;
+function within(promise,ms){
+ let timer;
+ return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("Frame scan stalled")),ms);})])
+   .finally(()=>clearTimeout(timer));
+}
+
 function enumerate(page,main){
  const topology=new Map();
  function visit(frame,path){
@@ -73,13 +81,13 @@ function scanMatches(page,main,entries){
 }
 
 async function scanUniversal(page,main,deadline){
- const cache=new Map();
+ const cache=new Map(),stalled=new Map(),loose=new Map();
  for(let attempt=0;attempt<12&&performance.now()<deadline;attempt++){
    const topology=enumerate(page,main);
    for(const frame of cache.keys())if(!topology.has(frame))cache.delete(frame);
    const pending=[...topology.values()].filter(({frame,children,version})=>{
      const previous=cache.get(frame);
-     return previous?.version!==version||!sameFrames(previous.children,children);
+     return stalled.get(frame)!==version&&(previous?.version!==version||!sameFrames(previous.children,children));
    });
    for(let start=0;start<pending.length&&performance.now()<deadline;start+=16){
      await Promise.all(pending.slice(start,start+16).map(async entry=>{
@@ -89,12 +97,19 @@ async function scanUniversal(page,main,deadline){
        try{
          const document=frame===main?page:frame;
          const locator=document.locator(credentialFields);
-         const [count,owners]=await Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
-         if(owners===children.length&&frameVersion(page,frame)===version)
-           cache.set(frame,{...entry,locator,count});
-       }catch{
-         // A detached frame drops out of the next enumeration. A live
-         // unreadable frame must be retried and prevents a successful scan.
+         const read=Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
+         // Only a child frame is given up on. A main document that does not answer is a wedged renderer: the call stays
+         // pending so the operation timeout reports it and disposes the binding, instead of a misleading isolation refusal.
+         const [count,owners]=await (frame===main?read:within(read,FRAME_SCAN_MS));
+         if(frameVersion(page,frame)===version){
+           if(owners===children.length)cache.set(frame,{...entry,locator,count});
+           // The document's own credential count is valid even while its child frames keep changing.
+           else loose.set(frame,{...entry,locator,count});
+         }
+       }catch(error){
+         // A detached frame drops out of the next enumeration. A live frame that stalls is not asked again
+         // for the same document; an unreadable one is retried and, if it stays unreadable, left out.
+         if(error?.message==="Frame scan stalled")stalled.set(frame,version);
        }
      }));
    }
@@ -104,9 +119,19 @@ async function scanUniversal(page,main,deadline){
      return proof?.version===entry.version&&sameFrames(proof.children,entry.children)?
        [{...proof,path:entry.path}]:[];
    });
-   if(entries.length===final.size&&scanMatches(page,main,entries))return entries;
+   if(entries.length===final.size&&scanMatches(page,main,entries))return {entries,omitted:0};
    if(attempt<11&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,25));
  }
+ // The tree did not settle or some frames never answered. Keep every frame that is proven for its current
+ // document and leave the others out; only an unproven main document leaves nothing to read.
+ const final=enumerate(page,main);
+ const entries=[...final.values()].flatMap(entry=>{
+   const proof=cache.get(entry.frame);
+   if(proof?.version===entry.version&&sameFrames(proof.children,entry.children))return [{...proof,path:entry.path}];
+   const own=loose.get(entry.frame);
+   return own?.version===entry.version?[{...own,children:entry.children,path:entry.path}]:[];
+ });
+ return entries[0]?.frame===main?{entries,omitted:final.size-entries.length}:undefined;
 }
 
 async function scanReviewed(page,main){
@@ -149,8 +174,9 @@ async function scanProtectedView(page,options,deadline){
  const {approvedFrame,universal,overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
  try{
    const main=page.mainFrame?.()??page;
-   let entries=await (universal?scanUniversal(page,main,deadline):scanReviewed(page,main));
-   if(!entries)return {denial:isolationUnavailable()};
+   const scanned=universal?await scanUniversal(page,main,deadline):{entries:await scanReviewed(page,main),omitted:0};
+   if(!scanned)return {denial:isolationUnavailable()};
+   let {entries,omitted}=scanned;
    if(!universal){
      if(await page.locator("frameset").count()||entries.length>1&&!approvedFrame)
        return {denial:{status:"FORBIDDEN"}};
@@ -177,21 +203,22 @@ async function scanProtectedView(page,options,deadline){
      // frames keep their proof) until the final tree matches or the bound is hit.
      for(let round=0;round<6&&performance.now()<deadline;round++){
        if(round){
-         entries=await scanUniversal(page,main,deadline);
-         if(!entries)return {denial:isolationUnavailable()};
+         const again=await scanUniversal(page,main,deadline);
+         if(!again)return {denial:isolationUnavailable()};
+         ({entries,omitted}=again);
          count=entries.reduce((total,entry)=>total+entry.count,0);
          [top]=entries;
        }
        outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
          await top.locator.evaluateAll(outsideControls,credentialFields):0;
        if((top.count&&!top.locator.evaluateAll)||!Number.isSafeInteger(outside)||outside<0)return {denial:isolationUnavailable()};
-       if(scanMatches(page,main,entries)){proven=true;break;}
+       if(omitted||scanMatches(page,main,entries)){proven=true;break;}
      }
      if(!proven||performance.now()>=deadline)return {denial:isolationUnavailable()};
      onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
      loginPage=status===401||top.count>0&&outside<=loginDominanceK;
    }
-   const result={entries,count,loginPage};
+   const result={entries,count,loginPage,omitted};
    return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;
  }catch{return {denial:isolationUnavailable()};}
 }

@@ -120,7 +120,7 @@ test("point drag releases the button after a failed move and batch dispatches wi
  assert.deepEqual(calls,[["move",20,30]]);
 });
 
-test("universal snapshot projects a mixed page and refuses unavailable frame isolation",async()=>{
+test("universal snapshot projects a mixed page and stays observable when a frame cannot be enumerated",async()=>{
  const origin="https://fixture.invalid";
  let credential=false,enumerable=true;
  const box={x:1,y:1,width:120,height:25};
@@ -143,8 +143,11 @@ test("universal snapshot projects a mixed page and refuses unavailable frame iso
  assert.deepEqual(mixed.data.items.filter(item=>item.credential),[{role:"textbox",credential:true,box}]);
  assert.doesNotMatch(JSON.stringify(mixed),/private label|private value/u);
  enumerable=false;
- const unavailable={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
- assert.deepEqual(await browser.snapshot(),unavailable);
+ const partial=await browser.snapshot();
+ assert.equal(partial.status,"OK",JSON.stringify(partial));
+ assert.equal(partial.data.credential_fields,1);
+ assert.deepEqual(partial.data.items.filter(item=>item.credential),[{role:"textbox",credential:true,box}]);
+ assert.doesNotMatch(JSON.stringify(partial),/private label|private value/u);
 });
 
 test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
@@ -1094,8 +1097,7 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  for(const input of [
    {...type,text:""},{...type,text:"x".repeat(1001)},
    {...chord,key:"F1"},{...chord,key:"a",modifiers:[]},{...chord,modifiers:["Control","Control"]},
-   {...chord,modifiers:["Control","Shift","Alt","Meta"]},{...chord,modifiers:["Super"]},
-   ...["c","x","v"].map(key=>({...chord,key}))
+   {...chord,modifiers:["Control","Shift","Alt","Meta"]},{...chord,modifiers:["Super"]}
  ]){
    assert.deepEqual(await ui.act_ref(input),{status:"INVALID_INPUT"});
    assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args:input}]}),{status:"INVALID_INPUT"});
@@ -1247,7 +1249,7 @@ test("universal interactive pages deliver all 400 controls through noninteractiv
  assert.deepEqual(names,tree.map(node=>node.children[0].name));
 });
 
-test("late frames are rescanned and unreadable credential isolation fails closed",async()=>{
+test("late frames are rescanned and an unreadable frame is left out instead of refusing the page",async()=>{
  for(const count of [0,1,null]){
    let children=[];
    const frame={
@@ -1269,8 +1271,12 @@ test("late frames are rescanned and unreadable credential isolation fails closed
      }})
    };
    const result=await protectedBrowserView(page,{universal:true});
-   if(count===null)assert.equal(result.denial?.data.credential_isolation,"unavailable");
-   else{
+   if(count===null){
+     assert.equal(result.denial,undefined);
+     assert.equal(result.entries.length,1,"only the proven main document is read");
+     assert.equal(result.omitted,1);
+     assert.equal(result.count,0);
+   }else{
      assert.equal(result.denial,undefined);
      assert.equal(result.count,count);
      assert.equal(result.entries.length,2);
@@ -1369,13 +1375,20 @@ test("frame scan rejects a credential frame attached after the topology snapshot
  assert.ok(result.entries.some(entry=>entry.frame===late));
 });
 
-test("frame scan fails closed on persistent churn and a stalled count",async()=>{
+test("persistent churn and a stalled frame count leave those frames out and never refuse the page",{timeout:20000},async()=>{
  const {page,children,frame}=scanFixture(()=>children.push(frame()));
- const unavailable={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
- assert.deepEqual((await protectedBrowserView(page,{universal:true})).denial,unavailable);
+ const churn=await protectedBrowserView(page,{universal:true});
+ assert.equal(churn.denial,undefined);
+ assert.equal(churn.entries[0].path.length,0,"the main document stays proven");
+ assert.ok(churn.omitted>0);
  const stalled=scanFixture();
  stalled.children.push(frame(()=>new Promise(()=>{})));
- assert.deepEqual((await protectedBrowserView(stalled.page,{universal:true})).denial,unavailable);
+ const started=performance.now();
+ const result=await protectedBrowserView(stalled.page,{universal:true});
+ assert.equal(result.denial,undefined);
+ assert.equal(result.entries.length,1);
+ assert.equal(result.omitted,1);
+ assert.ok(performance.now()-started<6000,"a stalled frame does not hold the page for the whole scan deadline");
 });
 
 test("frame scan drops a detached frame and invalidates a navigated frame proof",async()=>{
@@ -1397,7 +1410,7 @@ test("frame scan drops a detached frame and invalidates a navigated frame proof"
  assert.ok(!result.entries.some(entry=>entry.frame===detaching));
 });
 
-test("interactive bracket preserves main controls only when late frame isolation is proven",async()=>{
+test("interactive bracket keeps main controls when a late frame is unreadable, navigated, detached or holds credentials",async()=>{
  for(const mode of ["empty","credential","unreadable","navigated","detached"]){
    const {page,children,frame}=scanFixture();
    const late=frame(()=>{
@@ -1422,11 +1435,9 @@ test("interactive bracket preserves main controls only when late frame isolation
        return [{role:"button",name:"Main",ref:"e1",box:{x:1,y:2,width:80,height:24}}];
      }});
    const result=await adaptiveUi(page,{resolveMode:"snapshot"}).observe({view:"interactive"});
-   if(mode==="empty"||mode==="detached"){
-     assert.equal(result.status,"OK");
-     assert.equal(result.data.items[0].name,"Main");
-     assert.ok(result.data.items[0].ref);
-   }else assert.deepEqual(result,{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+   assert.equal(result.status,"OK",mode+" "+JSON.stringify(result));
+   assert.equal(result.data.items.find(item=>item.name==="Main")?.name,"Main");
+   assert.ok(result.data.items.find(item=>item.name==="Main").ref);
  }
 });
 

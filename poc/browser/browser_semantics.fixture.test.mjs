@@ -608,9 +608,55 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
    const child=page.mainFrame().childFrames()[1],locate=child.locator;
    child.locator=()=>{throw new Error("fixture canary unavailable");};
    try{
-     const denied={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
-     for(const view of ["interactive","overview","content","rows"])assert.deepEqual(await ui.observe({view}),denied);
-     assert.deepEqual(await ui.observe({view:"region",revision:next.data.revision,ref:next.data.items[0].ref}),denied);
+     // An unreadable frame is left out of what is read; the rest of the page stays observable.
+     for(const view of ["interactive","overview","content","rows"]){
+       const result=await ui.observe({view});
+       // The page has no table, so rows legitimately finds nothing; what matters is that the unreadable frame never refuses the page.
+       assert.equal(result.status,view==="rows"?"NOT_FOUND":"OK",view+" "+JSON.stringify(result));
+       if(view==="interactive")assert.equal(result.data.items.some(item=>item.frame?.[0]===1),false,"nothing is projected from the unreadable frame");
+     }
+   }finally{child.locator=locate;}
+ }finally{await browser.close();}
+});
+
+test("T05 a credential inside an unreadable frame is never read, projected or reachable while the page stays observable",{timeout:30000},async t=>{
+ const canary="CANARY-7731-secret";
+ const pane=createServer((req,res)=>{
+   res.setHeader("Content-Type","text/html");
+   res.end(req.url==="/vault"?
+     `<input type="password" value="${canary}" style="width:300px;height:60px"><input type="text" value="${canary}-text" style="width:300px;height:60px">`:
+     `<main><button>Main control</button><iframe src="/vault" style="width:400px;height:200px"></iframe></main>`);
+ }).listen(0,"127.0.0.1");
+ t.after(()=>new Promise(resolve=>pane.close(resolve)));
+ await once(pane,"listening");
+ const site="http://127.0.0.1:"+pane.address().port;
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const page=await browser.newPage();
+   await page.goto(site);
+   const ui=createBrowserNavigation(page,site,async()=>({authenticated:true}),
+     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
+   const child=page.mainFrame().childFrames()[0],locate=child.locator;
+   child.locator=()=>{throw new Error("fixture canary unavailable");};
+   try{
+     const seen=[];
+     for(const view of ["interactive","overview","content","rows"]){
+       const result=await ui.observe({view});
+       assert.notEqual(result.status,"FORBIDDEN",view+" is not refused because one frame is unreadable");
+       seen.push(JSON.stringify(result));
+     }
+     const snapshot=await ui.snapshot();
+     seen.push(JSON.stringify(snapshot));
+     const interactive=await ui.observe({view:"interactive"});
+     assert.equal(interactive.status,"OK");
+     assert.ok(interactive.data.items.some(item=>item.name==="Main control"&&item.ref),"the ordinary main control stays usable");
+     assert.equal(seen.some(text=>text.includes(canary)),false,"the credential value never appears in any view");
+     // A pointer into the unreadable frame is not allowed to act on a field that was never proven safe.
+     const box=await page.locator("iframe").boundingBox();
+     const point=await ui.act_point({revision:interactive.data.revision,kind:"click",x:Math.round(box.x+40),y:Math.round(box.y+30)});
+     seen.push(JSON.stringify(point));
+     assert.notEqual(point.status,"OK","act_point into an unproven frame is refused");
+     assert.equal(JSON.stringify(point).includes(canary),false);
    }finally{child.locator=locate;}
  }finally{await browser.close();}
 });
