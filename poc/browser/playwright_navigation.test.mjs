@@ -808,7 +808,7 @@ test("interactive cursor preserves one revision and references until replaced or
  await ui.observe({view:"compact"});
  assert.deepEqual(await ui.observe({view:"interactive",cursor:replaced.next_cursor}),stale);
  const expired=(await ui.observe({view:"interactive"})).data;
- Date.now.mock.mockImplementation(()=>now+120000);
+ Date.now.mock.mockImplementation(()=>now+310000);
  assert.deepEqual(await ui.observe({view:"interactive",cursor:expired.next_cursor}),stale);
 });
 
@@ -833,7 +833,7 @@ test("adaptive content exposes capped pages and rejects mismatched, changed and 
  text+="!";
  assert.deepEqual(await ui.observe(params),stale);
  text=text.slice(0,-1);
- Date.now.mock.mockImplementation(()=>now+120000);
+ Date.now.mock.mockImplementation(()=>now+310000);
  assert.deepEqual(await ui.observe(params),stale);
 });
 
@@ -879,7 +879,7 @@ test("adaptive row pages expose only extracted cells and reject foreign or expir
  assert.equal(last.complete,true);
  assert.equal(last.row_cursor,null);
  const expiring=(await ui.observe({view:"rows",limit:1})).data;
- Date.now.mock.mockImplementation(()=>now+120000);
+ Date.now.mock.mockImplementation(()=>now+310000);
  assert.deepEqual(await ui.observe({view:"rows",row_cursor:expiring.row_cursor}),stale);
 });
 

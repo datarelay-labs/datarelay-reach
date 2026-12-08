@@ -30,6 +30,14 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
  const recentFaults=new Map();
  // Fixed-vocabulary session and tool-list diagnostics. No identifiers, tokens or schema text are recorded.
  const diagnostic=event=>{if(typeof onReject!=="function")return;try{onReject(event);}catch{}};
+ // Short fixed-alphabet label of the asking MCP client (initialize clientInfo.name only, never the version),
+ // so a served tool list or a tool outcome can be attributed to a client from the journal.
+ const clientLabel=info=>typeof info?.name==="string"?info.name.toLowerCase().replace(/[^a-z0-9._-]/gu,"-").slice(0,32)||undefined:undefined;
+ const callDiagnostic=(client,event)=>{
+   if(typeof event?.tool!=="string"||typeof event.status!=="string")return;
+   diagnostic({kind:"mcp_call",...(client===undefined?{}:{client}),tool:event.tool,status:event.status,
+     ...(Number.isSafeInteger(event.elapsed_ms)&&event.elapsed_ms>=0?{ms:event.elapsed_ms}:{})});
+ };
  function transportFault(phase,reason,started){
    if(typeof onReject!=="function")return;
    const now=performance.now(),key=phase+" "+reason;
@@ -178,7 +186,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
        if(cancelled())return rejectCancelled();
        if(typeof binding.dispose!=="function")throw Error("Trusted disposal required");
        const createServer=typeof binding.browserControlAvailable==="function"?createBrowserMcpServer:createProductMcpServer;
-       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:binding.onAudit,onToolsListed:info=>diagnostic({kind:"mcp_tools",...info}),initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
+       const client=clientLabel(parsed?.params?.clientInfo);
+       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:event=>{try{binding.onAudit?.(event);}finally{callDiagnostic(client,event);}},onToolsListed:info=>diagnostic({kind:"mcp_tools",...(client===undefined?{}:{client}),...info}),initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,policyProfile:binding.policyProfile,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
        const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");

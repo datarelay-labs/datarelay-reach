@@ -180,6 +180,28 @@ test("MCP session and tool-list diagnostics keep only fixed reasons, tool names 
    {event:"mcp_tools",count:1,digest:"0123456789abcdef",tools:["browser_observe:0123456789"]}]);
 });
 
+test("tool outcome diagnostics keep only a client label, a tool name, a status code and a duration",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ const secrets={url:"https://fixture-secret.invalid/x",text:"fixture-secret",owner:"fixture-owner"};
+ log({kind:"mcp_call",client:"openai-mcp",tool:"browser_act_ref",status:"STALE_REFERENCE",ms:42,...secrets});
+ log({kind:"mcp_call",tool:"site_list",status:"OK",ms:3,...secrets});
+ log({kind:"mcp_call",client:"Bad Client!",tool:"browser_observe",status:"OK",ms:1});
+ log({kind:"mcp_call",client:"x".repeat(33),tool:"browser_observe",status:"OK"});
+ log({kind:"mcp_call",tool:"Bad Tool",status:"OK",ms:1});
+ log({kind:"mcp_call",tool:"browser_observe",status:"fixture secret text",ms:1});
+ log({kind:"mcp_call",tool:"browser_observe",status:"OK",ms:-5});
+ log({kind:"mcp_tools",client:"openai-mcp",digest:"0123456789abcdef",tools:[{name:"browser_observe",digest:"0123456789"}]});
+ log({kind:"mcp_tools",client:"Bad Client!",digest:"0123456789abcdef",tools:[]});
+ assert.deepEqual(lines,[
+   {event:"mcp_call",client:"openai-mcp",tool:"browser_act_ref",status:"STALE_REFERENCE",ms:42},
+   {event:"mcp_call",tool:"site_list",status:"OK",ms:3},
+   {event:"mcp_call",tool:"browser_observe",status:"OK",ms:1},
+   {event:"mcp_call",tool:"browser_observe",status:"OK"},
+   {event:"mcp_call",tool:"browser_observe",status:"OK"},
+   {event:"mcp_tools",client:"openai-mcp",count:1,digest:"0123456789abcdef",tools:["browser_observe:0123456789"]},
+   {event:"mcp_tools",count:0,digest:"0123456789abcdef",tools:[]}]);
+});
+
 test("browser policy denials log only the fixed mode and request category",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  log({kind:"native_policy",reason:"denied",mode:"HUMAN",category:"render",path:"/fixture-secret",cookie:"c"});

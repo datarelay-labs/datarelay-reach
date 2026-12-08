@@ -16,7 +16,7 @@ const captureRoles=new Set(["table","grid","img","figure","region","group","tabp
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
-const caps={nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:60000,timeout:2000};
+const caps={nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000};
 const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
@@ -578,13 +578,30 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
          if((generic||roles.has(role))&&(view!=="interactive"||actionable)){
            const ariaLocator=validRef?refLocator(ref,frame):null;
            const locator=viewportLocator&&ariaLocator?viewportLocator.and(ariaLocator):ariaLocator;
+           // A selector resolution on a dense document costs tens of milliseconds, a read on a resolved
+           // element handle almost nothing. The dense viewport projection therefore resolves each node once
+           // and reads it through that handle, which is also the handle a retained reference pins. The
+           // bound keeps a busy page from holding the projection beyond its own timeout.
+           const handle=viewportLocator&&locator?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
+           let retained=false;
+           const read=async(fn,arg)=>{
+             if(!viewportLocator){
+               try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
+             }
+             if(!handle)return null;
+             let timer;
+             try{
+               return await Promise.race([handle.evaluate(fn,arg),
+                 new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
+             }catch{return null;}finally{clearTimeout(timer);}
+           };
+           try{
            const unnamed=actionable&&!rawName;
            const detail=locator&&(generic||unnamed||boxes.length)?
-             await locator.evaluate(readProjection,{selector:credentialFields,hint:unnamed&&!generic,generic,
-               mixed:boxes.length>0,limit:caps.visited,depth:caps.depth},{timeout:projectionTimeout()}).catch(()=>null):null;
+             await read(readProjection,{selector:credentialFields,hint:unnamed&&!generic,generic,
+               mixed:boxes.length>0,limit:caps.visited,depth:caps.depth}):null;
            if(detail?.credential||locator&&boxes.length&&!detail)continue;
-           const field=locator&&form?await locator.evaluate(readControl,{...controlValueOptions,candidate:rawName},
-             {timeout:projectionTimeout()}).catch(()=>null):null;
+           const field=locator&&form?await read(readControl,{...controlValueOptions,candidate:rawName}):null;
            const safeRaw=!boxes.length||detail?.safeName;
            const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
@@ -603,11 +620,10 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
                prior.opaque:randomUUID();
              if(!actionable)item.capture_only=true;
              const identity=(dense||configuredMode!=="snapshot")?
-               await locator.evaluate?.(fastElementIdentity,{selector:credentialFields,generic},
-                 {timeout:projectionTimeout()}).catch(()=>null):null;
-             const pinned=viewportLocator&&identity?
-               await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
+               await read(fastElementIdentity,{selector:credentialFields,generic}):null;
+             const pinned=viewportLocator&&identity?handle:null;
              if(viewportLocator&&!pinned)continue;
+             if(pinned)retained=true;
              selected={ref,frame,path,version:entry.version,role,nameDigest,link,clickable:generic,name,identity,
                ...(pinned?{pinned,locator:viewportLocator}:{}),
                ...(identity&&safeRaw?{expectedName:rawName}:{}),
@@ -619,6 +635,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
              if(selected)generics.push({item,selected});
            }else if(!append(item,selected)){exhausted=true;return;}
            else itemEntries.set(item,entry);
+           }finally{if(handle&&!retained)void handle.dispose().catch(()=>{});}
          }
          if(!form&&!viewportLocator)await project(node.children,entry,depth+1);
        }

@@ -80,6 +80,8 @@ export async function readRoster(path,options){
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
+// The asking MCP client as a short fixed-alphabet label; anything else is dropped.
+const clientLabel=value=>typeof value==="string"&&/^[a-z0-9._-]{1,32}$/.test(value)?value:undefined;
 export function diagnosticLogger(write){
  return event=>{
    if(event?.kind==="consent_rejected"){
@@ -139,8 +141,15 @@ export function diagnosticLogger(write){
   if(event?.kind==="mcp_tools"){
    // Tool names and short digests only, so a served tool list can be compared with the repository's.
    const tools=Array.isArray(event.tools)?event.tools.filter(tool=>/^[a-z][a-z_]{0,47}$/.test(tool?.name)&&/^[a-f0-9]{10}$/.test(tool?.digest)).slice(0,64):[];
-   write(JSON.stringify({event:"mcp_tools",count:tools.length,digest:/^[a-f0-9]{16}$/.test(event.digest)?event.digest:undefined,
-    tools:tools.map(tool=>tool.name+":"+tool.digest)}));
+   write(JSON.stringify({event:"mcp_tools",client:clientLabel(event.client),count:tools.length,
+    digest:/^[a-f0-9]{16}$/.test(event.digest)?event.digest:undefined,tools:tools.map(tool=>tool.name+":"+tool.digest)}));
+   return;
+  }
+  if(event?.kind==="mcp_call"){
+   // One tool outcome: a fixed client label, a tool name, a status code and a duration. Never arguments or results.
+   if(/^[a-z][a-z_]{0,47}$/.test(event.tool)&&/^[A-Z][A-Z0-9_]{1,47}$/.test(event.status))
+    write(JSON.stringify({event:"mcp_call",client:clientLabel(event.client),tool:event.tool,status:event.status,
+     ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
    return;
   }
   if(event?.kind==="native_policy"){
