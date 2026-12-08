@@ -154,3 +154,35 @@ test("original downloads are complete, digest-checked and scoped with a query-fr
  const last=await artifacts.read(data.id,{offset:16});
  assert.deepEqual(Buffer.concat([first.data.bytes,last.data.bytes]),png);
 });
+
+test("D6 captures record validated source url and title in capture and list results",async()=>{
+ const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
+ const source={url:"https://example.test/report",url_redacted:true,title:"Quarterly report"};
+ const put=(value,surface="page")=>store.store(png,surface,undefined,undefined,undefined,undefined,value);
+ try{
+   const single=put(source);
+   assert.equal(single.status,"OK");
+   assert.deepEqual([single.data.source_url,single.data.source_url_redacted,single.data.source_title],
+     ["https://example.test/report",true,"Quarterly report"]);
+   const clean=put({url:"https://example.test/",title:null});
+   assert.equal(clean.status,"OK");
+   assert.equal(Object.hasOwn(clean.data,"source_url_redacted"),false);
+   assert.deepEqual([clean.data.source_url,clean.data.source_title],["https://example.test/",null]);
+   const none=put({url:null,title:null});
+   assert.deepEqual([none.data.source_url,none.data.source_title],[null,null]);
+   const tiles=store.storeCaptures([0,1].map(index=>({bytes:png,expected:{width:1,height:1},
+     tile:{index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0}})),"page",undefined,undefined,source);
+   assert.equal(tiles.status,"OK");
+   assert.deepEqual(tiles.data.tiles.map(item=>[item.source_url,item.source_title]),
+     [["https://example.test/report","Quarterly report"],["https://example.test/report","Quarterly report"]]);
+   const listed=(await store.list()).data.artifacts;
+   assert.equal(listed.length,5);
+   assert.ok(listed.every(item=>Object.hasOwn(item,"source_url")&&Object.hasOwn(item,"source_title")));
+   assert.equal(Object.hasOwn(store.store(png,"page").data,"source_url"),false,"callers without a source store none");
+   for(const bad of [{url:"javascript:alert(1)",title:null},{url:"https://x.test/\nfoo",title:null},
+     {url:"https://x.test/",title:"a\u0000b"},{url:"https://x.test/",title:"x".repeat(201)},
+     {url:"https://x.test/",title:7},{url:"https://x.test/",url_redacted:false,title:null},
+     {url:"https://x.test/"+"a".repeat(2100),title:null},"text"])
+     assert.deepEqual(put(bad),{status:"INVALID_CAPTURE"},JSON.stringify(bad));
+ }finally{store.close();}
+});

@@ -86,6 +86,34 @@ async function find(ui,role,name){
 }
 const act=async(ui,role,name,kind,extra={})=>ui.act_ref({kind,...await find(ui,role,name),...extra});
 
+test("D6 Chromium captures record the page url and title they show",{timeout:60000},async()=>{
+ const app=await startApp("a");
+ let session;
+ try{
+  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  const {ui,artifacts}=session;
+  assert.equal((await ui.navigate({surface:"page",url:app.origin+"/source-facts?id=7#top"})).status,"OK");
+  const shot=await ui.capture({kind:"viewport"});
+  assert.equal(shot.status,"OK",JSON.stringify(shot));
+  assert.deepEqual([shot.data.source_url,shot.data.source_url_redacted,shot.data.source_title],
+   [app.origin+"/source-facts",true,"Source facts"]);
+  const listed=(await artifacts.list()).data.artifacts.find(item=>item.id===shot.data.id);
+  assert.deepEqual([listed.source_url,listed.source_url_redacted,listed.source_title],
+   [app.origin+"/source-facts",true,"Source facts"]);
+ }finally{await session?.close();await app.close();}
+ const registered=await startApp("a");
+ try{
+  await withUniversalBinding(registered,async({ui},viewer)=>{
+   assert.equal(await viewer.returnControl(),true);
+   assert.equal((await ui.navigate({surface:"page",path:"/source-facts?id=7"})).status,"OK");
+   const shot=await ui.capture({kind:"viewport"});
+   assert.equal(shot.status,"OK",JSON.stringify(shot));
+   assert.deepEqual([shot.data.source_url,shot.data.source_title],[registered.origin+"/source-facts?id=7","Source facts"]);
+   assert.equal(Object.hasOwn(shot.data,"source_url_redacted"),false);
+  });
+ }finally{await registered.close();}
+});
+
 test("D2 Chromium outcome facts distinguish documents, redirects, and same-document actions",{timeout:60000},async()=>{
  const app=await startApp("a");
  let session;

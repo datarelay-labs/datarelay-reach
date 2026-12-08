@@ -1054,6 +1054,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     },reservation);
   }
+  // D6: URL and title of the top-level page, sampled just before the screenshot is taken.
+  async function pageSource(){
+    const redaction={};
+    let url=null,title=null,timer;
+    try{url=reportedUrl(page.url(),redaction);}catch{}
+    try{
+      const raw=await Promise.race([page.title(),new Promise((_,reject)=>{timer=setTimeout(reject,1000);})]);
+      if(typeof raw==="string")title=raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/gu," ").trim().slice(0,200)||null;
+    }catch{}finally{clearTimeout(timer);}
+    return {url,...(redaction.url_redacted?{url_redacted:true}:{}),title};
+  }
   function captureSurface(control,reservation,render){
     return run(async()=>{
       const shown=scope(),surface=shown?.surface;
@@ -1066,9 +1077,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
+        const source=await pageSource();
         const output=await render({locator:control?.locator(page),dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
-        return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown,source}:{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
@@ -1124,8 +1136,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {surface,object}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
-      ({...capture,expected:expected(capture.expected)})),surface,object,output.render);
-    return artifacts.store(output.bytes,surface,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
+      ({...capture,expected:expected(capture.expected)})),surface,object,output.render,output.source);
+    return artifacts.store(output.bytes,surface,object,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();

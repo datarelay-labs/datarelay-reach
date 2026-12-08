@@ -113,7 +113,7 @@ const tools=[
    quiet_ms:quietMs},["target","witnesses","wait_ms"])],
  ["preview","View an image of the current browser viewport as rendered by the browser.",model()],
  ["scroll","Scroll the current browser viewport",scrollInput],
- ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference.",captureSchema()]
+ ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference. Each capture reports source_url, source_url_redacted and source_title of the page it shows.",captureSchema()]
 ];
 const batchable=new Set(["navigate","ready","act_ref","act_point","observe","capture"]);
 tools.push(["batch","Run browser steps in order, stopping at the first failed step or unmet readiness check.",

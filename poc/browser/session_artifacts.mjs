@@ -72,10 +72,21 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     fileBytes-=disk.reserved;
     if(entry.path)fileItems--;
   }
-  function captureFields({bytes,expected,tile},scope,render){
+  // D6: the source facts are only the page URL and title; any other shape is rejected, never stored.
+  function projectSource(source){
+    if(source===undefined)return {};
+    if(!source||typeof source!=="object"||Array.isArray(source))return null;
+    const {url,url_redacted:redacted,title}=source;
+    const plain=value=>typeof value==="string"&&!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value);
+    if(url!==null&&(!plain(url)||url.length>2048||!/^https?:\/\//i.test(url)))return null;
+    if(redacted!==undefined&&redacted!==true)return null;
+    if(title!==null&&(!plain(title)||title.length>200))return null;
+    return {source_url:url,...(redacted?{source_url_redacted:true}:{}),source_title:title};
+  }
+  function captureFields({bytes,expected,tile},scope,render,source){
     const size=dimensions(bytes);
     if(!size||(expected&&(size.width!==expected.width||size.height!==expected.height)))return null;
-    const fields={mime_type:"image/png",...size,scope,...(render?{render}:{})};
+    const fields={mime_type:"image/png",...size,scope,...(render?{render}:{}),...source};
     if(tile){
       const {index,x,y,width,height,overlap_x,overlap_y}=tile;
       if(![index,x,y,width,height,overlap_x,overlap_y].every(value=>
@@ -85,7 +96,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }
     return fields;
   }
-  function storeCaptures(captures,surface,visibleObject,render){
+  function storeCaptures(captures,surface,visibleObject,render,source){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(captures.length>maxItems)return {status:"ARTIFACT_LIMIT"};
     if(!captures.length||typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
@@ -93,16 +104,18 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     const safeRender=render&&projectRender(render);
     if(render&&!safeRender)return {status:"INVALID_CAPTURE"};
+    const safeSource=projectSource(source);
+    if(!safeSource)return {status:"INVALID_CAPTURE"};
     const scope=Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})});
-    const fields=captures.map(capture=>captureFields(capture,scope,safeRender));
+    const fields=captures.map(capture=>captureFields(capture,scope,safeRender,safeSource));
     if(fields.some(value=>!value))return {status:"INVALID_CAPTURE"};
     const bytes=captures.reduce((sum,capture)=>sum+capture.bytes.length,0);
     if(!reserveMemory(captures.length,bytes))return {status:"ARTIFACT_LIMIT"};
     const stored=captures.map((capture,index)=>saveMemory(capture.bytes,"capture",fields[index]).data);
     return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,tiles:stored}};
   }
-  function store(png,surface,visibleObject,expected,render,tile){
-    return storeCaptures([{bytes:png,expected,tile}],surface,visibleObject,render);
+  function store(png,surface,visibleObject,expected,render,tile,source){
+    return storeCaptures([{bytes:png,expected,tile}],surface,visibleObject,render,source);
   }
   function storeDownload(bytes,contract,surface,{original=false}={}){
     if(closed)return {status:"AUTH_REQUIRED"};

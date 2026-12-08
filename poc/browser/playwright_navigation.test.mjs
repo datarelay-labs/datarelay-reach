@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {publicSiteMatcher} from "./same_site.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
 const createDpNavigation=(page,origin,verify,options)=>
@@ -1511,4 +1512,34 @@ test("universal readiness reports delayed failures from after the previous opera
  assert.deepEqual(first.data.request_failures,[delayed]);
  assert.equal(first.data.diagnostic_scope,"since_previous_operation");
  assert.equal((await ui.ready(input)).data.request_failures,undefined);
+});
+
+test("D6 capture records the sanitized source url and a clean bounded title from the screenshot's page",async()=>{
+ const origin="https://fixture.invalid",png=Buffer.from("fixture PNG");
+ let address=origin+"/report?id=7#top",heading="  Quarterly\n\u0000 report\t ";
+ const stored=[],main={childFrames:()=>[]};
+ const locator={count:async()=>0,boundingBox:async()=>({width:30,height:30}),screenshot:async()=>png};
+ const page={url:()=>address,title:async()=>{if(heading instanceof Error)throw heading;return heading;},
+   viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),getByRole:()=>locator,
+   locator:()=>locator,mainFrame:()=>main,frames:()=>[main],on(){},off(){},screenshot:async()=>png};
+ const artifacts={store:(...args)=>{stored.push(args.at(-1));return {status:"OK",data:{id:"opaque"}};}};
+ const options={policyProfile:"universal",captureAllowed:()=>true,artifacts,effectGate:createEffectGate()};
+ const registered=createBrowserNavigation(page,origin,async()=>({authenticated:true}),options);
+ assert.equal((await registered.capture({kind:"viewport"})).status,"OK");
+ assert.deepEqual(stored.at(-1),{url:origin+"/report?id=7#top",title:"Quarterly report"});
+ heading="x".repeat(500);
+ await registered.capture({kind:"viewport"});
+ assert.equal(stored.at(-1).title.length,200);
+ for(const failing of ["   ",new Error("title unavailable")]){
+   heading=failing;
+   assert.equal((await registered.capture({kind:"viewport"})).status,"OK");
+   assert.equal(stored.at(-1).title,null);
+ }
+ const publicUi=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{...options,publicContext:true,siteMatcher:publicSiteMatcher});
+ heading="Public page";
+ address="https://fixture.invalid/report?token=canary#frag";
+ const shot=await publicUi.capture({kind:"viewport"});
+ assert.equal(shot.status,"OK",JSON.stringify(shot));
+ assert.deepEqual(stored.at(-1),{url:origin+"/report",url_redacted:true,title:"Public page"});
+ assert.equal(JSON.stringify(stored).includes("canary"),false);
 });
