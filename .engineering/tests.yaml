@@ -150,7 +150,7 @@ scenarios:
       - "post-install receiver audit preserves native denial and reports saved receiver metadata without claiming telemetry verification"
       - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
       - "MCP query preview runs the saved event-type clause and evaluates the native ATH threshold without dispatching playbook actions"
-      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render for ordinary controls and excludes credential-entry views, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
+      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render with no mask or overlay, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
     release_gate: false
@@ -290,7 +290,7 @@ scenarios:
       - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
       - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
       - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
-      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and preserves the rendered frame in the original FHD PNG; a credential frame denies observation and capture"
+      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and preserves the rendered frame in the original FHD PNG; a credential frame denies observation"
       - "UB10 generic download and upload fidelity and opaque chunk round trip over the MCP service"
       - "UB12/UB13 synthetic tab and authentication fixtures exercise bounded dynamic CONNECT admission, denied destinations, and fake IdP redirect and popup flows with an isolated Chromium CA"
       - "UB14 real Chromium fixture retains cookies across reconnects, isolates native logout and reauthentication, and reclaims one idle browser and tmpfs profile while its peer remains usable"

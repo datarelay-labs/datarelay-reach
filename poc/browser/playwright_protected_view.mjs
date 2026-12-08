@@ -191,7 +191,7 @@ async function scanProtectedView(page,options,deadline){
      onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
      loginPage=status===401||top.count>0&&outside<=loginDominanceK;
    }
-   const result={entries,mask:entries.map(({locator})=>locator),count,loginPage};
+   const result={entries,count,loginPage};
    return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;
  }catch{return {denial:isolationUnavailable()};}
 }

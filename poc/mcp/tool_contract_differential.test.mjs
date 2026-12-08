@@ -433,13 +433,13 @@ test("tools/list advertises the measured contracts across six workspace states",
 
 test("artifact_fetch and browser_preview expose the measured response shapes", async t => {
   const pixels = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  const masks = [];
+  const screenshots = [];
   const page = {
     url: () => origin + "/",
     locator: () => ({count: async () => 0}),
     viewportSize: () => ({width: 320, height: 200}),
-    screenshot: async ({mask}) => {
-      masks.push(await Promise.all(mask.map(locator => locator.count())));
+    screenshot: async options => {
+      screenshots.push(Object.hasOwn(options, "mask"));
       return Buffer.from(pixels);
     }
   };
@@ -470,7 +470,6 @@ test("artifact_fetch and browser_preview expose the measured response shapes", a
   const preview = await client.callTool({name: "browser_preview", arguments: {}});
   assert.equal(preview.isError, false);
   assert.deepEqual(preview.content.map(item => item.type), ["image", "text"]);
-  assert.deepEqual(masks, [[0]]);
-  const {masked, masked_regions} = JSON.parse(preview.content[1].text).data;
-  assert.deepEqual([masked, masked_regions], [false, 0]);
+  assert.deepEqual(screenshots, [false]);
+  assert.deepEqual(Object.keys(JSON.parse(preview.content[1].text).data).sort(), ["height", "surface", "width"]);
 });

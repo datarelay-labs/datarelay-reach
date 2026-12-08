@@ -111,9 +111,9 @@ const tools=[
  ["ready","Check visible witnesses and wait for a quiet period (quiet_ms) within wait_ms. Returns readiness, matched witnesses, busy regions, and elapsed time.",model({
    target,witnesses,wait_ms:{type:"integer",minimum:0,maximum:5000},
    quiet_ms:quietMs},["target","witnesses","wait_ms"])],
- ["preview","View an image of the current browser viewport. masked indicates whether any credential regions were masked, and masked_regions gives the count.",model()],
+ ["preview","View an image of the current browser viewport as rendered by the browser.",model()],
  ["scroll","Scroll the current browser viewport",scrollInput],
- ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference. masked indicates whether any credential regions were masked, and masked_regions gives the count.",captureSchema()]
+ ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference.",captureSchema()]
 ];
 const batchable=new Set(["navigate","ready","act_ref","act_point","observe","capture"]);
 tools.push(["batch","Run browser steps in order, stopping at the first failed step or unmet readiness check.",

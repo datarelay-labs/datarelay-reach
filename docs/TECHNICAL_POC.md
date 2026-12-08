@@ -6,7 +6,7 @@ Already measured on synthetic fixtures (2026-12-06, DESIGN "Feasibility evidence
 
 | # | Experiment | Stage | Decision it produces | Stop when |
 |---|---|---|---|---|
-| 1 | Recheck 903bf49 refresh and masking behavior in the deployed real client | R20-0 | F01, F02 closed or reopened | one real run per fix recorded |
+| 1 | Recheck 903bf49 refresh behavior and verify unmasked captures in the deployed real client | R20-0 | F01, F02 closed or reopened | one real run per fix recorded |
 | 2 | Native Chromium baseline and the candidate on frozen Docs and DP cases; reproduce F03–F05, F09–F14; node counts and dense-page threshold on real DP pages | A1 | Observation views, snapshot budget, outcome facts | CS-A1 baseline recorded |
 | 3 | E-RESOLVE: `aria-ref` locator plus CDP identity check versus full re-snapshot on real pages | A1 | Ref resolution method | identity matches on CS-A1, latency compared |
 | 4 | Login-page recognition: DP login, Docs email-OTP page, DP settings pages with password fields | A1, A2 | Threshold K, `auth_required` rule | no misclassification on the sample |

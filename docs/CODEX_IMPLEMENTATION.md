@@ -18,7 +18,7 @@ Paths are under `poc/` unless stated. "Change" lists existing modules to modify;
 - New: `browser/page_extract.mjs` (product-owned DOM extractors: overview, content blocks with revision-checked offsets, rows with `row_cursor`, scroll containers, region and element detail, credential-safe control reader). Reason: DOM reading is 25 ms per 50 rows against seconds for the AX tree and has different failure modes. `browser/outcome_tracker.mjs` (document epoch from `performance.timeOrigin`, URL, request counter, mutation counter, quiet period). Reason: shared by act, navigate, ready and capture.
 - Approach: keep the existing ref, epoch and delta contract; add views behind optional `browser_observe` parameters; keep the legacy `outcome` string mapped from facts for one release. Order inside the unit: (1) fixtures for the failing mechanisms, (2) tracker and facts, (3) projection v2 and credential isolation, (4) extractors and views, (5) ref resolution, (6) readiness, (7) schemas.
 - Fixtures to add: 3000-row table, SPA route app, virtualized list, nested shadow and frames, mixed settings page with canary credential fields (main, frame, open and closed shadow), re-render-on-resize app, unnamed icon buttons, clickable generic.
-- Reuse: ref lifecycle, delta, artifact and spool, the guarded control reader, existing capture mask.
+- Reuse: ref lifecycle, delta, artifact and spool, the guarded control reader.
 - Tests affected: UB01, UB02, UB04, G02, G03, A01–A05 (`browser_semantics.fixture.test.mjs`, `playwright_navigation.test.mjs`, `generic_browser.fixture.test.mjs`); T05, T06.
 - Real verification: CS-A1 on Docs and DP against the native baseline in both clients (subset), plus the E-RESOLVE and login-page-recognition experiments on the real pages.
 - Exit: ROADMAP R20-A1. Parallel: with A2 on different files; coordinate `browser_tools.mjs`.
@@ -38,7 +38,7 @@ Paths are under `poc/` unless stated. "Change" lists existing modules to modify;
 ### R20-A3 Content, capture and original files
 - Problems: viewport-resize capture (F05, F06, F15); PNG limit unmeasured (F16); element larger than viewport refused; no row or pagination for extraction beyond A1 views; client materialization unqualified (F08).
 - Change: `browser/playwright_capture.mjs` (method chosen by the experiment; `render` metadata; tiles; invalidation only on layout or document change); `browser/playwright_navigation.mjs` capture entry (`captureSurface`, `captureFrameElement`, tile and region); `browser/session_artifacts.mjs` (limits from data); `mcp/browser_tools.mjs` capture schema.
-- New: none unless C1 is chosen: then `browser/capture_mask.mjs` (style or overlay masking proven by canaries). Reason: a CDP path cannot use Playwright's mask.
+- New: none. No masking module exists or is to be added (O-09).
 - Approach: experiment first on the failing DP pages (reproduce F05 and F06 with the exact sequence and normal Chromium baseline), choose by the DESIGN selection rule, implement behind the existing `browser_capture` tool; keep the resize path only for an explicit `layout_width`.
 - Reuse: artifact chunks, SHA-256, `artifact_fetch`, `tools/materialize_artifact.py`, `tools/verify_client_png.py`.
 - Tests affected: UB05, G05, A06, UB06, UB10, UB15, A07 (`browser_capture.fixture.test.mjs`); T07, T08; CLIENT_FILE_CHECK D1–D7.

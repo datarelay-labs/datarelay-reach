@@ -144,8 +144,6 @@ test("universal snapshot projects a mixed page and refuses unavailable frame iso
  enumerable=false;
  const unavailable={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
  assert.deepEqual(await browser.snapshot(),unavailable);
- assert.deepEqual(await browser.capture({kind:"viewport"}),unavailable);
-
 });
 
 test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
@@ -257,55 +255,45 @@ test("semantic observation and inspection expose ordinary values and exclude ver
  assert.deepEqual(mixed.data.items,[{role:"textbox",credential:true,box}]);
 });
 
-test("capture applies only credential masks to reviewed surfaces and stores only after identity recheck",async()=>{
+test("capture and preview return the browser rendering unmodified and store only after identity recheck",async()=>{
  const origin="https://fixture.invalid",calls=[];
  const png=Buffer.from("fixture PNG");
- let guarded=true,credential=false,reported=0;
- const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
- const secretControls={count:async()=>Number(credential)},frameMask={count:async()=>0};
- const childFrame={childFrames:()=>[],url:()=>origin+"/panel",
-   frameElement:async()=>({evaluate:async()=>origin+"/panel",dispose:async()=>{}}),
-   locator:query=>query==="iframe, frame"?{count:async()=>0}:frameMask};
- const mainFrame={childFrames:()=>[childFrame]};
- const locatorFor=query=>query==="iframe, frame"?{count:async()=>1}:query==="frameset"?{count:async()=>0}:
-   (assert.equal(query,credentialSelector),secretControls);
+ let guarded=true,credentialFields=0,reported=0;
  const locator={count:async()=>1,boundingBox:async()=>({width:30,height:30}),screenshot:async options=>{
    calls.push(["element",options]);return png;
  }};
  const page={url:()=>origin+"/home",viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),
-   getByRole:()=>locator,locator:locatorFor,mainFrame:()=>mainFrame,frames:()=>[mainFrame,childFrame],
+   getByRole:()=>locator,locator:query=>({count:async()=>query==="iframe, frame"?0:credentialFields}),
+   mainFrame:()=>({childFrames:()=>[]}),frames:()=>[],
    screenshot:async options=>{calls.push(["viewport",options]);return png;}};
- const artifacts={store:(bytes,surface,masked,maskedRegions)=>{
+ const artifacts={store:(bytes,surface,...rest)=>{
    reported++;
    assert.equal(bytes,png);
    assert.equal(surface,"dashboard");
-   assert.equal(masked,credential);
-   assert.equal(maskedRegions,Number(credential));
+   assert.equal(rest[0],undefined,"no masking arguments are passed to the store");
    return {status:"OK",data:{id:"opaque"}};
  }};
  const verify=async()=>({authenticated:guarded});
- const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts,approvedFrame:url=>url===origin+"/panel"});
+ const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
  assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
- assert.deepEqual((await browser.preview({})).data,{surface:"dashboard",width:640,height:480,masked:false,masked_regions:0});
- assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,options.mask]),[
-   ["viewport","png","device",[secretControls,frameMask]],["element","png","device",[secretControls,frameMask]],
-   ["viewport","jpeg","css",[secretControls,frameMask]]
+ assert.deepEqual((await browser.preview({})).data,{surface:"dashboard",width:640,height:480});
+ assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,Object.hasOwn(options,"mask")]),[
+   ["viewport","png","device",false],["element","png","device",false],["viewport","jpeg","css",false]
  ]);
  assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
- credential=true;
- assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
+ credentialFields=1;
+ assert.equal((await browser.capture({kind:"viewport"})).status,"OK","a page with credential-type fields is rendered as it is");
  const universal=createDpNavigation(page,origin,verify,{policyProfile:"universal",captureAllowed:()=>true,artifacts});
- secretControls.evaluateAll=async()=>4;
  assert.equal((await universal.capture({kind:"viewport"})).status,"OK");
  const preview=await universal.preview({});
  assert.equal(preview.status,"OK");
- assert.deepEqual([preview.data.masked,preview.data.masked_regions],[true,1]);
- assert.deepEqual(calls.at(-1)[1].mask,[secretControls,frameMask]);
- credential=false;
+ assert.deepEqual(Object.keys(preview.data).sort(),["height","surface","width"]);
+ assert.equal(Object.hasOwn(calls.at(-1)[1],"mask"),false);
+ credentialFields=0;
  page.screenshot=async()=>{guarded=false;return png;};
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
- assert.equal(reported,3);
+ assert.equal(reported,4);
  const disabled=createDpNavigation(page,origin,async()=>({authenticated:true}));
  assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
@@ -1284,7 +1272,7 @@ test("late frames are rescanned and unreadable credential isolation fails closed
    else{
      assert.equal(result.denial,undefined);
      assert.equal(result.count,count);
-     assert.equal(result.mask.length,2);
+     assert.equal(result.entries.length,2);
    }
  }
 });
@@ -1360,7 +1348,7 @@ test("frame scan retries additions and reuses stable frame proofs",async()=>{
  const result=await protectedBrowserView(page,{universal:true});
  assert.equal(result.denial,undefined);
  assert.equal(result.count,5);
- assert.equal(result.mask.length,7);
+ assert.equal(result.entries.length,7);
  assert.deepEqual(result.entries.slice(1).map(entry=>entry.frame),children);
  assert.ok(children.every(child=>child.scans===1));
 });

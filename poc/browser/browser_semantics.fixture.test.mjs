@@ -611,7 +611,6 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
      const denied={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
      for(const view of ["interactive","overview","content","rows"])assert.deepEqual(await ui.observe({view}),denied);
      assert.deepEqual(await ui.observe({view:"region",revision:next.data.revision,ref:next.data.items[0].ref}),denied);
-     assert.deepEqual(await ui.capture({kind:"viewport"}),denied);
    }finally{child.locator=locate;}
  }finally{await browser.close();}
 });

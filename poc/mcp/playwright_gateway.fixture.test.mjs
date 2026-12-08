@@ -325,7 +325,7 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    assert.equal(preview.content[0].mimeType,"image/jpeg");
    assert.equal(Buffer.from(preview.content[0].data,"base64").readUInt16BE(0),0xffd8);
    const previewInfo=JSON.parse(preview.content[1].text).data;
-   assert.deepEqual(previewInfo,{surface:"dashboard",width:1280,height:720,masked:false,masked_regions:0});
+   assert.deepEqual(previewInfo,{surface:"dashboard",width:1280,height:720});
    assert.notEqual(preview.content[0].data,retrieved.blob);
    // A model can inspect the same capture visually; the image content is the unmodified original (no re-encoding).
    const viewed=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});

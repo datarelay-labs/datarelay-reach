@@ -58,7 +58,7 @@ const tools=[
    model({start:epochMs,end:epochMs,min_score:{type:"number",minimum:0,maximum:100}},["start","end"])],
  ["preview_query","Test a supported saved query in a time window or evaluate an ATH threshold by reading its saved definition and query",
    model({kind:choice("saved_query","ath"),id:identifier,start:epochMs,end:epochMs})],
- ["preview","Return a separate masked image of the current approved DP viewport for model inspection",model()],
+ ["preview","Return a separate image of the current approved DP viewport as rendered by the browser, for model inspection",model()],
  ["post_install_audit","Collect native installation readback and optional focused checks for receivers, Syslog, ATH, Alerts, sensors, enrichments or notifications",
    model({inventory:{type:"boolean",default:true},syslog:model({source:text,parser:text,event_type:text,start:epochMs,end:epochMs}),
      ath:model({id:identifier,kind:choice("manual","scheduled"),since:epochMs}),

@@ -14,7 +14,6 @@ const html=`<!doctype html>
  body{margin:0;background:white;font:16px sans-serif}
  canvas,svg{display:block;width:400px;height:20px}
  #panel{display:grid;grid-template-columns:1fr;gap:8px;padding:16px}
- #secret{box-sizing:border-box;width:160px;height:30px}
  table{width:100%;border-collapse:collapse}td{padding:8px;border-bottom:1px solid #bbb}
  @media(min-width:1500px){#panel{grid-template-columns:1fr 1fr}}
 </style>
@@ -27,8 +26,7 @@ const html=`<!doctype html>
  let resizeCount=0;
  const panel=document.querySelector('#panel');
  function render(){
-   panel.innerHTML='<div><button id="refresh-'+resizeCount+'" data-box="button">Refresh chart</button></div>'+
-     '<input id="secret" type="password" value="fixture-capture-canary">';
+   panel.innerHTML='<div><button id="refresh-'+resizeCount+'" data-box="button">Refresh chart</button></div>';
  }
  function redraw(){
    const canvas=document.querySelector('canvas');
@@ -94,24 +92,13 @@ async function cdpCapture(session,page,method,ratio){
    await session.send("Emulation.setDeviceMetricsOverride",{...viewport,deviceScaleFactor:ratio,mobile:false});
    await paint(page);
  }
- await page.locator("#secret").evaluate(node=>{
-   const {left,top,width,height}=node.getBoundingClientRect();
-   const overlay=document.createElement("div");
-   overlay.id="credential-overlay";
-   Object.assign(overlay.style,{position:"fixed",left:left+"px",top:top+"px",width:width+"px",height:height+"px",
-     zIndex:"2147483647",background:"#f0f",pointerEvents:"none"});
-   document.body.append(overlay);
- });
- try{
-   const {data}=await session.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false,
-     clip:{x:0,y:0,...viewport,scale:method==="C1"?ratio:1}});
-   return Buffer.from(data,"base64");
- }finally{await page.evaluate(()=>document.querySelector("#credential-overlay")?.remove());}
+ const {data}=await session.send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false,
+   clip:{x:0,y:0,...viewport,scale:method==="C1"?ratio:1}});
+ return Buffer.from(data,"base64");
 }
 
 async function pngFacts(page,png,cssSize){
- const credential=await page.locator("#secret").boundingBox();
- return page.evaluate(async({encoded,cssSize,credential})=>{
+ return page.evaluate(async({encoded,cssSize})=>{
    const blob=new Blob([Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0))],{type:"image/png"});
    const image=await createImageBitmap(blob);
    const {width,height}=image,canvas=new OffscreenCanvas(width,height),ctx=canvas.getContext("2d");
@@ -122,12 +109,8 @@ async function pngFacts(page,png,cssSize){
      const row=ctx.getImageData(0,Math.floor(y*sy),Math.floor(400*sx),1).data;
      return new Set(row.filter((_,index)=>index%4===0)).size;
    };
-   const {x,y,width:w,height:h}=credential;
-   const left=Math.ceil((x+2)*sx),top=Math.ceil((y+2)*sy);
-   const mask=ctx.getImageData(left,top,Math.floor((w-4)*sx),Math.floor((h-4)*sy)).data;
-   const credential_masked=mask.every((value,index)=>value===(index%4===1?0:255));
-   return {width,height,canvas_gray_levels:grayLevels(5),svg_gray_levels:grayLevels(25),credential_masked};
- },{encoded:png.toString("base64"),cssSize,credential});
+   return {width,height,canvas_gray_levels:grayLevels(5),svg_gray_levels:grayLevels(25)};
+ },{encoded:png.toString("base64"),cssSize});
 }
 
 async function measure(browser,preset,method){
@@ -149,7 +132,7 @@ async function measure(browser,preset,method){
        await page.setViewportSize(cssSize);
        await paint(page);
      }
-     png=await page.screenshot({type:"png",scale:"device",mask:[page.locator("#secret")]});
+     png=await page.screenshot({type:"png",scale:"device"});
    }else{
      // The context closes the CDP session after the post-capture measurements.
      png=await cdpCapture(await context.newCDPSession(page),page,method,ratio);

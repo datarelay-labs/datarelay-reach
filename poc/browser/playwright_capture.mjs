@@ -1,4 +1,3 @@
-import {isolationUnavailable} from "./playwright_protected_view.mjs";
 import {captureArtifactLimits} from "./session_artifacts.mjs";
 
 // Browser screenshots use native device pixels. The CSS rectangle is bounded
@@ -98,70 +97,14 @@ export function presetMetrics({width,height},preset){
    {width,height,deviceScaleFactor,mobile:false}:null;
 }
 
-function credentialOverlay(field){
- if(!field.isConnected)throw Error("Credential field detached");
- const box=field.getBoundingClientRect();
- // A field without a rendered box contributes no pixels.
- if(!box.width||!box.height)return {field,overlay:null,box};
- const overlay=document.createElement("div");
- overlay.setAttribute("data-capture-credential-overlay","");
- overlay.setAttribute("popover","manual");
- overlay.setAttribute("aria-hidden","true");
- const styles={all:"initial",position:"fixed",inset:"auto",margin:"0",
-   left:box.left+"px",top:box.top+"px",width:box.width+"px",height:box.height+"px",
-   background:"#ff00ff",opacity:"1","pointer-events":"none"};
- for(const [property,value] of Object.entries(styles))overlay.style.setProperty(property,value,"important");
- try{
-   document.documentElement.append(overlay);
-   overlay.showPopover();
-   return {field,overlay,box};
- }catch(error){
-   overlay.remove();
-   throw error;
- }
-}
-
-function overlayStillCovers({field,overlay,box}){
- if(!field.isConnected)return false;
- const current=field.getBoundingClientRect();
- const matches=rect=>["x","y","width","height"].every(key=>Math.abs(rect[key]-box[key])<0.016);
- if(!matches(current))return false;
- if(!overlay)return true;
- const style=getComputedStyle(overlay);
- return overlay.matches(":popover-open")&&matches(overlay.getBoundingClientRect())&&
-   style.backgroundColor==="rgb(255, 0, 255)"&&style.opacity==="1"&&style.visibility==="visible";
-}
-
-async function capturePreset(page,metrics,preset,{mask,maskCounts,stillCurrent}){
+async function capturePreset(page,metrics,preset,{stillCurrent}){
  if(!fits(preset,1))return {status:"CAPTURE_LIMIT"};
- const overlays=[],groups=[];
  let session,state;
  try{
    if(!await stillCurrent())return {status:"FORBIDDEN"};
    state=await page.evaluate(layout);
    session=await page.context().newCDPSession(page);
    await session.send("Emulation.setDeviceMetricsOverride",metrics);
-   if(!await page.evaluate(paintAfterScroll))return {status:"BROWSER_UNAVAILABLE"};
-   if(!await stillCurrent())return {status:"FORBIDDEN"};
-   const covered=async()=>{
-     const checks=[
-       ...groups.map(({locator,fields})=>locator.evaluateAll((nodes,expected)=>
-         nodes.length===expected.length&&expected.every(node=>nodes.includes(node)),fields)),
-       ...overlays.map(overlay=>overlay.evaluate(overlayStillCovers))
-     ];
-     return (await Promise.all(checks)).every(Boolean);
-   };
-   try{
-     if(!maskCounts||maskCounts.length!==mask.length)return isolationUnavailable();
-     for(const [index,locator] of mask.entries()){
-       const fields=await locator.elementHandles();
-       groups.push({locator,fields});
-       if(fields.length!==maskCounts[index])return isolationUnavailable();
-       for(const field of fields)overlays.push(await field.evaluateHandle(credentialOverlay));
-     }
-     if(!await covered())return isolationUnavailable();
-   }catch{return isolationUnavailable();}
-   // The overlays must reach the compositor before the surface is captured.
    if(!await page.evaluate(paintAfterScroll))return {status:"BROWSER_UNAVAILABLE"};
    if(!await stillCurrent())return {status:"FORBIDDEN"};
    // The viewport can differ from the preset by one output row. Specify
@@ -171,8 +114,6 @@ async function capturePreset(page,metrics,preset,{mask,maskCounts,stillCurrent})
    const {data}=await session.send("Page.captureScreenshot",
      {format:"png",captureBeyondViewport:false,fromSurface:true,clip});
    if(!await stillCurrent())return {status:"FORBIDDEN"};
-   try{if(!await covered())return isolationUnavailable();}
-   catch{return isolationUnavailable();}
    return {status:"OK",bytes:Buffer.from(data,"base64"),expectedPixels:preset,
      render:renderMetadata(metrics,metrics.deviceScaleFactor,"C2")};
  }catch{return {status:"BROWSER_UNAVAILABLE"};}
@@ -182,11 +123,6 @@ async function capturePreset(page,metrics,preset,{mask,maskCounts,stillCurrent})
      try{await action();}
      catch{cleanupFailed=true;}
    }
-   await Promise.all(overlays.map(async overlay=>{
-     await cleanup(()=>overlay.evaluate(({overlay})=>overlay?.remove()));
-     await cleanup(()=>overlay.dispose());
-   }));
-   await Promise.all(groups.flatMap(({fields})=>fields.map(field=>cleanup(()=>field.dispose()))));
    if(session){
      // Clearing an active override makes the page fire one `resize` (measured), which re-renders applications and
      // loses refs. Disabling the override with zero metrics first restores width, height and DPR without that
@@ -296,17 +232,16 @@ async function captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent}
  }
 }
 
-export async function renderOriginalPng(page,input,{locator,element,mask,maskCounts,dpr,stillCurrent,timeout}){
- if(!mask?.length)return isolationUnavailable();
+export async function renderOriginalPng(page,input,{locator,element,dpr,stillCurrent,timeout}){
  const viewport=page.viewportSize(),resolution=resolutions[input.resolution];
  if(!viewport)return {status:"CAPTURE_LIMIT"};
  // The override reset restores the default scale only, so C2 applies to contexts running at DPR 1.
  const metrics=resolution&&dpr===1?presetMetrics(viewport,resolution):null;
- if(metrics)return capturePreset(page,metrics,resolution,{mask,maskCounts,stillCurrent});
+ if(metrics)return capturePreset(page,metrics,resolution,{stillCurrent});
  const resized=resolution?{width:resolution.width/dpr,height:resolution.height/dpr}:null;
  const changesViewport=!!resized&&(viewport.width!==resized.width||viewport.height!==resized.height);
  const tiled=input.kind==="full_page"||input.kind==="tile";
- const options={type:"png",scale:"device",animations:"disabled",timeout,mask};
+ const options={type:"png",scale:"device",animations:"disabled",timeout};
  const target=element??locator;
  const restoreScroll=changesViewport||!!target||tiled;
  const state=restoreScroll?await page.evaluate(layout):null;

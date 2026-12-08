@@ -329,7 +329,7 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
    if(policyProfile==="reviewed"){
     // Ordered reviewed catalog, including the D5 input constraints.
     assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
-      "260b47ac6066cd52adf677ae3036b547dc9424e2fc5ca35c56d72f686e522bb2");
+      "d0e62a3c03e6a8a7570ec003b9780044e2395143d865898f018357f2666cb175");
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",
@@ -773,9 +773,9 @@ test("artifact reads expose only the current binding's expiry record",async t=>{
  const make=()=>createSessionArtifacts({origin:"https://fixture.invalid",verify:proof.status,
    limits:{...fileLimits,ttl:5000,maxLifetime:5000}});
  const store=make(),foreign=make();
- const own=store.store(png,"page",false,0).data;
+ const own=store.store(png,"page").data;
  now=10_000;
- const other=foreign.store(png,"page",false,0).data;
+ const other=foreign.store(png,"page").data;
  const {server}=await createReadMcpServer(proof,{readArtifact:store.read});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"artifact-expiry-fixture",version:"0.0.1"});

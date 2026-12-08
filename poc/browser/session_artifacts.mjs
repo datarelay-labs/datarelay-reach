@@ -72,10 +72,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     fileBytes-=disk.reserved;
     if(entry.path)fileItems--;
   }
-  function captureFields({bytes,expected,tile},scope,masked,maskedRegions,render){
+  function captureFields({bytes,expected,tile},scope,render){
     const size=dimensions(bytes);
     if(!size||(expected&&(size.width!==expected.width||size.height!==expected.height)))return null;
-    const fields={mime_type:"image/png",...size,scope,masked,masked_regions:maskedRegions,...(render?{render}:{})};
+    const fields={mime_type:"image/png",...size,scope,...(render?{render}:{})};
     if(tile){
       const {index,x,y,width,height,overlap_x,overlap_y}=tile;
       if(![index,x,y,width,height,overlap_x,overlap_y].every(value=>
@@ -85,25 +85,24 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }
     return fields;
   }
-  function storeCaptures(captures,surface,masked,maskedRegions,visibleObject,render){
+  function storeCaptures(captures,surface,visibleObject,render){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(captures.length>maxItems)return {status:"ARTIFACT_LIMIT"};
-    if(!captures.length||typeof surface!=="string"||!surface||typeof masked!=="boolean"||
-       !Number.isSafeInteger(maskedRegions)||maskedRegions<0||masked!==(maskedRegions>0))return {status:"INVALID_CAPTURE"};
+    if(!captures.length||typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
     const object=visibleObject===undefined?null:projectObject(visibleObject);
     if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     const safeRender=render&&projectRender(render);
     if(render&&!safeRender)return {status:"INVALID_CAPTURE"};
     const scope=Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})});
-    const fields=captures.map(capture=>captureFields(capture,scope,masked,maskedRegions,safeRender));
+    const fields=captures.map(capture=>captureFields(capture,scope,safeRender));
     if(fields.some(value=>!value))return {status:"INVALID_CAPTURE"};
     const bytes=captures.reduce((sum,capture)=>sum+capture.bytes.length,0);
     if(!reserveMemory(captures.length,bytes))return {status:"ARTIFACT_LIMIT"};
     const stored=captures.map((capture,index)=>saveMemory(capture.bytes,"capture",fields[index]).data);
     return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,tiles:stored}};
   }
-  function store(png,surface,masked,maskedRegions,visibleObject,expected,render,tile){
-    return storeCaptures([{bytes:png,expected,tile}],surface,masked,maskedRegions,visibleObject,render);
+  function store(png,surface,visibleObject,expected,render,tile){
+    return storeCaptures([{bytes:png,expected,tile}],surface,visibleObject,render);
   }
   function storeDownload(bytes,contract,surface,{original=false}={}){
     if(closed)return {status:"AUTH_REQUIRED"};

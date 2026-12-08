@@ -28,7 +28,7 @@ Execution procedure per workflow and client: (1) frozen request file and witness
 | Eventual Success | frozen actions reaching the expected native state within the case call budget, retrying only reads and non-executed dispatches |
 | Action Outcome Accuracy | actions whose reported facts (document or route change, loading, ready, error) equal the observed truth ÷ actions |
 | False Success | an action reported as done or changed while the native state shows otherwise (count) |
-| Capture Fidelity | per capture: required witness boxes within 1 CSS pixel of the native layout, required labels and series legible to an independent reviewer, no clipping, requested pixel size and DPR delivered, only credential fields masked |
+| Capture Fidelity | per capture: required witness boxes within 1 CSS pixel of the native layout, required labels and series legible to an independent reviewer, no clipping, requested pixel size and DPR delivered, pixels equal to the native Chromium screenshot (no mask or overlay) |
 | Original File Integrity | files whose delivered SHA-256 equals the source ÷ files |
 | Latency | p50 and p95 per tool operation and per workflow, same host and role as the native baseline |
 | Tool Call Count, Response Size, Estimated Tokens | per workflow; tokens = UTF-8 bytes of tool results ÷ 4, an estimate |
@@ -40,10 +40,10 @@ Immediate requirements (adopted now; no baseline needed):
 |---|---|
 | Zero false success | 0 in every frozen set |
 | No replay of an uncertain write | 0 |
-| Credential secrets | 0 canary values in any tool output, artifact metadata, diagnostic or log; credential fields masked in 100% of captures; ordinary controls on the same page returned and operable |
+| Credential secrets | 0 canary values in any tool output, artifact metadata, diagnostic or log; password and OTP values absent from every text output; ordinary controls on the same page returned and operable |
 | Original integrity | 100% SHA-256 match; no upscaling without `upscaled:true` |
 | Required witnesses | 100% recall and completeness on the frozen sets; any omission is stated by `truncated` or `complete:false` |
-| Ordinary UI | no blanket mask; no whole-page refusal because of a credential field |
+| Ordinary UI | no mask or overlay anywhere; no whole-page refusal because of a credential field; captures equal the native screenshot |
 | Isolation | no cross-owner access to sessions, refs, artifacts or state files |
 | Session lifecycle | logout and revocation delete retained state; native expiry and MFA respected; no password replay |
 | Client workflows | all three workflows in both clients, every required browser step, no invented result |
@@ -71,7 +71,7 @@ Ten distinct member identities (separate OAuth members and separate native sessi
 | T04 | Public HTTP and HTTPS access without registration; links between public domains without enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination, redirect and TLS behavior and upstream versus ISOC errors; native transport timing against direct Chromium. Only within approved test destinations and service boundaries. |
 | T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers, virtualized lists, iframes, open shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; dense-page budget (3000-row fixture returns a bounded result without error); ref resolution without full snapshot (E-RESOLVE); mixed pages with credential fields: non-credential controls and text remain available and credential canaries never appear in any view, in frames and shadow roots (O-03). |
 | T06 | Outcome facts and ref lifecycle: route change versus document change, loading and error, selection confirmed by state during a route change, capture followed by action, no stale guess, no uncertain replay, no automatic return after a non-OK result. |
-| T07 | Viewport, DPR, FHD, QHD and UHD device pixels, region, element and tile, complete charts, no ref loss after capture, `render` metadata and `upscaled` flag, PNG size limits, original PNG delivery; masks on every path; mixed-page evidence faithful except credential fields; no blanket mask. |
+| T07 | Viewport, DPR, FHD, QHD and UHD device pixels, region, element and tile, complete charts, no ref loss after capture, `render` metadata and `upscaled` flag, PNG size limits, original PNG delivery; mixed-page evidence identical to the native screenshot; no mask, overlay or mask metadata on any path. |
 | T08 | Text, structured rows, pagination, source metadata, original images and attachments; chunked transfer and client materialization. |
 | T09 | O-05 separate adapter regression: existing exposed supported Native API catalog, discovery, native role and tenant scope, applicable approvals, actual results, readback and cleanup, through the actual public MCP surface. No new API implementation; never substitutes for a required browser step. |
 | T10 | Ten concurrent users, independent contexts, lifecycle, capacity and error cleanup, no cross-owner access. |

@@ -58,7 +58,7 @@ test("capture reports only bounded render facts for native and C0 paths",async()
    const page={viewportSize:()=>({...viewport,url:"private",text:"private"}),
      setViewportSize:async size=>{viewport={width:size.width,height:size.height};},evaluate:async()=>({x:0,y:0}),
      screenshot:async()=>Buffer.from("png")};
-   const result=await renderOriginalPng(page,input,{mask:[{}],dpr:2,stillCurrent:async()=>true,timeout:1000});
+   const result=await renderOriginalPng(page,input,{dpr:2,stillCurrent:async()=>true,timeout:1000});
    assert.equal(result.status,"OK");
    assert.deepEqual(result.render,{css_viewport:size,dpr:2,scale:2,method,upscaled:false,layout_changed:layoutChanged});
    assert.deepEqual(viewport,initial);
@@ -84,9 +84,8 @@ test("C2 chooses CDP, reports output pixels and cleans up after capture or failu
      },
      setViewportSize:async()=>assert.fail("C2 resized the viewport")
    };
-   const mask=[{elementHandles:async()=>[],evaluateAll:async callback=>callback([],[])}];
    const result=await renderOriginalPng(page,{kind:"viewport",resolution:"fhd"},
-     {mask,maskCounts:[0],dpr:1,stillCurrent:async()=>true,timeout:1000});
+     {dpr:1,stillCurrent:async()=>true,timeout:1000});
    assert.deepEqual(calls[0],{method:"Emulation.setDeviceMetricsOverride",
      params:{...viewport,deviceScaleFactor:1.5,mobile:false}});
    assert.equal(calls[1].method,"Page.captureScreenshot");
@@ -104,8 +103,8 @@ test("C2 chooses CDP, reports output pixels and cleans up after capture or failu
  }
 });
 
-test("scroll clips stay inside the viewport, keep masks and discard a changed document",async()=>{
- const mask=[{}],clips=[],viewport={width:100,height:100};
+test("scroll clips stay inside the viewport, discard a changed document",async()=>{
+ const clips=[],viewport={width:100,height:100};
  let scrolled=9,current=true,interrupt=false;
  const page={viewportSize:()=>viewport,evaluate:async(fn,arg)=>{
    if(fn.name==="layout")return {x:0,y:scrolled,width:100,height:165};
@@ -113,14 +112,14 @@ test("scroll clips stay inside the viewport, keep masks and discard a changed do
    if(fn.name==="paintAfterScroll")return true;
    return {...arg,y:arg.y-scrolled};
  },screenshot:async options=>{
-   assert.equal(options.mask,mask);
+   assert.equal(Object.hasOwn(options,"mask"),false);
    assert.equal(Object.hasOwn(options,"fullPage"),false);
    clips.push(options.clip);
    if(interrupt)current=false;
    return Buffer.from("tile");
  }};
  const capture=()=>renderOriginalPng(page,{kind:"tile",rect:{x:15,y:5,width:80,height:145}},
-   {mask,dpr:1,stillCurrent:async()=>current,timeout:1000});
+   {dpr:1,stillCurrent:async()=>current,timeout:1000});
  const result=await capture();
  assert.equal(result.status,"OK");
  assert.equal(result.render.method,"scroll_clip");
@@ -140,7 +139,7 @@ test("a context running at a DPR other than 1 keeps the C0 preset path",async()=
    setViewportSize:async size=>{viewport={width:size.width,height:size.height};},evaluate:async()=>({x:0,y:0}),
    screenshot:async()=>Buffer.from("png")};
  const result=await renderOriginalPng(page,{kind:"viewport",resolution:"fhd"},
-   {mask:[{}],dpr:2,stillCurrent:async()=>true,timeout:1000});
+   {dpr:2,stillCurrent:async()=>true,timeout:1000});
  assert.equal(result.status,"OK");
  assert.equal(result.render.method,"C0");
 });

@@ -1,4 +1,4 @@
-import {credentialFields,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,universalRefActions} from "./universal_policy.mjs";
@@ -1062,23 +1062,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       let navigated=false;
       const navigation=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
-      let isolationDenial,initialFields;
-      const stillCurrent=async()=>{
-        if(navigated||captureAllowed(surface)!==true||JSON.stringify(scope())!==JSON.stringify(shown))return false;
-        const {count,denial}=await protectedView();
-        isolationDenial=denial??(count===initialFields?null:isolationUnavailable());
-        return !isolationDenial&&!navigated;
-      };
+      const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown);
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
-        const {mask,denial,count,entries}=await protectedView();
-        if(denial)return denial;
-        if(!mask?.length)return isolationUnavailable();
-        initialFields=count;
-        if(!await stillCurrent())return isolationDenial??{status:"FORBIDDEN"};
-        const output=await render({locator:control?.locator(page),mask,maskCounts:entries?.map(entry=>entry.count),dpr:deviceScaleFactor,
+        if(!await stillCurrent())return {status:"FORBIDDEN"};
+        const output=await render({locator:control?.locator(page),dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
-        return await stillCurrent()?{...output,shown,masked:count>0,masked_regions:count}:isolationDenial??{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown}:{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
@@ -1134,21 +1124,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {surface,object}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
-      ({...capture,expected:expected(capture.expected)})),surface,output.masked,output.masked_regions,object,output.render);
-    return artifacts.store(output.bytes,surface,output.masked,output.masked_regions,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
+      ({...capture,expected:expected(capture.expected)})),surface,object,output.render);
+    return artifacts.store(output.bytes,surface,object,output.expectedPixels??expected(output.expected),output.render,output.tile);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
     const generation=clientGeneration;
-    const output=await captureSurface(null,null,async({mask,timeout:limit})=>{
+    const output=await captureSurface(null,null,async({timeout:limit})=>{
       const size=page.viewportSize();
       if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
-      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",mask,timeout:limit});
+      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",timeout:limit});
       if(image.length>512*1024)return {status:"PREVIEW_TOO_LARGE"};
       return {status:"OK",image,size};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,masked:output.masked,masked_regions:output.masked_regions}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
   }
   function inspectObject(input,reservation=null){
     if(!product?.validObject(input))return invalid();

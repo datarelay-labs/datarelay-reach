@@ -45,7 +45,8 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
      const {data}=result;
      assert.equal(data.render.method,input.resolution?"C0":input.kind==="tile"?"scroll_clip":"native");
      assert.equal(data.render.layout_changed,!!input.resolution);
-     assert.deepEqual([data.width,data.height,data.masked,data.masked_regions],[width,height,false,0]);
+     assert.deepEqual([data.width,data.height],[width,height]);
+     assert.equal(Object.hasOwn(data,"masked")||Object.hasOwn(data,"masked_regions"),false);
      const downloaded=await artifacts.read(data.id);
      assert.equal(downloaded.status,"OK");
      const bytes=downloaded.data.bytes;
@@ -88,7 +89,8 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await page.locator("main").evaluate(node=>{node.style.height="6100px";});
    assert.deepEqual(await ui.capture({kind:"full_page"}),{status:"CAPTURE_LIMIT"});
    await page.locator("input").first().evaluate(node=>node.type="password");
-   assert.deepEqual(await ui.capture({kind:"viewport",resolution:"uhd"}),{status:"FORBIDDEN"});
+   artifacts.clear();
+   assert.equal((await ui.capture({kind:"viewport",resolution:"uhd"})).status,"OK","a password-type field does not stop a capture");
    assert.deepEqual(page.viewportSize(),viewport);
    artifacts.close();
  }finally{await browser.close();}
@@ -184,7 +186,7 @@ test("reviewed frame element and viewport capture preserve native pixels",{timeo
  }finally{artifacts?.close();await browser.close();}
 });
 
-test("T07 masks main, iframe and open-shadow credentials on each capture path",{timeout:45000},async()=>{
+test("T07 renders main, iframe and open-shadow password fields as Chromium paints them on each capture path",{timeout:45000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  let artifacts;
  try{
@@ -242,8 +244,7 @@ test("T07 masks main, iframe and open-shadow credentials on each capture path",{
      assert.equal(saved.status,"OK");
      const bytes=saved.data.bytes;
      const colors=await decode(bytes,"image/png");
-     assert.deepEqual(colors.slice(0,3),Array.from({length:3},()=>[255,0,255,255]));
-     assert.notDeepEqual(colors[3],[255,0,255,255]);
+     assert.ok(colors.every(color=>!(color[0]===255&&color[1]===0&&color[2]===255)),"no overlay is painted over any field");
      return bytes;
    }
    const initial=await capture({kind:"viewport"});
@@ -257,12 +258,9 @@ test("T07 masks main, iframe and open-shadow credentials on each capture path",{
    metadata.push(preview.data);
    const isMask=([red,green,blue])=>red>220&&green<35&&blue>220;
    const jpeg=await decode(preview.image,"image/jpeg");
-   assert.ok(jpeg.slice(0,3).every(isMask));
-   assert.equal(isMask(jpeg[3]),false);
-   // The closed-root password is rendered by Chromium as obscured glyphs.
-   // Equal-length canaries must produce identical evidence.
-   await page.evaluate(()=>window.replaceClosedValue());
-   assert.ok((await capture({kind:"viewport"})).equals(initial));
+   assert.ok(jpeg.every(color=>!isMask(color)));
+   const native=await page.screenshot({type:"png",scale:"device",animations:"disabled"});
+   assert.ok(initial.equals(native),"the viewport capture equals the native Chromium screenshot");
    const savedMetadata=JSON.stringify(metadata);
    for(const canary of canaries){
      assert.equal(savedMetadata.includes(canary),false);
@@ -271,7 +269,7 @@ test("T07 masks main, iframe and open-shadow credentials on each capture path",{
  }finally{artifacts?.close();await browser.close();}
 });
 
-test("T06/T07 ordered masked scroll clips keep refs and publish no tiles after navigation",{timeout:45000},async t=>{
+test("T06/T07 ordered scroll clips keep refs and publish no tiles after navigation",{timeout:45000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  const verify=async()=>({authenticated:true});
  const artifacts=createSessionArtifacts({origin,verify});
@@ -314,7 +312,7 @@ test("T06/T07 ordered masked scroll clips keep refs and publish no tiles after n
          image.close();
          return [...ctx.getImageData(0,0,1,1).data];
        },{encoded:data.bytes.toString("base64"),y:[132,562,1002][index]-tile.tile.y});
-       assert.deepEqual(pixel,[255,0,255,255]);
+       assert.notDeepEqual(pixel,[255,0,255,255]);
      }
      assert.deepEqual(await page.evaluate(()=>[scrollY,window.resizes]),[37,0]);
      assert.equal((await ui.inspect_ref({revision,ref:button.ref})).status,"OK");
@@ -369,12 +367,12 @@ test("T07 large elements tile across a nested scrollport and restore both axes",
    const port=page.locator("main");
    await port.evaluate(node=>node.scrollTo(13,17));
    const result=await renderOriginalPng(page,{kind:"element"},{locator:page.locator("figure"),
-     mask:[page.locator('input[type="password"]')],dpr:1,stillCurrent:async()=>true,timeout:5000});
+     dpr:1,stillCurrent:async()=>true,timeout:5000});
    assert.equal(result.status,"OK");
    assert.deepEqual(result.captures.map(({tile,bytes})=>
      [tile.index,tile.x,tile.y,tile.overlap_x,tile.overlap_y,bytes.readUInt32BE(16),bytes.readUInt32BE(20)]),
      [[0,0,0,0,0,240,160],[1,240,0,0,0,240,160],[2,0,160,0,0,240,160],[3,240,160,0,0,240,160]]);
-   // The default Playwright mask color must cover each credential field in the tile that contains it.
+   // Fields are painted by Chromium; no mask color is applied in any tile.
    const pixel=(bytes,x,y)=>page.evaluate(async({encoded,x,y})=>{
      const raw=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
      const image=await createImageBitmap(new Blob([raw],{type:"image/png"}));
@@ -383,13 +381,13 @@ test("T07 large elements tile across a nested scrollport and restore both axes",
      image.close();
      return Array.from(context.getImageData(x,y,1,1).data).slice(0,3);
    },{encoded:bytes.toString("base64"),x,y});
-   assert.deepEqual(await pixel(result.captures[0].bytes,130,40),[255,0,255]);
-   assert.deepEqual(await pixel(result.captures[3].bytes,90,50),[255,0,255]);
+   assert.notDeepEqual(await pixel(result.captures[0].bytes,130,40),[255,0,255]);
+   assert.notDeepEqual(await pixel(result.captures[3].bytes,90,50),[255,0,255]);
    assert.deepEqual(await port.evaluate(node=>[node.scrollLeft,node.scrollTop,window.resizes]),[13,17,0]);
  }finally{await browser.close();}
 });
 
-test("T06/T07 C2 preset captures preserve the layout and refs and mask credentials in every frame",{timeout:60000},async t=>{
+test("T06/T07 C2 preset captures preserve the layout and refs and render credential-type fields in every frame unmodified",{timeout:60000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  const verify=async()=>({authenticated:true});
  const artifacts=createSessionArtifacts({origin,verify});
@@ -468,7 +466,7 @@ test("T06/T07 C2 preset captures preserve the layout and refs and mask credentia
        image.close();
        return pixels;
      },{encoded:bytes.toString("base64"),points});
-     assert.deepEqual(colors,Array.from({length:3},()=>[255,0,255,255]));
+     assert.ok(colors.every(color=>!(color[0]===255&&color[1]===0&&color[2]===255)));
      artifacts.clear();
    }
    assert.equal(resize.mock.callCount(),0);
@@ -476,18 +474,6 @@ test("T06/T07 C2 preset captures preserve the layout and refs and mask credentia
 
    const capture=()=>ui.capture({kind:"viewport",resolution:"fhd"});
    const noArtifact=async()=>assert.deepEqual((await artifacts.list()).data.artifacts,[]);
-   const frame=page.frames().find(frame=>frame!==page.mainFrame());
-   const originalLocator=frame.locator.bind(frame);
-   const missing=t.mock.method(frame,"locator",(...args)=>{
-     const locator=originalLocator(...args);
-     if(args[0].includes("password"))t.mock.method(locator,"elementHandles",async()=>[]);
-     return locator;
-   });
-   assert.deepEqual(await capture(),{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
-   missing.mock.restore();
-   await assertRestored();
-   await noArtifact();
-
    const context=page.context(),newSession=context.newCDPSession.bind(context);
    const intercept=hook=>t.mock.method(context,"newCDPSession",async target=>{
      const session=await newSession(target),send=session.send.bind(session);

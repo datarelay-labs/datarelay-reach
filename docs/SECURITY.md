@@ -1,6 +1,6 @@
 # Service and native authorization boundary — Rev20
 
-This is the existing service/platform boundary, not a target-application security feature roadmap. Target-native authentication/RBAC and denial are authoritative. Ordinary authorized UI must remain faithful; do not add blanket masking, sensitivity classifier, duplicate RBAC, route catalogs or extra ordinary-task approvals. Public access and profile persistence requirements do not authorize changes to existing access enforcement by themselves.
+This is the existing service/platform boundary, not a target-application security feature roadmap. Target-native authentication/RBAC and denial are authoritative. Ordinary authorized UI must remain faithful; do not add any masking of rendered content, sensitivity classifier, duplicate RBAC, route catalogs or extra ordinary-task approvals. Public access and profile persistence requirements do not authorize changes to existing access enforcement by themselves.
 
 | ID | Applicable boundary |
 |---|---|

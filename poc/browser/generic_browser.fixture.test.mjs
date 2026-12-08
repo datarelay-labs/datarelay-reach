@@ -451,10 +451,10 @@ test("UB01 top-document controls work beside ordinary and credential frames",{ti
    const captured=await ui.capture({kind:"viewport"});
    assert.equal(captured.status,"OK");
    const native=await viewer.page.screenshot({type:"png",scale:"device",animations:"disabled"});
-   assert.deepEqual([captured.data.masked,captured.data.masked_regions],[false,0]);
+   assert.equal(Object.hasOwn(captured.data,"masked")||Object.hasOwn(captured.data,"masked_regions"),false);
    const preview=await ui.preview({});
    assert.equal(preview.status,"OK");
-   assert.deepEqual([preview.data.masked,preview.data.masked_regions],[false,0]);
+   assert.equal(Object.hasOwn(preview.data,"masked")||Object.hasOwn(preview.data,"masked_regions"),false);
    assert.equal(captured.data.sha256,createHash("sha256").update(native).digest("hex"),
      "the generic viewport preserves the ordinary frame");
    assert.equal((await ui.navigate({surface:"page",path:"/credential-frame"})).status,"OK");
@@ -1653,7 +1653,10 @@ test("G02 T07 registered binding distinguishes mixed settings, dominant login an
      const captured=await ui.capture({kind:"viewport"});
      outputs.push(captured);
      assert.equal(captured.status,"OK");
-     assert.deepEqual([captured.data.masked,captured.data.masked_regions],[true,1]);
+     assert.equal(Object.hasOwn(captured.data,"masked")||Object.hasOwn(captured.data,"masked_regions"),false);
+     const nativeShot=await viewer.page.screenshot({type:"png",scale:"device",animations:"disabled"});
+     assert.equal(captured.data.sha256,createHash("sha256").update(nativeShot).digest("hex"),
+       "a mixed settings page is captured exactly as Chromium renders it");
      const original=await binding.readArtifact(captured.data.id);
      assert.equal(original.status,"OK");
      assert.doesNotMatch(JSON.stringify(original.data.metadata),/b4-settings-canary/u);
@@ -1661,7 +1664,7 @@ test("G02 T07 registered binding distinguishes mixed settings, dominant login an
      assert.equal(createHash("sha256").update(original.data.bytes).digest("hex"),captured.data.sha256);
      const preview=await ui.preview({});
      assert.equal(preview.status,"OK");
-     assert.deepEqual([preview.data.masked,preview.data.masked_regions],[true,1]);
+     assert.equal(Object.hasOwn(preview.data,"masked")||Object.hasOwn(preview.data,"masked_regions"),false);
      outputs.push(preview.data);
      const auth={status:"AUTH_REQUIRED",native_sign_in:true};
      assert.deepEqual(await navigate("/b4-dominant"),auth);

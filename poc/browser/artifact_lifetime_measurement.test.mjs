@@ -24,7 +24,7 @@ const minute=60_000,MiB=1024*1024;
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
 const origin="https://fixture.invalid";
 const verify=async()=>({authenticated:true});
-const capture=(store,bytes=png)=>store.store(bytes,"page",false,0);
+const capture=(store,bytes=png)=>store.store(bytes,"page");
 const download=(store,bytes)=>store.storeDownload([bytes],{url:origin+"/file",kind:"link",
  mime_type:"application/octet-stream",bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")},"page",{original:true});
 function makeStore(t,limits){

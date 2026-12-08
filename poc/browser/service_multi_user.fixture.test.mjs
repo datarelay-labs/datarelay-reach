@@ -2116,7 +2116,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     assert.equal(parse(await call(a,"browser_act_ref",action)).status,"OK");
     assert.equal(parse(await call(a,"browser_observe",{view:"compact"})).status,"FORBIDDEN");
     assert.equal(parse(await call(a,"browser_ready",frameWitness)).status,"FORBIDDEN");
-    assert.equal(parse(await call(a,"browser_capture",{kind:"viewport"})).status,"FORBIDDEN");
+    assert.equal(parse(await call(a,"browser_capture",{kind:"viewport"})).status,"OK","a capture is the browser rendering and is not refused for a credential frame");
     assert.equal(parse(await call(a,"browser_act_ref",fill)).status,"FORBIDDEN");
     await review.goto(reviewUrl);
     await review.getByRole("button",{name:"Revoke browser read approval"}).click();
