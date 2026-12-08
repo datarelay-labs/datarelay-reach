@@ -46,6 +46,10 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    assert.equal(await channel.ownerChannelReady(),true);
    assert.equal(typeof channel.router,"function");
    f.state.onDiagnostic({path:"/authorize",method:"GET",status:200,secret:"leak",code:"X"});
+   const siteId="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
+   for(const outcome of ["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED","UNLISTED"])
+     f.state.onDiagnostic({kind:"session_state",outcome,site_id:siteId,secret:"leak"});
+   f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id:"not-an-id"});
    f.proc.emit("SIGTERM");
    await settle();
    assert.equal(f.state.closed,1);
@@ -53,8 +57,11 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    const output=f.lines.join("\n");
    assert.ok(!output.includes(secret)&&!output.includes("leak"));
    assert.deepEqual(JSON.parse(f.lines[1]),{event:"gateway",path:"/authorize",method:"GET",status:200,code:"X"});
+   const states=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
+   assert.deepEqual(states.map(row=>row.outcome),["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED"]);
+   assert.ok(states.every(row=>row.site_id===siteId&&Object.keys(row).length===3));
    assert.deepEqual(JSON.parse(f.lines[0]),{event:"started",mode:"personal",port:18546,max_sessions:1});
-   assert.deepEqual(JSON.parse(f.lines[2]),{event:"shutdown",signal:"SIGTERM",exit_code:0});
+   assert.deepEqual(JSON.parse(f.lines.at(-1)),{event:"shutdown",signal:"SIGTERM",exit_code:0});
    started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });

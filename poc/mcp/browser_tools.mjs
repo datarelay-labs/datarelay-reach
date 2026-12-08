@@ -139,7 +139,7 @@ export const workspaceTools=Object.freeze([
  {name:"site_close",description:"Close one site and remove its browser state and files",inputSchema:model({site_id:handle})}
 ]);
 const selector={type:"string",minLength:1,maxLength:siteAliasLimit};
-const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["kind","origin"]);
+const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["origin"]);
 export const registeredWorkspaceTools=Object.freeze([
  {name:"site_list",description:"List registered sites and their current browser and sign-in state",inputSchema:model()},
  {name:"site_add",description:"Register one or more sites. Sign in using a trusted service link when needed.",inputSchema:{type:"object",oneOf:[

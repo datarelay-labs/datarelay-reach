@@ -33,6 +33,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(Number.isFinite(nativeExpiresAt)&&nativeExpiresAt<=now())return false;
      await store.save({...identity(site),state:{...state,nativeExpiresAt}});
      site.digest=digest;
+     if(trigger!=="periodic")note(site,trigger==="idle"?"SAVED_IDLE":trigger==="handback"?"SAVED_HANDBACK":"SAVED_CLOSE");
      return true;
    }).catch(()=>{note(site,"SAVE_FAILED");return false;});
    site.snapshot=task;
@@ -59,6 +60,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        await store.remove(identity(site));
        return null;
      }
+     note(site,result?.state?"LOADED":"NO_STATE");
      return result?.state??null;
    }catch{note(site,"LOAD_FAILED");return null;}
  }
@@ -67,7 +69,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    return {
      beforeIdleClose:binding=>snapshot(site,"idle",binding),
      ...(restoreState?{restoreState,onRestoreResult:async({outcome})=>{
-       if(outcome==="RESTORED"){site.restored=true;return;}
+       if(outcome==="RESTORED"){site.restored=true;note(site,"RESTORED");return;}
+       note(site,"RESTORE_FAILED");
        site.authRequired=true;
        expired.add(site.id);
        try{await store.remove(identity(site));}

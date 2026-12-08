@@ -54,7 +54,10 @@ export function createSiteRegistry({directory,dpPolicy,identity,clock=Date.now,r
    if(list(member).length+entries.length>registeredSiteLimit)return {status:"LIMIT_EXCEEDED",limit:registeredSiteLimit};
    const sites=[];
    try{
-     for(const entry of entries){
+     for(const given of entries){
+       // A caller that names only the origin gets an ordinary web application; a DP account names a DP site.
+       const entry=given&&typeof given==="object"&&!Array.isArray(given)&&given.kind===undefined?
+         {...given,kind:given.account!==undefined?"dp":"generic"}:given;
        if(!entry||!["generic","dp"].includes(entry.kind)||typeof entry.origin!=="string"||
           Object.keys(entry).some(key=>!["kind","origin","alias","account"].includes(key))||
           entry.alias!==undefined&&!alias(entry.alias)||

@@ -93,6 +93,11 @@ test("restore uses the registered binding and failed proof drops only its file a
  assert.deepEqual(await f.files(),[f.second.site_id+".enc"]);
  assert.deepEqual(await f.files("bob"),bob);
  assert.equal(handles.at(-1).captures(),0);
+ // Each restore attempt is traceable by fixed outcome words, so an expired sign-in can be told apart from a failed restore.
+ const trace=f.diagnostics.filter(event=>["LOADED","RESTORED","RESTORE_FAILED","NO_STATE"].includes(event.outcome));
+ assert.deepEqual(trace.map(event=>event.outcome),["LOADED","RESTORED","LOADED","RESTORE_FAILED"]);
+ for(const event of f.diagnostics)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
 
@@ -233,7 +238,7 @@ test("capture and storage failures report fixed diagnostics, and public contexts
  const workspace=f.build({sessionPersistence:{...f.settings,store:{...f.store,save:async()=>{throw Error(secret);}}}});
  const site=await begin(f,workspace,f.first,handle);
  assert.equal(await site.handBack(),true);
- assert.deepEqual(f.diagnostics,[{kind:"session_state",outcome:"SAVE_FAILED",site_id:f.first.site_id}]);
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome.endsWith("_FAILED")),[{kind:"session_state",outcome:"SAVE_FAILED",site_id:f.first.site_id}]);
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });

@@ -39,6 +39,47 @@ test("batch registration appends, persists only record fields, and supports edit
  assert.deepEqual(second.list("alice"),batch.sites);
 });
 
+test("a site can be added by origin alone; kind follows the account and an explicit kind is still enforced",async t=>{
+ const {registry}=await fixture(t);
+ const docs=await registry.add("alice",[{origin:"https://docs.example"}]);
+ assert.equal(docs.status,"OK");
+ assert.equal(docs.sites[0].kind,"generic");
+ assert.equal(docs.sites[0].alias,"docs.example");
+ const dp=await registry.add("alice",[{origin:"https://dp.example",account:"member@example"}]);
+ assert.equal(dp.status,"OK");
+ assert.equal(dp.sites[0].kind,"dp");
+ assert.equal(dp.sites[0].account,"member@example");
+ for(const bad of [{},{origin:"https://x.example",kind:"dp"},{origin:"https://x.example",kind:"other"},{origin:"https://x.example",kind:"generic",account:"a"},
+     {origin:"https://x.example",extra:true},{kind:"generic"}])
+   assert.equal((await registry.add("alice",[bad])).status,"INVALID_INPUT",JSON.stringify(bad));
+ assert.equal(registry.list("alice").length,2);
+});
+
+test("a refused site_add leaves a ready site, its sign-in state and its tools untouched",async t=>{
+ const {registry}=await fixture(t);
+ const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:"https://service.example/mcp",registry,capacity:2});
+ t.after(()=>workspace.close());
+ const [first]=(await registry.add("alice",[entry("one")])).sites;
+ const binding={browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
+   ui:{snapshot:()=>({status:"OK",data:{label:"one"}})}};
+ const primary=workspace.addPrimary(first,Promise.resolve(binding),null,"ai");
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
+   browserUi:binding.ui,browserControlAvailable:binding.browserControlAvailable});
+ const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ const before=await call("site_list"),authBefore=await call("auth_status");
+ assert.equal(before.sites[0].auth_state,"ready");
+ assert.equal(authBefore.action,"NONE");
+ for(const args of [{},{origin:"http://insecure.example"},{origin:"https://x.example",kind:"dp"},{sites:[]},{sites:[{origin:"https://x.example"}],origin:"https://y.example"}])
+   assert.equal((await call("site_add",args)).status,"INVALID_INPUT",JSON.stringify(args));
+ assert.deepEqual(await call("site_list"),before);
+ assert.deepEqual(await call("auth_status"),authBefore);
+ assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{label:"one"}});
+ assert.equal((await call("site_add",{origin:"https://two.example"})).status,"OK");
+ assert.equal((await call("site_list")).sites.find(site=>site.alias==="one").auth_state,"ready");
+ // With two registered sites a call must name its site; the first one is still signed in and answers.
+ assert.equal((await call("browser_snapshot",{site_id:"one"})).data.label,"one");
+});
+
 test("unknown and other members cannot list, select, change or delete a member's sites",async t=>{
  const {registry}=await fixture(t);
  const [site]=(await registry.add("alice",[entry("one")])).sites;

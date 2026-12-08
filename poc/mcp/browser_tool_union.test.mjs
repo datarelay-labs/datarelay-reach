@@ -108,3 +108,15 @@ test("PC3 tools/list of a DP reviewed primary plus the public context keeps the 
   assert.ok(listed[0].tools.every(tool=>/^[a-z][a-z_]*$/.test(tool.name)&&/^[a-f0-9]{10}$/.test(tool.digest)));
   assert.ok(!JSON.stringify(listed).includes("Observe"));
 });
+
+test("the served tool text and schemas carry none of the retired masking wording and offer every pointer action", () => {
+  // A client that caches an older tool snapshot shows these retired phrases; the current server must never serve them.
+  const retired=[/masked/iu,/Form values are hidden/iu];
+  for(const [label,set] of [["universal",universal],["reviewed",reviewed],["union",new Map([...universal.keys()].map(name=>[name,reviewed.has(name)?union(name):universal.get(name)]))]]){
+    const text=JSON.stringify([...set.values()]);
+    for(const pattern of retired)assert.ok(!pattern.test(text),label+" "+pattern);
+  }
+  const act=kinds(universal.get("browser_act_ref"));
+  for(const kind of ["click","dblclick","contextclick","drag","slide","type","press"])assert.ok(act.has(kind),"universal "+kind);
+  assert.ok(!kinds(reviewed.get("browser_act_ref")).has("dblclick"),"the reviewed set stays without pointer variants");
+});
