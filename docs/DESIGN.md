@@ -80,7 +80,7 @@ Views (one tool `browser_observe`, optional parameters; see UNIVERSAL_BROWSER fo
 | `region` | the `interactive` or `content` view limited to a ref or rectangle | same | dense pages |
 | `detail` (existing `inspect_ref`) | one element: value, state flags, description, box, enabled, selected, expanded, bounded attributes, link target | one element | verify before acting |
 | delta | `since` a previous revision of the same view and scope; changed items only; full fallback when larger or when the document epoch changed | existing | cheap re-check |
-| preview | JPEG or PNG of the viewport with viewport size, DPR, scroll and frame identity; optional `overlay:"refs"` draws numbered ref boxes (EXPERIMENT) | existing limits | canvas, SVG, charts |
+| preview | JPEG or PNG of the viewport with viewport size, DPR, scroll and frame identity; the unmodified rendering, nothing drawn on it | existing limits | canvas, SVG, charts |
 
 Revisions and refs: unchanged contract (opaque ids bound to member, binding, page, document epoch, observation generation; stale, ambiguous, detached or foreign refs are refused, never guessed). Two additions: a ref issued in a cursor page stays valid for the revision; `resolve()` no longer takes a full snapshot (below).
 
