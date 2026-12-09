@@ -33,14 +33,51 @@ function outsideControls(fields,selector){
 }
 
 const frameVersions=new WeakMap();
+const mainDocuments=new WeakMap();
+
+// Follows the main frame's documents. The page is not read at construction. An event is "restated" when it
+// loaded no document and left the address as it was, which is what a History API call that restates the
+// current address does. A document load, a reload and every address change are never restated.
+function mainDocument(page){
+ let state=mainDocuments.get(page);
+ if(!state){
+   state={loads:0,address:undefined,baselineLoads:undefined,restated:false};
+   mainDocuments.set(page,state);
+   page.on?.("response",response=>{
+     try{
+       const request=response.request();
+       if(request.isNavigationRequest()&&request.resourceType()==="document"&&request.frame()===page.mainFrame())state.loads++;
+     }catch{/* Playwright may not have a frame for an early navigation request. */}
+   });
+   page.on?.("framenavigated",frame=>{
+     if(!frame||frame!==page.mainFrame?.()||typeof frame.url!=="function")return;
+     const address=frame.url();
+     state.restated=state.address!==undefined&&address===state.address&&state.loads===state.baselineLoads;
+     state.address=address;state.baselineLoads=state.loads;
+   });
+ }
+ return state;
+}
+
+// Records the document an observation is made against, so the first later event can be judged.
+export function baselineMainDocument(page){
+ const state=mainDocument(page),main=page.mainFrame?.();
+ if(state.address===undefined&&typeof main?.url==="function"){state.address=main.url();state.baselineLoads=state.loads;}
+}
+
+export const restatedMainDocument=(page,frame)=>{
+ const state=mainDocument(page);
+ return !!frame&&frame===page.mainFrame?.()&&state.restated;
+};
 
 export function frameVersion(page,frame){
  let versions=frameVersions.get(page);
  if(!versions){
    versions=new WeakMap();
    frameVersions.set(page,versions);
+   mainDocument(page);
    const changed=frame=>{
-     if(!frame)return;
+     if(!frame||restatedMainDocument(page,frame))return;
      versions.set(frame,(versions.get(frame)??0)+1);
      for(const child of frame.childFrames?.()??[])changed(child);
    };

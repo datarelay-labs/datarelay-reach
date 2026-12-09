@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from "node:crypto";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
-import {credentialFields,frameVersion,isolationUnavailable,protectedBrowserView} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
 // URLs, raw markup, or frame identifiers. A pinned document ref is private.
@@ -285,8 +285,14 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
  const main=page.mainFrame?.()??page;
  if(universal)frameVersion(page,main);
+ // A main-frame event that neither loaded a document nor changed the address (a History API call that
+ // restates the current address, which single-page applications make routinely) leaves every control as it
+ // was, so it does not invalidate. A document load, a reload and any address change still do.
  const frameChanged=frame=>{
-   if(!universal||!frame||frame===main)invalidate();
+   if(!universal||!frame||frame===main){
+     if(universal&&restatedMainDocument(page,frame))return;
+     invalidate();
+   }
  };
  for(const event of ["framenavigated","frameattached","framedetached"])page.on?.(event,frameChanged);
  const protectedView=(overview=false)=>protectedBrowserView(page,{approvedFrame,universal,overview,loginDominanceK,mainStatus});
@@ -447,6 +453,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  }
 
  async function snapshot({view,since},scope,mutationProbe){
+   if(universal)baselineMainDocument(page);
    const previous=active;
    active=null;
    release(previous);
