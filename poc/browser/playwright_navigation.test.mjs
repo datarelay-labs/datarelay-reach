@@ -253,7 +253,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
  const input={revision,ref:item.ref};
  assert.equal((await browser.inspect_ref(input)).data.value,"Closed cases");
  autocomplete="one-time-code";
- assert.deepEqual(await browser.inspect_ref(input),{status:"STALE_REFERENCE"});
+ assert.deepEqual(await browser.inspect_ref(input),{status:"STALE_REFERENCE",data:{reason:"element_changed"}});
  const mixed=await browser.observe({view:"interactive"});
  assert.equal(mixed.data.credential_fields,1);
  assert.deepEqual(mixed.data.items,[{role:"textbox",credential:true,box}]);
@@ -969,7 +969,7 @@ test("fast resolve rejects a changed role, name, href, tag, credential, or non-u
    const ui=adaptiveUi(page,{resolveMode:"fast"});
    const {data:{revision,items}}=await ui.observe({view:"interactive"});
    controls[1][property]=value;
-   assert.deepEqual(await ui.inspect_ref({revision,ref:items[1].ref}),{status:"STALE_REFERENCE"},property);
+   assert.deepEqual(await ui.inspect_ref({revision,ref:items[1].ref}),{status:"STALE_REFERENCE",data:{reason:property==="matches"?"element_gone":"element_changed"}},property);
    assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
    assert.equal(snapshots(),1);
  }
@@ -1105,7 +1105,7 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  credential=true;
  node.value="credential-canary";
  for(const input of [{...type,kind:"fill"},type,chord])
-   assert.deepEqual(await ui.act_ref(input),{status:"STALE_REFERENCE"});
+   assert.deepEqual(await ui.act_ref(input),{status:"STALE_REFERENCE",data:{reason:"element_changed"}});
  assert.deepEqual(typed,[]);
  assert.deepEqual([...held],[]);
  credential=false;

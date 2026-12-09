@@ -9,7 +9,7 @@ const methods=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS","OTH
 const destinations=new Set(["document","iframe","frame","empty","script","style","font","image","audio","video","track","manifest","other"]);
 const categories=new Set(["navigation","render","read","effect"]);
 const reasons=new Map([["policy",new Set(["denied"])],["upstream",new Set(["http"])],
- ["relay",new Set(["attachment","redirect","download","transport","file_too_large","file_quota"])]]);
+ ["relay",new Set(["attachment","redirect","download","transport","file_too_large","file_quota","deadline","connection_reset","tls_verification","dns_failed","connection_refused","unreachable","upstream_closed","blocked"])]]);
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{24}$/u.test(value);
 const status=value=>Number.isInteger(value)&&value>=100&&value<=599;
 
@@ -52,7 +52,7 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
    // of the journal's deduplication or exhausted logging quota.
-   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,status:code,category:event.category});}catch{}
+   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,reason:event.reason,status:code,category:event.category});}catch{}
    if(typeof emit!=="function")return;
    const phase=counts.get(event.mode)??{successes:0,errors:0};
    if(failed?phase.errors>=errorLimit:phase.successes>=successLimit)return;

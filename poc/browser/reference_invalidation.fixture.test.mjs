@@ -4,6 +4,7 @@ import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {assertStale} from "./stale_assert.mjs";
 
 // R20: which page events invalidate an observation reference? A reference must stay usable while the page
 // only does things that do not touch the observed control (capture, readiness checks, unrelated DOM updates,
@@ -95,13 +96,13 @@ test("a replaced control and a changed route make the reference stale without ac
  await withPage(t,async({page,ui})=>{
    const action=await observeAnalysis(ui);
    await page.evaluate(()=>{const old=document.getElementById("analysis-tab");old.replaceWith(old.cloneNode(true));});
-   assert.deepEqual(await ui.act_ref({...action,kind:"click"}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({...action,kind:"click"}),"element_gone");
    assert.equal(await page.evaluate(()=>window.clicks??0),0);
  });
  await withPage(t,async({page,ui})=>{
    const action=await observeAnalysis(ui);
    await page.evaluate(()=>{history.pushState({},"","/case/other");});
-   assert.deepEqual(await ui.act_ref({...action,kind:"click"}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({...action,kind:"click"}),"document_changed");
    assert.equal(await page.evaluate(()=>window.clicks??0),0);
  });
 });
@@ -110,13 +111,13 @@ test("a reload or a new document at the same address still makes the reference s
  await withPage(t,async({page,ui})=>{
    const action=await observeAnalysis(ui);
    await page.reload();
-   assert.deepEqual(await ui.act_ref({...action,kind:"click"}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({...action,kind:"click"}),"document_changed");
    assert.equal(await page.evaluate(()=>window.clicks??0),0);
  });
  await withPage(t,async({page,ui})=>{
    const action=await observeAnalysis(ui);
    await page.goto(origin+"/case");
-   assert.deepEqual(await ui.act_ref({...action,kind:"click"}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({...action,kind:"click"}),"document_changed");
    assert.equal(await page.evaluate(()=>window.clicks??0),0);
  });
 });
@@ -125,7 +126,7 @@ test("a fragment change makes the reference stale and a later observation is usa
  await withPage(t,async({page,ui})=>{
    const action=await observeAnalysis(ui);
    await page.evaluate(()=>{location.hash="#analysis";});
-   assert.deepEqual(await ui.act_ref({...action,kind:"click"}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({...action,kind:"click"}),"document_changed");
    await usable(ui,await observeAnalysis(ui));
  });
 });

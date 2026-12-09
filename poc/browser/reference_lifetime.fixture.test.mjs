@@ -76,7 +76,7 @@ test("a reference still expires after a long idle gap",{timeout:60000},async t=>
    const time=clock(t);
    const action=await observeAnalysis(ui);
    time.advance(10*60_000);
-   assert.deepEqual(await ui.act_ref(action),{status:"STALE_REFERENCE"});
+   assert.deepEqual(await ui.act_ref(action),{status:"STALE_REFERENCE",data:{reason:"expired"}});
    assert.equal(await page.evaluate(()=>window.analysis??0),0,"an expired reference performs no action");
  });
 });

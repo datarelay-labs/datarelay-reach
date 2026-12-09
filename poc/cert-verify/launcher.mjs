@@ -120,7 +120,7 @@ export function diagnosticLogger(write){
   }
   if(event?.kind==="browser_relay"){
    const allowed=event.phase==="proxy"?["destination_denied","protocol_denied"]:
-     ["request","upstream","response"].includes(event.phase)?["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed"]:[];
+     ["request","upstream","response"].includes(event.phase)?["deadline","client_closed","connection_reset","tls_verification","tls_timeout","request_failed","dns_failed","connection_refused","unreachable","upstream_closed","blocked"]:[];
    if(allowed.includes(event.reason))
     write(JSON.stringify({event:"browser_relay",phase:event.phase,reason:event.reason,
      ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));

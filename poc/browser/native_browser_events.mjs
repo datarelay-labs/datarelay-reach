@@ -3,6 +3,18 @@ import {createRequestDiagnostics} from "./request_diagnostics.mjs";
 
 const fetchDestinations={document:"document",script:"script",stylesheet:"style",font:"font",
  image:"image",media:"video",manifest:"manifest",xhr:"empty",fetch:"empty",eventsource:"empty"};
+// Chromium's error text says what failed; the diagnostics keep only a class from a fixed vocabulary (never the text,
+// which can carry hostnames), so a DNS failure, a refused connection and a blocked beacon are no longer one thing.
+const failureClasses=[
+ [/^net::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT)$/u,"deadline"],
+ [/^net::ERR_CONNECTION_(?:RESET|ABORTED)$/u,"connection_reset"],
+ [/^net::ERR_(?:CERT_|SSL_|BAD_SSL_)/u,"tls_verification"],
+ [/^net::ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|DNS_)/u,"dns_failed"],
+ [/^net::ERR_CONNECTION_REFUSED$/u,"connection_refused"],
+ [/^net::ERR_(?:ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|NETWORK_CHANGED|CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED)$/u,"unreachable"],
+ [/^net::ERR_(?:CONNECTION_CLOSED|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|CONTENT_LENGTH_MISMATCH|HTTP2_|QUIC_)/u,"upstream_closed"],
+ [/^net::ERR_(?:BLOCKED_BY_|UNSAFE_PORT$|TOO_MANY_REDIRECTS$)/u,"blocked"]];
+export const classifyBrowserFailure=text=>typeof text==="string"?failureClasses.find(([pattern])=>pattern.test(text))?.[1]??"request_failed":"request_failed";
 const sameOrigin=(url,origin)=>url.startsWith("https:")&&URL.canParse(url)&&new URL(url).origin===origin;
 const attachment=value=>typeof value==="string"&&/^\s*attachment(?:\s*;|\s*$)/iu.test(value);
 
@@ -35,15 +47,14 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
    const failure=request.failure()?.errorText;
    // Chromium reports a navigation handed to the download manager as aborted.
    if(failure==="net::ERR_ABORTED"||!(publicContext?publicWebUrl(request.url()):sameOrigin(request.url(),origin)))return;
-   const reason=failure==="net::ERR_TIMED_OUT"?"deadline":
-     failure==="net::ERR_CONNECTION_RESET"?"connection_reset":"request_failed";
+   const reason=classifyBrowserFailure(failure);
    const now=performance.now();
    if(now-(reported.get(reason)??-Infinity)>=1000){
      reported.set(reason,now);
      try{onDiagnostic?.({kind:"browser_relay",phase:"upstream",reason,
        ms:Math.max(0,Math.round(now-(started.get(request)?.time??now)))});}catch{}
    }
-   record(request,"relay","transport",502);
+   record(request,"relay",reason==="request_failed"?"transport":reason,502);
  });
 }
 

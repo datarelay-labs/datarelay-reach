@@ -331,7 +331,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    throw Error("Invalid denseNodeThreshold");
  if(!["auto","fast","snapshot"].includes(resolveMode))throw Error("Invalid resolveMode");
  const configuredMode=!universal&&resolveMode==="auto"?"snapshot":resolveMode;
- let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null;
+ let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null,lastCause=null;
  function release(state){
    for(const {handle,pinned} of (state?.pendingRefs??state?.refs)?.values()??[])
      if(handle??pinned)void (handle??pinned).dispose().catch(()=>{});
@@ -339,6 +339,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
  function invalidate(){
    epoch++;
    release(active);
+   lastCause="document_changed";
    active=documentToken=contentPage=rowPage=null;
  }
  // Framenavigated also fires for History API changes, including same-document
@@ -524,6 +525,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    if(universal)baselineMainDocument(page);
    const previous=active;
    active=null;
+   lastCause="superseded";
    release(previous);
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
    const isolation=await protectedView();
@@ -611,6 +613,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    if(universal)baselineMainDocument(page);
    const previous=active;
    active=null;
+   lastCause="superseded";
    release(previous);
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
    const paged=universal&&view==="interactive";
@@ -995,8 +998,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
 
  async function resolveFast(selected,verified,valid){
    const locator=selected.locator??refLocator(selected.ref,selected.frame);
-   if(!selected.identity||selected.expectedName===undefined||
-      await locator.count()!==1||!await locator.isVisible())return null;
+   if(!selected.identity||selected.expectedName===undefined)return null;
+   // Not exactly one visible match: the observed element is no longer there (replaced, removed or hidden).
+   if(await locator.count()!==1||!await locator.isVisible())return {gone:true};
    const element=await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
    if(!element)return null;
    const frame=await element.ownerFrame().catch(()=>null);
@@ -1041,27 +1045,35 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const selected=current?.refs.get(ref);
    const valid=()=>active===current&&selectionCurrent(selected)&&current?.revision===revision&&Date.now()<current.expires&&
      epoch===current.documentEpoch&&sameScope(scope(),current.observed)&&sameScope(before,current.observed);
+   // A stale reference says why, from a fixed vocabulary, so a real run can tell an expired lifetime, a new
+   // document or a replaced target apart instead of reporting one undifferentiated failure.
+   const gone=()=>({status:"STALE_REFERENCE",data:{reason:valid()?"element_gone":staleReason()}});
+   const staleReason=()=>!current?(lastCause??"not_observed"):current.revision!==revision?"superseded":
+     Date.now()>=current.expires?"expired":epoch!==current.documentEpoch?"document_changed":
+     !sameScope(scope(),current.observed)||!sameScope(before,current.observed)?"scope_changed":
+     !selected?"unknown_reference":!selectionCurrent(selected)?"frame_changed":"element_changed";
+   const staleNow=()=>({status:"STALE_REFERENCE",data:{reason:staleReason()}});
    const isolation=await protectedView();
    if(isolation.denial)return isolation.denial;
-   if(!valid())return {status:"STALE_REFERENCE"};
-   if(!selected)return {status:"STALE_REFERENCE"};
+   if(!valid()||!selected)return staleNow();
    if(selected.handle){
      const element=selected.handle;
      const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
        await element.evaluate((node,selector)=>node.isConnected&&node.matches('input[type="file"]')&&
          !node.closest(selector),credentialFields).catch(()=>false)&&valid();
-     if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+     if(!await stillCurrent())return staleNow();
      const enabled=await element.isEnabled();
      const data={...before,ref,role:"file",...(selected.name?{name:selected.name}:{}),enabled};
      return useElement?useElement({data,element,frame:page.mainFrame(),stillCurrent}):{status:"OK",data};
    }
    if(await selectMode(current,selected)==="fast"){
      const target=await resolveFast(selected,isolation,valid);
-     if(!target)return stale();
+     if(target?.gone)return gone();
+     if(!target)return staleNow();
      const {element,stillCurrent}=target;
      try{
        const box=geometry(await element.boundingBox({timeout:caps.timeout}));
-       if(!box||!await stillCurrent())return stale();
+       if(!box||!await stillCurrent())return staleNow();
        const {role,name,clickable,path}=selected;
        const data={...before,ref,role,...frameField(path),...(clickable?{clickable:true}:{}),
          ...(!formFields.has(role)&&name?{name}:{}),box,enabled:await element.isEnabled(),
@@ -1070,7 +1082,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        if(useElement)return await useElement({...target,data,matchesLink});
        if(formFields.has(role)){
          const detail=await element.evaluate(readControl,controlValueOptions).catch(()=>null);
-         if(!await stillCurrent())return stale();
+         if(!await stillCurrent())return staleNow();
          if(detail?.value!=null)data.value=clean(detail.value);
        }
        return {status:"OK",data};
@@ -1104,9 +1116,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    const node=find(tree);
    const verified=await protectedView();
    if(verified.denial)return verified.denial;
-   if(!node||!valid())return {status:"STALE_REFERENCE"};
+   if(!node||!valid())return gone();
    const locator=refLocator(selected.ref,selected.frame);
-   if(await locator.count()!==1||!await locator.isVisible())return {status:"STALE_REFERENCE"};
+   if(await locator.count()!==1||!await locator.isVisible())return gone();
    const element=await locator.elementHandle({timeout:caps.timeout});
    try{
      const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
@@ -1115,12 +1127,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      const expectedFrame=frame===selected.frame&&verified.entries.some(entry=>
        entry.frame===frame&&(universal||sameScope(entry.path,selected.path)));
      if(!expectedFrame||node.role!==selected.role||digest(node.name??"")!==selected.nameDigest||
-        (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return {status:"STALE_REFERENCE"};
+        (node.role==="link"&&linkDigest(node.url)!==selected.link)||!await stillCurrent())return staleNow();
      // ARIA child boxes use the frame viewport. ElementHandle returns coordinates in the main viewport.
      const box=selected.path.length?await element.boundingBox({timeout:caps.timeout}):node.box;
      if(!plain(box)||!["x","y","width","height"].every(key=>Number.isFinite(box[key]))||box.width<=0||box.height<=0||
-        !await stillCurrent())return {status:"STALE_REFERENCE"};
-     if(selected.clickable&&node.cursor!=="pointer")return {status:"STALE_REFERENCE"};
+        !await stillCurrent())return staleNow();
+     if(selected.clickable&&node.cursor!=="pointer")return staleNow();
      const data={...before,ref,role:node.role,...frameField(selected.path),...(selected.clickable?{clickable:true}:{}),...(!formFields.has(node.role)&&selected.name?{name:selected.name}:{}),
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true,
        ...(!selected.clickable&&!interactive.has(node.role)?{capture_only:true}:{})};
@@ -1128,12 +1140,12 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      if(useElement)return await useElement({data,element,locator,frame,stillCurrent,matchesLink});
      if(formFields.has(node.role)){
        const detail=await element.evaluate(readControl,controlValueOptions).catch(()=>null);
-       if(!await stillCurrent())return {status:"STALE_REFERENCE"};
+       if(!await stillCurrent())return staleNow();
        if(detail?.value!=null)data.value=clean(detail.value);
      }
      return {status:"OK",data};
    }catch(error){
-     if(!valid())return {status:"STALE_REFERENCE"};
+     if(!valid())return staleNow();
      throw error;
    }finally{await element?.dispose();}
  }

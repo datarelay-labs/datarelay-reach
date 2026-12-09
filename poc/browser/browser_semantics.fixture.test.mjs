@@ -9,6 +9,7 @@ import {createEffectGate} from "./effect_gate.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
 import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
+import {assertStale} from "./stale_assert.mjs";
 
 const origin="https://fixture.invalid";
 const document=`<main><h1>Event overview</h1>
@@ -67,12 +68,12 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    const otherView=await other.observe({view:"interactive"});
    assert.equal(otherView.status,"OK");
    assert.ok(otherView.data.items.every(node=>["button","textbox","link"].includes(node.role)));
-   assert.deepEqual(await other.inspect_ref({revision,ref}),{status:"STALE_REFERENCE"});
+   assertStale(await other.inspect_ref({revision,ref}),"superseded");
    await page.getByRole("button",{name:"Duplicate"}).first().evaluate(element=>element.remove());
-   assert.deepEqual(await ui.inspect_ref({revision,ref}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.inspect_ref({revision,ref}),"element_gone");
    assert.equal((await ui.inspect_ref({revision,ref:buttons[1].ref})).status,"OK");
    await page.goto(origin+"/home");
-   assert.deepEqual(await ui.inspect_ref({revision,ref:buttons[1].ref}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.inspect_ref({revision,ref:buttons[1].ref}),"document_changed");
    const next=await ui.observe({view:"interactive"});
    assert.equal(next.status,"OK");
    assert.ok(next.data.items[0]?.ref,"main document references are rebuilt after reload");
@@ -156,7 +157,7 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal((await ui.act_ref(timeline)).data.outcome,"ALREADY_SELECTED");
    assert.deepEqual(await ui.act_ref(get("Analysis")),{status:"OUTCOME_UNVERIFIED"});
    await button.evaluate(element=>element.replaceWith(element.cloneNode(true)));
-   assert.deepEqual(await ui.act_ref(timeline),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref(timeline),"element_gone");
 
    await page.goto(origin+"/cases");
    observed=await ui.observe({view:"interactive"});
@@ -278,7 +279,7 @@ test("semantic deltas are smaller and valid only for the preceding scoped revisi
    assert.ok(items.some(item=>item.ref===originalRef));
    assert.ok(!items.some(item=>item.name==="Event overview"));
    assert.equal((await ui.inspect_ref({revision:change.revision,ref:originalRef})).status,"OK");
-   assert.deepEqual(await ui.inspect_ref({revision:before.revision,ref:originalRef}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.inspect_ref({revision:before.revision,ref:originalRef}),"superseded");
    const unchanged=(await ui.observe({view:"compact",since:change.revision})).data;
    assert.deepEqual([unchanged.format,unchanged.delete_count,unchanged.items],["delta",0,[]]);
    await page.reload();
@@ -370,7 +371,7 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    assert.deepEqual(await open("Open Case"),{status:"CONTROL_NOT_READY"});
    await caseLink.evaluate(node=>node.removeAttribute("aria-disabled"));
    await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-2"));
-   assert.deepEqual(await open("Open Case"),{status:"STALE_REFERENCE"});
+   assertStale(await open("Open Case"),"element_changed");
    assert.deepEqual(requests,[["GET","/home"]]);
    await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-1"));
    observed=(await ui.observe({view:"interactive"})).data;
@@ -603,8 +604,8 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
    await page.reload();
    const next=await ui.observe({view:"interactive"});
    assert.equal(next.status,"OK");
-   assert.deepEqual(await ui.inspect_ref({revision:next.data.revision,ref:old}),{status:"STALE_REFERENCE"});
-   assert.deepEqual(await ui.inspect_ref({revision:first.data.revision,ref:next.data.items[0].ref}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.inspect_ref({revision:next.data.revision,ref:old}),"unknown_reference");
+   assertStale(await ui.inspect_ref({revision:first.data.revision,ref:next.data.items[0].ref}),"superseded");
    const child=page.mainFrame().childFrames()[1],locate=child.locator;
    child.locator=()=>{throw new Error("fixture canary unavailable");};
    try{
@@ -805,12 +806,12 @@ test("T05 E-RESOLVE fast resolves first, middle and last controls in a 3000-row 
      replacement.removeAttribute("data-clicked");
      button.replaceWith(replacement);
    });
-   assert.deepEqual(await ui.act_ref({kind:"click",...refFor(1499)}),{status:"STALE_REFERENCE"});
+   assertStale(await ui.act_ref({kind:"click",...refFor(1499)}),"element_gone");
    assert.equal(await page.getByRole("button",{name:"Different sensor"}).getAttribute("data-clicked"),null);
    assert.equal((await ui.inspect_ref(refFor(2999))).status,"OK");
    // Same element and accessible name, different role: the pinned reference must not resolve.
    await page.locator("tr").nth(2999).locator("button").evaluate(button=>button.setAttribute("role","link"));
-   assert.deepEqual(await ui.inspect_ref(refFor(2999)),{status:"STALE_REFERENCE"});
+   assertStale(await ui.inspect_ref(refFor(2999)),"element_changed");
    const diagnostics=browserDiagnosticsFor(page);
    assert.equal(diagnostics.filter(event=>Object.hasOwn(event,"snapshot_ms")).length,1);
    assert.equal(diagnostics.filter(event=>event.resolve_mode==="fast").length,7);
@@ -901,7 +902,7 @@ test("T11 type and chords use native input in a mixed settings form",{timeout:30
    await page.locator("#former").evaluate((node,value)=>{node.type="password";node.value=value;},canary);
    for(const action of [{kind:"fill",text:"refused"},{kind:"type",text:"refused"},
                         {kind:"press",key:"a",modifiers:["Control"]}]){
-     assert.deepEqual(await act("Former plain field",action),{status:"STALE_REFERENCE"});
+     assertStale(await act("Former plain field",action),"element_changed");
    }
    assert.equal(await page.locator("#former").inputValue(),canary);
    assert.equal(await page.locator("#secret").inputValue(),canary);
@@ -1058,9 +1059,9 @@ test("T12 complex ref actions use native events and verify observable outcomes",
    await page.locator("#former").evaluate((node,value)=>{node.type="password";node.value=value;},canary);
    for(const [kind,args] of [["dblclick",{}],["contextclick",{}],["slide",{value:1}],
      ["drag",{target_ref:ref("First widget")}]]){
-     assert.deepEqual(await act("Editable setting",kind,args),{status:"STALE_REFERENCE"});
+     assertStale(await act("Editable setting",kind,args),"element_changed");
    }
-   assert.deepEqual(await act("First widget","drag",{target_ref:former}),{status:"STALE_REFERENCE"});
+   assertStale(await act("First widget","drag",{target_ref:former}),"element_changed");
    assert.equal(await page.locator("#former").inputValue(),canary);
    assert.equal(await page.locator("#secret").inputValue(),canary);
    assert.equal(JSON.stringify(results).includes(canary),false);

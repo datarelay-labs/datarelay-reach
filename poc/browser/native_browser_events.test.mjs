@@ -56,3 +56,32 @@ test("UB11 download metadata uses AI-phase response headers and CDP navigation f
  context.emit("response",response(fetch,201,{"content-type":"application/native","content-disposition":"attachment"}));
  assert.equal(downloadResponses.take(fetch.url()),"application/native");
 });
+
+// Public-site E2E follow-up: a failed browser request used to be reported as relay transport 502 whatever Chromium
+// said, so a DNS failure, a refused connection and a blocked beacon looked the same. The 502 is not an HTTP status
+// from anywhere; the class says what actually failed, from a fixed vocabulary (no URL, no raw error text).
+test("P1 relay a failed browser request carries a fixed failure class and never its raw error text",()=>{
+ const cases=[["net::ERR_NAME_NOT_RESOLVED","dns_failed"],["net::ERR_CONNECTION_REFUSED","connection_refused"],
+  ["net::ERR_ADDRESS_UNREACHABLE","unreachable"],["net::ERR_INTERNET_DISCONNECTED","unreachable"],
+  ["net::ERR_CONNECTION_CLOSED","upstream_closed"],["net::ERR_EMPTY_RESPONSE","upstream_closed"],["net::ERR_HTTP2_PROTOCOL_ERROR","upstream_closed"],
+  ["net::ERR_CERT_AUTHORITY_INVALID","tls_verification"],["net::ERR_SSL_PROTOCOL_ERROR","tls_verification"],
+  ["net::ERR_BLOCKED_BY_CLIENT","blocked"],["net::ERR_BLOCKED_BY_ORB","blocked"],
+  ["net::ERR_TIMED_OUT","deadline"],["net::ERR_CONNECTION_TIMED_OUT","deadline"],["net::ERR_CONNECTION_RESET","connection_reset"],
+  ["net::ERR_TUNNEL_CONNECTION_FAILED","unreachable"],["net::ERR_PROXY_CONNECTION_FAILED","unreachable"],["net::ERR_CONNECTION_FAILED","unreachable"],
+  ["net::ERR_CONNECTION_ABORTED","connection_reset"],["net::ERR_UNSAFE_PORT","blocked"],["net::ERR_TOO_MANY_REDIRECTS","blocked"],
+  ["net::ERR_FAILED","request_failed"],["net::ERR_SOMETHING_NEW_secret-text","request_failed"],[undefined,"request_failed"]];
+ for(const [text,expected] of cases){
+  const context=new EventEmitter(),events=[],failures=[];
+  observeNativeBrowser(context,{origin,mode:()=>"AI",onDiagnostic:event=>events.push(event),downloadResponses:createDownloadResponses(),
+    onLoginResourceFailure:()=>{},onFailure:event=>failures.push(event)});
+  context.emit("requestfailed",request("/private-route?token=secret","fetch",text));
+  assert.deepEqual(events.filter(event=>event.kind==="browser_relay").map(event=>event.reason),[expected],String(text));
+  const [record]=events.filter(event=>event.kind==="browser_request").map(event=>sanitizeRequestDiagnostic(event));
+  assert.ok(record,"the request record passes the fixed vocabulary: "+text);
+  assert.equal(record.reason,expected==="request_failed"?"transport":expected);
+  assert.equal(record.status,502,"the status is the relay's synthetic one, not an HTTP response");
+  assert.deepEqual(failures.map(({source,reason,status})=>({source,reason,status})),
+    [{source:"relay",reason:expected==="request_failed"?"transport":expected,status:502}],String(text));
+  assert.doesNotMatch(JSON.stringify([events,failures]),/private-route|token|secret|SOMETHING_NEW|ERR_/u);
+ }
+});
