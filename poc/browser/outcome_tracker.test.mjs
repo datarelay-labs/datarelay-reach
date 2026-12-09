@@ -6,7 +6,7 @@ import {createOutcomeTracker} from "./outcome_tracker.mjs";
 
 const html=`<!doctype html><meta charset=utf-8><title>t</title><body>
 <button id=route>route</button><button id=hash>hash</button><button id=nav>nav</button><button id=dom>dom</button>
-<button id=slow>slow</button><button id=noop>noop</button><button id=sse>sse</button><ul id=out></ul>
+<button id=slow>slow</button><button id=noop>noop</button><button id=sse>sse</button><button id=spa>spa</button><ul id=out></ul>
 <script>
 const out=document.getElementById("out");
 document.getElementById("route").onclick=()=>history.pushState({},"","/app/next");
@@ -14,6 +14,7 @@ document.getElementById("hash").onclick=()=>{location.hash="#section";};
 document.getElementById("nav").onclick=()=>{location.href="/second";};
 document.getElementById("dom").onclick=()=>{const li=document.createElement("li");li.textContent="x";out.append(li);};
 document.getElementById("slow").onclick=()=>fetch("/slow").then(r=>r.text()).then(t=>{const li=document.createElement("li");li.textContent=t;out.append(li);});
+document.getElementById("spa").onclick=()=>{fetch("/slow").then(r=>r.text()).then(t=>{const li=document.createElement("li");li.textContent=t;out.append(li);});history.pushState({},"","/app/spa");};
 document.getElementById("sse").onclick=()=>{new EventSource("/events");};
 </script>`;
 async function withPage(run){
@@ -103,7 +104,7 @@ test("a navigating frame abandons its own unfinished subresource requests", asyn
  const page=new EventEmitter(),main={},other={};
  page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false});
  page.url=()=>"https://fixture.invalid/";
- const request=(type,frame)=>({resourceType:()=>type,frame:()=>frame});
+ const request=(type,frame)=>({resourceType:()=>type,frame:()=>frame,isNavigationRequest:()=>type==="document"});
  const tracker=createOutcomeTracker(page);
  const image=request("image",main),font=request("font",main),foreign=request("fetch",other),document=request("document",main);
  for(const item of [image,font,foreign,document])page.emit("request",item);
@@ -162,4 +163,79 @@ test("main-document status follows the final response and never leaks into a lat
  assert.equal(restored.document_changed,true);
  assert.equal(restored.http_status,null);
  tracker.dispose();
+});
+
+test("request quiet holds the settle until a late request has finished and stayed quiet; streams do not count",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const run=async(requestQuiet,type="fetch")=>{
+  const page=new EventEmitter();
+  page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false});
+  page.url=()=>"https://fixture.invalid/";
+  const tracker=createOutcomeTracker(page);
+  const mark=await tracker.begin();
+  const late={resourceType:()=>type,frame:()=>({})};
+  setTimeout(()=>page.emit("request",late),200);
+  setTimeout(()=>page.emit("requestfinished",late),300);
+  const facts=await tracker.settle(mark,{quietMs:300,maxMs:3000,requestQuiet});
+  tracker.dispose();
+  return facts;
+ };
+ const plain=await run(false);
+ assert.ok(plain.waited_ms<250,"without request quiet the settle ends at its own floor, "+plain.waited_ms);
+ const quiet=await run(true);
+ assert.ok(quiet.waited_ms>=590,"the request ended at 300 ms and must stay quiet for 300 ms, "+quiet.waited_ms);
+ assert.equal(quiet.loading,false);
+ const stream=await run(true,"eventsource");
+ assert.ok(stream.waited_ms>=290&&stream.waited_ms<420,"an event stream is not request activity, "+stream.waited_ms);
+});
+
+test("a same-document route change keeps the fetch its click started in flight",async()=>{
+ await withPage(async({page,tracker})=>{
+  const facts=await act(page,tracker,"spa",{quietMs:300,maxMs:3000,requestQuiet:true});
+  assert.equal(facts.route_changed,true);
+  assert.equal(facts.document_changed,false);
+  assert.ok(facts.waited_ms>=690,"the loader fetch takes 700 ms and the route change must not forget it, "+facts.waited_ms);
+  assert.equal(facts.loading,false);
+  assert.equal(facts.dom_changed,true,"the fetch result was rendered before the result was reported");
+ });
+});
+
+test("only a frame that requested a new document abandons its subresource requests",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter(),main={};
+ page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false});
+ page.url=()=>"https://fixture.invalid/";
+ const tracker=createOutcomeTracker(page);
+ const fetchRequest={resourceType:()=>"fetch",frame:()=>main,isNavigationRequest:()=>false};
+ page.emit("request",fetchRequest);
+ page.emit("framenavigated",main);
+ assert.equal(tracker.inFlight(),1,"a History API or hash change is a framenavigated event without a document request");
+ const nav={resourceType:()=>"document",frame:()=>main,isNavigationRequest:()=>true};
+ page.emit("request",nav);
+ page.emit("framenavigated",main);
+ assert.equal(tracker.inFlight(),1,"a real navigation drops the fetch and keeps its own document request");
+ page.emit("requestfinished",nav);
+ assert.equal(tracker.inFlight(),0);
+ // A navigation that fails or is cancelled must not leave the frame marked for the next same-document change.
+ const failed={resourceType:()=>"document",frame:()=>main,isNavigationRequest:()=>true};
+ const again={resourceType:()=>"fetch",frame:()=>main,isNavigationRequest:()=>false};
+ page.emit("request",failed);page.emit("requestfailed",failed);
+ page.emit("request",again);page.emit("framenavigated",main);
+ assert.equal(tracker.inFlight(),1);
+ tracker.dispose();
+});
+
+test("requests that keep coming leave the result loading when the budget ends",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter();
+ page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false});
+ page.url=()=>"https://fixture.invalid/";
+ const tracker=createOutcomeTracker(page);
+ const mark=await tracker.begin();
+ // A poller that starts and finishes a request every 250 ms never leaves 400 ms of quiet.
+ const timer=setInterval(()=>{const poll={resourceType:()=>"fetch",frame:()=>({}),isNavigationRequest:()=>false};page.emit("request",poll);setTimeout(()=>page.emit("requestfinished",poll),40);},250);
+ try{
+  const facts=await tracker.settle(mark,{quietMs:400,maxMs:1200,requestQuiet:true});
+  assert.equal(facts.loading,true,"the page was not quiet when the budget ended");
+ }finally{clearInterval(timer);tracker.dispose();}
 });

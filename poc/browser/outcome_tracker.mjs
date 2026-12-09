@@ -12,11 +12,35 @@ const read=`(()=>{const s=window.__isocOutcome;return {origin:performance.timeOr
 
 export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null}={}){
  const pending=new Map();
- const onRequest=request=>{if(!ignoredTypes.has(request.resourceType()))pending.set(request,now());};
- const onDone=request=>{pending.delete(request);};
+ // When a request the tracker counts last started or ended. An action that asks for request quiet is settled only
+ // after quietMs without any, so a request an event handler or a debounce timer starts a moment after the dispatch is
+ // still seen; the window is the tracker's own quiet period, not a second wait after it.
+ let lastRequestAt=now();
+ // Frames that asked for a new document and have not committed it yet. framenavigated also fires for History API and
+ // hash changes, which keep the document and its requests, so only a frame in this set abandons its requests.
+ const navigating=new WeakSet();
+ const navigationFrame=request=>{
+  try{if(request.isNavigationRequest?.()===true)return request.frame();}catch{}
+  return null;
+ };
+ const onRequest=request=>{
+  if(ignoredTypes.has(request.resourceType()))return;
+  pending.set(request,now());lastRequestAt=now();
+  const frame=navigationFrame(request);
+  if(frame!==null&&typeof frame==="object")navigating.add(frame);
+ };
+ const onDone=request=>{if(pending.delete(request))lastRequestAt=now();};
+ const onFailed=request=>{
+  // A cancelled or failed navigation commits nothing, so it must not mark the frame for a later same-document change.
+  const frame=navigationFrame(request);
+  if(frame!==null&&typeof frame==="object")navigating.delete(frame);
+  onDone(request);
+ };
  // A navigating frame abandons its own subresource requests; Chromium does not always report them as finished or
-// failed, so they would otherwise count as in flight until the stale cutoff.
-const onNavigated=frame=>{
+ // failed, so they would otherwise count as in flight until the stale cutoff.
+ const onNavigated=frame=>{
+  if(!navigating.has(frame))return;
+  navigating.delete(frame);
   for(const request of [...pending.keys()]){
    if(request.resourceType()==="document")continue;
    let owner=null;
@@ -24,7 +48,7 @@ const onNavigated=frame=>{
    if(owner===null||owner===frame)pending.delete(request);
   }
  };
- page.on("request",onRequest);page.on("requestfinished",onDone);page.on("requestfailed",onDone);page.on("framenavigated",onNavigated);
+ page.on("request",onRequest);page.on("requestfinished",onDone);page.on("requestfailed",onFailed);page.on("framenavigated",onNavigated);
  const inFlight=()=>{
   const cutoff=now()-staleRequestMs;
   let count=0;
@@ -46,15 +70,17 @@ const onNavigated=frame=>{
  }
 
  // Call after the dispatch. Waits for a quiet period (no request in flight, no mutation) or maxMs.
- async function settle(mark,{quietMs=400,maxMs=3000}={}){
-  const deadline=now()+maxMs;
+ async function settle(mark,{quietMs=400,maxMs=3000,requestQuiet=false}={}){
+  const began=now(),deadline=began+maxMs;
+  const requestsQuiet=()=>!requestQuiet||now()-Math.max(lastRequestAt,began)>=quietMs;
   let value=null,quietSince=null;
   for(;;){
    value=await probe();
-   const busy=inFlight()>0||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
+   const busy=inFlight()>0||!requestsQuiet()||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
    if(busy)quietSince=null;else{
     quietSince??=now();
-    if(now()-quietSince>=Math.min(quietMs,150))break;
+    // With request quiet both clocks already measure a duration of quietMs, so no further confirmation is added.
+    if(requestQuiet||now()-quietSince>=Math.min(quietMs,150))break;
    }
    if(now()>=deadline)break;
    await new Promise(resolve=>setTimeout(resolve,50));
@@ -63,7 +89,7 @@ const onNavigated=frame=>{
   const unreadable=value===null;
   const documentChanged=mark.origin===null?url!==mark.url:(unreadable||value.origin!==mark.origin);
   const sameDocument=!documentChanged;
-  const stillBusy=inFlight()>0||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
+  const stillBusy=inFlight()>0||!requestsQuiet()||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
   const response=mainDocumentResponse(value?.documentUrl);
   return {
    dispatched:true,
@@ -79,7 +105,7 @@ const onNavigated=frame=>{
  }
 
  function dispose(){
-  page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onDone);page.off("framenavigated",onNavigated);
+  page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onFailed);page.off("framenavigated",onNavigated);
   pending.clear();
  }
  return Object.freeze({begin,settle,inFlight,dispose});

@@ -290,7 +290,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function settleOutcome(mark,reservation){
     if(!tracker)return {};
-    const {dispatched,...facts}=await tracker.settle(mark,{maxMs:budget(3000,reservation)});
+    const {dispatched,...facts}=await tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:universal});
     const redaction={};
     const url_before=reportedUrl(facts.url_before,redaction),url_after=reportedUrl(facts.url_after,redaction);
     return {...facts,url_before,url_after,...redaction};
@@ -349,7 +349,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       requestFailures();
       const result=await operation();
       if(result.status!=="OK")return result;
-      if(!reservation||performance.now()<reservation.expires)
+      // A result that carries tracker outcome facts was already settled on DOM and request quiet by the same wait.
+      if(typeof result.data?.outcome_facts?.waited_ms!=="number"&&(!reservation||performance.now()<reservation.expires))
         await settleNetwork(budget(3000,reservation));
       const documentFailure=result.data?.request_failures?.[0];
       const recent=requestFailures();
