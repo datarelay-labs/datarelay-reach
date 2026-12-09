@@ -1,6 +1,6 @@
 // MCP schemas for the universal browser profile.
 import {registeredSiteLimit,siteAliasLimit} from "./site_registry.mjs";
-import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,universalRefActions} from "../browser/universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "../browser/universal_policy.mjs";
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const choice=(...values)=>({type:"string",enum:values});
 const text={type:"string",maxLength:256};
@@ -53,25 +53,38 @@ export const pressBranch={
    else:{properties:{key:choice(...refPressKeys)}}
  }
 };
+export const witnessRoleNames=Object.freeze(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
+const textBranch={...forKinds(["type","fill","choose"],["text"]),then:{
+ required:["text"],
+ if:{properties:{kind:{const:"type"}}},
+ then:{properties:{text:{minLength:1}}},else:{properties:{text:refText}}
+}};
 const actSchema={
  ...model({...reference,kind:choice(...universalRefActions),text:{type:"string",maxLength:refTypeMaxLength},
    ...pressProperties,target_ref:observeToken,value:{type:"number",minimum:-Number.MAX_VALUE,maximum:Number.MAX_VALUE},
    checked:{type:"boolean"},drop:{type:"boolean",const:true},file_ids:{type:"array",minItems:1,maxItems:16,items:fileId}},
    ["revision","ref","kind"]),
  allOf:[
-   {...forKinds(["type","fill","choose"],["text"]),then:{
-     required:["text"],
-     if:{properties:{kind:{const:"type"}}},
-     then:{properties:{text:{minLength:1}}},else:{properties:{text:refText}}
-   }},
+   textBranch,
    pressBranch,forKinds(["drag"],["target_ref"]),forKinds(["slide"],["value"]),
    forKinds(["check"],["checked"]),forKinds(["upload"],["file_ids"],["drop"])
  ]
 };
+// A batch step that names its control by role, name and frame instead of a reference. It binds to the latest observe
+// step of the same batch. Drag and upload need a second reference or staged files and stay with act_ref.
+const boundKinds=universalBoundKinds;
+const boundActSchema={
+ ...model({
+   target:model({role:choice(...witnessRoleNames),name:{...refText,minLength:1,allOf:[{pattern:"\\S"}]},
+     frame:{type:"array",maxItems:8,items:{type:"integer",minimum:0,maximum:1023}}},["role","name"]),
+   kind:choice(...boundKinds),text:{type:"string",maxLength:refTypeMaxLength},...pressProperties,
+   checked:{type:"boolean"}},["target","kind"]),
+ allOf:[textBranch,pressBranch,forKinds(["check"],["checked"])]
+};
 export const quietMs={type:"integer",minimum:0,maximum:2000};
 export const witnesses={type:"array",minItems:1,maxItems:3,items:{
  ...model({
-   role:choice("heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio","treeitem","dialog","alertdialog","option","alert","navigation","main","table"),
+   role:choice(...witnessRoleNames),
    name:{...refText,minLength:1,allOf:[{pattern:"\\S"}]},selected:{type:"boolean"}
  },["role","name"]),
  if:{properties:{role:{const:"tab"}}},else:{properties:{selected:false}}
@@ -115,9 +128,9 @@ const tools=[
  ["capture","Capture the viewport, an element, a region, a bounded full page, or a document tile as original device-pixel PNGs with render metadata. Multi-tile captures return ordered tiles. For element capture, supply its current observation revision and reference. Each capture reports source_url, source_url_redacted and source_title of the page it shows.",captureSchema()]
 ];
 const batchable=new Set(["navigate","ready","act_ref","act_point","observe","capture"]);
-tools.push(["batch","Run browser steps in order, stopping at the first failed step or unmet readiness check.",
- model({steps:{type:"array",minItems:1,maxItems:4,items:{oneOf:tools.filter(([op])=>batchable.has(op)).map(([op,,args])=>
-   model({op:choice(op),args,expect:target},["op","args"]))}}})]);
+tools.push(["batch","Run browser steps in order, stopping at the first failed step or unmet readiness check. The act_target step names its control by role, name and optional frame path (the top document when omitted) and binds to the latest observe step of the same batch only when exactly one observed control matches; with none, several or a cut-off observation it stops without acting and lists candidates. Each result reports executed and, for acting steps, dispatched (true, false or unknown). A stopped batch reports not_executed and recovery; steps are never replayed.",
+ model({steps:{type:"array",minItems:1,maxItems:4,items:{oneOf:[...tools.filter(([op])=>batchable.has(op)).map(([op,,args])=>
+   model({op:choice(op),args,expect:target},["op","args"])),model({op:choice("act_target"),args:boundActSchema,expect:target},["op","args"])]}}})]);
 
 tools.push(["artifact_list","List the current browser session's file and capture metadata.",model()],
  ["file_put","Stage one ordered base64 file chunk in the current browser session. Use a fresh upload_id for each file and repeat its name, MIME type, byte count and whole-file SHA-256 on every call.",{...model({

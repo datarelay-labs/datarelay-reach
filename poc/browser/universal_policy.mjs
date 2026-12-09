@@ -8,6 +8,8 @@ const LIVE_MODES = new Set(["HUMAN", "HUMAN_AUTHENTICATED", "HUMAN_VERIFIED", "V
 export const allowUniversalRequest = ({mode} = {}) => LIVE_MODES.has(mode);
 
 export const universalRefActions=Object.freeze(["wait","open","select","fill","type","click","dblclick","contextclick","drag","slide","check","choose","press","hover","scroll","upload","download"]);
+// Kinds a batch step can bind by role and name: drag needs a second reference, upload staged files, slide a slider role.
+export const universalBoundKinds=Object.freeze(universalRefActions.filter(kind=>!["drag","upload","slide"].includes(kind)));
 export const universalPointActions=Object.freeze(["click","hover","dblclick","contextclick","drag"]);
 export const refPressKeys=Object.freeze(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight",
   "Space","Backspace","Delete","Home","End","PageDown","PageUp"]);

@@ -50,6 +50,7 @@ const branchFields = {
   act_ref: {fill: ["text"], type: ["text"], choose: ["text"], press: ["key"],
     check: ["checked"], drag: ["target_ref"], slide: ["value"], upload: ["file_ids"],
     request_effect: ["effect_id"], execute_effect: ["effect_id"]},
+  act_target: {fill: ["text"], type: ["text"], choose: ["text"], press: ["key"], check: ["checked"]},
   act_point: {drag: ["to"]},
   navigate: {dashboard_detail: ["id", "view"], alert_detail: ["id", "index"], case_detail: ["id"]},
   capture: {viewport: ["resolution"], region: ["rect"], tile: ["rect"], element: ["revision", "ref"]}
@@ -138,6 +139,30 @@ function targeted(operation, schema) {
     case "navigate": return [{surface: "page", path: "/"}, {surface: "page", path: "/", url: origin + "/"},
       {surface: "page", url: "https://foreign.invalid/"}, {surface: "page", path: "/".padEnd(512, "a")}];
     case "observe": return [{view: "interactive", since: id, cursor: id}, {view: "content", offset: 0}];
+    case "act_target": {
+      const target = {role: "button", name: "Save"};
+      return [
+        {target, kind: "click"},
+        {target: {...target, frame: []}, kind: "click"},
+        {target: {...target, frame: [0, 1023]}, kind: "click"},
+        {target: {...target, frame: [1024]}, kind: "click"},
+        {target: {...target, frame: [-1]}, kind: "click"},
+        {target: {...target, frame: [0.5]}, kind: "click"},
+        {target: {...target, frame: Array.from({length: 9}, () => 0)}, kind: "click"},
+        {target: {...target, name: "  "}, kind: "click"},
+        {target: {...target, name: "\n"}, kind: "click"},
+        {target: {...target, role: "generic"}, kind: "click"},
+        {target, kind: "drag"},
+        {target, kind: "slide", value: 0},
+        {target, kind: "upload", file_ids: [id]},
+        {target, kind: "click", revision: id},
+        {target, kind: "click", ref: id},
+        {target, kind: "press", key: "a", modifiers: ["Control"]},
+        {target, kind: "press", key: "a"},
+        {target, kind: "fill", text: "\n"},
+        {target, kind: "type", text: ""}
+      ];
+    }
     case "act_ref": {
       const ref = {revision: id, ref: id};
       return [
@@ -170,7 +195,7 @@ function examples(operation, schema) {
         const fields = discriminator && index > 0
           ? new Set([...Object.keys(seed), ...(operation === "observe" ? {
             interactive: ["since", "cursor"], content: ["offset", "links"], rows: ["table", "row_cursor", "limit", "links"]
-          }[seed.view] ?? [] : []), ...(operation === "act_ref" && seed.kind === "press" ? ["modifiers"] : [])])
+          }[seed.view] ?? [] : []), ...(["act_ref", "act_target"].includes(operation) && seed.kind === "press" ? ["modifiers"] : [])])
           : null;
         return [seed, ...mutations(schema, seed, undefined, fields, discriminator)];
       }),

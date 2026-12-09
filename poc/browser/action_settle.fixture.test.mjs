@@ -69,7 +69,8 @@ test("H02 an action does not stack a second settle wait on top of the outcome tr
     assert.equal(run.result.status,"OK",label);
     assert.equal(typeof run.facts.waited_ms,"number",label);
     // The time outside the tracker's own wait is resolution, dispatch and readback. A second fixed wait would add 300 ms
-    // to every round, whereas a loaded machine delays single rounds, so the fastest round of each kind is compared.
+    // to every round on top of the base cost, whereas a loaded machine delays single rounds, so the fastest round of
+    // each kind is compared with the 300 ms the old second wait could never stay under.
     outside[label].push(run.total-run.facts.waited_ms);
    }
    assert.equal(await page.locator("#name").inputValue(),"n"+round);
@@ -78,7 +79,7 @@ test("H02 an action does not stack a second settle wait on top of the outcome tr
    assert.equal(noop.facts.dom_changed,false);
   }
   for(const [label,values] of Object.entries(outside))
-   assert.ok(Math.min(...values)<200,label+" spent at least "+Math.round(Math.min(...values))+" ms outside the outcome wait in every round");
+   assert.ok(Math.min(...values)<300,label+" spent at least "+Math.round(Math.min(...values))+" ms outside the outcome wait in every round");
  });
 });
 

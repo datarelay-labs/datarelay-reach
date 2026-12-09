@@ -1,7 +1,7 @@
 import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic} from "./playwright_semantics.mjs";
-import {refPressKeys,refPressModifiers,refTypeMaxLength,universalPointActions,universalRefActions} from "./universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
@@ -24,6 +24,62 @@ const witnessRoles=new Set(["heading","tab","region","status","columnheader","ro
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
 const batchMaxSteps=4,batchDeadlineMs=30000;
+// H03/H04: a batch step may name its target by role, name and frame instead of a reference known in advance. The step
+// binds to the latest observe step of the same batch and only when exactly one observed control matches; anything else
+// refuses before dispatch and lists what was seen. A bound step is not a new kind of action: the reference it resolves
+// to goes through the same revision, scope, stale-reference and outcome checks as browser_act_ref.
+const boundKinds=universalBoundKinds;
+const boundPlaceholder="00000000-0000-4000-8000-000000000000";
+const validFramePath=value=>Array.isArray(value)&&value.length<=8&&value.every(index=>Number.isInteger(index)&&index>=0&&index<=1023);
+const validBoundTarget=value=>exact(value,["role","name",...(Object.hasOwn(value??{},"frame")?["frame"]:[])])&&
+  witnessRoles.has(value.role)&&text(value.name)&&!!value.name.trim()&&(!Object.hasOwn(value,"frame")||validFramePath(value.frame));
+const candidateLimit=8;
+const summarize=item=>({role:item.role,...(item.name?{name:item.name}:{}),...(item.frame?{frame:item.frame}:{}),
+  ...(item.disabled===true?{disabled:true}:{}),ref:item.ref});
+const frameKey=value=>JSON.stringify(value??[]);
+function bindTarget({target,results,complete}){
+  const refuse=(status,reason,revision,matches,candidates)=>({status,data:{reason,...(revision?{revision}:{}),matches,
+    candidates:candidates.slice(0,candidateLimit).map(summarize)}});
+  const observed=[...results].reverse().find(entry=>entry.op==="observe");
+  const data=observed?.data;
+  if(observed?.status!=="OK"||typeof data?.revision!=="string"||!Array.isArray(data.items))
+    return refuse("TARGET_NOT_FOUND","no_observation",null,0,[]);
+  // A continuation page lists only part of the page, so uniqueness cannot be proven from it.
+  if(!complete.has(observed))return refuse("TARGET_NOT_FOUND","partial_observation",data.revision,0,[]);
+  if(data.format!==undefined&&data.format!=="full")return refuse("TARGET_NOT_FOUND","partial_observation",data.revision,0,[]);
+  const usable=data.items.filter(item=>typeof item.ref==="string"&&item.credential!==true&&item.capture_only!==true);
+  const named=usable.filter(item=>item.role===target.role&&item.name===target.name);
+  // The top document is the default scope; a control inside a frame is named with its frame path.
+  const wanted=frameKey(target.frame);
+  const matches=named.filter(item=>frameKey(item.frame)===wanted);
+  // A cut-off observation cannot prove that the match is the only one, so it never binds.
+  if(data.truncated===true)
+    return refuse(matches.length?"TARGET_AMBIGUOUS":"TARGET_NOT_FOUND","observation_truncated",data.revision,matches.length,
+      matches.length?matches:usable.filter(item=>item.role===target.role));
+  if(matches.length===1)return {revision:data.revision,ref:matches[0].ref};
+  if(matches.length>1)return refuse("TARGET_AMBIGUOUS","multiple_matches",data.revision,matches.length,matches);
+  return refuse("TARGET_NOT_FOUND",named.length?"frame_required":"no_match",data.revision,0,
+    named.length?named:usable.filter(item=>item.role===target.role));
+}
+const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target"]);
+const refusedBeforeDispatch=new Set(["INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS"]);
+// true only when the step is known to have dispatched, false only when it is known not to have, otherwise unknown, so
+// that nobody repeats a write that may have happened.
+function dispatchMarker(op,result){
+  if(!dispatchingOps.has(op))return {};
+  if(result.data?.outcome_facts?.dispatched===true||result.status==="OK")return {dispatched:true};
+  // A reported false from a step that ended unverified can follow a partial dispatch (a drag that pressed and failed).
+  return {dispatched:refusedBeforeDispatch.has(result.status)?false:"unknown"};
+}
+export {dispatchMarker};
+function recoveryHint(op,reason,dispatched){
+  if(!dispatchingOps.has(op))return "No change was made by the failed step. Observe again or wait longer, then retry the remaining steps.";
+  if(reason==="TARGET_AMBIGUOUS"||reason==="TARGET_NOT_FOUND")
+    return "Nothing was dispatched for the failed step. Pick a candidate and call browser_act_ref with the revision and ref shown, or observe again and name the control more exactly.";
+  if(dispatched===false)return "The failed step was refused before it was dispatched. Observe again and retry with current input.";
+  if(dispatched===true)return "The failed step was dispatched but its outcome is not confirmed. Observe the page before deciding; do not repeat the step blindly.";
+  return "The failed step may or may not have taken effect. Observe the page before deciding; do not repeat the step blindly.";
+}
 const complexRefActions=new Set(["dblclick","contextclick","drag","slide"]);
 const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
@@ -123,7 +179,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
     validAction(input)&&(universal?universalRefActions.includes(input.kind):!complexRefActions.has(input.kind));
   const validateObserve=universal?validUniversalObserve:validObserve;
-  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPointAction,
+  const validBoundAction=input=>{
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"target")||!validBoundTarget(input.target))return false;
+    const {target,...rest}=input;
+    // The reference comes from the observation, never from the step.
+    return !Object.hasOwn(rest,"revision")&&!Object.hasOwn(rest,"ref")&&boundKinds.includes(rest.kind)&&
+      validAction({...rest,revision:boundPlaceholder,ref:boundPlaceholder});
+  };
+  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPointAction,act_target:validBoundAction,
     observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
@@ -820,10 +883,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     },shown,reservation);
   }
-  async function actRef(input,reservation=null){
+  async function actRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
-    return run(()=>location()?semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
+    return run(()=>{
+    if(!location())return {status:"SURFACE_NOT_OBSERVED"};
+    if(binding){
+      // Runs after authorization and before anything is resolved, so a refusal here dispatches nothing.
+      const bound=bindTarget(binding);
+      if(bound.status)return bound;
+      input={...input,revision:bound.revision,ref:bound.ref};
+    }
+    return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
       if(universal&&input.kind==="download"){
         if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
            !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
@@ -973,7 +1044,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!universal&&!effectGate)return unsupportedAction();
       return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame),reservation,{unapprovedOnly:true});
-    }):{status:"SURFACE_NOT_OBSERVED"},reservation,!universal||!["download","drag","slide"].includes(input.kind));
+    });
+    },reservation,!universal||!["download","drag","slide"].includes(input.kind));
+  }
+  function actTarget(input,reservation=null,observations={results:[],complete:new WeakSet()}){
+    if(!validBoundAction(input))return invalid();
+    const {target,...rest}=input;
+    return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
   }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();
@@ -1236,7 +1313,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
   }
   const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
-  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,...(universal?{act_point:actPoint}:{}),observe,capture,...objectTool});
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,...(universal?{act_point:actPoint,act_target:actTarget}:{}),observe,capture,...objectTool});
   async function batch(input){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
@@ -1246,15 +1323,27 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(busy||batchReservation)return {status:"BROWSER_BUSY"};
     const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration};
     batchReservation=reservation;
-    const results=[];
+    const results=[],complete=new WeakSet();
     try{
       for(const step of input.steps){
         reservation.expect=step.expect??null;
-        const result=await batchOperations[step.op](step.args,reservation);
-        if(result.status==="AUTH_REQUIRED")return result;
-        results.push({op:step.op,...result});
+        const result=await batchOperations[step.op](step.args,reservation,step.op==="act_target"?{results,complete}:undefined);
+        if(result.status==="AUTH_REQUIRED"){
+          if(!universal||!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown"))return result;
+          // Earlier steps already acted; report them so the caller does not replay the batch after signing in again.
+          results.push({op:step.op,...result,executed:true,...(dispatchingOps.has(step.op)?{dispatched:"unknown"}:{})});
+          return {...result,data:{complete:false,stopped_at:results.length-1,stop_reason:"AUTH_REQUIRED",
+            not_executed:input.steps.length-results.length,
+            recovery:"Earlier steps of this batch were already dispatched. Sign in again, observe the page, and do not replay the batch blindly.",results}};
+        }
+        // The execution markers belong to the universal profile; the reviewed profile keeps its earlier result shape.
+        const marker=universal?dispatchMarker(step.op,result):{};
+        const entry=universal?{op:step.op,...result,executed:true,...marker}:{op:step.op,...result};
+        results.push(entry);
+        if(step.op==="observe"&&!Object.hasOwn(step.args,"cursor"))complete.add(entry);
         const reason=result.status!=="OK"?result.status:step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
-        if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,results}};
+        if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
+          ...(universal?{not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched)}:{}),results}};
       }
       return {status:"OK",data:{complete:true,results}};
     }finally{batchReservation=null;}
