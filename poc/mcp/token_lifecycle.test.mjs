@@ -153,3 +153,28 @@ test("a hundred sequential and parallel authorizations of one token never distur
   assert.deepEqual(c.state.revoked,[]);
  }finally{await c.e.close();}
 });
+
+test("a client that refreshes before every call keeps one connection alive; only time ends a grant, never the call count",{timeout:20000},async()=>{
+ const c=await connect();
+ try{
+  let token=c.first;
+  for(let call=0;call<300;call++){
+   c.advance(10);
+   assert.equal(await c.e.authorizeToken(token.access_token),c.owner,"call "+call);
+   token=await c.rotate(token.refresh_token);
+  }
+  assert.deepEqual(c.state.revoked,[],"no revocation of any reason after 300 refreshes");
+  assert.equal(await c.e.authorizeToken(token.access_token),c.owner);
+ }finally{await c.e.close();}
+});
+
+test("after many rotations a recently spent refresh token still revokes the grant when replayed",{timeout:20000},async()=>{
+ const c=await connect();
+ try{
+  let token=c.first,previous;
+  for(let call=0;call<100;call++){c.advance(10);previous=token;token=await c.rotate(token.refresh_token);}
+  c.advance(120);
+  await assert.rejects(c.rotate(previous.refresh_token));
+  assert.deepEqual(c.state.revoked,[{id:c.owner,reason:"replay"}]);
+ }finally{await c.e.close();}
+});

@@ -24,7 +24,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  const memberApprovals=new Set(),preparing=new Set(),invalidOwners=new Set(),terminalOwners=new Set();
  // Soft grant loss retains a member workspace until replacement authorization or the last live site ends.
  const detached=new Map();
- const SOFT_REVOCATIONS=new Set(["refresh_failed","expired","rotation_limit","replaced"]);
+ const SOFT_REVOCATIONS=new Set(["refresh_failed","expired","replaced"]);
  // Service-private, bounded metadata only. No tool exposes this buffer.
  const audit=[];
  function record(owner,event){

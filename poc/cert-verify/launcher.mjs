@@ -95,7 +95,8 @@ export function diagnosticLogger(write){
    return;
  }
   if(event?.kind==="session_state"){
-   if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
+   if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED",
+     "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
      write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id}));
    return;
   }

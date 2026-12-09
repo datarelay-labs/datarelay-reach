@@ -668,3 +668,15 @@ test("registered site server initialization failure is sanitized and audited",as
  assert.ok(timestamp);
  assert.deepEqual(diagnostic,{tool:null,operation:null,status:"SITE_SERVER_INIT_FAILED",site_id:id});
 });
+
+test("every listed tool carries its reviewed annotations",async t=>{
+ const f=fixture(t);
+ const api=await f.connect();
+ const {tools}=await api.client.listTools();
+ const {toolAnnotations}=await import("./tool_annotations.mjs");
+ assert.ok(tools.length>10);
+ for(const tool of tools){
+  assert.notEqual(toolAnnotations[tool.name],undefined,tool.name+" is in the reviewed table");
+  assert.deepEqual(tool.annotations,toolAnnotations[tool.name],tool.name+" is annotated from the reviewed table");
+ }
+});

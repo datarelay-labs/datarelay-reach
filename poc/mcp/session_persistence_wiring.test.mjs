@@ -257,3 +257,19 @@ test("a registered route reporting AUTH_REQUIRED stops later snapshots even whil
  assert.deepEqual(f.saves,[f.first.site_id]);
  assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
 });
+
+test("every site closure leaves a fixed-vocabulary diagnostic naming why it closed (capacity, idle, shutdown)",async t=>{
+ const f=await setup(t,{periodicMs:60000});
+ const workspace=f.build({capacity:1});
+ const first=await begin(f,workspace,f.first,fake());
+ assert.equal(await first.handBack(),true);
+ const second=await begin(f,workspace,f.second,fake());
+ assert.equal(await second.handBack(),true);
+ await workspace.nativeEnded(workspace.resolve(f.second.site_id,undefined,false).site,"idle");
+ await workspace.close();
+ const closed=f.diagnostics.filter(event=>String(event.outcome).startsWith("CLOSED_"));
+ assert.deepEqual(closed.map(event=>[event.outcome,event.site_id]),[
+  ["CLOSED_CAPACITY",f.first.site_id],["CLOSED_IDLE",f.second.site_id]],"the evicted site says capacity, the idle one says idle");
+ for(const event of closed)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ assert.equal(JSON.stringify(closed).includes(secret),false);
+});

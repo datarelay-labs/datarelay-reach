@@ -14,6 +14,7 @@ function resourceUrl(s){
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
+const MAX_SPENT_PER_GRANT=4096;
 export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
  const target=resourceUrl(resource);
  if(typeof allowReplacement!=="boolean"||typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
@@ -138,7 +139,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      try{
        const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(v.owner,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
        if(valid!==true||closed||controller.signal.aborted||v.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
-       const g={id:v.owner,client:v.client,expires:now()+grantTtlSeconds,hard:now()+maxGrantLifetimeSeconds,rotations:0};grants.set(g.id,g);
+       const g={id:v.owner,client:v.client,expires:now()+grantTtlSeconds,hard:now()+maxGrantLifetimeSeconds};grants.set(g.id,g);
        const result=issue(g);issued=true;return copyResult(result);
      }finally{clearTimeout(timer);try{if(!issued){controller.abort();await flight.abandon();}}finally{exchangeFlights.delete(v.owner);exchanging--;}}
    },
@@ -159,10 +160,15 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      }
      const v=refresh.get(hash),g=v&&grants.get(v.owner);
      if(!v||!g||g.invalidated===true||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
-     if(g.rotations>=64){await revoke(g.id,"rotation_limit");throw new InvalidGrantError("New authorization required");}
+     // How many calls a client makes is not a lifetime: a client may refresh before every tool call. A grant ends only by
+     // time (sliding idle limit, absolute lifetime), by a client or security revoke, or by a failed native proof.
      // Consume before awaiting proof. A different, later use of this token revokes the grant, and a late
      // successful proof cannot resurrect it.
-     g.rotations++;refresh.delete(hash);
+     refresh.delete(hash);
+     // Replay detection needs the spent tokens, so their number must stay bounded however often a client refreshes.
+     // Trade-off: a token older than the newest 4096 rotations is still refused, but no longer revokes the grant.
+     (g.spentKeys??=[]).push(hash);
+     if(g.spentKeys.length>MAX_SPENT_PER_GRANT)spent.delete(g.spentKeys.shift());
      const record={...v,at:clock(),result:null,flight:null};spent.set(hash,record);
      // Requests already in flight on the previous access token may finish; they do not outlive a short grace.
      const grace=now()+accessGraceSeconds;

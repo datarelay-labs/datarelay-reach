@@ -1,0 +1,66 @@
+// Reviewed MCP tool annotations (MCP 2025-03-26 ToolAnnotations). Clients may use them to decide which calls need a
+// person's approval, so each value describes what the tool can really do. A tool is read-only only when it changes
+// nothing in the browser, the registry or the artifact store. Anything that clicks, types, submits, navigates, ends a
+// session or can replace one is marked as changing things; anything not listed here is left unannotated, which the
+// protocol treats as "not read-only, may be destructive".
+const entry=(title,readOnlyHint,destructiveHint,idempotentHint,openWorldHint)=>
+ Object.freeze({title,readOnlyHint,destructiveHint,idempotentHint,openWorldHint});
+
+export const toolAnnotations=Object.freeze({
+ // Read the current page, the registry or stored artifacts.
+ auth_status:entry("Check sign-in status",true,false,true,false),
+ site_list:entry("List sites",true,false,true,false),
+ artifact_list:entry("List captures and files",true,false,true,false),
+ artifact_fetch:entry("Fetch a stored file",true,false,true,false),
+ artifact_view:entry("View a stored capture",true,false,true,false),
+ browser_snapshot:entry("Inspect the page",true,false,true,true),
+ browser_observe:entry("Observe the page",true,false,true,true),
+ browser_inspect_ref:entry("Inspect an element",true,false,true,true),
+ browser_preview:entry("Preview the page",true,false,true,true),
+ browser_ready:entry("Wait for the page to settle",true,false,true,true),
+ // Reviewed DP tools: native readbacks of one tenant.
+ browser_inspect_object:entry("Read a Case, Alert or Dashboard",true,false,true,true),
+ browser_search_events:entry("Search events",true,false,true,true),
+ browser_count_events:entry("Count events",true,false,true,true),
+ browser_preview_query:entry("Preview a saved query",true,false,true,true),
+ browser_post_install_audit:entry("Read installation state",true,false,true,true),
+ browser_wait:entry("Wait for a control",true,false,true,true),
+ // Change state but only add or move: nothing the person had is removed. Navigating or capturing is not marked destructive:
+ // a page is opened or an image stored, and what a site does on a plain GET is outside this server's control; every click,
+ // fill or submit goes through the destructive act/batch tools below.
+ browser_navigate:entry("Open a page",false,false,false,true),
+ browser_scroll:entry("Scroll the page",false,false,false,true),
+ browser_capture:entry("Capture the page",false,false,false,true),
+ file_put:entry("Stage a file for upload",false,false,false,false),
+ site_add:entry("Register a site",false,false,false,false),
+ // Reviewed DP tools that change only page state within the reviewed surfaces.
+ browser_select:entry("Select a reviewed tab",false,false,true,true),
+ browser_hover:entry("Hover a reviewed control",false,false,true,true),
+ browser_fill:entry("Fill the Content Search field",false,false,true,true),
+ browser_search:entry("Run Content Search",false,false,false,true),
+ // Operate the real page or session: a click or fill can submit, delete or send; closing ends a session.
+ browser_act_ref:entry("Operate an element",false,true,false,true),
+ browser_act_point:entry("Operate a point on the page",false,true,false,true),
+ browser_batch:entry("Run page steps",false,true,false,true),
+ browser_click:entry("Click a reviewed control",false,true,false,true),
+ browser_keypress:entry("Send a reviewed key",false,true,false,true),
+ // authenticate can also be called with signed_out:true, which deletes the saved session of that site.
+ authenticate:entry("Check or reset sign-in",false,true,true,false),
+ site_login:entry("Sign in to a site",false,true,true,true),
+ site_update:entry("Change a site registration",false,true,true,false),
+ site_close:entry("Close a site session",false,true,true,false),
+ site_remove:entry("Remove a site",false,true,true,false),
+ logout:entry("Log out",false,true,true,false),
+ // Native product operations.
+ search_operations:entry("Search operations",true,false,true,false),
+ describe_operation:entry("Describe an operation",true,false,true,false),
+ // Promoted Native operations include effect:"write" ones, so the tool as a whole cannot be called read-only.
+ execute_operation:entry("Execute an operation",false,true,false,true)
+});
+
+export function annotateTools(tools){
+ return tools.map(tool=>{
+  const annotations=Object.hasOwn(toolAnnotations,tool.name)?toolAnnotations[tool.name]:undefined;
+  return annotations?{...tool,annotations}:tool;
+ });
+}

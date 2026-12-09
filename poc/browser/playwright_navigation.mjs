@@ -891,10 +891,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const box=node.getBoundingClientRect();
           return box.width>0&&box.height>0&&box.left<innerWidth&&box.right>0&&box.top<innerHeight&&box.bottom>0;
         })))return {status:"OUTCOME_UNVERIFIED"};
-        if(kind==="fill"&&(!await element.evaluate((node,expected)=>{
-          if(node.isContentEditable)return node.textContent===expected;
-          return (node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement)&&node.value===expected;
-        },input.text)||!await stillCurrent()))return {status:"OUTCOME_UNVERIFIED"};
+        if(kind==="fill"){
+          // A rich-text field stores a typed space as a no-break space, so a trailing or doubled space never reads back
+          // as typed. Compare the characters, not that substitution. The facts carry no field content.
+          const filled=await element.evaluate((node,expected)=>{
+            const plain=text=>text.replace(/\u00a0/g," ");
+            if(node.isContentEditable)return {rich:true,match:plain(node.textContent)===plain(expected)};
+            return {rich:false,match:(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement)&&node.value===expected};
+          },input.text).catch(()=>null);
+          if(!filled?.match||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED",
+            ...(filled&&!reviewedProduct?{data:{outcome_facts:{value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field"}}}:{})};
+        }
         if(kind==="check"&&await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};
         const outcome=(["click","dblclick","contextclick","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
           kind==="scroll"?"IN_VIEW":(["fill","type","slide"].includes(kind))?"VALUE_CONFIRMED":kind==="check"?"STATE_CONFIRMED":

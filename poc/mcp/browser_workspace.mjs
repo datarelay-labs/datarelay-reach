@@ -102,12 +102,17 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    state:site.phase==="ai"?"ready":site.reason??site.phase,
    page_ids:site.phase==="ai"&&!suspended?[...pages(site).keys()]:[]});
  function sweep(){for(const [id,entry] of retired)if(entry.expires<=now())retired.delete(id);}
- function closeSite(site,reason="closed_error"){
+ // Why a working session ended, as a fixed vocabulary: the end of a session was otherwise invisible in the journal.
+ const closeOutcomes={closed_idle:"CLOSED_IDLE",closed_expired:"CLOSED_EXPIRED",closed_revoked:"CLOSED_REVOKED",closed_logout:"CLOSED_LOGOUT",
+   closed_error:"CLOSED_ERROR",shutdown:"CLOSED_SHUTDOWN",disconnected:"CLOSED_DISCONNECTED"};
+ const closeOutcome=(reason,cause)=>cause==="capacity"?"CLOSED_CAPACITY":cause==="request_ttl"?"CLOSED_REQUEST_TTL":closeOutcomes[reason]??"CLOSED_OTHER";
+ function closeSite(site,reason="closed_error",cause=null){
    site.reason??=reason;
    if(registry&&site.reason==="closed_expired")expired.add(site.id);
    const drop=!!store&&site.profile?.site_id&&["closed_revoked","closed_logout","closed_expired"].includes(reason);
    const deletion=drop?discard(site):null;
    if(site.cleanup)return deletion?Promise.all([site.cleanup,deletion]).then(results=>results.every(Boolean)):site.cleanup;
+   note(site,closeOutcome(reason,cause));
    const save=!!store&&site.profile?.site_id&&site.phase==="ai"&&["closed_idle","shutdown","disconnected"].includes(reason)&&
      !(reason==="closed_idle"&&site.idleCaptured);
 
@@ -158,7 +163,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    site.skipRestore=skipRestore;
    const ticket=randomUUID();
    site.request={ticket,expires:now()+requestTtlMs};
-   site.timer=setTimeout(()=>void closeSite(site),requestTtlMs);
+   site.timer=setTimeout(()=>void closeSite(site,undefined,"request_ttl"),requestTtlMs);
    site.timer.unref();
    const url=new URL("/native-login/site-add",resource);
    url.searchParams.set("request",ticket);
@@ -169,7 +174,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(closed||suspended||confirmedMember!==member||typeof request!=="string")return null;
    const site=[...sites.values()].find(s=>s.request?.ticket===request);
    if(!site)return null;
-   if(site.request.expires<=now()){void closeSite(site);return null;}
+   if(site.request.expires<=now()){void closeSite(site,undefined,"request_ttl");return null;}
    return site;
  }
  // Batch 4 calls this only after trusted member sign-in and destination approval.
@@ -282,7 +287,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(!evict)return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
      const idle=[...sites.values()].filter(candidate=>candidate.phase==="ai"&&!candidate.operations.size)
        .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
-     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle","capacity")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
      return activateSite(id);
    }
    const saved=store&&prepareRegistered&&!reason?await loadSnapshot({id,profile:record}):null;
@@ -318,7 +323,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(sites.size>=capacity){
      const idle=[...sites.values()].filter(site=>site.phase==="ai"&&!site.operations.size)
        .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
-     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle","capacity")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
    }
    if(closed||suspended)return {status:"AUTH_REQUIRED"};
    const secondary=[...sites.values()].some(site=>!site.secondary);

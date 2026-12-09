@@ -5,6 +5,7 @@ import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/f
 // Private in-process SDK feasibility probe. No listener or session export.
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
+import {annotateTools} from "./tool_annotations.mjs";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {browserRoute,browserTools,routedBrowserTool,unionBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
 import {publicWebUrl} from "../browser/same_site.mjs";
@@ -431,7 +432,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    server.setRequestHandler(ReadResourceRequestSchema,handlers.readResource);
  }
  server.setRequestHandler(ListToolsRequestSchema,async()=>{
-   const tools=await (handlers.listTools?.()??listed);
+   const tools=annotateTools(await (handlers.listTools?.()??listed));
    try{
      const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
      onToolsListed({digest:digest(tools).slice(0,16),tools:tools.map(tool=>({name:tool.name,digest:digest([tool.description,tool.inputSchema]).slice(0,10)}))});

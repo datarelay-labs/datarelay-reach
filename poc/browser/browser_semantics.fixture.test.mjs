@@ -1332,3 +1332,30 @@ test("F5 ordinary page with rotating ad frames stays observable; credential fram
    }
  }finally{await browser.close();}
 });
+
+test("filling a rich-text field (contenteditable, as in webmail bodies) with doubled or trailing spaces is confirmed, and a page that rewrites it is not",{timeout:30000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+   const body=`<main><h1>Compose</h1><div role="textbox" aria-label="Message body" contenteditable="true" style="min-height:3em;border:1px solid"></div>
+<input aria-label="Subject"></main>`;
+   await context.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
+   const page=await context.newPage();
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+   await page.goto(origin+"/compose");
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK",JSON.stringify(observed));
+   const field=observed.data.items.find(item=>item.name==="Message body");
+   assert.ok(field,"the rich-text field is observed: "+JSON.stringify(observed.data.items.map(item=>[item.role,item.name])));
+   for(const text of ["single line","two  spaces and a trailing space ","Hello, world."]){
+     const result=await ui.act_ref({kind:"fill",revision:observed.data.revision,ref:field.ref,text});
+     assert.equal(result.status,"OK",JSON.stringify(text)+" "+JSON.stringify(result));
+     assert.equal(result.data.outcome,"VALUE_CONFIRMED");
+   }
+   // A page that rewrites what was typed is still reported as unverified.
+   await page.getByRole("textbox",{name:"Message body"}).evaluate(node=>{node.addEventListener("input",()=>{node.textContent="rewritten by the page";});});
+   const rewritten=await ui.act_ref({kind:"fill",revision:observed.data.revision,ref:field.ref,text:"expected text"});
+   assert.equal(rewritten.status,"OUTCOME_UNVERIFIED");
+   assert.deepEqual(rewritten.data.outcome_facts,{value_confirmed:false,field_kind:"rich_text"},"the facts name the field kind and never its content");
+ }finally{await browser.close();}
+});

@@ -1,3 +1,4 @@
+import {toolAnnotations} from "./tool_annotations.mjs";
 import {createSessionArtifacts} from "../browser/session_artifacts.mjs";
 import {fileLimits} from "../browser/file_spool.mjs";
 import {test} from "node:test";
@@ -328,8 +329,13 @@ test("universal listing is product-agnostic and the reviewed listing preserves t
    const {tools}=await client.listTools();
    if(policyProfile==="reviewed"){
     // Ordered reviewed catalog, including the D5 input constraints.
-    assert.equal(createHash("sha256").update(JSON.stringify(tools)).digest("hex"),
+    // Annotations are reviewed separately (tool_annotations.test.mjs); the pinned catalog is everything else.
+    assert.equal(createHash("sha256").update(JSON.stringify(tools.map(({annotations,...tool})=>tool))).digest("hex"),
       "e12fd379da81f1dc94070597224aac3cea1fe77d62878ad90e88580eef2eddd7");
+    for(const tool of tools){
+     assert.notEqual(toolAnnotations[tool.name],undefined,tool.name+" is in the reviewed table");
+     assert.deepEqual(tool.annotations,toolAnnotations[tool.name],tool.name);
+    }
    }else{
     assert.deepEqual(tools.map(tool=>tool.name),["auth_status","authenticate","logout","artifact_fetch","artifact_view",
       "browser_snapshot","browser_observe","browser_inspect_ref","browser_act_ref","browser_act_point","browser_navigate","browser_ready",
