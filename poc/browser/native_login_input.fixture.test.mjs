@@ -2,6 +2,7 @@
 // form (synthetic values only); a second real browser acts as the human using the shipped viewer. The viewer must
 // carry what a person actually does: click a field, type, paste, Backspace, Tab, Enter, non-Latin text, and a
 // verification code that moves from box to box. Nothing here talks to a real DP.
+import {waitForSettledViewer} from "./viewer_settle.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
@@ -71,6 +72,7 @@ test("a person can sign in and enter a verification code through the shipped vie
   await view.goto(origin+"/native-login/"+lease.id+"/");
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:15000});
   assert.equal(await view.evaluate(()=>devicePixelRatio),2);
+  await waitForSettledViewer(view,product);
 
   // Click on the product's field as it appears in the viewer.
   const remotePoint=async selector=>{

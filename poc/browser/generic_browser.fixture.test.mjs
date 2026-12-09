@@ -1,3 +1,4 @@
+import {waitForSettledViewer} from "./viewer_settle.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 // G02-G05: Generic Browser Core against an independent web application that has no product adapter. Two revisions of
 // the same application (different routes, resource names, labels and API paths) are served by the test; the product
@@ -241,6 +242,7 @@ for(const revision of ["a","b"]){
    const view=await human.newPage();
    await view.goto(origin+"/native-login/"+lease.id+"/");
    await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:20000});
+   await waitForSettledViewer(view,session.page);
    const box=await session.page.locator("#f").boundingBox(),shot=await view.evaluate(()=>{const r=document.getElementById("screen").getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height};});
    const size=session.page.viewportSize();
    const x=shot.left+(box.x+box.width/2)*shot.width/size.width,y=shot.top+(box.y+box.height/2)*shot.height/size.height;

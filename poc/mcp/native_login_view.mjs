@@ -104,6 +104,7 @@ let pointerTimer, recentPoint, pointerEpoch = 0;
 let failedInputs = 0, acknowledgedFailures = 0;
 const flushLimitMs = 30000;
 let nextFrame, rendering = false;
+let viewportTimer, lastViewport = "", viewportBlockedUntil = 0;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
   "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
@@ -116,8 +117,33 @@ function fit() {
   if (!width || !height) return;
   screen.style.width = Math.max(1,Math.floor(Math.min(width,height * geometry.width / geometry.height))) + "px";
 }
-window.addEventListener("resize",fit);
-if (typeof ResizeObserver !== "undefined") new ResizeObserver(fit).observe(stage);
+// While the person holds control the browser takes the size of this window in device pixels, so the picture is shown
+// pixel for pixel instead of a smaller one stretched. The server bounds the size and restores the original on hand-back.
+function desiredViewport() {
+  const ratio = window.devicePixelRatio || 1;
+  return {width:Math.round(stage.clientWidth * ratio),height:Math.round(stage.clientHeight * ratio)};
+}
+function scheduleViewport() {
+  if (stopped || returning || switching || viewportTimer || !stage.clientWidth || !stage.clientHeight) return;
+  const want = desiredViewport();
+  if (want.width + "x" + want.height === lastViewport || Date.now() < viewportBlockedUntil) return;
+  viewportTimer = setTimeout(async () => {
+    viewportTimer = null;
+    if (stopped || returning || switching) return;
+    const now = desiredViewport();
+    const key = now.width + "x" + now.height;
+    if (key === lastViewport) return;
+    lastViewport = key;
+    try {
+      const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(now)});
+      // 422: this browser has no adjustable viewport; 404: the sign-in ended. Anything else (busy, rejected) is tried again.
+      if (!response.ok && response.status !== 422 && response.status !== 404) { lastViewport = ""; viewportBlockedUntil = Date.now() + 3000; }
+    } catch { lastViewport = ""; viewportBlockedUntil = Date.now() + 3000; }
+  },250);
+}
+function resized() { fit(); scheduleViewport(); }
+window.addEventListener("resize",resized);
+if (typeof ResizeObserver !== "undefined") new ResizeObserver(resized).observe(stage);
 function notice(title,text) {
   bar.hidden = true;
   document.getElementById("work").hidden = true;
@@ -161,6 +187,7 @@ async function paintFrames() {
       screen = image;
       geometry = {width,height};
       fit();
+      scheduleViewport();
       if (frameUrl) URL.revokeObjectURL(frameUrl);
       frameUrl = url;
       if (stream && !request.paintReported) {
@@ -330,7 +357,8 @@ function sourcePoint(event) {
   const rawY = Math.floor((event.clientY - bounds.top) * geometry.height / bounds.height);
   const x = Math.min(geometry.width - 1,Math.max(0,rawX));
   const y = Math.min(geometry.height - 1,Math.max(0,rawY));
-  return {x,y};
+  // The size of the picture the person clicked on; the server refuses it if the browser has been resized since.
+  return {x,y,w:geometry.width,h:geometry.height};
 }
 function clearPointer() {
   clearTimeout(pointerTimer);
@@ -421,6 +449,7 @@ tabs?.addEventListener("change",async()=>{
     const response = await fetch("switch",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({id})});
     if (!response.ok) status.textContent = "The sign-in tab could not be selected.";
+    else lastViewport = "";
   } catch { status.textContent = "The sign-in tab could not be selected."; }
   finally {
     switching = tabs.disabled = false;

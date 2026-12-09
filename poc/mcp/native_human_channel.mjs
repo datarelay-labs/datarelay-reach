@@ -7,6 +7,10 @@ import {randomUUID} from "node:crypto";
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const refusedInput=Symbol("refused viewer input");
 const frameLimit=4*1024*1024, inputLimit=32;
+// The person's window sets the browser viewport while they hold control; never smaller than a desktop layout, never beyond QHD.
+const viewportMin={width:1024,height:576}, viewportMax={width:2560,height:1440};
+// The engine encodes frames in even pixels; an even viewport keeps every frame exactly as large as the viewport.
+const between=(value,low,high)=>{const bounded=Math.min(high,Math.max(low,value));return bounded-bounded%2;};
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
   "ArrowUp","ArrowDown","Home","End","Space","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
 const cursorStyle=new Set(["text","pointer","wait","not-allowed","crosshair","grab"]);
@@ -42,12 +46,25 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    entry.availability.abort();
    entry.untrack?.();
    let deadline;
-   const drained=entry.inputTail.then(()=>entry.stream?.stop()).then(()=>!entry.streamFailure,()=>false);
+   // The AI gets its viewport back even when the stream could not be stopped cleanly; hand-back then still reports the failure.
+   const drained=entry.inputTail.then(()=>entry.stream?.stop()).then(()=>true,()=>false)
+     .then(async stopped=>{await restoreViewports(entry);return stopped&&!entry.streamFailure&&!entry.viewportFailure;})
+     .catch(()=>false);
    entry.closing=Promise.race([drained,new Promise(resolve=>{
      deadline=setTimeout(()=>resolve(false),5000);
      deadline.unref?.();
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
+ }
+ // The AI works at the viewport it had before the person's window resized it; give that back before hand-back is verified.
+ async function restoreViewports(entry){
+   for(const [page,original] of entry.resized){
+     entry.resized.delete(page);
+     try{
+       const current=page.viewportSize?.();
+       if(current?.width!==original.width||current?.height!==original.height)await page.setViewportSize(original);
+     }catch{if(!page.isClosed?.())entry.viewportFailure=true;}
+   }
  }
  function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,secondary=false,generic=false,origin:siteOrigin=null}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
@@ -56,7 +73,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       (cancelSignIn!==null&&typeof cancelSignIn!=="function")||
       (siteOrigin!==null&&!(typeof siteOrigin==="string"&&/^https:\/\/[A-Za-z0-9.:\[\]-]{1,255}$/u.test(siteOrigin))))throw Error("Trusted human lease required");
    const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,siteOrigin,
-     availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
+     availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null,resized:new Map(),viewportFailure:false};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
      entry.epoch++;
@@ -272,6 +289,30 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    try{return res.sendStatus(task&&await task?204:409);}
    catch{return res.sendStatus(502);}
  });
+ router.post("/:id/viewport",async(req,res)=>{
+   const entry=res.locals.human,input=req.body;
+   if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
+   if(!exact(input,["width","height"])||![input.width,input.height].every(Number.isSafeInteger)||input.width<1||input.height<1)
+     return res.sendStatus(422);
+   const target={width:between(input.width,viewportMin.width,viewportMax.width),height:between(input.height,viewportMin.height,viewportMax.height)};
+   try{
+     const task=queueInput(entry,async()=>{
+       const page=entry.selected?.page??entry.page,current=page.viewportSize?.();
+       if(!current||typeof page.setViewportSize!=="function")return false;
+       if(current.width===target.width&&current.height===target.height)return true;
+       if(!entry.resized.has(page))entry.resized.set(page,{width:current.width,height:current.height});
+       await page.setViewportSize(target);
+       note("viewport_resized",target);
+       // The running stream was sized for the old viewport; the viewer reconnects to one that carries the new pixels.
+       await entry.stream?.stop();
+       return true;
+     });
+     if(!task)return res.sendStatus(409);
+     const applied=await task;
+     if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+     return res.sendStatus(applied?204:422);
+   }catch{return res.sendStatus(502);}
+ });
  router.post("/:id/input",async(req,res)=>{
    const entry=res.locals.human,input=req.body;
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
@@ -279,10 +320,18 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const page=selected?.page??entry.page,view=page.viewportSize();
    if(!view)return res.sendStatus(422);
    let invoke;
-   const point=exact(input,["kind","x","y"])&&[input.x,input.y].every(Number.isSafeInteger)&&
+   // A point may carry the picture size the person clicked on; a picture taken before a resize must not land elsewhere.
+   const sized=exact(input,["kind","x","y","w","h"])&&[input.w,input.h].every(Number.isSafeInteger);
+   const point=(exact(input,["kind","x","y"])||sized)&&[input.x,input.y].every(Number.isSafeInteger)&&
       input.x>=0&&input.y>=0&&input.x<view.width&&input.y<view.height;
-   if(point&&input.kind==="click")invoke=()=>page.mouse.click(input.x,input.y);
+   const stale=()=>{
+     if(!sized)return false;
+     const now=page.viewportSize();
+     return now?.width!==input.w||now?.height!==input.h;
+   };
+   if(point&&input.kind==="click")invoke=()=>stale()?refusedInput:page.mouse.click(input.x,input.y);
    if(point&&input.kind==="move")invoke=async()=>{
+     if(stale())return refusedInput;
      await page.mouse.move(input.x,input.y);
      const cursor=await page.evaluate(({x,y})=>{
        const element=document.elementFromPoint(x,y);

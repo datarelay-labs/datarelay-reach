@@ -366,3 +366,87 @@ test("the sign-in screencast is requested at the page's own viewport pixels, not
    assert.equal(typeof options[0].onFrame,"function");
  }finally{controller.abort();await new Promise(resolve=>listener.close(resolve));}
 });
+
+async function viewportFixture(t,{viewport={width:1280,height:720},returnControl}={}){
+ const origin="https://fixture.invalid";
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const state={view:{...viewport},sizes:[],casts:[],stops:0,clicks:[]};
+ const page={viewportSize:()=>({...state.view}),setViewportSize:async size=>{state.sizes.push({...size});state.view={...size};},
+   screencast:{start:async request=>{state.casts.push(request.size);request.onFrame({data:jpeg,viewportWidth:state.view.width,viewportHeight:state.view.height});},
+     stop:async()=>{state.stops++;if(state.failStop)throw Error("screencast stop failed");}},
+   mouse:{click:async(x,y)=>{state.clicks.push([x,y]);},move:async()=>{},wheel:async()=>{}},evaluate:async()=>null,keyboard:{press:async()=>{},type:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>true,loadIssue:()=>true,
+   returnControl:returnControl?()=>returnControl(state):async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+ t.after(async()=>{controller.abort();await new Promise(resolve=>listener.close(resolve));});
+ const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id;
+ const post=(route,body,source=origin)=>fetch(url+"/"+route,{method:"POST",
+   headers:{"x-fixture-owner":"owner-a",origin:source,"content-type":"application/json"},body:JSON.stringify(body)});
+ const stream=async()=>{const response=await fetch(url+"/stream",{headers:{"x-fixture-owner":"owner-a"}});
+   assert.equal(response.status,200);await response.body.getReader().read();return response;};
+ return {state,post,stream,origin};
+}
+
+test("the viewer can ask for a larger browser viewport, which is bounded, applied once and restored before hand-back",async t=>{
+ const seen=[];
+ const h=await viewportFixture(t,{returnControl:async state=>{seen.push({...state.view});return true;}});
+ await h.stream();
+ assert.deepEqual(h.state.casts,[{width:1280,height:720}]);
+ assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
+ assert.deepEqual(h.state.sizes,[{width:1920,height:1080}],"the page is resized to the person's window");
+ assert.ok(h.state.stops>=1,"the old stream ends so the next frames carry the new pixels");
+ assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
+ assert.equal(h.state.sizes.length,1,"the same size is not applied twice");
+ assert.equal((await h.post("viewport",{width:9000,height:9000})).status,204);
+ assert.deepEqual(h.state.sizes.at(-1),{width:2560,height:1440},"never beyond QHD");
+ assert.equal((await h.post("viewport",{width:1921,height:971})).status,204);
+ assert.deepEqual(h.state.sizes.at(-1),{width:1920,height:970},"even pixels, so frames are exactly viewport-sized");
+ assert.equal((await h.post("viewport",{width:200,height:100})).status,204);
+ assert.deepEqual(h.state.sizes.at(-1),{width:1024,height:576},"never below the smallest desktop layout");
+ for(const bad of [{width:"1920",height:1080},{width:1920.5,height:1080},{width:1920},{width:1920,height:1080,extra:1},{width:-1,height:5}])
+   assert.equal((await h.post("viewport",bad)).status,422,JSON.stringify(bad));
+ assert.equal((await h.post("viewport",{width:1920,height:1080},"https://evil.invalid")).status,403);
+ const before=h.state.sizes.length;
+ assert.equal((await h.post("return",{})).status,204);
+ assert.deepEqual(h.state.sizes.at(-1),{width:1280,height:720},"the AI gets its original viewport back");
+ assert.equal(h.state.sizes.length,before+1);
+ assert.deepEqual(seen,[{width:1280,height:720}],"restored before the hand-back is verified");
+});
+
+test("a screencast that cannot stop still gives the AI its viewport back, and hand-back is refused",async t=>{
+ let handedBack=0;
+ const h=await viewportFixture(t,{returnControl:async()=>{handedBack++;return true;}});
+ await h.stream();
+ assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
+ assert.deepEqual(h.state.view,{width:1920,height:1080});
+ await h.stream(); // the viewer reconnects with frames at the new size
+ h.state.failStop=true;
+ const result=await h.post("return",{});
+ assert.notEqual(result.status,204,"a stream that did not stop cleanly is not a verified hand-back");
+ assert.deepEqual(h.state.view,{width:1280,height:720},"the AI never keeps working on the person's large viewport");
+});
+
+test("a viewer that never resized leaves the page viewport alone",async t=>{
+ const h=await viewportFixture(t);
+ await h.stream();
+ assert.equal((await h.post("return",{})).status,204);
+ assert.deepEqual(h.state.sizes,[]);
+});
+
+test("a click carries the geometry the person saw, and one from a stale geometry is refused",async t=>{
+ const h=await viewportFixture(t);
+ await h.stream();
+ assert.equal((await h.post("input",{kind:"click",x:600,y:300,w:1280,h:720})).status,204);
+ assert.deepEqual(h.state.clicks,[[600,300]]);
+ assert.equal((await h.post("input",{kind:"click",x:600,y:300})).status,204,"clients without geometry keep working");
+ assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
+ assert.equal((await h.post("input",{kind:"click",x:600,y:300,w:1280,h:720})).status,409,"the picture was taken at 1280x720");
+ assert.equal(h.state.clicks.length,2,"no click landed at the wrong place");
+ assert.equal((await h.post("input",{kind:"click",x:1500,y:900,w:1920,h:1080})).status,204);
+ assert.deepEqual(h.state.clicks.at(-1),[1500,900]);
+ assert.equal((await h.post("input",{kind:"move",x:5,y:5,w:1280,h:720})).status,409);
+});

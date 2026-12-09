@@ -6,6 +6,7 @@
 // cannot open a login viewer) and that each unverifiable hand-back is refused with
 // full cleanup. The synthetic DPs cannot satisfy the production identity proof, so a
 // real DP login is NOT exercised here.
+import {waitForSettledPicture} from "./viewer_settle.mjs";
 import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -1326,6 +1327,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     const accounts=byDp(state.label);
     const index=accounts.findIndex(user=>user.account===state.account);
     const screen=state.console.locator("#screen");
+    await waitForSettledPicture(state.console);
     const box=await screen.boundingBox();
     const inputStarted=performance.now();
     await screen.click({position:{x:Math.floor(box.width/2),y:Math.floor(box.height*(index+0.5)/accounts.length)}});
@@ -1400,9 +1402,10 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
     };
     const submit=async (value,state=a)=>{
      const screen=state.console.locator("#screen");
-     const {width,height}=await screen.evaluate(img=>({width:img.clientWidth,height:img.clientHeight}));
-     // The frame is a downscaled capture of a 1280x720 page, so aim by page position: the fixture input centre is at (106,90).
-     await screen.click({position:{x:106*width/1280,y:90*height/720}});
+     await waitForSettledPicture(state.console);
+     const {width,height,pageWidth,pageHeight}=await screen.evaluate(img=>({width:img.clientWidth,height:img.clientHeight,pageWidth:img.naturalWidth,pageHeight:img.naturalHeight}));
+     // The picture is the page at the size the viewer asked for, so aim by page position: the fixture input centre is at (106,90).
+     await screen.click({position:{x:106*width/pageWidth,y:90*height/pageHeight}});
      await state.console.keyboard.insertText(value);
      await state.console.keyboard.press("Enter");
     };
