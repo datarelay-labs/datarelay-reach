@@ -66,7 +66,8 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   if(site?.site_id!==siteId)return res.sendStatus(404);
   const activated=await sites.activate(owner.member,siteId);
   if(session(req)?.key!==owner.key)return res.sendStatus(401);
-  if(activated?.auth_state==="ready")return ready(res,site);
+  // A hand-over keeps the site signed in but gives the person the browser: show them the viewer, not "already signed in".
+  if(activated?.auth_state==="ready"&&activated.control!=="human")return ready(res,site);
   if(!activated?.login_url)return page(res,"<h1>Site unavailable</h1><p>"+escape(activated?.status??"CONNECT_VIA_ASSISTANT")+"</p>",409);
   const request=new URL(activated.login_url).searchParams.get("request");
   return request?openTicket(req,res,owner,request):res.redirect(303,activated.login_url);

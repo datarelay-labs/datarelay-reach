@@ -345,7 +345,7 @@ const baseNames = [
   "browser_act_ref", "browser_act_point", "browser_navigate", "browser_ready", "browser_preview",
   "browser_scroll", "browser_capture", "browser_batch", "artifact_list", "file_put"
 ];
-const siteNames = ["site_list", "site_add", "site_update", "site_remove", "site_login", "site_close"];
+const siteNames = ["site_list", "site_add", "site_update", "site_remove", "site_login", "site_close", "site_request_control"];
 const artifactNames = ["logout", "artifact_fetch", "artifact_view"];
 const reviewedPrimaryNames = [
   "auth_status", "authenticate", "logout", "artifact_fetch", "artifact_view",

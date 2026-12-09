@@ -42,6 +42,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  }
  async function markReady(site){
    site.phase="ai";
+   site.handoff=false;
    site.authRequired=false;
    expired.delete(site.id);
    if(!store||!site.profile?.site_id)return;
@@ -236,10 +237,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const site=sites.get(record.site_id);
    const detail=site&&authStatus(site.id);
    const active=!!site&&!["pending","closing","closed"].includes(site.phase);
-   const auth_state=detail?.state==="ready"?"ready":expired.has(record.site_id)?"expired":
+   // Three separate facts. A hand-over of an already signed-in session keeps auth_state "ready"; it only moves control.
+   const handoff=site?.handoff===true&&["human_login","verifying"].includes(site.phase);
+   const auth_state=detail?.state==="ready"||handoff?"ready":expired.has(record.site_id)?"expired":
      detail&&["pending","human_login","verifying"].includes(detail.state)?"login_required":"none";
+   const session_state=active?"open":"none";
+   const control=site?.phase==="ai"?"ai":["human_login","verifying"].includes(site?.phase)?"human":"none";
    const {site_id,alias,origin,kind}=record;
-   return {site_id,alias,origin,kind,auth_state,active,state:auth_state,page_ids:detail?.page_ids??[],
+   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,page_ids:detail?.page_ids??[],
      ...(detail?.login_url?{login_url:detail.login_url}:{})};
  }
  function registeredList(){return registry.list(member).map(registeredStatus);}
@@ -395,10 +400,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      ...(site.phase==="ai"&&state.page_ids.length===0&&site.recoverablePages?.().length?
        {browser_control_available:false,action:"NAVIGATE_TO_APPROVED_SITE"}:{})};
  }
- async function reauthenticate(id){
+ async function reauthenticate(id,{handoff=false}={}){
    const site=sites.get(id);
    if(closed||suspended||site?.phase!=="ai")return authStatus(id);
    site.phase="human_login";
+   site.handoff=handoff;
    const generation=++site.generation;
    const current=phase=>!closed&&!suspended&&site.generation===generation&&site.phase===phase;
    try{
@@ -429,8 +435,29 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
          throw Error("Invalid trusted login link");
        site.loginUrl=target.href;
      }
-   }catch{if(current("human_login"))void closeSite(site);}
+   }catch(error){
+     // A hand-over that never started (a browser action is still running) must not cost the person their session.
+     if(handoff&&current("human_login")&&error?.message==="Native reauthentication unavailable"){
+       site.generation++;site.handoff=false;site.phase="ai";delete site.loginUrl;
+       return {...authStatus(id),handoff_unavailable:true};
+     }
+     if(current("human_login"))void closeSite(site);
+   }
    return authStatus(id);
+ }
+ // The AI asks the person to take over this site's browser: the same session, page and sign-in, nothing re-created.
+ async function requestControl(id){
+   const record=registry.select(member,id).site;
+   const site=sites.get(id);
+   if(closed||suspended||record?.site_id!==id||!site||!["ai","human_login","verifying"].includes(site.phase))
+     return {status:"SESSION_REQUIRED",site_id:id};
+   if(site.phase==="ai"){
+     const outcome=await reauthenticate(id,{handoff:true});
+     if(outcome?.reauthentication_unavailable)return {status:"CONTROL_UNAVAILABLE",site_id:id};
+     if(outcome?.handoff_unavailable)return {status:"BUSY",site_id:id};
+     if(sites.get(id)!==site||site.phase==="ai"||site.phase==="closing")return {status:"SESSION_REQUIRED",site_id:id};
+   }
+   return {status:"OK",...registeredStatus(record)};
  }
  function track(route,call){
    if(!live(route))return null;
@@ -501,6 +528,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      const record=registry.select(member,id).site;
      return record?.site_id===id?registeredStatus(record):null;
    },add:(entries,current)=>registry.add(member,entries,current),
+   requestControl,
    loginLink:id=>new URL("/native-login/site-add?site_id="+encodeURIComponent(id),resource).href,
    // The same origin (and DP account) is one registration: naming a site again reuses it and its working session.
    find:entry=>{

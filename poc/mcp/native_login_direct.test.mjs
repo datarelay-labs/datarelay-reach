@@ -183,7 +183,7 @@ test("the sign-in link stays unusable for a visitor without a member console eve
 async function mcp(t,options){
  const h=await harness(t,options);
  const primary=h.workspace.addPrimary(h.site,Promise.resolve({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
-   reauthenticate:async()=>viewer(7),ui:{snapshot:()=>({status:"OK",data:{}})}}),null,"ai");
+   reauthenticate:options?.reauthenticate??(async()=>viewer(7)),ui:{snapshot:()=>({status:"OK",data:{}})}}),null,"ai");
  const {handlers}=createBrowserMcpServer(null,{workspace:h.workspace,primarySite:primary,policyProfile:"universal",
   browserUi:{snapshot:()=>({status:"OK",data:{}})},browserControlAvailable:()=>true});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
@@ -307,4 +307,71 @@ test("both sign-in viewers identify themselves as ISOC MCP with an inline logo, 
   assert.match(brand,/ISOC MCP/u,"the wordmark text is present");
   assert.doesNotMatch(brand,/https?:|<img|url\(/u,"the logo loads nothing external");
  }
+});
+
+test("a signed-in site hands the same browser to the person and back repeatedly, with sign-in, session and control reported apart",async t=>{
+ const returns=[];
+ let begins=0;
+ const h=await mcp(t,{reauthenticate:async verify=>{begins++;returns.push(verify);return viewer(10+begins);}});
+ const id=h.site.site_id;
+ const listed=async()=>(await h.call("site_list")).sites.find(site=>site.site_id===id);
+ const states=site=>[site.auth_state,site.session_state,site.control];
+ assert.deepEqual(states(await listed()),["ready","open","ai"]);
+ for(let round=1;round<=3;round++){
+  const asked=await h.call("site_request_control",{site_id:id});
+  assert.equal(asked.status,"OK","round "+round);
+  assert.deepEqual(states(asked),["ready","open","human"],"still signed in, same session, now the person's");
+  const link=new URL(asked.control_url);
+  assert.equal(link.pathname,"/native-login/site-add");
+  assert.equal(link.searchParams.get("site_id"),id,"the link opens this site's own viewer");
+  assert.equal((await h.workspace.registered.activate(id)).login_url,viewer(10+round),"following the link reaches the one viewer");
+  assert.equal(asked.login_url,undefined,"a hand-over is not a sign-in");
+  assert.deepEqual(states(await listed()),["ready","open","human"]);
+  const again=await h.call("site_request_control",{site_id:id});
+  assert.equal(again.control_url,asked.control_url,"asking twice returns the same link");
+  assert.equal(begins,round,"no second viewer");
+  const blocked=await h.call("browser_snapshot",{site_id:id});
+  assert.equal(blocked.status,"HUMAN_CONTROL","the AI cannot act while the person has control");
+  assert.equal(blocked.control_url,asked.control_url);
+  assert.equal(await returns[round-1](async()=>true),true,"the person returns control");
+  assert.deepEqual(states(await listed()),["ready","open","ai"],"round "+round);
+  assert.equal((await h.call("browser_snapshot",{site_id:id})).status,"OK","the AI resumes in the same session");
+ }
+});
+
+test("a hand-over that cannot start leaves the site open and under AI control",async t=>{
+ const h=await mcp(t,{reauthenticate:async()=>{throw Error("Native reauthentication unavailable");}});
+ const id=h.site.site_id;
+ const asked=await h.call("site_request_control",{site_id:id});
+ assert.equal(asked.status,"BUSY");
+ const site=(await h.call("site_list")).sites.find(entry=>entry.site_id===id);
+ assert.deepEqual([site.auth_state,site.session_state,site.control],["ready","open","ai"],"nothing was closed or reset");
+ assert.equal((await h.call("browser_snapshot",{site_id:id})).status,"OK");
+});
+
+test("a site with no open browser session is not given a second browser by a control request",async t=>{
+ const h=await mcp(t);
+ const added=await h.call("site_add",{origin:"https://other.example"});
+ assert.equal(added.status,"OK");
+ const asked=await h.call("site_request_control",{site_id:added.site_id});
+ assert.equal(asked.status,"SESSION_REQUIRED");
+ assert.equal(asked.control_url,undefined);
+ const site=(await h.call("site_list")).sites.find(entry=>entry.site_id===added.site_id);
+ assert.equal(site.session_state,"none");
+});
+
+test("the control link of a signed-in site opens the viewer during a hand-over and says signed in again after it returns",async t=>{
+ const returns=[];
+ const h=await mcp(t,{reauthenticate:async verify=>{returns.push(verify);return viewer(20+returns.length);}});
+ const id=h.site.site_id;
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const asked=await h.call("site_request_control",{site_id:id});
+ const link=new URL(asked.control_url);
+ const during=await h.get(link.pathname+link.search,cookie);
+ assert.equal(during.status,303,"the person is sent to the viewer, not told the site is signed in");
+ assert.equal(during.headers.location,viewer(21));
+ assert.equal(await returns[0](async()=>true),true);
+ const after=await h.get(link.pathname+link.search,cookie);
+ assert.equal(after.status,200);
+ assert.match(after.text,/already signed in/iu);
 });

@@ -169,7 +169,8 @@ export const registeredWorkspaceTools=Object.freeze([
  {name:"site_login",description:"Make sure a site is signed in. Name a registered site with site_id, or give an HTTPS origin to register and prepare it in one call. A valid session is reused (auth_state ready, no login_url); otherwise open login_url so the person signs in on the site's own screen, then Return control. Use force only to replace a session that still looks valid.",inputSchema:{type:"object",oneOf:[
    model({site_id:selector,force:{type:"boolean"}},["site_id"]),
    model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text,force:{type:"boolean"}},["origin"])]}},
- {name:"site_close",description:"End a site's working session and retain its registration",inputSchema:model({site_id:selector})}
+ {name:"site_close",description:"End a site's working session and retain its registration",inputSchema:model({site_id:selector})},
+ {name:"site_request_control",description:"Ask the person to take over this site's open browser (for example an extra Windows, MFA or SSO prompt). The same browser, page and sign-in stay and no second browser opens, but element refs, staged uploads and downloads are dropped, so observe again after the person returns control. The AI cannot act meanwhile; the person has the sign-in time limit to return, after which the session ends. Check control in site_list. Not a sign-in.",inputSchema:model({site_id:selector},["site_id"])}
 ]);
 const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);
 export function browserRoute(name){

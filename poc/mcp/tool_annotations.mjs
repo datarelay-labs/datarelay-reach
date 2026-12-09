@@ -33,6 +33,8 @@ export const toolAnnotations=Object.freeze({
  browser_capture:entry("Capture the page",false,false,false,true),
  file_put:entry("Stage a file for upload",false,false,false,false),
  site_add:entry("Register a site",false,false,false,false),
+ // Moves control to the person in the same session; refs and staged files are dropped and the person has a time limit to return.
+ site_request_control:entry("Ask the person to take control",false,false,true,true),
  // Reviewed DP tools that change only page state within the reviewed surfaces.
  browser_select:entry("Select a reviewed tab",false,false,true,true),
  browser_hover:entry("Hover a reviewed control",false,false,true,true),

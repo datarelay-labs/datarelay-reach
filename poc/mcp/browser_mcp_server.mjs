@@ -602,7 +602,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const current=status??registered.status(id);
      if(!current)return {status:"SITE_UNAVAILABLE"};
      const {login_url:_ticket,...rest}=current;
-     return rest.auth_state==="ready"?rest:{...rest,login_url:registered.loginLink(id)};
+     const withControl=rest.control==="human"?{...rest,control_url:registered.loginLink(id)}:rest;
+     return rest.auth_state==="ready"?withControl:{...withControl,login_url:registered.loginLink(id)};
    }
    async function callRegistered(name,args,context){
    if(name==="site_list"){
@@ -658,6 +659,11 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    const current=registered.status(id);
    // Keep the primary connection's wire format until the caller uses workspace routing.
    const implicit=site_id===undefined&&page_id===undefined&&id===primarySite?.id&&!workspace.qualified();
+   if(name==="site_request_control"){
+     if(site_id===undefined||Object.keys(input).length)return toolResult({status:"INVALID_INPUT"});
+     const result=await registered.requestControl(id);
+     return toolResult(result.status==="OK"?{...signInState(id,result),status:"OK"}:result);
+   }
    if(name==="site_update"||name==="site_remove"){
      if(site_id===undefined||name==="site_remove"&&Object.keys(input).length)return toolResult({status:"INVALID_INPUT"});
      const result=await registered.change(id,name==="site_remove"?null:input,{
@@ -697,6 +703,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      return toolResult(["OK","AUTH_REQUIRED"].includes(result.status)?{status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:result.login_url??registered.loginLink(id)}:result);
    }
    const unavailable=()=>toolResult(implicit?{status:"ROUTE_UNAVAILABLE"}:{status:"ROUTE_UNAVAILABLE",site_id:id});
+   if(current.control==="human"&&(kind==="page"||name==="file_put"))
+     return toolResult({status:"HUMAN_CONTROL",...(implicit?{}:{site_id:id}),control_url:registered.loginLink(id)});
    if(current.auth_state!=="ready"){
      if(kind!=="page"||implicit&&primarySite?.reason&&primarySite?.reason!=="closed_expired"&&
         !(workspace.canRestore&&primarySite?.reason==="closed_idle"))

@@ -1747,3 +1747,40 @@ test("G02 T07 registered binding distinguishes mixed settings, dominant login an
    },{registeredSite:true});
  }finally{await app.close();}
 });
+
+test("UB16 a signed-in Chromium session goes to the person and back three times with the same page, URL, state and one sign-in",{timeout:90000},async t=>{
+ const app=await startApp("a",undefined,{signIn:true,host:"127.0.0.1"});
+ let viewer,reauthViewer;
+ const lease={revoke:async()=>true,close:async()=>{}};
+ const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
+  generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:600000,onClosed(){},
+  attachHuman:async options=>{viewer=options;return lease;},
+  attachReauthentication:async options=>{reauthViewer=options;return {...lease,url:"https://service.test/native-login/"+randomUUID()+"/"};}});
+ // The browser goes first: the app server waits for its keep-alive connections.
+ t.after(async()=>{await binding.dispose();await app.close();});
+ const page=viewer.page;
+ await page.locator('input[name="answer"]').fill("fixture-password");
+ await page.getByRole("button",{name:"Continue"}).click();
+ await page.getByRole("heading",{name:"Verification code"}).waitFor();
+ await page.locator('input[name="answer"]').fill("314159");
+ await page.getByRole("button",{name:"Continue"}).click();
+ await page.waitForURL(url=>url.pathname==="/inventory"||url.pathname==="/catalog");
+ assert.equal(await viewer.returnControl(),true);
+ await page.evaluate(()=>{window.__kept="same page";sessionStorage.setItem("kept","yes");});
+ const url=page.url();
+ const contexts=page.context().browser()?.contexts().length;
+ for(let round=1;round<=3;round++){
+  assert.equal(binding.browserControlAvailable(),true,"the AI has control before round "+round);
+  const link=await binding.reauthenticate(async handBack=>handBack());
+  assert.match(link,/\/native-login\//u);
+  assert.equal(binding.browserControlAvailable(),false,"the AI is stopped while the person controls it");
+  assert.equal(reauthViewer.page,page,"the person controls the very same page");
+  await page.evaluate(()=>{window.__manual=(window.__manual??0)+1;});
+  assert.equal(await reauthViewer.returnControl(),true,"round "+round);
+  assert.equal(binding.browserControlAvailable(),true);
+  assert.equal(page.url(),url,"same URL");
+  assert.deepEqual(await page.evaluate(()=>[window.__kept,sessionStorage.getItem("kept"),window.__manual]),["same page","yes",round]);
+  assert.equal(page.context().browser()?.contexts().length,contexts,"no second browser context");
+ }
+ assert.equal(app.state.completedSignIns,1,"nothing was signed in again");
+});
