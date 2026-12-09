@@ -109,6 +109,12 @@ function credentialGeometry(elements,limit){
  });
 }
 
+// The control's own rectangle in the coordinate space credentialGeometry uses (its frame's viewport, rounded).
+function ownRect(element){
+ const {x,y,width,height}=element.getBoundingClientRect();
+ return {x:Math.round(x),y:Math.round(y),width:Math.round(width),height:Math.round(height)};
+}
+
 function changes(previous,next){
  const before=previous.map(item=>JSON.stringify(item)),after=next.map(item=>JSON.stringify(item));
  const common=Math.min(before.length,after.length);
@@ -263,8 +269,62 @@ function fastElementIdentity(element,{selector,generic,link=false}){
 
 const sameMutation=(left,right)=>left&&right&&left.origin===right.origin&&left.count===right.count;
 
+const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed&&!generic,generic,mixed,limit:caps.visited,depth:caps.depth});
+const fieldArgs=candidate=>({...controlValueOptions,candidate});
+const identityArgs=generic=>({selector:credentialFields,generic});
+
+// The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
+// hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
+// of a node do not depend on any other node, so they run ahead of the projection with bounded concurrency while the
+// projection still consumes them one by one in document order. A read the projection reaches before it has started
+// is left to the projection to run itself (nothing ever waits on work that will not happen), and a read that fails
+// resolves to null exactly as the direct read does.
+function createReadAhead(concurrency){
+ const table=new Map(),queue=[];
+ let next=0,running=0,stopped=false;
+ const enqueue=jobs=>{
+  for(const job of jobs){
+   const slot={job,state:"pending",promise:null};
+   let row=table.get(job.node);
+   if(!row)table.set(job.node,row={});
+   row[job.kind]=slot;
+   queue.push(slot);
+  }
+ };
+ const pump=()=>{
+  while(!stopped&&running<concurrency){
+   while(next<queue.length&&queue[next].state!=="pending")next++;
+   if(next>=queue.length)return;
+   const slot=queue[next++];
+   slot.state="running";
+   running++;
+   const work=Promise.resolve().then(()=>slot.job.run()).catch(()=>null);
+   slot.promise=work;
+   work.then(()=>{running--;pump();});
+  }
+ };
+ return {
+  add(jobs){
+   if(stopped)return;
+   enqueue(jobs);
+   pump();
+  },
+  take(node,kind){
+   const slot=table.get(node)?.[kind];
+   if(!slot)return undefined;
+   if(slot.state==="pending"){slot.state="claimed";return undefined;}
+   return slot.state==="running"?slot.promise:undefined;
+  },
+  stop(){stopped=true;}
+ };
+}
+
+const candidateLimit=8;
+
 export function createSemanticObserver(page,approvedFrame=null,universal=false,fileTransfer=false,
- {snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,mainStatus}={}){
+ {snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus}={}){
+ if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
+   throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
    throw Error("Invalid snapshotBudgetMs");
  if(!Number.isInteger(denseNodeThreshold)||denseNodeThreshold<500||denseNodeThreshold>200000)
@@ -353,6 +413,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
 
  async function observe(input,scope,mutationProbe){
    const {view,cursor,revision,ref,offset,table,row_cursor,limit,links}=input;
+   if(view==="target")return locate(input.target,scope);
    if((view==="compact"||view==="interactive")&&cursor===undefined)
      return snapshot(input,scope,mutationProbe);
    const context={observed:scope(),documentEpoch:epoch,expires:Date.now()+caps.ttlMs};
@@ -452,6 +513,100 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      truncated:!data.complete||!!links_truncated,counts:{...counts,characters:total_chars}}};
  }
 
+
+ // Target-specific observation. One control is named by role, exact accessible name, frame and, when the page needs
+ // it, a named container, and the whole of that scope is searched, so the answer does not depend on how large the
+ // page is or on whether a full observation would have been cut off. Exactly one match becomes an ordinary reference
+ // (the same kind a dense projection retains: it pins the element and is proven again at action time, including that
+ // the role and name are still unique). None, or a scope that cannot be proven, returns nothing to act on; several
+ // return a few distinguishable candidates, each of which is a reference too. Nothing is ever chosen among matches.
+ async function locate({role,name,frame:framePath=[],within=null},scope){
+   if(universal)baselineMainDocument(page);
+   const previous=active;
+   active=null;
+   release(previous);
+   const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
+   const isolation=await protectedView();
+   if(isolation.denial)return isolation.denial;
+   const {entries,count}=isolation;
+   const current=()=>epoch===documentEpoch&&sameScope(scope(),observed);
+   // A page that does not answer must not hold the observation: every read is bounded like the projection reads.
+   const bounded=work=>{
+     let timer;
+     return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),caps.timeout);})])
+       .finally(()=>clearTimeout(timer));
+   };
+   const refuse=(status,reason,matches=0,candidates=null)=>({status,data:{reason,revision,matches,
+     ...(candidates?.length?{candidates}:{})}});
+   const entry=entries.find(candidate=>sameScope(candidate.path,framePath));
+   if(!entry||!proofCurrent(entry))return refuse("TARGET_NOT_FOUND","frame_unavailable");
+   let base=entry.frame;
+   if(within){
+     const container=entry.frame.getByRole(within.role,{name:within.name,exact:true});
+     const found=await bounded(container.count());
+     if(found!==1)return refuse(found?"TARGET_AMBIGUOUS":"TARGET_NOT_FOUND",found?"scope_ambiguous":"scope_not_found",found);
+     base=container;
+   }
+   const locator=base.getByRole(role,{name,exact:true});
+   const total=await bounded(locator.count());
+   if(!total)return refuse("TARGET_NOT_FOUND","no_match");
+   let boxes;
+   try{boxes=entry.count?await bounded(entry.locator.evaluateAll(credentialGeometry,caps.nodes)):[];}
+   catch{return isolationUnavailable();}
+   const items=[],refs=new Map();
+   const discard=result=>{
+     release({refs});
+     return result;
+   };
+   try{
+   for(let index=0;index<Math.min(total,candidateLimit);index++){
+     const one=total===1?locator:locator.nth(index);
+     const handle=await one.elementHandle({timeout:caps.timeout}).catch(()=>null);
+     let retained=false;
+     try{
+       if(!handle)continue;
+       // Null for a credential field, anything inside one, and anything hidden: those are never offered.
+       const identity=await bounded(handle.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:role==="link"}))
+         .catch(()=>null);
+       if(!identity)continue;
+       const box=geometry(await handle.boundingBox({timeout:caps.timeout}).catch(()=>null));
+       // The credential rectangles are in the frame's own viewport, so the control is compared in that same space.
+       const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(()=>null):null;
+       if(!box||boxes.length&&(!own||boxes.some(credential=>sameBox(own,credential))))continue;
+       const detail=boxes.length?await bounded(handle.evaluate(readProjection,detailArgs(false,false,true))).catch(()=>null):null;
+       if(detail?.credential||boxes.length&&!detail)continue;
+       // The caller supplies the name, and it was matched exactly: a name that comes from a credential field would
+       // confirm a guess at its value, so such a control is never offered.
+       if(boxes.length&&!detail?.safeName)continue;
+       const field=formFields.has(role)?await bounded(handle.evaluate(readControl,fieldArgs(name))).catch(()=>null):null;
+       const shownName=!formFields.has(role)||field?.name?clean(name):"";
+       const enabled=await bounded(handle.isEnabled()).catch(()=>true);
+       const ref=randomUUID();
+       items.push({role,depth:0,...frameField(entry.path),...(shownName?{name:shownName}:{}),box,
+         ...(field?.value!=null?{value:clean(field.value)}:{}),...(enabled?{}:{disabled:true}),ref});
+       refs.set(ref,{ref:"t"+index,frame:entry.frame,path:entry.path,version:entry.version,role,nameDigest:digest(name),
+         link:role==="link"?linkDigest(identity.href):null,clickable:false,name:shownName,identity:{tag:identity.tag},
+         pinned:handle,locator:one,expectedName:name});
+       retained=true;
+     }finally{if(handle&&!retained)void handle.dispose().catch(()=>{});}
+   }
+   const after=await protectedView();
+   if(after.denial)return discard(after.denial);
+   if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+   if(!stableIsolation(isolation,after))return discard(isolationUnavailable());
+   // The frame that was searched is the frame that is still there, with the same document.
+   if(!sameEntry(entry,after.entries.find(candidate=>candidate.frame===entry.frame)))return discard(isolationUnavailable());
+   }catch(error){release({refs});throw error;}
+   if(!items.length)return discard(refuse("TARGET_NOT_FOUND","no_match"));
+   active={revision,observed,documentEpoch,refs,view:"target",items,frameRefs:new Map(),snapshotMs:0,depthLimit:0,visitLimit:0,
+     dependencies:new Set([entry]),pointFrames:null,binding:null,expires:Date.now()+caps.ttlMs};
+   if(total>1){
+     return {status:"TARGET_AMBIGUOUS",data:{reason:"multiple_matches",revision,matches:items.length,candidates:items}};
+   }
+   return {status:"OK",data:{...observed,revision,view:"target",items,truncated:false,next_cursor:null,matches:1,
+     counts:{items:1,credential_fields:count},credential_fields:count}};
+ }
+
  async function snapshot({view,since},scope,mutationProbe){
    if(universal)baselineMainDocument(page);
    const previous=active;
@@ -540,8 +695,69 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        }
      }
    }
-   let exhausted=false,frameUnavailable=false;
+   let exhausted=false,frameUnavailable=false,ahead=null;
    const frameRefs=new Map();
+   const directRead=async(locator,fn,arg)=>{
+     try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
+   };
+   const resolveFrame=async(ref,frame)=>{
+     const owner=await refLocator(ref,frame).elementHandle({timeout:projectionTimeout()}).catch(()=>null);
+     const child=await owner?.contentFrame().catch(()=>null);
+     await owner?.dispose();
+     return byFrame.get(child);
+   };
+   const frameWithin=(target,path)=>target.path.length===path.length+1&&path.every((index,i)=>target.path[i]===index);
+   // What the projection will do with a node, decided once for the loop and for the read-ahead collector.
+   const nodePlan=(node,validRef)=>{
+     const {role}=node;
+     const generic=universal&&role==="generic"&&node.cursor==="pointer"&&validRef;
+     const actionable=interactive.has(role)||generic;
+     const form=formFields.has(role),box=geometry(node.box);
+     const rawName=typeof node.name==="string"?node.name:"";
+     const eligible=validRef&&box&&rawName.length<=512&&(actionable||captureRoles.has(role));
+     return {generic,actionable,form,box,rawName,eligible};
+   };
+   // Over-approximates the reads the projection of the top document will make (it ignores the seen set and leaves
+   // frame subtrees to direct reads); an unneeded read costs one call, a missed one just runs directly.
+   const collectReads=(nodes,entry,jobs=[],budget={left:visitLimit})=>{
+     if(!Array.isArray(nodes))return jobs;
+     const {path,frame,boxes}=entry;
+     for(const node of nodes){
+       if(!plain(node))continue;
+       if(budget.left--<=0)break;
+       const {role,ref}=node,validRef=typeof ref==="string"&&internalRef.test(ref);
+       if(typeof ref==="string"&&!validRef)continue;
+       if(role==="iframe"){
+         // The owner element and its child frame resolve concurrently with everything else; once known, the reads of
+         // that frame's subtree are queued too. The projection checks the frame again when it reaches the node.
+         if((universal||approvedFrame&&!path.length)&&validRef&&Array.isArray(node.children)){
+           const owner=node;
+           jobs.push({node,kind:"frame",run:async()=>{
+             const target=await resolveFrame(ref,frame)??null;
+             if(target&&frameWithin(target,path))ahead?.add(collectReads(owner.children,target,[],budget));
+             return target;
+           }});
+         }
+         continue;
+       }
+       if(role==="document"){
+         if(path.length)collectReads(node.children,entry,jobs,budget);
+         continue;
+       }
+       if(boxes.some(box=>sameBox(node.box,box)))continue;
+       const {generic,actionable,form,rawName,eligible}=nodePlan(node,validRef);
+       if(validRef&&(generic||roles.has(role))&&(view!=="interactive"||actionable)){
+         const locator=refLocator(ref,frame),unnamed=actionable&&!rawName;
+         if(generic||unnamed||boxes.length)
+           jobs.push({node,kind:"detail",run:()=>directRead(locator,readProjection,detailArgs(unnamed,generic,boxes.length>0))});
+         if(form)jobs.push({node,kind:"field",run:()=>directRead(locator,readControl,fieldArgs(rawName))});
+         if(eligible&&configuredMode!=="snapshot")
+           jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(generic))});
+       }
+       if(!form)collectReads(node.children,entry,jobs,budget);
+     }
+     return jobs;
+   };
    async function project(nodes,entry,depth=0,viewportLocator=null){
      if(!Array.isArray(nodes))return;
      for(const node of nodes){
@@ -561,11 +777,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        }
        if(role==="iframe"){
          if((universal||approvedFrame&&!path.length)&&validRef&&Array.isArray(node.children)){
-           const owner=await refLocator(ref,frame).elementHandle({timeout:projectionTimeout()}).catch(()=>null);
-           const child=await owner?.contentFrame().catch(()=>null);
-           await owner?.dispose();
-           const target=byFrame.get(child);
-           if(!target||target.path.length!==path.length+1||!path.every((index,i)=>target.path[i]===index)){
+           const early=ahead?.take(node,"frame");
+           const target=early!==undefined?await early:await resolveFrame(ref,frame);
+           if(!target||!frameWithin(target,path)){
              if(!universal){frameUnavailable=true;return;}
              continue;
            }
@@ -577,11 +791,8 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
          if(path.length)await project(node.children,entry,depth);
        }else if(!boxes.some(box=>sameBox(node.box,box))){
          const key=refKey(ref,path);
-         const generic=universal&&role==="generic"&&node.cursor==="pointer"&&validRef;
-         const actionable=interactive.has(role)||generic;
-         const form=formFields.has(role),box=geometry(node.box);
-         const rawName=typeof node.name==="string"?node.name:"";
-         const candidate=validRef&&box&&rawName.length<=512&&!seen.has(key)&&(actionable||captureRoles.has(role));
+         const {generic,actionable,form,box,rawName,eligible}=nodePlan(node,validRef);
+         const candidate=eligible&&!seen.has(key);
          if((generic||roles.has(role))&&(view!=="interactive"||actionable)){
            const ariaLocator=validRef?refLocator(ref,frame):null;
            const locator=viewportLocator&&ariaLocator?viewportLocator.and(ariaLocator):ariaLocator;
@@ -591,9 +802,11 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
            // bound keeps a busy page from holding the projection beyond its own timeout.
            const handle=viewportLocator&&locator?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
            let retained=false;
-           const read=async(fn,arg)=>{
+           const read=async(fn,arg,kind)=>{
              if(!viewportLocator){
-               try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
+               const early=ahead?.take(node,kind);
+               if(early)return await early;
+               return await directRead(locator,fn,arg);
              }
              if(!handle)return null;
              let timer;
@@ -605,10 +818,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
            try{
            const unnamed=actionable&&!rawName;
            const detail=locator&&(generic||unnamed||boxes.length)?
-             await read(readProjection,{selector:credentialFields,hint:unnamed&&!generic,generic,
-               mixed:boxes.length>0,limit:caps.visited,depth:caps.depth}):null;
+             await read(readProjection,detailArgs(unnamed,generic,boxes.length>0),"detail"):null;
            if(detail?.credential||locator&&boxes.length&&!detail)continue;
-           const field=locator&&form?await read(readControl,{...controlValueOptions,candidate:rawName}):null;
+           const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
            const safeRaw=!boxes.length||detail?.safeName;
            const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
@@ -627,7 +839,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
                prior.opaque:randomUUID();
              if(!actionable)item.capture_only=true;
              const identity=(dense||configuredMode!=="snapshot")?
-               await read(fastElementIdentity,{selector:credentialFields,generic}):null;
+               await read(fastElementIdentity,identityArgs(generic),"identity"):null;
              const pinned=viewportLocator&&identity?handle:null;
              if(viewportLocator&&!pinned)continue;
              if(pinned)retained=true;
@@ -661,7 +873,13 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      }
      snapshotMs=Math.ceil(performance.now()-started);
      recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
-   }else await project(tree,top);
+   }else{
+     if(universal&&readConcurrency>1){
+       ahead=createReadAhead(readConcurrency);
+       ahead.add(collectReads(tree,top));
+     }
+     try{await project(tree,top);}finally{ahead?.stop();}
+   }
    if(frameUnavailable)return isolationUnavailable();
    // Prefer smaller and deeper targets when the remaining item budget is tight.
    const area=({item:{box}})=>box.width*box.height;
@@ -994,5 +1212,5 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      return await usePoint({hits,inspect,stalePoint});
    }finally{await Promise.allSettled(handles.map(handle=>handle.dispose()));}
  }
- return Object.freeze({observe,snapshot,resolve,resolvePoint,invalidate});
+ return Object.freeze({observe,snapshot,locate,resolve,resolvePoint,invalidate});
 }

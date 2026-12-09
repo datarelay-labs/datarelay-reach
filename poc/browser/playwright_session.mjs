@@ -437,7 +437,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      downloadBrowserOriginal:policyProfile==="universal"&&spool&&context?downloadBrowserOriginal:null,
      requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
-     openedPages:tabs?()=>tabs.app().filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
+     openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
      reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
     const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,...adapter?.ui})
       .map(([name,fn])=>[name,markActivity(tabAction(candidate,name,fn))])));

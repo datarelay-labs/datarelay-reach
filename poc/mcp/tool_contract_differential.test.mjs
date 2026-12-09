@@ -46,7 +46,7 @@ function minimal(schema, key) {
 // Discriminators select which optional fields belong in the seed. The mutations
 // below then probe those fields both in and out of their schema branches.
 const branchFields = {
-  observe: {region: ["ref", "revision"], content: ["revision"]},
+  observe: {region: ["ref", "revision"], content: ["revision"], target: ["target"]},
   act_ref: {fill: ["text"], type: ["text"], choose: ["text"], press: ["key"],
     check: ["checked"], drag: ["target_ref"], slide: ["value"], upload: ["file_ids"],
     request_effect: ["effect_id"], execute_effect: ["effect_id"]},
@@ -138,7 +138,29 @@ function targeted(operation, schema) {
   switch (operation) {
     case "navigate": return [{surface: "page", path: "/"}, {surface: "page", path: "/", url: origin + "/"},
       {surface: "page", url: "https://foreign.invalid/"}, {surface: "page", path: "/".padEnd(512, "a")}];
-    case "observe": return [{view: "interactive", since: id, cursor: id}, {view: "content", offset: 0}];
+    case "observe": {
+      const target = {role: "button", name: "Search"};
+      return [{view: "interactive", since: id, cursor: id}, {view: "content", offset: 0},
+        {view: "target", target},
+        {view: "target", target: {...target, frame: []}},
+        {view: "target", target: {...target, frame: [0, 1023]}},
+        {view: "target", target: {...target, frame: [1024]}},
+        {view: "target", target: {...target, within: {role: "dialog", name: "Search"}}},
+        {view: "target", target: {...target, within: {role: "generic", name: "Search"}}},
+        {view: "target", target: {...target, within: {role: "dialog", name: "  "}}},
+        {view: "target", target: {...target, within: {role: "dialog"}}},
+        {view: "target", target: {...target, within: {role: "dialog", name: "Search", frame: [0]}}},
+        {view: "target", target: {...target, within: "dialog"}},
+        {view: "target", target: {...target, name: "  "}},
+        {view: "target", target: {...target, role: "generic"}},
+        {view: "target", target: {...target, ref: id}},
+        {view: "target", target, revision: id},
+        {view: "target", target, since: id},
+        {view: "target", target, cursor: id},
+        {view: "target"},
+        {view: "interactive", target},
+        {view: "compact", target}];
+    }
     case "act_target": {
       const target = {role: "button", name: "Save"};
       return [
@@ -149,6 +171,11 @@ function targeted(operation, schema) {
         {target: {...target, frame: [-1]}, kind: "click"},
         {target: {...target, frame: [0.5]}, kind: "click"},
         {target: {...target, frame: Array.from({length: 9}, () => 0)}, kind: "click"},
+        {target: {...target, within: {role: "dialog", name: "Settings"}}, kind: "click"},
+        {target: {...target, within: {role: "generic", name: "Settings"}}, kind: "click"},
+        {target: {...target, within: {role: "dialog"}}, kind: "click"},
+        {target: {...target, within: {role: "dialog", name: " "}}, kind: "click"},
+        {target: {...target, within: {role: "dialog", name: "Settings", frame: []}}, kind: "click"},
         {target: {...target, name: "  "}, kind: "click"},
         {target: {...target, name: "\n"}, kind: "click"},
         {target: {...target, role: "generic"}, kind: "click"},
@@ -194,7 +221,8 @@ function examples(operation, schema) {
         const discriminator = discriminatorFor(operation, schema);
         const fields = discriminator && index > 0
           ? new Set([...Object.keys(seed), ...(operation === "observe" ? {
-            interactive: ["since", "cursor"], content: ["offset", "links"], rows: ["table", "row_cursor", "limit", "links"]
+            interactive: ["since", "cursor"], content: ["offset", "links"], rows: ["table", "row_cursor", "limit", "links"],
+            target: ["target"]
           }[seed.view] ?? [] : []), ...(["act_ref", "act_target"].includes(operation) && seed.kind === "press" ? ["modifiers"] : [])])
           : null;
         return [seed, ...mutations(schema, seed, undefined, fields, discriminator)];

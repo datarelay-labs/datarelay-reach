@@ -104,13 +104,21 @@ test("H03 a name that matches nothing, or only differs in case, is not found and
  });
 });
 
-test("H03 a step with no earlier observe step in the batch stops without dispatching",{timeout:60000},async()=>{
+test("H03 a step with no earlier observe step looks the control up on the page and acts only on a unique one",{timeout:60000},async()=>{
  await withPage(async({page,ui})=>{
-  const result=await ui.batch({steps:[target("button","Save changes","click")]});
-  assert.equal(result.data.stop_reason,"TARGET_NOT_FOUND");
-  assert.equal(result.data.results[0].data.reason,"no_observation");
-  assert.equal(result.data.results[0].dispatched,false);
-  assert.equal((await counts(page)).saves,0);
+  const missing=await ui.batch({steps:[target("button","No such control","click")]});
+  assert.equal(missing.data.stop_reason,"TARGET_NOT_FOUND");
+  assert.equal(missing.data.results[0].data.reason,"no_match");
+  assert.equal(missing.data.results[0].dispatched,false);
+  const twin=await ui.batch({steps:[target("button","Delete","click")]});
+  assert.equal(twin.data.stop_reason,"TARGET_AMBIGUOUS");
+  assert.equal(twin.data.results[0].data.reason,"multiple_matches");
+  assert.equal(twin.data.results[0].dispatched,false);
+  assert.deepEqual(await counts(page),{saves:0,deletes:0,mainRemoves:0,frameRemoves:0},"nothing is dispatched on none or several");
+  const unique=await ui.batch({steps:[target("button","Save changes","click")]});
+  assert.equal(unique.data.complete,true,JSON.stringify(unique.data).slice(0,500));
+  assert.equal(unique.data.results[0].dispatched,true);
+  assert.equal((await counts(page)).saves,1);
  });
 });
 
@@ -134,21 +142,27 @@ test("H03 the top document is the default scope and a control in a frame is name
  });
 });
 
-test("H03 a continuation page of an observation never binds, because it lists only part of the page",{timeout:90000},async()=>{
+test("H03 a cut-off or continued observation does not decide: the whole page does",{timeout:90000},async()=>{
  await withPage(async({page,ui})=>{
   const first=await ui.observe({view:"interactive"});
   assert.equal(first.data.truncated,true);
   assert.equal(typeof first.data.next_cursor,"string");
   const whole=await ui.batch({steps:[observe,target("button","Dup","click")]});
-  assert.equal(whole.data.stop_reason,"TARGET_AMBIGUOUS","a cut-off first page cannot prove that a name is unique");
-  assert.equal(whole.data.results[1].data.reason,"observation_truncated");
+  assert.equal(whole.data.stop_reason,"TARGET_AMBIGUOUS","a name that appears twice on the whole page is never chosen");
+  assert.equal(whole.data.results[1].data.reason,"multiple_matches");
+  assert.equal(whole.data.results[1].data.matches,2);
+  assert.equal(whole.data.results[1].dispatched,false);
   const second=await ui.observe({view:"interactive"});
   const continued=await ui.batch({steps:[{op:"observe",args:{view:"interactive",cursor:second.data.next_cursor}},target("button","Dup","click")]});
   assert.equal(continued.data.results[0].status,"OK",JSON.stringify(continued.data.results[0]).slice(0,300));
   assert.equal(continued.data.complete,false);
-  assert.equal(continued.data.results[1].status,"TARGET_NOT_FOUND");
-  assert.equal(continued.data.results[1].data.reason,"partial_observation");
+  assert.equal(continued.data.results[1].status,"TARGET_AMBIGUOUS");
+  assert.equal(continued.data.results[1].data.reason,"multiple_matches");
   assert.equal(await page.evaluate(()=>window.dups),0);
+  // A name that exists once, far beyond the cut-off, is found and acted on with the same result either way.
+  const far=await ui.batch({steps:[observe,target("button","Item number 700 with a reasonably long accessible name","click")]});
+  assert.equal(far.data.complete,true,JSON.stringify(far.data).slice(0,500));
+  assert.equal(far.data.results[1].dispatched,true);
  },{html:many});
 });
 

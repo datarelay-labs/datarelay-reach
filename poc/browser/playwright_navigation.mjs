@@ -31,8 +31,11 @@ const batchMaxSteps=4,batchDeadlineMs=30000;
 const boundKinds=universalBoundKinds;
 const boundPlaceholder="00000000-0000-4000-8000-000000000000";
 const validFramePath=value=>Array.isArray(value)&&value.length<=8&&value.every(index=>Number.isInteger(index)&&index>=0&&index<=1023);
-const validBoundTarget=value=>exact(value,["role","name",...(Object.hasOwn(value??{},"frame")?["frame"]:[])])&&
-  witnessRoles.has(value.role)&&text(value.name)&&!!value.name.trim()&&(!Object.hasOwn(value,"frame")||validFramePath(value.frame));
+const validWithin=value=>exact(value,["role","name"])&&witnessRoles.has(value.role)&&text(value.name)&&!!value.name.trim();
+const validBoundTarget=value=>exact(value,["role","name",...(Object.hasOwn(value??{},"frame")?["frame"]:[]),
+    ...(Object.hasOwn(value??{},"within")?["within"]:[])])&&
+  witnessRoles.has(value.role)&&text(value.name)&&!!value.name.trim()&&(!Object.hasOwn(value,"frame")||validFramePath(value.frame))&&
+  (!Object.hasOwn(value,"within")||validWithin(value.within));
 const candidateLimit=8;
 const summarize=item=>({role:item.role,...(item.name?{name:item.name}:{}),...(item.frame?{frame:item.frame}:{}),
   ...(item.disabled===true?{disabled:true}:{}),ref:item.ref});
@@ -61,6 +64,9 @@ function bindTarget({target,results,complete}){
   return refuse("TARGET_NOT_FOUND",named.length?"frame_required":"no_match",data.revision,0,
     named.length?named:usable.filter(item=>item.role===target.role));
 }
+// An observation that cannot prove the answer (none, a continuation page, a cut-off page) is not the end of the road
+// for a named target: the scope is searched directly instead.
+const observationUndecided=new Set(["no_observation","partial_observation","observation_truncated"]);
 const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target"]);
 const refusedBeforeDispatch=new Set(["INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS"]);
 // true only when the step is known to have dispatched, false only when it is known not to have, otherwise unknown, so
@@ -106,7 +112,8 @@ const observeFields={
   compact:{since:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
   rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
-  region:{revision:opaque,ref:opaque}
+  region:{revision:opaque,ref:opaque},
+  target:{target:validBoundTarget}
 };
 const validUniversalObserve=input=>{
   if(typeof input?.view!=="string"||!Object.hasOwn(observeFields,input.view))return false;
@@ -115,6 +122,7 @@ const validUniversalObserve=input=>{
   if(!exact(input,["view",...supplied])||!supplied.every(key=>fields[key](input[key])))return false;
   if(input.view==="interactive")return supplied.length<2;
   if(input.view==="content")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
+  if(input.view==="target")return supplied.length===1;
   return input.view!=="region"||supplied.length===2;
 };
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...(Object.hasOwn(input??{},"quiet_ms")?["quiet_ms"]:[])])&&isTarget(input.target)&&
@@ -141,7 +149,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -191,6 +199,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
     throw Error("Invalid loginDominanceK");
+  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
+    throw Error("Invalid readConcurrency");
   let busy=false,batchReservation=null,clientGeneration=0,mainDocumentStatus;
   let responseSequence=0;
   // The navigation timing URL survives same-document route changes. Match it to the response.
@@ -215,7 +225,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   });
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,
-    {snapshotBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,mainStatus});
+    {snapshotBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
   const tracker=typeof page.on==="function"?createOutcomeTracker(page,{mainDocumentResponse}):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
@@ -290,8 +300,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             ...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
-        const page_ids=openedPages().filter(entry=>!prior.has(entry.id)).map(entry=>entry.id);
-        if(page_ids.length)result={...result,data:{...result.data,page_ids}};
+        const opened=await confirmedPages(openedPages().filter(entry=>!prior.has(entry.id)),reservation);
+        if(opened.length)result={...result,data:{...result.data,page_ids:opened.map(entry=>entry.page_id),opened_pages:opened}};
       }
       if(registeredSite&&universal&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
@@ -302,6 +312,26 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{busy=false;}
+  }
+  // Pages the action opened. Only what is known is reported: a page that has not started loading has no address
+  // or title yet and is reported as loading, never guessed; a page that closed again is not reported. The wait for a
+  // new page is short and bounded so a slow page never holds the action.
+  async function confirmedPages(fresh,reservation){
+    const entries=await Promise.all(fresh.map(async({id,page:opened})=>{
+      try{await opened.waitForLoadState("domcontentloaded",{timeout:budget(1200,reservation)});}catch{}
+      if(opened.isClosed())return null;
+      let readable=false;
+      try{
+        let timer;
+        const state=await Promise.race([opened.evaluate(()=>document.readyState),new Promise((_,reject)=>{timer=setTimeout(reject,500);})])
+          .finally(()=>clearTimeout(timer));
+        readable=state==="interactive"||state==="complete";
+      }catch{}
+      if(!readable)return {page_id:id,loading:true};
+      const {url,url_redacted,title}=await pageSource(opened,500);
+      return {page_id:id,...(url?{url}:{}),...(url_redacted?{url_redacted:true}:{}),...(title?{title}:{}),loading:false};
+    }));
+    return entries.filter(Boolean);
   }
   function reportedUrl(address,redaction){
     const url=new URL(address);
@@ -886,11 +916,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function actRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
-    return run(()=>{
+    return run(async()=>{
     if(!location())return {status:"SURFACE_NOT_OBSERVED"};
     if(binding){
       // Runs after authorization and before anything is resolved, so a refusal here dispatches nothing.
-      const bound=bindTarget(binding);
+      // A named container is only known to the target lookup, so it never binds from an observation.
+      let bound=Object.hasOwn(binding.target,"within")?{status:"TARGET_NOT_FOUND",data:{reason:"no_observation"}}:bindTarget(binding);
+      if(bound.status&&observationUndecided.has(bound.data?.reason)){
+        const located=await semantics.locate(binding.target,scope);
+        bound=located.status==="OK"?{revision:located.data.revision,ref:located.data.items[0].ref}:
+          located.data?.candidates?{...located,data:{...located.data,candidates:located.data.candidates.map(summarize)}}:located;
+      }
       if(bound.status)return bound;
       input={...input,revision:bound.revision,ref:bound.ref};
     }
@@ -1132,12 +1168,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation);
   }
   // D6: URL and title of the top-level page, sampled just before the screenshot is taken.
-  async function pageSource(){
+  async function pageSource(shown=page,titleWaitMs=1000){
     const redaction={};
     let url=null,title=null,timer;
-    try{url=reportedUrl(page.url(),redaction);}catch{}
+    try{url=reportedUrl(shown.url(),redaction);}catch{}
     try{
-      const raw=await Promise.race([page.title(),new Promise((_,reject)=>{timer=setTimeout(reject,1000);})]);
+      const raw=await Promise.race([shown.title(),new Promise((_,reject)=>{timer=setTimeout(reject,titleWaitMs);})]);
       if(typeof raw==="string")title=raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\s]+/gu," ").trim().slice(0,200)||null;
     }catch{}finally{clearTimeout(timer);}
     return {url,...(redaction.url_redacted?{url_redacted:true}:{}),title};
@@ -1340,7 +1376,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const marker=universal?dispatchMarker(step.op,result):{};
         const entry=universal?{op:step.op,...result,executed:true,...marker}:{op:step.op,...result};
         results.push(entry);
-        if(step.op==="observe"&&!Object.hasOwn(step.args,"cursor"))complete.add(entry);
+        if(step.op==="observe"&&!Object.hasOwn(step.args,"cursor")&&step.args.view!=="target")complete.add(entry);
         const reason=result.status!=="OK"?result.status:step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
         if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
           ...(universal?{not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched)}:{}),results}};
