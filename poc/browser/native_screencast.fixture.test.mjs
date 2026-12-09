@@ -123,3 +123,35 @@ test("pinned Chromium emits live JPEGs and permits measuring against 500 ms PNG 
    }
  }finally{await browser.close();}
 });
+
+function jpegPixels(data){
+ for(let i=2;i<data.length;){
+   if(data[i]!==0xff){i++;continue;}
+   const marker=data[i+1];
+   if(marker>=0xc0&&marker<=0xcf&&![0xc4,0xc8,0xcc].includes(marker))return {width:data.readUInt16BE(i+7),height:data.readUInt16BE(i+5)};
+   i+=2+data.readUInt16BE(i+2);
+ }
+ return null;
+}
+
+test("pinned Chromium sign-in frames carry the viewport's own pixels only when the size is requested",{timeout:60000},async()=>{
+ const browser=await chromium.launch();
+ try{
+   const frameFor=async options=>{
+     const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block",acceptDownloads:false});
+     const page=await context.newPage();
+     let latest;
+     try{
+       await page.setContent("<body style=\"margin:0;font:14px system-ui\"><h1>Sign in</h1><p>Enter your email address.</p></body>");
+       await page.screencast.start({onFrame:({data})=>{latest=data;},...options});
+       await page.evaluate(()=>{document.body.style.background="#fefefe";});
+       for(let waited=0;!latest&&waited<5000;waited+=100)await pause(100);
+       assert.ok(latest,"a frame arrives");
+       return jpegPixels(latest);
+     }finally{await page.screencast.stop().catch(()=>{});await context.close();}
+   };
+   const engineDefault=await frameFor({});
+   assert.ok(engineDefault.width<1280,"the engine default downscales the frame (measured 800 px wide)");
+   assert.deepEqual(await frameFor({size:{width:1280,height:720}}),{width:1280,height:720});
+ }finally{await browser.close();}
+});

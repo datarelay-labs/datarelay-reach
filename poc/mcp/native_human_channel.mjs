@@ -177,7 +177,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      void flush();
    },viewerHeartbeatMs);
    heartbeat.unref?.();
-   const started=Promise.resolve().then(()=>page.screencast.start({onFrame:offer}));
+   // The engine's default frame is 800 px wide whatever the viewport, which the viewer then stretches. Ask for the
+   // viewport's own pixels so the human sees the sign-in page sharply.
+   const view=typeof page.viewportSize==="function"?page.viewportSize():null;
+   const size=Number.isInteger(view?.width)&&Number.isInteger(view?.height)&&view.width>0&&view.height>0?{width:view.width,height:view.height}:null;
+   const started=Promise.resolve().then(()=>page.screencast.start({onFrame:offer,...(size?{size}:{})}));
    void started.catch(fail);
  }
  router.get("/:id/",async(req,res)=>{

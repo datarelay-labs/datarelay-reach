@@ -342,3 +342,27 @@ test("login load advisory reports bounded automatic retry without weakening read
    }
  }finally{controller.abort();await new Promise(resolve=>listener.close(resolve));}
 });
+
+test("the sign-in screencast is requested at the page's own viewport pixels, not the engine's 800 px default",async()=>{
+ const origin="https://fixture.invalid";
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const options=[];
+ const page={viewportSize:()=>({width:1280,height:720}),screencast:{
+   start:async(request)=>{options.push(request);request.onFrame({data:jpeg,viewportWidth:1280,viewportHeight:720});},
+   stop:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>false,loadIssue:()=>true,returnControl:async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+   await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+   const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id;
+   const stream=await fetch(url+"/stream",{headers:{"x-fixture-owner":"owner-a"}});
+   assert.equal(stream.status,200);
+   await stream.body.getReader().read();
+   assert.equal(options.length,1);
+   assert.deepEqual(options[0].size,{width:1280,height:720},"frames must carry the viewport's full pixels");
+   assert.equal(typeof options[0].onFrame,"function");
+ }finally{controller.abort();await new Promise(resolve=>listener.close(resolve));}
+});

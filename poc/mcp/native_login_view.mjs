@@ -6,9 +6,10 @@ export const loginHtml=`<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stellar Cyber sign-in</title>
+<title>ISOC MCP \u2013 Stellar Cyber sign-in</title>
 <link rel="stylesheet" href="view.css">
 <header id="bar">
+  <span id="brand"><svg role="img" aria-label="ISOC MCP logo" viewBox="0 0 24 24" width="22" height="22" focusable="false"><path d="M12 2 4 5.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6z" fill="#1f6feb"/><path d="m8.2 12.4 2.7 2.7 5-5.6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="brand-name">ISOC MCP</span></span>
   <h1>Stellar Cyber sign-in</h1>
   <span id="target" hidden></span>
   <span id="state">
@@ -50,6 +51,10 @@ export const loginCss=`
 html, body { height: 100%; }
 body { margin: 0; display: flex; flex-direction: column; }
 #bar { flex: none; display: flex; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
+#brand { display: inline-flex; align-items: center; gap: .4rem; font-weight: 700; font-size: .95rem; white-space: nowrap; padding-right: .75rem; border-right: 1px solid #8886; }
+#brand svg { flex: none; display: block; }
+/* Narrow windows keep the whole bar for the target address, the state and Return control. */
+@media (max-width: 760px) { #brand { display: none; } }
 #bar h1 { margin: 0; font-size: .9rem; font-weight: 600; white-space: nowrap; }
 #target, #tab-origin { max-width: 40ch; padding: .1rem .5rem; border: 1px solid #8886; border-radius: 4px; font: .85rem ui-monospace,monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tab-choices { font-size: .85rem; }
