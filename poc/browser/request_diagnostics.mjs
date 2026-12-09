@@ -52,7 +52,7 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
    // of the journal's deduplication or exhausted logging quota.
-   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,reason:event.reason,status:code,category:event.category});}catch{}
+   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,status:code,category:event.category});}catch{}
    if(typeof emit!=="function")return;
    const phase=counts.get(event.mode)??{successes:0,errors:0};
    if(failed?phase.errors>=errorLimit:phase.successes>=successLimit)return;

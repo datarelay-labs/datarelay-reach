@@ -80,8 +80,9 @@ test("P1 relay a failed browser request carries a fixed failure class and never 
   assert.ok(record,"the request record passes the fixed vocabulary: "+text);
   assert.equal(record.reason,expected==="request_failed"?"transport":expected);
   assert.equal(record.status,502,"the status is the relay's synthetic one, not an HTTP response");
-  assert.deepEqual(failures.map(({source,reason,status})=>({source,reason,status})),
-    [{source:"relay",reason:expected==="request_failed"?"transport":expected,status:502}],String(text));
+  // The tool-facing failure record keeps its fixed shape (mode, source, status, category); the class lives in the diagnostics.
+  assert.deepEqual(failures.map(({source,status})=>({source,status})),[{source:"relay",status:502}],String(text));
+  assert.ok(failures.every(item=>!Object.hasOwn(item,"reason")),"request_failures keep their fixed shape");
   assert.doesNotMatch(JSON.stringify([events,failures]),/private-route|token|secret|SOMETHING_NEW|ERR_/u);
  }
 });
