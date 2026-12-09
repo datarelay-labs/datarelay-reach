@@ -281,9 +281,23 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      }
      return null;
    };
+   // A member may hold several live connections. A site that one of them already works on (pending or signed in)
+   // belongs to that connection, so a sign-in link opens it there instead of creating a second session elsewhere.
+   const siteEntry=(member,id)=>{
+     let first=null;
+     for(const [owner,identity] of memberOf){
+       if(identity!==member)continue;
+       const entry=liveEntry(owner);
+       if(!entry)continue;
+       first??=entry;
+       const held=entry.workspace.registered?.status(id);
+       if(held&&(held.active||held.auth_state!=="none"))return entry;
+     }
+     return first;
+   };
    attachWorkingSites?.({
-     status:(member,id)=>memberEntry(member)?.workspace.registered?.status(id),
-     activate:(member,id,reason)=>memberEntry(member)?.workspace.registered?.activate(id,reason),
+     status:(member,id)=>siteEntry(member,id)?.workspace.registered?.status(id),
+     activate:(member,id,reason)=>siteEntry(member,id)?.workspace.registered?.activate(id,reason),
      close:(member,id)=>{
        for(const [owner,identity] of memberOf)if(identity===member){
          const entry=native.get(owner);
@@ -305,7 +319,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        const entries=[...memberOf].filter(([,id])=>id===member).map(([owner])=>liveEntry(owner)).filter(Boolean);
        return entries.length===1?entries[0].workspace.requestSite():null;
      },
-     activate:(member,id)=>memberEntry(member)?.workspace.registered?.activate(id),
+     activate:(member,id)=>siteEntry(member,id)?.workspace.registered?.activate(id),
      ticket:(member,request)=>ticketEntry(member,request)?.workspace.registered?.ticket(member,request),
      viewer:(member,id,url)=>memberEntry(member)?.workspace.registered?.viewer(id,url),
      has:(member,request)=>ticketEntry(member,request)!==null,

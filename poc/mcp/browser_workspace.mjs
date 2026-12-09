@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from "node:crypto";
 import {bindingReadiness} from "./native_login_ready.mjs";
+import {canonicalSiteOrigin} from "./dp_target.mjs";
 
 export const memberConnectionProfile="member-only";
 export const nativeSiteEndState=reason=>reason==="expired"?"closed_expired":reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
@@ -249,7 +250,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const records=registry.list(member);
    return records.length===1?{status:"OK",site:records[0]}:{status:"SITE_REQUIRED"};
  }
- async function activateSite(id,reason){
+ async function activateSite(id,reason,evict=true){
    if(closed||suspended)return {status:"AUTH_REQUIRED"};
    if(registry.changing(member,id))return {status:"SITE_BUSY",site_id:id};
    const record=registry.select(member,id).site;
@@ -278,6 +279,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      return {status:"OK",...registeredStatus(record)};
    }
    if(sites.size>=capacity){
+     if(!evict)return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
      const idle=[...sites.values()].filter(candidate=>candidate.phase==="ai"&&!candidate.operations.size)
        .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
      if(!idle||!await waitCleanup(closeSite(idle,"closed_idle")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
@@ -484,11 +486,27 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    primaryOptions:async site=>bindingOptions(site,await loadSnapshot(site)),
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
    requestSite,beginSite,resolve,
-   ...(registry?{registered:Object.freeze({list:registeredList,select,activate,status:id=>{
+   ...(registry?{registered:Object.freeze({list:registeredList,select,activate,
+     // Prepares sign-in without closing another working session to make room.
+     prepare:id=>{
+       const task=activating.then(()=>activateSite(id,undefined,false));
+       activating=task.catch(()=>{});
+       return task;
+     },status:id=>{
      const record=registry.select(member,id).site;
      return record?.site_id===id?registeredStatus(record):null;
    },add:(entries,current)=>registry.add(member,entries,current),
    loginLink:id=>new URL("/native-login/site-add?site_id="+encodeURIComponent(id),resource).href,
+   // The same origin (and DP account) is one registration: naming a site again reuses it and its working session.
+   find:entry=>{
+     if(!entry||typeof entry.origin!=="string")return null;
+     const kind=entry.account!==undefined?"dp":"generic";
+     if(entry.kind!==undefined&&entry.kind!==kind)return null;
+     let origin;
+     try{origin=canonicalSiteOrigin(kind==="dp"&&/^[^\s/?#@\\:]+(?::\d{1,5})?$/u.test(entry.origin)?"https://"+entry.origin:entry.origin);}catch{return null;}
+     return registry.list(member).find(site=>site.origin===origin&&site.kind===kind&&(kind==="generic"||site.account===entry.account)&&
+       (entry.alias===undefined||site.alias===entry.alias))??null;
+   },
    change:async(selector,patch,options)=>{
      const result=await registry.change(member,selector,patch,options);
      if(result.status==="OK"&&patch===null)expired.delete(result.site_id);

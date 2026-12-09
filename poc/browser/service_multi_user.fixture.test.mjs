@@ -1251,10 +1251,12 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
   };
   const openViewer=async(state,siteOrigin,loginUrl)=>{
    const page=await state.context.newPage();
+   // The link itself opens the target's sign-in viewer: no confirmation page and no button to press.
    assert.equal((await page.goto(loginUrl)).status(),200);
-   assert.equal(await page.getByText(siteOrigin,{exact:true}).count(),1);
-   await page.getByRole("button",{name:"Open native sign-in",exact:true}).click();
+   assert.equal(await page.getByRole("button",{name:/Open native sign-in|Start native sign-in/}).count(),0);
    await view(state,page);
+   // A web application shows the origin of its current sign-in tab, which may be its identity provider.
+   assert.match(await page.locator("#bar #target,#bar #tab-origin").first().innerText(),/^https:\/\/\S+$/u,"the bar names the page being signed in to");
   };
 
   // Reviewed consent still opens a viewer in the consent tab. Registry-backed

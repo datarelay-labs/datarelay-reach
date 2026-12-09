@@ -26,10 +26,10 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    return reviewed??=loadReviewed({origin:url.origin,authorizeOwner,onDiagnostic,reviewedReads,rawReviewedReads});
  }
  let closed=false;
- function attachReauthentication(owner,generic){
+ function attachReauthentication(owner,generic,siteOrigin=null){
    return async details=>{
      if(closed)throw Error("Native reauthentication unavailable");
-     const lease=human.attach({...details,owner,secondary:true,generic});
+     const lease=human.attach({...details,owner,secondary:true,generic,origin:siteOrigin});
      return {...lease,url:url.origin+"/native-login/"+lease.id+"/"};
    };
  }
@@ -58,11 +58,11 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    const generic=profile.generic!==false;
    return openWithRestore({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
      resolveDestination,nativeCertificateException:profile.source!=="ca",registeredSite:!!profile.site_id,generic,account:profile.account,policyProfile,signal,loginTtlMs,sessionTtlMs,
-     idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,generic),
+     idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,generic,profile.origin),
      attachHuman:async({page,tabs,signal,ready,loadIssue,cancelSignIn,returnControl})=>{
        if(closed||signal.aborted)throw Error("Native login admission unavailable");
        const lease=human.attach({page,tabs,signal,owner,ready,loadIssue,cancelSignIn,
-         secondary:true,returnControl:candidate=>verify(()=>returnControl(candidate)),generic});
+         secondary:true,returnControl:candidate=>verify(()=>returnControl(candidate)),generic,origin:profile.origin});
        onViewer(url.origin+"/native-login/"+lease.id+"/");
        return lease;
      }},restore);
@@ -142,13 +142,13 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      const binding=await openWithRestore({reviewedReads:contracts,onDiagnostic,policyProfile,registeredSite:target.registeredSite,...(target.generic?{generic:true}:{}),
        initializationRead:reviewedInitializationRead,...(policyProfile==="universal"?{resolveDestination,nativeCertificateException:target.nativeCertificateException}:{}),origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>{detachReview();return onClosed?.(...args);},idleTtlMs:idleTtlMs??null,
-       ...(identify?{attachReauthentication:attachReauthentication(target.owner,target.generic)}:{}),
+       ...(identify?{attachReauthentication:attachReauthentication(target.owner,target.generic,target.origin)}:{}),
        signal:request.signal,loginTtlMs,sessionTtlMs,allowRequest:guardedAllow??(()=>true),
        captureAllowed:surface=>target.captureSurfaces.has(surface),
        attachHuman:async({page,tabs,signal,ready:checkReady,loadIssue=null,cancelSignIn,returnControl})=>{
          if(closed||signal.aborted||typeof checkReady!=="function"||typeof cancelSignIn!=="function")
            throw Error("Native login admission unavailable");
-         const lease=human.attach({page,tabs,signal,owner:target.owner,ready:checkReady,loadIssue,cancelSignIn,returnControl,generic:target.generic});
+         const lease=human.attach({page,tabs,signal,owner:target.owner,ready:checkReady,loadIssue,cancelSignIn,returnControl,generic:target.generic,origin:target.origin});
          try{
            const ready=await publishLogin({owner:target.owner,request_id:request.request_id,
              url:url.origin+"/native-login/"+lease.id+"/",signal:lease.signal});

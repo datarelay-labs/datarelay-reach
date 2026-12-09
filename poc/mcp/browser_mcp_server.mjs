@@ -595,10 +595,18 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    }
    return annotate(result,route,name);
  }
- async function callRegistered(name,args,context){
+    // Sign-in state for the person-facing link: a signed-in site carries no link; any other state carries the stable
+   // link that opens the site's own sign-in screen.
+   function signInState(id,status=registered.status(id)){
+     const current=status??registered.status(id);
+     if(!current)return {status:"SITE_UNAVAILABLE"};
+     const {login_url:_ticket,...rest}=current;
+     return rest.auth_state==="ready"?rest:{...rest,login_url:registered.loginLink(id)};
+   }
+   async function callRegistered(name,args,context){
    if(name==="site_list"){
      if(Object.keys(args).length)return toolResult({status:"INVALID_INPUT"});
-     const sites=registered.list(),publicStatus=publicContext?.status();
+     const sites=registered.list().map(site=>site.login_url?signInState(site.site_id,site):site),publicStatus=publicContext?.status();
      return toolResult({status:"OK",sites,...(publicStatus?{public_context:publicStatus,pages:[
        ...sites.flatMap(site=>site.page_ids.map(page_id=>({page_id,site_id:site.site_id}))),
        ...publicStatus.page_ids.map(page_id=>({page_id,context_id:publicStatus.context_id}))
@@ -607,10 +615,26 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    if(name==="site_add"){
      const batch=Object.hasOwn(args,"sites");
      if(batch&&Object.keys(args).length!==1)return toolResult({status:"INVALID_INPUT"});
-     const result=await registered.add(batch?args.sites:[args],active);
+     // A site that is already registered is reused, so naming it again never creates a second registration.
+     const known=batch?null:registered.find(args);
+     const result=known?{status:"OK",sites:[known]}:await registered.add(batch?args.sites:[args],active);
      if(result.status!=="OK")return toolResult(result);
-     const sites=result.sites.map(site=>({...registered.status(site.site_id),login_url:registered.loginLink(site.site_id)}));
-     return toolResult(batch?{status:"OK",sites}:{status:"OK",...sites[0]});
+     // A single site is prepared now: a stored session is restored, otherwise its sign-in is ready to open.
+     // A batch stays lazy; each link prepares its own site when the person opens it.
+     const prepared=batch?null:await registered.prepare(result.sites[0].site_id);
+     const sites=result.sites.map(site=>signInState(site.site_id));
+     return toolResult(batch?{status:"OK",sites}:{status:"OK",...sites[0],...(prepared&&!["OK","AUTH_REQUIRED"].includes(prepared.status)?{prepare_status:prepared.status}:{})});
+   }
+   if(name==="site_login"&&args.origin!==undefined){
+     const {force,...entry}=args;
+     if(args.site_id!==undefined||force!==undefined&&typeof force!=="boolean")return toolResult({status:"INVALID_INPUT"});
+     const known=registered.find(entry);
+     const added=known?{status:"OK",sites:[known]}:await registered.add([entry],active);
+     if(added.status!=="OK")return toolResult(added);
+     const id=added.sites[0].site_id;
+     // Naming an origin never closes another working session to make room; the result lists them instead.
+     const result=force===true?await registered.activate(id,"redo"):await registered.prepare(id);
+     return toolResult(result.status==="OK"?signInState(id,result):{...result,site_id:id});
    }
    const kind=browserRoute(name);
    if(!kind&&!registeredWorkspaceTools.some(tool=>tool.name===name))return null;
@@ -640,6 +664,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      return toolResult(result.site?{status:"OK",...registered.status(id)}:result);
    }
    if(["site_close","site_login","auth_status","authenticate","logout"].includes(name)){
+     const forced=name==="site_login"&&input.force===true;
+     if(name==="site_login"&&Object.hasOwn(input,"force")&&typeof input.force!=="boolean")return toolResult({status:"INVALID_INPUT"});
+     if(name==="site_login")delete input.force;
      if(site_id===undefined&&page_id===undefined&&id===primarySite?.id&&["auth_status","authenticate","logout"].includes(name)&&workspace.authStatus(id)&&(!workspace.canRestore||workspace.resolve(id,undefined,false)?.site===primarySite))return null;
      if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
        return toolResult({status:"INVALID_INPUT"});
@@ -654,12 +681,13 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready"});
        return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
      }
-     const result=await registered.activate(id,input.signed_out===true?"expired":name==="site_login"?"redo":undefined);
+     const result=await registered.activate(id,input.signed_out===true?"expired":forced?"redo":undefined);
      if(implicit&&workspace.canRestore){
        const {site_id:_siteId,...output}=result;
        if(output.status==="OK"&&output.auth_state!=="ready")output.login_url??=registered.loginLink(id);
        return toolResult(output);
      }
+     if(name==="site_login"&&result.status==="OK")return toolResult(signInState(id,result));
      return toolResult(result.status==="OK"&&result.auth_state!=="ready"&&!result.login_url?
        {...result,login_url:registered.loginLink(id)}:result);
    }

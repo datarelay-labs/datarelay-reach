@@ -161,12 +161,14 @@ const selector={type:"string",minLength:1,maxLength:siteAliasLimit};
 const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["origin"]);
 export const registeredWorkspaceTools=Object.freeze([
  {name:"site_list",description:"List registered sites and their current browser and sign-in state",inputSchema:model()},
- {name:"site_add",description:"Register one or more sites. Sign in using a trusted service link when needed.",inputSchema:{type:"object",oneOf:[
+ {name:"site_add",description:"Register one or more sites. A single site is prepared for sign-in at once; login_url is returned only when the person still has to sign in, and it opens that site's own sign-in screen.",inputSchema:{type:"object",oneOf:[
    siteInput,model({sites:{type:"array",minItems:1,maxItems:registeredSiteLimit,items:siteInput}})]}},
  {name:"site_update",description:"Change a registered site's alias or HTTPS origin",inputSchema:model({
    site_id:selector,alias:selector,origin:{type:"string",maxLength:300}},["site_id"])},
  {name:"site_remove",description:"Delete a registration and end its browser session",inputSchema:model({site_id:selector})},
- {name:"site_login",description:"Start or redo native sign-in for a registered site",inputSchema:model({site_id:selector})},
+ {name:"site_login",description:"Make sure a site is signed in. Name a registered site with site_id, or give an HTTPS origin to register and prepare it in one call. A valid session is reused (auth_state ready, no login_url); otherwise open login_url so the person signs in on the site's own screen, then Return control. Use force only to replace a session that still looks valid.",inputSchema:{type:"object",oneOf:[
+   model({site_id:selector,force:{type:"boolean"}},["site_id"]),
+   model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text,force:{type:"boolean"}},["origin"])]}},
  {name:"site_close",description:"End a site's working session and retain its registration",inputSchema:model({site_id:selector})}
 ]);
 const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);

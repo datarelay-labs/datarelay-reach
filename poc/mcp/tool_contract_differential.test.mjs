@@ -436,7 +436,9 @@ test("tools/list advertises the measured contracts across six workspace states",
   assert.equal(added.status, "OK");
   assert.equal(added.site_id, dp.site_id);
   assert.equal(added.kind, "dp");
-  assert.equal(added.auth_state, "none");
+  // A single site_add prepares the sign-in, so the person only opens the returned link.
+  assert.equal(added.auth_state, "login_required");
+  assert.equal(new URL(added.login_url).pathname, "/native-login/site-add");
   const midSession = (await initial.client.listTools()).tools;
   assert.deepEqual(midSession, states["4. Generic signed in"].tools);
 

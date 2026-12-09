@@ -88,6 +88,19 @@ Source: ChatGPT's real public-site run at `2bbf51b`. Order: schema cause, target
 | H05 need decision | **Decision: stays DEFER (trigger not met), measured Level 1 and Level 2.** Reading a complete 1000-row, 6-column table through `observe view:"rows"` (fixture, N=5, p50): 20 calls, 105 KB, 2.1 s at the default page size and 5 calls, 100 KB, 1.0 s with `limit:200`; every row returned, completeness kept. A real public table (IANA media types) through the MCP handlers: 6 calls, 1,200 rows, 124 KB, 4.6 s (about 0.76 s per page of 200, the table is larger). Cost is linear and bounded at about 100 bytes per row. None of the public-site tasks (NAVER, Hacker News, MDN search and menus) read a table, so no real workflow shows tables beyond 200 rows or repeated rows calls as the bottleneck. Reopen if a real task needs a filtered subset of a table over 200 rows in one pass; then columns plus matched/total counts only, with completeness and change detection kept. |
 | Real public-site E2E through the real MCP path | Pending; needs Connector Refresh. |
 
+### Native Login UX (Owner direction 2026-12-09 22:07 KST, inside this milestone, Issue #2 and PR #92)
+
+Source: the owner found that `site_add`/`site_login` sent the user to the Registered Sites page and then to "Start or redo sign-in". Cause: the Strict member cookie is not sent on a cross-site link, so the link landed on "Member sign-in required" and the manager page. Order: direct link, sign-in return, ready-session reuse, auto-registration by origin, viewer layout, manager page as settings, real E2E. Authentication, session separation, Native RBAC and MFA are unchanged.
+
+| Unit | Status |
+|---|---|
+| Link opens the target site's real sign-in directly | **Implemented, Level 1, Level 2 and real Chromium (cross-site link fixture).** `/native-login/site-add?site_id=` activates the site for its owner and redirects to the trusted viewer. A cookie bounce keeps the Strict cookie; with no session the member sign-in returns to the same link. |
+| Valid session is not shown a sign-in again | **Implemented, Level 1 and Level 2.** A ready or restored session shows "already signed in"; `site_login` reuses it unless `force:true`. |
+| Registration and session preparation by origin | **Implemented, Level 1 and Level 2.** `site_login {origin}` finds or adds the site by its canonical origin; naming a site never closes another working session (`LIMIT_EXCEEDED` lists them). |
+| Viewer: target fills the page, slim top bar | **Implemented, Level 1 and real Chromium layout fixture.** The bar shows the target address, connection state and Return Control. |
+| Registered Sites page is settings and management | **Implemented, Level 1.** Signing in no longer needs it. |
+| Real E2E: Stellar Cyber Docs (email OTP) and DP (ID/Password) | Pending; needs restart of the dev service and the owner's own login. Level 3. |
+
 ## Termination rules (O-07)
 - Each stage is closed by its frozen case set and exit table, not by open-ended hardening. Cases, expected witnesses and thresholds are frozen and committed before measurement; thresholds are adopted at the baseline review and recorded in Issue #2 (TEST_PLAN).
 - No fixed remediation count. Per defect class: reproduce, identify the cause, correct, run the affected regression, rerun the real case. On the second identical failure reassess the root cause, invalidate the assumption, and change the approach; use a bounded experiment when the cause is unknown. Continue safely resolvable required work without Owner escalation.

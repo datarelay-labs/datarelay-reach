@@ -24,7 +24,8 @@ State transitions (target design):
 |---|---|---|---|
 | none | MCP connect | connected | no site required; public context created lazily on first navigate |
 | connected | `site_add` (batch) | registered | records only; no browser |
-| registered | `site_login` or first use | pending-login | native viewer; human-only input |
+| connected | `site_add` (one site) or `site_login` with an origin | registered, sign-in prepared | stored session restored, otherwise a pending sign-in; `login_url` only when the person still has to sign in |
+| registered | `site_login` or first use | pending-login | native viewer opened directly by the link; human-only input |
 | pending-login | hand-back | active (AI-exclusive) | viewer input closed; state snapshot written (when enabled) |
 | active | idle timeout or capacity LRU | inactive | snapshot written, context closed, registration kept |
 | inactive | site used again | restoring | new context from snapshot; identity check; on failure state deleted and `auth_required` with login link |

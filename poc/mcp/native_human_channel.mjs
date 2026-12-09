@@ -49,12 +49,13 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    })]).finally(()=>clearTimeout(deadline));
    return entry.closing;
  }
- function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,secondary=false,generic=false}){
+ function attach({page,tabs=null,signal,owner,returnControl,ready=null,loadIssue=null,cancelSignIn=null,secondary=false,generic=false,origin:siteOrigin=null}){
    if(closed||!page||!(signal instanceof AbortSignal)||signal.aborted||typeof owner!=="string"||!owner||
       typeof returnControl!=="function"||(ready!==null&&typeof ready!=="function")||
       (loadIssue!==null&&typeof loadIssue!=="function")||
-      (cancelSignIn!==null&&typeof cancelSignIn!=="function"))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,
+      (cancelSignIn!==null&&typeof cancelSignIn!=="function")||
+      (siteOrigin!==null&&!(typeof siteOrigin==="string"&&/^https:\/\/[A-Za-z0-9.:\[\]-]{1,255}$/u.test(siteOrigin))))throw Error("Trusted human lease required");
+   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,siteOrigin,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
@@ -167,7 +168,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    }};
    entry.stream=stream;
    res.status(200).set({"Content-Type":"application/octet-stream","X-Accel-Buffering":"no","X-ISOC-Viewer-Stream":streamId,
-     ...(entry.tabs?{"X-ISOC-Viewer-Tab":selected.id,"X-ISOC-Viewer-Origin":selected.origin??""}:{})});
+     ...(entry.tabs?{"X-ISOC-Viewer-Tab":selected.id,"X-ISOC-Viewer-Origin":selected.origin??""}:entry.siteOrigin?{"X-ISOC-Viewer-Origin":entry.siteOrigin}:{})});
    res.flushHeaders();
    res.on("drain",()=>{drains++;void flush();});
    res.once("close",fail);

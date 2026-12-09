@@ -1,0 +1,299 @@
+// Rev20 Native Login UX: the link returned by site_add/site_login lands on the target site's sign-in viewer.
+// There is no management page, no second "Start or redo sign-in" click and no intermediate confirmation page.
+import assert from "node:assert/strict";
+import http from "node:http";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {test} from "node:test";
+import express from "express";
+import {createMemberChannel,hashInvitation} from "./member_channel.mjs";
+import {createDpTargetPolicy} from "./dp_target.mjs";
+import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
+import {genericLoginHtml,loginHtml} from "./native_login_view.mjs";
+
+const origin="https://service.example";
+const pin="sha256//"+"A".repeat(43)+"=";
+const aliceCode="a".repeat(40),bobCode="b".repeat(40);
+const viewer=n=>origin+"/native-login/11111111-2222-3333-4444-"+String(n).padStart(12,"0")+"/";
+const form=values=>new URLSearchParams(values).toString();
+const uuidPattern=/^[0-9a-f-]{36}$/u;
+
+async function serve(router){
+ const app=express();
+ app.use("/native-login",router);
+ const server=http.createServer(app);
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const port=server.address().port;
+ const call=(method,path,{headers={},body}={})=>new Promise((resolve,reject)=>{
+  const req=http.request({host:"127.0.0.1",port,method,path,headers:{...headers,...(body?{"content-type":"application/x-www-form-urlencoded","content-length":Buffer.byteLength(body)}:{})}},res=>{
+   const chunks=[];res.on("data",chunk=>chunks.push(chunk));
+   res.on("end",()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString()}));
+  });
+  req.on("error",reject);req.end(body);
+ });
+ return {call,close:()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);})};
+}
+
+async function harness(t,{prepared=[],capacity=3}={}){
+ const directory=await mkdtemp(join(tmpdir(),"isoc-native-direct-"));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const dpPolicy=createDpTargetPolicy({resolve:async()=>["8.8.8.8"],probe:async()=>({authorized:true,hostnameOk:true,pin})});
+ const channel=createMemberChannel({origin,members:[{id:"alice",codeHash:hashInvitation(aliceCode)},{id:"bob",codeHash:hashInvitation(bobCode)}],
+  dpPolicy,registryDirectory:directory,genericEnabled:true,siteConsentEnabled:true,loginTtlMs:60000,maxSessions:4});
+ t.after(()=>channel.close());
+ const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:origin+"/mcp",registry:channel.registry,capacity});
+ t.after(()=>workspace.close());
+ let viewerCount=0;
+ const sites={
+  start:()=>null,
+  activate:(member,id,reason)=>member==="alice"?workspace.registered.activate(id,reason):null,
+  ticket:(member,request)=>member==="alice"?workspace.registered.ticket(member,request):null,
+  viewer:(member,id,url)=>member==="alice"?workspace.registered.viewer(id,url):null,
+  has:(member,request)=>member==="alice"&&workspace.hasRequest(member,request),
+  decline:(member,request)=>workspace.declineRequest(member,request),
+  begin:(member,request,profile,prepare)=>member==="alice"?workspace.beginSite({connection:"grant",member,request,profile,prepare}):null
+ };
+ channel.attachWorkingSites({status:(member,id)=>member==="alice"?workspace.registered.status(id):null,
+  activate:sites.activate,close:async(member,id)=>member==="alice"?workspace.registered.close(id):true});
+ const router=express.Router();
+ router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
+  prepared.push(input.profile.origin);
+  input.onViewer(viewer(++viewerCount));
+  return {policyProfile:"universal",browserControlAvailable:()=>true,dispose:async()=>{}};
+ }}));
+ router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);
+ const web=await serve(router);
+ t.after(()=>web.close());
+ const signIn=async(member,code,extra={})=>web.call("POST","/native-login/member/session",{headers:{Origin:origin},body:form({member,code,...extra})});
+ const cookieOf=response=>response.headers["set-cookie"][0].split(";")[0];
+ const [site]=(await channel.registry.add("alice",[{origin:"https://docs.example",alias:"Docs"}])).sites;
+ return {channel,workspace,web,site,prepared,signIn,cookieOf,sites,
+  link:workspace.registered.loginLink(site.site_id),get:(path,cookie)=>web.call("GET",path,{headers:cookie?{Cookie:cookie}:{}})};
+}
+
+test("the sign-in link of a registered site opens the target sign-in viewer without a confirmation or management page",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const direct=new URL(h.link);
+ assert.equal(direct.pathname,"/native-login/site-add");
+ const response=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(response.status,303,response.text);
+ assert.equal(response.headers.location,viewer(1));
+ assert.deepEqual(h.prepared,["https://docs.example"]);
+ assert.equal(h.workspace.registered.status(h.site.site_id).auth_state,"login_required");
+});
+
+test("a link opened from another site signs the member in once and then lands on the target viewer, not the management page",async t=>{
+ const h=await harness(t);
+ const link=new URL(h.link);
+ const entry=link.pathname+link.search;
+ // The member console cookie is SameSite=Strict, so the first cross-site navigation carries no cookie.
+ const first=await h.get(entry);
+ assert.equal(first.status,200);
+ assert.match(first.text,/http-equiv="refresh"/u);
+ const bounced=first.text.match(/url=([^"]+)"/u)[1].replaceAll("&amp;","&");
+ assert.ok(bounced.startsWith(entry),bounced);
+ assert.deepEqual(h.prepared,[],"an unauthenticated visit prepares nothing");
+ const second=await h.get(bounced);
+ assert.equal(second.status,200);
+ assert.match(second.text,/Invitation code/u);
+ assert.match(second.text,/name="next"/u);
+ assert.doesNotMatch(second.text,/Registered sites/u);
+ assert.deepEqual(h.prepared,[]);
+ const next=second.text.match(/name="next" value="([^"]+)"/u)[1].replaceAll("&amp;","&");
+ const signed=await h.signIn("alice",aliceCode,{next});
+ assert.equal(signed.status,303);
+ assert.equal(signed.headers.location,next);
+ const landed=await h.get(next,h.cookieOf(signed));
+ assert.equal(landed.status,303);
+ assert.equal(landed.headers.location,viewer(1));
+});
+
+test("the return target after sign-in is limited to the site sign-in links and keeps the member boundary",async t=>{
+ const h=await harness(t);
+ for(const next of ["https://evil.example/","//evil.example/","/native-login/member/","/native-login/site-add?site_id=x","/native-login/site-add?site_id="+h.site.site_id+"&x=1"])
+  assert.equal((await h.signIn("alice",aliceCode,{next})).status,403,next);
+ const bob=h.cookieOf(await h.signIn("bob",bobCode));
+ const link=new URL(h.link);
+ assert.equal((await h.get(link.pathname+link.search,bob)).status,404,"another member cannot open the sign-in");
+ assert.deepEqual(h.prepared,[]);
+});
+
+test("a site that is already signed in shows no sign-in screen and starts no second session",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const pending=await h.workspace.registered.activate(h.site.site_id);
+ const request=new URL(pending.login_url).searchParams.get("request");
+ const attempt=h.workspace.beginSite({connection:"grant",member:"alice",request,profile:{...h.site,generic:true},
+  prepare:()=>({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{}})});
+ assert.equal(await attempt.verify(),true);
+ assert.equal(h.workspace.registered.status(h.site.site_id).auth_state,"ready");
+ const link=new URL(h.link);
+ const response=await h.get(link.pathname+link.search,cookie);
+ assert.equal(response.status,200);
+ assert.match(response.text,/already signed in/iu);
+ assert.doesNotMatch(response.text,/Registered sites|Start or redo sign-in|Start native sign-in/u);
+ assert.deepEqual(h.prepared,[]);
+});
+
+test("the ticket link of a pending site opens the viewer directly and opening it twice reuses the same viewer",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const pending=await h.workspace.registered.activate(h.site.site_id,"redo");
+ const ticket=new URL(pending.login_url);
+ assert.match(ticket.searchParams.get("request"),uuidPattern);
+ const response=await h.get(ticket.pathname+ticket.search,cookie);
+ assert.equal(response.status,303,response.text);
+ assert.equal(response.headers.location,viewer(1));
+ const link=new URL(h.link);
+ const again=await h.get(link.pathname+link.search,cookie);
+ assert.equal(again.status,303,again.text);
+ assert.equal(again.headers.location,viewer(1),"the open viewer is shown again, no second browser session");
+ assert.deepEqual(h.prepared,["https://docs.example"]);
+});
+
+test("the management page is a settings page that the sign-in path never needs, and its shortcut leads straight to the viewer",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const settings=await h.get("/native-login/member/",cookie);
+ assert.match(settings.text,/Registered sites/u);
+ assert.match(settings.text,/Settings and management\. To sign in to a site, open the link your assistant gives you/u);
+ const manager=await h.web.call("POST","/native-login/member/sites",{headers:{Origin:origin,Cookie:cookie},body:form({action:"login",site_id:h.site.site_id})});
+ assert.equal(manager.status,303);
+ const followed=new URL(manager.headers.location,origin);
+ const redo=await h.get(followed.pathname+followed.search,cookie);
+ assert.equal(redo.status,303,redo.text);
+ assert.equal(redo.headers.location,viewer(1));
+});
+
+test("the sign-in link stays unusable for a visitor without a member console even after the bounce",async t=>{
+ const h=await harness(t);
+ const link=new URL(h.link);
+ const entry=link.pathname+link.search;
+ const bounced=await h.get(entry+"&b=1");
+ assert.equal(bounced.status,200);
+ assert.doesNotMatch(bounced.text,/http-equiv="refresh"/u,"no redirect loop");
+ assert.match(bounced.text,/Invitation code/u);
+ assert.deepEqual(h.prepared,[]);
+});
+
+// ---- MCP surface -------------------------------------------------------------------------------------------------
+async function mcp(t,options){
+ const h=await harness(t,options);
+ const primary=h.workspace.addPrimary(h.site,Promise.resolve({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
+   reauthenticate:async()=>viewer(7),ui:{snapshot:()=>({status:"OK",data:{}})}}),null,"ai");
+ const {handlers}=createBrowserMcpServer(null,{workspace:h.workspace,primarySite:primary,policyProfile:"universal",
+  browserUi:{snapshot:()=>({status:"OK",data:{}})},browserControlAvailable:()=>true});
+ const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ return {...h,call};
+}
+
+test("site_login on a signed-in site returns ready without a login link and site_login force starts a new sign-in",async t=>{
+ const h=await mcp(t);
+ const ready=await h.call("site_login",{site_id:h.site.site_id});
+ assert.equal(ready.status,"OK");
+ assert.equal(ready.auth_state,"ready");
+ assert.equal(ready.login_url,undefined,"a valid session needs no sign-in screen");
+ const forced=await h.call("site_login",{site_id:h.site.site_id,force:true});
+ assert.equal(forced.status,"OK");
+ assert.notEqual(forced.auth_state,"ready");
+ assert.equal(new URL(forced.login_url).origin,origin);
+});
+
+test("site_login with an origin registers the site and prepares its sign-in in one call",async t=>{
+ const h=await mcp(t);
+ const result=await h.call("site_login",{origin:"https://other.example"});
+ assert.equal(result.status,"OK");
+ assert.equal(result.origin,"https://other.example");
+ assert.equal(result.auth_state,"login_required");
+ assert.match(result.site_id,uuidPattern);
+ assert.equal(new URL(result.login_url).origin,origin);
+ assert.equal(h.channel.registry.list("alice").filter(site=>site.origin==="https://other.example").length,1);
+ const again=await h.call("site_login",{origin:"https://other.example"});
+ assert.equal(again.site_id,result.site_id,"the same origin is not registered twice");
+ for(const bad of [{origin:"https://other.example",site_id:h.site.site_id},{origin:"http://insecure.example"},{origin:"https://x.example",force:"yes"}])
+  assert.equal((await h.call("site_login",bad)).status,"INVALID_INPUT",JSON.stringify(bad));
+});
+
+test("a single site_add prepares the sign-in so its link opens the viewer at once",async t=>{
+ const h=await mcp(t);
+ const added=await h.call("site_add",{origin:"https://added.example"});
+ assert.equal(added.status,"OK");
+ assert.equal(added.auth_state,"login_required");
+ assert.equal(new URL(added.login_url).origin,origin);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const link=new URL(added.login_url);
+ const response=await h.get(link.pathname+link.search,cookie);
+ assert.equal(response.status,303,response.text);
+ assert.match(response.headers.location,/^https:\/\/service\.example\/native-login\/[0-9a-f-]{36}\/$/u);
+});
+
+// ---- audit follow-ups ---------------------------------------------------------------------------------------------
+test("two tabs or a double click on the same link show the same viewer",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const link=new URL(h.link);
+ const [first,second]=await Promise.all([1,2].map(()=>h.get(link.pathname+link.search,cookie)));
+ assert.equal(first.status,303,first.text);
+ assert.equal(second.status,303,second.text);
+ assert.equal(first.headers.location,second.headers.location);
+ assert.deepEqual(h.prepared,["https://docs.example"],"one browser session");
+});
+
+test("another member gets 404 for a ticket link and an unauthenticated visitor cannot tell a real site from a random id",async t=>{
+ const h=await harness(t);
+ const pending=await h.workspace.registered.activate(h.site.site_id,"redo");
+ const ticket=new URL(pending.login_url);
+ const bob=h.cookieOf(await h.signIn("bob",bobCode));
+ assert.equal((await h.get(ticket.pathname+ticket.search,bob)).status,404);
+ const real=await h.get("/native-login/site-add?site_id="+h.site.site_id+"&b=1");
+ const random=await h.get("/native-login/site-add?site_id=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee&b=1");
+ assert.equal(real.status,random.status);
+ assert.equal(real.text.replaceAll(h.site.site_id,"ID"),random.text.replaceAll("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","ID"));
+ const first=await h.get("/native-login/site-add?site_id="+h.site.site_id);
+ const other=await h.get("/native-login/site-add?site_id=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+ assert.equal(first.status,other.status);
+});
+
+test("site_add and site_login never close another working session to make room",async t=>{
+ const h=await mcp(t,{capacity:2});
+ const first=await h.call("site_add",{origin:"https://second.example"});
+ assert.equal(first.status,"OK");
+ assert.equal(first.auth_state,"login_required");
+ const third=await h.call("site_add",{origin:"https://third.example"});
+ assert.equal(third.status,"OK");
+ assert.equal(third.prepare_status,"LIMIT_EXCEEDED");
+ assert.equal(new URL(third.login_url).origin,origin,"the link still works once room exists");
+ const login=await h.call("site_login",{origin:"https://fourth.example"});
+ assert.equal(login.status,"LIMIT_EXCEEDED");
+ assert.match(login.site_id,uuidPattern,"the registration is reported even when sign-in could not be prepared");
+ const listed=(await h.call("site_list")).sites;
+ assert.equal(listed.find(site=>site.site_id===h.site.site_id).auth_state,"ready","the signed-in session stays open");
+});
+
+test("a site is one registration only for its exact canonical origin, and site_list shows the stable link",async t=>{
+ const h=await mcp(t);
+ const first=await h.call("site_login",{origin:"https://other.example"});
+ assert.equal(first.status,"OK");
+ for(const origin of ["other.example","https://other.example/path","https://OTHER.example/","https://user@other.example"])
+  assert.equal((await h.call("site_add",{origin})).status,"INVALID_INPUT",origin);
+ assert.equal(h.channel.registry.list("alice").filter(site=>site.origin==="https://other.example").length,1);
+ const listed=(await h.call("site_list")).sites.find(site=>site.site_id===first.site_id);
+ const link=new URL(listed.login_url);
+ assert.equal(link.pathname,"/native-login/site-add");
+ assert.equal(link.searchParams.get("site_id"),first.site_id);
+ assert.equal(link.searchParams.get("request"),null);
+});
+
+test("the viewer keeps its controls in one slim top bar and the generic viewer still offers the sign-in tab choice there",()=>{
+ const bar=html=>html.match(/<header id="bar">[\s\S]*?<\/header>/u)?.[0]||"";
+ for(const html of [loginHtml,genericLoginHtml]){
+  assert.match(bar(html),/id="return"/u,"Return control sits in the bar");
+  assert.match(bar(html),/id="readiness"/u,"connection state sits in the bar");
+  assert.doesNotMatch(bar(html),/id="screen"/u,"the target screen is not inside the bar");
+ }
+ assert.match(bar(genericLoginHtml),/Sign-in tab/u,"the generic viewer names its tab choice in the bar");
+ assert.match(bar(genericLoginHtml),/id="tab-origin"/u);
+});

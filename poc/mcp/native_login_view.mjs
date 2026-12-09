@@ -8,46 +8,56 @@ export const loginHtml=`<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stellar Cyber sign-in</title>
 <link rel="stylesheet" href="view.css">
-<main>
+<header id="bar">
   <h1>Stellar Cyber sign-in</h1>
-  <section id="work">
-  <p>Click a field on the screen below, then type, paste, or use Tab, Enter and Backspace, as you would on the sign-in page itself. Some sign-in pages ask for the account first and show the password after Next. Enter verification codes the same way. When you are signed in, choose Return control.</p>
-  <p>This is the Stellar Cyber sign-in page. Only you can see and control it; your assistant never sees this screen.</p>
-  <p id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</p>
-  <div id="stage">
+  <span id="target" hidden></span>
+  <span id="state">
+    <span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>
+    <span id="status" role="status">Connecting to the sign-in viewer\u2026</span>
+  </span>
+  <button id="return" type="button" disabled>Return control</button>
+</header>
+<main id="work">
+  <div id="stage" title="Click a field on the screen, then type, paste, or use Tab, Enter and Backspace. Only you see this screen; your assistant never does.">
     <img id="screen" alt="Stellar Cyber browser">
     <textarea id="capture" rows="1" aria-label="Keyboard input for the screen above" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
   </div>
   <form id="input">
-    <label for="text">Or type or paste text here and send it to the focused product field</label>
+    <label for="text">Text to send to the focused field</label>
     <input id="text" type="password" autocomplete="off" spellcheck="false">
     <button>Send text</button>
+    <button id="cancel" type="button">Cancel sign-in</button>
   </form>
-  <button id="return" type="button" disabled>Return control</button>
-  <button id="cancel" type="button">Cancel sign-in</button>
-  </section>
-  <section id="notice" hidden>
-    <h2 id="notice-title"></h2>
-    <p id="notice-text"></p>
-  </section>
-  <p id="status" role="status">Connecting to the sign-in viewer…</p>
+  <p id="hint">This is the Stellar Cyber sign-in page. Only you can see and control it; your assistant never sees this screen.</p>
 </main>
+<section id="notice" hidden>
+  <h2 id="notice-title"></h2>
+  <p id="notice-text"></p>
+</section>
 <script src="view.js"></script>
 </html>`;
 
 export const genericLoginHtml=loginHtml
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
-  .replace("This is the Web application sign-in page.","Check the sign-in tab’s origin before entering credentials.")
+  .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
   .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
   .replace("Stellar Cyber browser","Web application browser")
-  .replace('<div id="stage">','<p id="tab-origin" hidden></p><label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><div id="stage">');
+  .replace('<span id="target" hidden></span>','<span id="tab-origin" hidden></span><label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label>');
 
 export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
-body { margin: 0; padding: 1rem; }
-main { max-width: 1280px; margin: auto; }
-#stage { position: relative; }
-#screen { display: block; width: 100%; background: #eee; cursor: default; box-shadow: 0 0 0 1px #888; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; }
+#bar { flex: none; display: flex; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
+#bar h1 { margin: 0; font-size: .9rem; font-weight: 600; white-space: nowrap; }
+#target, #tab-origin { max-width: 40ch; padding: .1rem .5rem; border: 1px solid #8886; border-radius: 4px; font: .85rem ui-monospace,monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tab-choices { font-size: .85rem; }
+#state { flex: 1; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
+#state > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#work { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; align-items: flex-start; }
+#screen { display: block; flex: none; width: 100%; height: auto; background: #eee; cursor: default; box-shadow: 0 0 0 1px #888; }
 #screen[data-cursor="text"] { cursor: text; }
 #screen[data-cursor="pointer"] { cursor: pointer; }
 #screen[data-cursor="wait"] { cursor: wait; }
@@ -55,8 +65,11 @@ main { max-width: 1280px; margin: auto; }
 #screen[data-cursor="crosshair"] { cursor: crosshair; }
 #screen[data-cursor="grab"] { cursor: grab; }
 #capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
-form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: center; }
-button, input { font: inherit; padding: .45rem .65rem; }
+#input { flex: none; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0; padding: .35rem .75rem; border-top: 1px solid #8886; font-size: .85rem; }
+#hint { flex: none; margin: 0; padding: 0 .75rem .35rem; font-size: .75rem; opacity: .75; }
+#notice { padding: 1rem; }
+button, input { font: inherit; padding: .35rem .65rem; }
+#bar button { white-space: nowrap; }
 `;
 
 const loginScriptSource=`
@@ -77,6 +90,9 @@ const readiness = document.getElementById("readiness");
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 const tabs = GENERIC ? document.getElementById("tabs") : null;
 const tabOrigin = GENERIC ? document.getElementById("tab-origin") : null;
+// A secondary (re-authentication) viewer pairs the generic script with the Stellar Cyber markup, so look for either element.
+const target = tabOrigin || document.getElementById("target");
+const bar = document.getElementById("bar");
 let switching = false, acknowledgedStream = null, tabOptions = "";
 let pointerTimer, recentPoint, pointerEpoch = 0;
 // Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
@@ -87,7 +103,18 @@ const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
   "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+// The frame keeps the page's aspect ratio and is as large as the window allows; pointer mapping uses this box.
+function fit() {
+  if (!geometry) return;
+  // Layout size in CSS pixels (clientWidth), not the on-screen rectangle: they differ when the page is zoomed.
+  const width = stage.clientWidth, height = stage.clientHeight;
+  if (!width || !height) return;
+  screen.style.width = Math.max(1,Math.floor(Math.min(width,height * geometry.width / geometry.height))) + "px";
+}
+window.addEventListener("resize",fit);
+if (typeof ResizeObserver !== "undefined") new ResizeObserver(fit).observe(stage);
 function notice(title,text) {
+  bar.hidden = true;
   document.getElementById("work").hidden = true;
   document.getElementById("notice-title").textContent = title;
   document.getElementById("notice-text").textContent = text;
@@ -124,9 +151,11 @@ async function paintFrames() {
       image.id = screen.id;
       image.alt = screen.alt;
       if (screen.dataset.cursor) image.dataset.cursor = screen.dataset.cursor;
+      image.style.width = screen.style.width;
       screen.replaceWith(image);
       screen = image;
       geometry = {width,height};
+      fit();
       if (frameUrl) URL.revokeObjectURL(frameUrl);
       frameUrl = url;
       if (stream && !request.paintReported) {
@@ -207,6 +236,9 @@ async function connect() {
         if (tabs && response.headers.has("x-isoc-viewer-tab")) {
           tabOrigin.textContent = response.headers.get("x-isoc-viewer-origin") || "No committed origin";
           tabOrigin.hidden = false;
+        } else if (target && response.headers.get("x-isoc-viewer-origin")) {
+          target.textContent = response.headers.get("x-isoc-viewer-origin");
+          target.hidden = false;
         }
         receiving();
         if (!geometry && !returning) status.textContent = waitingForImage;

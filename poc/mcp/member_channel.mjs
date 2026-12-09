@@ -32,8 +32,11 @@ const ID=/^[A-Za-z0-9._-]{1,64}$/u;
 const validResume=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/u.test(value);
 const returnQuery=resume=>validResume(resume)?"?resume="+resume:"";
 const returnField=resume=>validResume(resume)?'<input type="hidden" name="resume" value="'+resume+'">':"";
-const validBody=(body,fields)=>body&&fields.every(field=>typeof body[field]==="string"&&Object.hasOwn(body,field))&&
- Object.keys(body).length===(Object.hasOwn(body,"resume")&&validResume(body.resume)?fields.length+1:fields.length);
+// A sign-in may return to exactly one place besides the console: the direct sign-in link of a site or a pending request.
+const validNext=value=>typeof value==="string"&&/^\/native-login\/site-add\?(?:site_id|request)=[0-9a-f-]{36}$/u.test(value);
+const validBody=(body,fields,allowNext=false)=>body&&fields.every(field=>typeof body[field]==="string"&&Object.hasOwn(body,field))&&
+ Object.keys(body).length===fields.length+(Object.hasOwn(body,"resume")&&validResume(body.resume)?1:0)+
+  (allowNext&&Object.hasOwn(body,"next")&&validNext(body.next)?1:0);
 const ACCOUNT=/^[^\s/\x00-\x1f\x7f]{1,256}$/u;
 const digest=value=>createHash("sha256").update(value).digest();
 const esc=value=>String(value).replace(/[&<>"']/gu,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -145,7 +148,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const profile=mine.profile;
   if((registry||profile)&&validResume(resume)){headers(res);return res.redirect(303,"/authorize"+returnQuery(resume));}
   const field=(name,value)=>'<input type="hidden" name="'+name+'" value="'+esc(value)+'">';
-  const manager=registry?'<h2>Registered sites</h2>'+registry.list(current.member).map(site=>{
+  const manager=registry?'<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>'+registry.list(current.member).map(site=>{
    const auth=workingSites?.status(current.member,site.site_id)?.auth_state??"none";
    return '<form method="post" action="'+PREFIX+'/sites">'+field("site_id",site.site_id)+
     '<label>Alias <input name="alias" maxlength="'+siteAliasLimit+'" value="'+esc(site.alias)+'"></label> '+
@@ -178,13 +181,13 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   if(req.get("origin")!==origin)return res.sendStatus(403);
   return next();
  });
- router.post("/session",express.urlencoded({extended:false,limit:"2kb",parameterLimit:3}),(req,res)=>{
+ router.post("/session",express.urlencoded({extended:false,limit:"2kb",parameterLimit:4}),(req,res)=>{
   sweep();
   const body=req.body,known=body&&typeof body.member==="string"&&roster.has(body.member);
   const bucket=known?state.get(body.member):null;
   const now=clock();
   if(now<(bucket?bucket.lockedUntil:unknownLockedUntil))return res.sendStatus(429);
-  if(!validBody(body,["member","code"])||body.code.length>256)return res.sendStatus(403);
+  if(!validBody(body,["member","code"],true)||body.code.length>256)return res.sendStatus(403);
   const match=timingSafeEqual(digest(body.code),known?roster.get(body.member):decoy);
   if(!known||!match){
    if(bucket){if(++bucket.failures>=maxFailures){bucket.failures=0;bucket.lockedUntil=now+lockoutMs;}}
@@ -198,7 +201,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   consoles.set(digest(token).toString("hex"),{member:body.member,expires:now+consoleTtlMs});
   headers(res);
   res.append("Set-Cookie",COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.floor(consoleTtlMs/1000));
-  return res.redirect(303,PREFIX+"/"+returnQuery(body.resume));
+  return res.redirect(303,validNext(body.next)?body.next:PREFIX+"/"+returnQuery(body.resume));
  });
  router.post("/target",express.urlencoded({extended:false,limit:"2kb",parameterLimit:4}),async(req,res)=>{
   const current=session(req);
