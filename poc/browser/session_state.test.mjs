@@ -166,4 +166,3 @@ test("load reports why there was nothing to restore",async()=>{
   await assert.doesNotReject(store.load({...identity,report:()=>{throw Error("reporter failed");}}),"a failing reporter never breaks loading");
  }finally{await rm(dir,{recursive:true,force:true});}
 });
-

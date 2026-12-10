@@ -291,4 +291,3 @@ test("NO_STATE says whether nothing was saved or a saved state was thrown away",
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
-

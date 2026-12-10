@@ -126,4 +126,3 @@ test("after a dropped click, typing waits for the next click, Return control war
   assert.ok(inputs.filter(kind=>kind==="key"||kind==="text").length>0,"a fresh click that was accepted lets typing resume: "+JSON.stringify(inputs));
  });
 });
-
