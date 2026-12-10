@@ -291,3 +291,20 @@ test("NO_STATE says whether nothing was saved or a saved state was thrown away",
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
+
+// CLOSED_ERROR was one word for many different ends. A session that closes because of a failure now says which step failed,
+// from a fixed vocabulary, so a closed hand-over session can be explained from the journal.
+test("CLOSED_ERROR names the step that failed",async t=>{
+ const f=await setup(t);
+ const workspace=f.build({capacity:2});
+ const refused=await begin(f,workspace,f.first,fake());
+ assert.equal(await refused.verify(async()=>false),false);
+ const unknown=await begin(f,workspace,f.second,fake());
+ assert.equal(await unknown.verify(async()=>{throw Error("secret "+secret);}),false);
+ await delay(20);
+ const closed=f.diagnostics.filter(event=>event.outcome==="CLOSED_ERROR");
+ assert.deepEqual(closed.map(event=>[event.site_id,event.reason]),[[f.first.site_id,"handback_refused"],[f.second.site_id,"verify_error"]]);
+ for(const event of closed)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","reason","site_id"]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false,"the cause is a fixed word, never error text");
+ await workspace.close();
+});

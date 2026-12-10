@@ -99,7 +99,10 @@ export function diagnosticLogger(write){
      "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
      write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id,
        // Why there was nothing to restore, from a fixed vocabulary; any other value is dropped.
-       reason:event.outcome==="NO_STATE"&&["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"].includes(event.reason)?event.reason:undefined}));
+       reason:event.outcome==="NO_STATE"&&["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"].includes(event.reason)?event.reason:
+         // The step that failed when a session closed with an error, again a fixed word.
+         event.outcome==="CLOSED_ERROR"&&["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error",
+           "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"].includes(event.reason)?event.reason:undefined}));
    return;
   }
   if(event?.kind==="viewer"){

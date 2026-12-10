@@ -115,7 +115,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const drop=!!store&&site.profile?.site_id&&["closed_revoked","closed_logout","closed_expired"].includes(reason);
    const deletion=drop?discard(site):null;
    if(site.cleanup)return deletion?Promise.all([site.cleanup,deletion]).then(results=>results.every(Boolean)):site.cleanup;
-   note(site,closeOutcome(reason,cause));
+   // A failure end carries the failing step as a fixed word (never error text); capacity and request TTL are outcomes of their own.
+   note(site,closeOutcome(reason,cause),reason==="closed_error"&&typeof cause==="string"&&!["capacity","request_ttl"].includes(cause)?cause:undefined);
    const save=!!store&&site.profile?.site_id&&site.phase==="ai"&&["closed_idle","shutdown","disconnected"].includes(reason)&&
      !(reason==="closed_idle"&&site.idleCaptured);
 
@@ -202,8 +203,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    });
    site.restoration=site.binding.then(()=>site.restored?result.verify():undefined,()=>{});
 
-   site.binding.catch(()=>void closeSite(site));
-   const result=Object.freeze({site_id:site.id,binding:site.binding,restoration:site.restoration,cancel:()=>closeSite(site),verify:async(handBack=null)=>{
+   site.binding.catch(()=>void closeSite(site,undefined,"binding_failed"));
+   const result=Object.freeze({site_id:site.id,binding:site.binding,restoration:site.restoration,cancel:()=>closeSite(site,undefined,"cancelled"),verify:async(handBack=null)=>{
      if(closed||site.phase!=="human_login")return false;
      site.phase="verifying";
      try{
@@ -212,13 +213,13 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        site.recoverablePages=binding?.recoverablePages;
        if(site.phase!=="verifying")return false;
        if(!binding||typeof binding.dispose!=="function"||(typeof binding.browserControlAvailable!=="function"&&(!registry||profile.generic!==false))||binding.policyProfile!=="universal"){
-         void closeSite(site);
+         void closeSite(site,undefined,"binding_unsupported");
          return false;
        }
-       if(handBack&&await handBack()!==true){void closeSite(site);return false;}
+       if(handBack&&await handBack()!==true){void closeSite(site,undefined,"handback_refused");return false;}
        const ready=await bindingReadiness(binding);
        if(site.phase!=="verifying")return false;
-       if(ready===null){void closeSite(site);return false;}
+       if(ready===null){void closeSite(site,undefined,"readiness_unknown");return false;}
        if(!ready){site.phase="human_login";return false;}
        clearTimeout(site.timer);
        if(!site.pages.size)site.pages.set(randomUUID(),null);
@@ -226,7 +227,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        site.lastUsed=++usage;
        await markReady(site);
        return true;
-     }catch{void closeSite(site);return false;}
+     }catch{void closeSite(site,undefined,"verify_error");return false;}
    }});
    return result;
  }
@@ -306,14 +307,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const pending=sites.get(id);
    if(saved){
      let profile;
-     try{profile=await registry.prepare(record);}catch{await closeSite(pending);return {status:"SITE_UNAVAILABLE"};}
+     try{profile=await registry.prepare(record);}catch{await closeSite(pending,undefined,"profile_unavailable");return {status:"SITE_UNAVAILABLE"};}
      const opened=beginSite({connection:owner,member,request:pending.request?.ticket,profile,loadedState:saved,
        prepare:options=>prepareRegistered({...options,owner:member,onViewer:url=>{if(pending.phase==="human_login")pending.loginUrl=url;}})});
      if(opened){
        try{await opened.binding;await pending.restoration;}catch{}
        if(pending.phase==="ai")return {status:"OK",...registeredStatus(record)};
        if(pending.authRequired&&pending.loginUrl)return {status:"AUTH_REQUIRED",...registeredStatus(record)};
-       if(!await closeSite(pending))return {status:"OUTCOME_UNKNOWN",site_id:id};
+       if(!await closeSite(pending,undefined,"restore_not_ready"))return {status:"OUTCOME_UNKNOWN",site_id:id};
        const next=await activateSite(id,"redo");
        return pending.authRequired&&next.status==="OK"?{...next,status:"AUTH_REQUIRED"}:next;
      }
@@ -349,7 +350,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      await markReady(site);
      return {status:"OK",id:site.id};
    }catch{
-     void closeSite(site);
+     void closeSite(site,undefined,"open_failed");
      return {status:"BROWSER_UNAVAILABLE"};
    }
  }
@@ -382,8 +383,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        if(!current()||site.phase!=="ai")return false;
        if(match&&await bindingReadiness(binding)===true&&current()&&site.phase==="ai"&&stillMatches(site)&&
           (typeof binding.clearClientState!=="function"||binding.clearClientState()===true))return true;
-       if(current())await waitCleanup(closeSite(site,match&&stillMatches(site)?"closed_error":"closed_revoked"));
-     }catch{if(current())await waitCleanup(closeSite(site));}
+       if(current())await waitCleanup(closeSite(site,match&&stillMatches(site)?"closed_error":"closed_revoked",match&&stillMatches(site)?"adopt_not_ready":null));
+     }catch{if(current())await waitCleanup(closeSite(site,undefined,"adopt_error"));}
      return false;
    }));
    adopting=false;
@@ -428,7 +429,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
            return true;
          }
        }catch{}
-       if(current("verifying"))void closeSite(site);
+       if(current("verifying"))void closeSite(site,undefined,"reauth_handback_failed");
        return false;
      });
      if(current("human_login")){
@@ -443,7 +444,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        site.generation++;site.handoff=false;site.phase="ai";delete site.loginUrl;
        return {...authStatus(id),handoff_unavailable:true};
      }
-     if(current("human_login"))void closeSite(site);
+     if(current("human_login"))void closeSite(site,undefined,"reauth_failed");
    }
    return authStatus(id);
  }

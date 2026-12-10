@@ -274,3 +274,22 @@ test("a NO_STATE line carries only a reason from the fixed vocabulary, and no ot
    started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("a CLOSED_ERROR line carries only a failing-step word from the fixed vocabulary",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+   const started=await startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+   const site_id="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
+   const known=["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error","profile_unavailable",
+     "restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"];
+   for(const reason of [...known,"Error: token abc","https://leak.example/",7,undefined])
+     f.state.onDiagnostic({kind:"session_state",outcome:"CLOSED_ERROR",site_id,reason});
+   f.state.onDiagnostic({kind:"session_state",outcome:"CLOSED_IDLE",site_id,reason:"verify_error"});
+   f.proc.emit("SIGTERM");
+   await settle();
+   const rows=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
+   assert.deepEqual(rows.map(row=>row.reason),[...known,undefined,undefined,undefined,undefined,undefined]);
+   assert.ok(!f.lines.join("\n").includes("leak.example")&&!f.lines.join("\n").includes("token abc"));
+   started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
