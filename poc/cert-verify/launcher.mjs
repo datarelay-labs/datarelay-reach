@@ -97,7 +97,9 @@ export function diagnosticLogger(write){
   if(event?.kind==="session_state"){
    if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED",
      "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
-     write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id}));
+     write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id,
+       // Why there was nothing to restore, from a fixed vocabulary; any other value is dropped.
+       reason:event.outcome==="NO_STATE"&&["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"].includes(event.reason)?event.reason:undefined}));
    return;
   }
   if(event?.kind==="viewer"){
@@ -132,6 +134,9 @@ export function diagnosticLogger(write){
      ["authorize","body","allocation","rpc"].includes(event.phase)?["shutdown","response_incomplete"]:[];
    if(allowed.includes(event.reason))
     write(JSON.stringify({event:"mcp_transport",phase:event.phase,reason:event.reason,
+     // Which kind of request the client abandoned and whether any answer had started: fixed values only.
+     method:["GET","POST","DELETE"].includes(event.method)?event.method:undefined,
+     headers_sent:typeof event.headers_sent==="boolean"?event.headers_sent:undefined,
      ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
    return;
   }

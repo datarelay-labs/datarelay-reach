@@ -7,6 +7,7 @@
 // full cleanup. The synthetic DPs cannot satisfy the production identity proof, so a
 // real DP login is NOT exercised here.
 import {waitForSettledPicture} from "./viewer_settle.mjs";
+import {freePorts} from "./free_ports.mjs";
 import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -33,13 +34,6 @@ import {fixtureMcpPostHeaders} from "./service_fixture_http.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
-async function freePort(){
- const server=createServer();
- await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
- const {port}=server.address();
- await new Promise(resolve=>server.close(resolve));
- return port;
-}
 const listen=(server,port)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,"127.0.0.1",resolve);});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const owned=async(pid,{root="/dev/shm",prefix="isoc-playwright-"}={})=>{
@@ -76,7 +70,7 @@ function percentiles(samples){
 async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,reuse=false,postInstall=false,readBundle=false,useDefaultPolicy=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,profileChange=null,publicRoute=false,publicSites=false}={}){
  const reviewed=!useDefaultPolicy&&!genericTarget&&!profileChange;
  const [gatewayPort,frontPort,dpPortA,dpPortB,callbackPort]=
-  [await freePort(),await freePort(),await freePort(),await freePort(),reviewed?null:await freePort()];
+  [...await freePorts(4),reviewed?null:(await freePorts(1))[0]];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort;
  const redirect="https://client.example.invalid/callback";
@@ -1684,7 +1678,7 @@ const statusBodies=[],caseStates=new Map([["case-1",{status:"New",resolution:""}
        "<!doctype html><title>Public fixture</title><h1>Public page</h1><a href=\"/next\">Open next</a><button>Public action</button>");
      });
      servers.push(publicApp);
-     const publicPort=await freePort();
+     const [publicPort]=await freePorts(1);
      await listen(publicApp,publicPort);
      const publicUrl="http://127.0.0.1:"+publicPort+"/";
      const outcome=[];

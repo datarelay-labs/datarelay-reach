@@ -7,7 +7,7 @@ import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 
-async function fixture(t){
+async function fixture(t,{lateLoginForm=false}={}){
  const {key,cert,pin}=await createRelayCertificate();
  const requests=[],identityRequests=[];
  const server=createServer({key,cert},(req,res)=>{
@@ -23,7 +23,9 @@ async function fixture(t){
   }
   res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/login"?
    '<!doctype html><script>localStorage.setItem("token","fixture")</script><main>Signed in</main>':
-   '<!doctype html><script>window.initialToken=localStorage.getItem("token")</script><main>Fixture</main>');
+   '<!doctype html><script>window.initialToken=localStorage.getItem("token")'+
+   (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
+   '</script><main>Fixture</main>');
  });
  t.after(async()=>{
   server.closeAllConnections();
@@ -121,4 +123,18 @@ test("persistent DP binding reports failed identity proof and preserves the huma
  assert.equal(opened.revocations,0);
  assert.equal(opened.page.isClosed(),false);
  assert.equal(await opened.binding.captureState(),null);
+});
+
+// A single-page application draws its sign-in form after the document has loaded. Restored browser state is not proof that
+// the application still accepts it: a form that appears a moment later means the restore failed, and the page stays with the person.
+test("a restore whose application shows its sign-in form shortly after load is a failed restore, not a signed-in session",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t,{lateLoginForm:true});
+ const first=await open();
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ await first.binding.dispose();
+ const restored=await open({restoreState});
+ assert.deepEqual(restored.outcomes,[{outcome:"FAILED"}],"the sign-in form that appeared after load was noticed");
+ assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
 });

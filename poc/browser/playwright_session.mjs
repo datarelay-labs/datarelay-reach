@@ -10,6 +10,7 @@ import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
+import {waitUntilQuiet} from "./restore_quiet.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
@@ -494,8 +495,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   async function restoreSession(){
     if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return false;
     if(generic){
-      const {count,denial}=await protectedBrowserView(page,{universal:true});
-      if(denial||count!==0)return false;
+      // Restored cookies are not proof that the application still accepts them. A single-page application draws its
+      // sign-in form after the document has loaded, so the page must stay free of credential fields for a short window.
+      // A scan that cannot conclude because the page is changing is retried, not treated as a login form.
+      const quiet=await waitUntilQuiet({
+        scan:()=>protectedBrowserView(page,{universal:true}),
+        settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
+        sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
+      if(!quiet)return false;
     }
     return await humanReady(page)&&await returnControl(page);
   }

@@ -82,11 +82,15 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
 
  // Returns {state, savedAt} or null. A blob that fails authentication, is unreadable, too old or already
  // expired is deleted, so the next use asks for native sign-in instead of retrying a dead session.
- async function load({member,siteId,origin,maxAgeMs=null}){
+ // `report` (optional) receives one fixed word when nothing is returned (ABSENT, EXPIRED, EMPTY, INVALID_FORMAT) so a
+ // journal can tell "never saved" from "saved and thrown away"; it never carries state and cannot break loading.
+ async function load({member,siteId,origin,maxAgeMs=null,report=null}){
   checkIdentity(member,siteId,origin);
   const target=location(member,siteId);
+  const why=reason=>{try{report?.(reason);}catch{}};
   let body;
-  try{body=await readFile(target);}catch(error){if(error?.code==="ENOENT")return null;throw error;}
+  try{body=await readFile(target);}catch(error){if(error?.code==="ENOENT"){why("ABSENT");return null;}throw error;}
+  let reason="INVALID_FORMAT";
   try{
    if(body.length<1+NONCE+TAG||body[0]!==VERSION)throw fail("INVALID_FORMAT");
    const nonce=body.subarray(1,1+NONCE),tag=body.subarray(body.length-TAG),data=body.subarray(1+NONCE,body.length-TAG);
@@ -95,12 +99,13 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
    decipher.setAuthTag(tag);
    const saved=JSON.parse(Buffer.concat([decipher.update(data),decipher.final()]).toString("utf8"));
    if(!Number.isFinite(saved?.savedAt)||!saved.state)throw fail("INVALID_FORMAT");
-   if(maxAgeMs!==null&&clock()-saved.savedAt>maxAgeMs)throw fail("EXPIRED");
+   if(maxAgeMs!==null&&clock()-saved.savedAt>maxAgeMs){reason="EXPIRED";throw fail("EXPIRED");}
    const state=pruneState(saved.state,clock());
-   if(!state.cookies.length&&!state.origins.length)throw fail("EMPTY");
+   if(!state.cookies.length&&!state.origins.length){reason="EMPTY";throw fail("EMPTY");}
    return {state,savedAt:saved.savedAt};
   }catch{
    await rm(target,{force:true});
+   why(reason);
    return null;
   }
  }

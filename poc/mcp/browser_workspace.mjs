@@ -15,8 +15,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  const identity=site=>({member,siteId:site.id,origin:site.profile.origin});
  const registeredSite=site=>store&&site.profile?.site_id===site.id&&
    registry.select(member,site.id).site?.origin===site.profile.origin;
- function note(site,outcome){
-   try{sessionPersistence.onDiagnostic?.({kind:"session_state",outcome,site_id:site.id});}catch{}
+ function note(site,outcome,reason){
+   try{sessionPersistence.onDiagnostic?.({kind:"session_state",outcome,site_id:site.id,...(reason?{reason}:{})});}catch{}
  }
  function snapshot(site,trigger,binding){
    if(!store||!site.profile?.site_id)return Promise.resolve(false);
@@ -57,12 +57,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  async function loadSnapshot(site){
    if(!registeredSite(site)||expired.has(site.id)||site.skipRestore)return null;
    try{
-     const result=await store.load({...identity(site),maxAgeMs:sessionPersistence.maxAgeMs});
+     let reason;
+     const result=await store.load({...identity(site),maxAgeMs:sessionPersistence.maxAgeMs,report:value=>{reason=value;}});
      if(result&&((Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now())||now()-result.savedAt>=sessionPersistence.maxAgeMs)){
        await store.remove(identity(site));
+       note(site,"NO_STATE",Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now()?"NATIVE_EXPIRED":"EXPIRED");
        return null;
      }
-     note(site,result?.state?"LOADED":"NO_STATE");
+     if(result?.state)note(site,"LOADED");else note(site,"NO_STATE",reason??"ABSENT");
      return result?.state??null;
    }catch{note(site,"LOAD_FAILED");return null;}
  }

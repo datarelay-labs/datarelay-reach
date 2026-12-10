@@ -444,9 +444,25 @@ test("a click carries the geometry the person saw, and one from a stale geometry
  assert.deepEqual(h.state.clicks,[[600,300]]);
  assert.equal((await h.post("input",{kind:"click",x:600,y:300})).status,204,"clients without geometry keep working");
  assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
- assert.equal((await h.post("input",{kind:"click",x:600,y:300,w:1280,h:720})).status,409,"the picture was taken at 1280x720");
+ assert.equal((await h.post("input",{kind:"click",x:600,y:300,w:1280,h:720})).status,412,"the picture was taken at 1280x720: refused as stale, not as busy, so it is never replayed");
  assert.equal(h.state.clicks.length,2,"no click landed at the wrong place");
  assert.equal((await h.post("input",{kind:"click",x:1500,y:900,w:1920,h:1080})).status,204);
  assert.deepEqual(h.state.clicks.at(-1),[1500,900]);
- assert.equal((await h.post("input",{kind:"move",x:5,y:5,w:1280,h:720})).status,409);
+ assert.equal((await h.post("input",{kind:"move",x:5,y:5,w:1280,h:720})).status,412);
+});
+
+test("two control leases can never exist on the same page at once",async t=>{
+ const channel=createNativeHumanChannel({origin:"https://fixture.invalid",authorizeOwner:async()=>"owner-a"});
+ const page={viewportSize:()=>({width:1280,height:720})},other={viewportSize:()=>({width:1280,height:720})};
+ const controller=new AbortController();
+ t.after(()=>controller.abort());
+ const options=target=>({page:target,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const first=channel.attach(options(page));
+ assert.throws(()=>channel.attach(options(page)),/Trusted human lease required/,"a second lease on the same page is refused while the first is active");
+ assert.doesNotThrow(()=>channel.attach(options(other)),"a lease on another page is independent");
+ // The tab registry is the other way to reach the same page.
+ const tabs={find:()=>null,list:()=>[{page}],subscribe:()=>()=>{},get:()=>null};
+ assert.throws(()=>channel.attach({...options(other),tabs}),/Trusted human lease required/,"a lease whose tabs include a leased page is refused");
+ await first.close();
+ assert.doesNotThrow(()=>channel.attach(options(page)),"once the first lease ended the page can be leased again");
 });

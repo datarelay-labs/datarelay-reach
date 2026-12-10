@@ -102,6 +102,9 @@ let switching = false, acknowledgedStream = null, tabOptions = "";
 let pointerTimer, recentPoint, pointerEpoch = 0;
 // Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
 let failedInputs = 0, acknowledgedFailures = 0;
+// Set when a click was dropped as out of date: keys and text wait until the person clicks again, so they cannot land in whichever field was focused before.
+// A new click clears it when queued; if that click is dropped too, it is set again and everything queued behind it is dropped with it.
+let needsClick = false;
 const flushLimitMs = 30000;
 let nextFrame, rendering = false;
 let viewportTimer, lastViewport = "", viewportBlockedUntil = 0;
@@ -123,6 +126,12 @@ function desiredViewport() {
   const ratio = window.devicePixelRatio || 1;
   return {width:Math.round(stage.clientWidth * ratio),height:Math.round(stage.clientHeight * ratio)};
 }
+// A refused or failed request is asked again after a pause, even if the page never paints another frame.
+function retryViewport() {
+  lastViewport = "";
+  viewportBlockedUntil = Date.now() + 3000;
+  setTimeout(scheduleViewport, 3050);
+}
 function scheduleViewport() {
   if (stopped || returning || switching || viewportTimer || !stage.clientWidth || !stage.clientHeight) return;
   const want = desiredViewport();
@@ -137,8 +146,8 @@ function scheduleViewport() {
     try {
       const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(now)});
       // 422: this browser has no adjustable viewport; 404: the sign-in ended. Anything else (busy, rejected) is tried again.
-      if (!response.ok && response.status !== 422 && response.status !== 404) { lastViewport = ""; viewportBlockedUntil = Date.now() + 3000; }
-    } catch { lastViewport = ""; viewportBlockedUntil = Date.now() + 3000; }
+      if (!response.ok && response.status !== 422 && response.status !== 404) retryViewport();
+    } catch { retryViewport(); }
   },250);
 }
 function resized() { fit(); scheduleViewport(); }
@@ -305,6 +314,19 @@ async function post(action) {
         } else status.textContent = "";
         return true;
       }
+      // 412: the server found the picture or its geometry changed since the person aimed. Such a click is never replayed:
+      // the person aims again at what is on screen now, and what was typed behind it would land in the wrong place, so it
+      // is dropped too. (409 means the server has not yet registered the painted picture; the server re-checks the picture
+      // and its geometry on every attempt, so asking again cannot land a click on a different picture.)
+      if (action.kind === "move" && response.status === 412) return false;
+      if (action.kind === "click" && response.status === 412) {
+        failedInputs++;
+        if (queue.some(queued => queued.kind !== "move")) failedInputs++;
+        queue.length = 0;
+        needsClick = true;
+        status.textContent = "The screen changed, so your click was not sent. Click again.";
+        return false;
+      }
       if (response.status !== 409) break;
     } catch { break; }
     await pause(150);
@@ -327,6 +349,12 @@ function enqueue(action) {
       failedInputs++;
       status.textContent = "Wait for the sign-in image before entering input.";
     }
+    return;
+  }
+  if (action.kind === "click") needsClick = false;
+  if (needsClick && (action.kind === "text" || action.kind === "key")) {
+    failedInputs++;
+    status.textContent = "Your click was not sent, so this was not typed. Click where you want to type, then type again.";
     return;
   }
   const last = queue[queue.length - 1];

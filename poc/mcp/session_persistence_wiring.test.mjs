@@ -273,3 +273,22 @@ test("every site closure leaves a fixed-vocabulary diagnostic naming why it clos
  for(const event of closed)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
  assert.equal(JSON.stringify(closed).includes(secret),false);
 });
+
+// A NO_STATE line used to be ambiguous: nothing had ever been saved, or a saved state was discarded. The journal now names which.
+test("NO_STATE says whether nothing was saved or a saved state was thrown away",async t=>{
+ const f=await setup(t);
+ await f.store.save({...key(f.first),state:{cookies:[{name:"gone",value:"x",domain:"app.example.test",path:"/",expires:1}],origins:[]}});
+ const workspace=f.build({prepareRegistered:async({restoreState,onViewer})=>{
+   assert.equal(restoreState,undefined);
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("human");
+ }});
+ assert.ok((await workspace.registered.activate(f.first.site_id)).login_url);
+ assert.ok((await workspace.registered.activate(f.second.site_id)).login_url);
+ const rows=f.diagnostics.filter(event=>event.outcome==="NO_STATE");
+ assert.deepEqual(rows.map(event=>[event.site_id,event.reason]),[[f.first.site_id,"EMPTY"],[f.second.site_id,"ABSENT"]]);
+ for(const event of rows)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","reason","site_id"]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
+ await workspace.close();
+});
+

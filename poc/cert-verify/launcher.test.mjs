@@ -157,13 +157,15 @@ test("login renderer diagnostics log only the fixed milestones and elapsed time"
 test("transport diagnostics retain only fixed phase, failure category and duration",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  const secrets={body:"fixture-private-payload",host:"fixture-private-origin",error:"fixture-private-error"};
- log({kind:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45,...secrets});
+ log({kind:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45,method:"GET",headers_sent:true,...secrets});
+ log({kind:"mcp_transport",phase:"rpc",reason:"response_incomplete",ms:7,method:"fixture-private-method",headers_sent:"fixture-private",...secrets});
  log({kind:"mcp_transport",phase:"socket",reason:"connection_reset",...secrets});
  log({kind:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30,...secrets});
  log({kind:"browser_relay",phase:"proxy",reason:"destination_denied",ms:1,...secrets});
  log({kind:"browser_relay",phase:"proxy",reason:"fixture-private",ms:1,...secrets});
  log({kind:"mcp_transport",phase:"fixture-private",reason:"response_incomplete",ms:45});
- assert.deepEqual(lines,[{event:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45},
+ assert.deepEqual(lines,[{event:"mcp_transport",phase:"body",reason:"response_incomplete",ms:45,method:"GET",headers_sent:true},
+   {event:"mcp_transport",phase:"rpc",reason:"response_incomplete",ms:7},
    {event:"mcp_transport",phase:"socket",reason:"connection_reset"},
    {event:"browser_relay",phase:"upstream",reason:"connection_reset",ms:30},
    {event:"browser_relay",phase:"proxy",reason:"destination_denied",ms:1}]);
@@ -255,3 +257,21 @@ test("post-login evidence has its own bounded budget and repeated failures still
  assert.ok(failures.every(e=>Object.keys(e).sort().join(",")==="category,mode,source,status"));
  assert.doesNotMatch(JSON.stringify(logs)+JSON.stringify(failures),/token|secret|private/);
 });
+
+test("a NO_STATE line carries only a reason from the fixed vocabulary, and no other outcome carries one",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+   const started=await startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+   const site_id="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
+   for(const reason of ["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED","https://leak.example/?token=x",42,undefined])
+     f.state.onDiagnostic({kind:"session_state",outcome:"NO_STATE",site_id,reason});
+   f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id,reason:"ABSENT"});
+   f.proc.emit("SIGTERM");
+   await settle();
+   const rows=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
+   assert.deepEqual(rows.map(row=>row.reason),["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED",undefined,undefined,undefined,undefined]);
+   assert.ok(!f.lines.join("\n").includes("leak.example"));
+   started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+

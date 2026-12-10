@@ -38,12 +38,12 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
    diagnostic({kind:"mcp_call",...(client===undefined?{}:{client}),tool:event.tool,status:event.status,
      ...(Number.isSafeInteger(event.elapsed_ms)&&event.elapsed_ms>=0?{ms:event.elapsed_ms}:{})});
  };
- function transportFault(phase,reason,started){
+ function transportFault(phase,reason,started,detail={}){
    if(typeof onReject!=="function")return;
-   const now=performance.now(),key=phase+" "+reason;
+   const now=performance.now(),key=phase+" "+reason+" "+(detail.method??"");
    if(now-(recentFaults.get(key)??-Infinity)<1000)return;
    recentFaults.set(key,now);
-   try{onReject({kind:"mcp_transport",phase,reason,...(started===undefined?{}:{ms:Math.round(now-started)})});}catch{}
+   try{onReject({kind:"mcp_transport",phase,reason,...detail,...(started===undefined?{}:{ms:Math.round(now-started)})});}catch{}
  }
  const reject=(res,status,reason="request_rejected",message=null)=>{
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed)return;if(res.headersSent){res.end();return;}
@@ -77,7 +77,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
    let clientGone=false,onClientGone=null;
    res.once("close",()=>{if(!res.writableFinished){clientGone=true;onClientGone?.();}});
    if(req.url==="/mcp")res.once("close",()=>{
-     if(!res.writableFinished)transportFault(phase,closing?"shutdown":"response_incomplete",started);
+     if(!res.writableFinished)transportFault(phase,closing?"shutdown":"response_incomplete",started,{method:req.method,headers_sent:res.headersSent});
    });
    res.setHeader("Cache-Control","no-store");
    try{

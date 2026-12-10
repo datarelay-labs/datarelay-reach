@@ -18,16 +18,10 @@ import {fileURLToPath} from "node:url";
 import {createHash,randomBytes} from "node:crypto";
 import {chromium} from "playwright";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+import {freePorts} from "./free_ports.mjs";
 import {playwrightDeploymentPreflight} from "../cert-verify/deployment_config.mjs";
 
 const secret="flow-owner-secret-0123456789-abcdefghij";
-async function freePort(){
- const server=createServer();
- await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
- const {port}=server.address();
- await new Promise(resolve=>server.close(resolve));
- return port;
-}
 const listen=(server,port)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(port,"127.0.0.1",resolve);});
 const owned=async pid=>{
  const names=(await readdir("/dev/shm").catch(()=>[])).filter(name=>/^isoc-playwright-/.test(name));
@@ -40,7 +34,7 @@ const owned=async pid=>{
 };
 
 async function runFlow(t,scenario){
- const [gatewayPort,frontPort,dpPort]=[await freePort(),await freePort(),await freePort()];
+ const [gatewayPort,frontPort,dpPort]=await freePorts(3);
  const dp=await createRelayCertificate(),front=await createRelayCertificate();
  const origin="https://127.0.0.1:"+frontPort,dpOrigin="https://127.0.0.1:"+dpPort;
  const config={version:1,mode:"personal",resource:origin+"/mcp",redirects:["https://client.example.invalid/callback"],port:gatewayPort,maxSessions:1,rustProfile:"debug"};

@@ -240,7 +240,7 @@ test("reset during an incomplete MCP POST logs its transport stage without reque
    socket.resetAndDestroy();
    const {ms,...event}=await observed;
    assert.ok(Number.isInteger(ms)&&ms>=0);
-   assert.deepEqual(event,{kind:"mcp_transport",phase:"body",reason:"response_incomplete"});
+   assert.deepEqual(event,{kind:"mcp_transport",phase:"body",reason:"response_incomplete",method:"POST",headers_sent:false},"the log says what kind of request the client abandoned and whether any answer had started");
  }finally{socket.destroy();await h.close();}
 });
 

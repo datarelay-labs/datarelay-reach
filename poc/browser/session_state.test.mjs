@@ -138,3 +138,32 @@ test("identities that could escape the directory or are oversized are rejected",
   assert.deepEqual(pruneState({cookies:"x"}).cookies,[]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+// The journal used to say only NO_STATE, which could not tell "nothing was ever saved" from "a saved state was thrown away".
+// load() now names why it returned nothing, from a fixed vocabulary, so a restore that keeps failing can be explained.
+test("load reports why there was nothing to restore",async()=>{
+ const dir=await temp();
+ try{
+  let now=1_700_000_000_000;
+  const store=await createSessionStateStore({directory:join(dir,"s"),clock:()=>now});
+  const why=async extra=>{let reason;const result=await store.load({...identity,...extra,report:value=>{reason=value;}});return {result,reason};};
+  assert.deepEqual(await why(),{result:null,reason:"ABSENT"});
+  await store.save({...identity,state:{cookies:[{name:"a",value:"x",domain:"d",path:"/",expires:-1}],origins:[]}});
+  const loaded=await why();
+  assert.equal(loaded.reason,undefined,"a usable state reports nothing");
+  assert.ok(loaded.result.state);
+  now+=120_000;
+  assert.deepEqual(await why({maxAgeMs:60_000}),{result:null,reason:"EXPIRED"});
+  await store.save({...identity,state:{cookies:[{name:"gone",value:"x",domain:"d",path:"/",expires:1}],origins:[]}});
+  assert.deepEqual(await why(),{result:null,reason:"EMPTY"});
+  await store.save({...identity,state:{cookies:[{name:"a",value:"x",domain:"d",path:"/",expires:-1}],origins:[]}});
+  const file=join(dir,"s",(await readdir(join(dir,"s"))).find(name=>name!=="state.key"),identity.siteId+".enc");
+  const bytes=await readFile(file);
+  bytes[bytes.length-1]^=1;
+  await writeFile(file,bytes);
+  assert.deepEqual(await why(),{result:null,reason:"INVALID_FORMAT"});
+  assert.deepEqual(await why(),{result:null,reason:"ABSENT"},"the bad blob was deleted");
+  await assert.doesNotReject(store.load({...identity,report:()=>{throw Error("reporter failed");}}),"a failing reporter never breaks loading");
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+

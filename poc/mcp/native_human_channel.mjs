@@ -6,6 +6,9 @@ import {randomUUID} from "node:crypto";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const refusedInput=Symbol("refused viewer input");
+// The click was aimed at a picture that is no longer the current one. It is refused for good: the viewer must show the
+// person the new picture and let them aim again, never replay it.
+const staleInput=Symbol("stale viewer input");
 const frameLimit=4*1024*1024, inputLimit=32;
 // The person's window sets the browser viewport while they hold control; never smaller than a desktop layout, never beyond QHD.
 const viewportMin={width:1024,height:576}, viewportMax={width:2560,height:1440};
@@ -72,6 +75,12 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
       (loadIssue!==null&&typeof loadIssue!=="function")||
       (cancelSignIn!==null&&typeof cancelSignIn!=="function")||
       (siteOrigin!==null&&!(typeof siteOrigin==="string"&&/^https:\/\/[A-Za-z0-9.:\[\]-]{1,255}$/u.test(siteOrigin))))throw Error("Trusted human lease required");
+   // One person at a time controls a page: a second lease would let two viewers (or a viewer and a stale one) drive and
+   // resize the same browser, and restore each other's viewport.
+   const pagesOf=target=>new Set([target.page,...(target.tabs?.list?.()??[]).map(tab=>tab.page)]);
+   const wanted=pagesOf({page,tabs});
+   for(const other of active.values())
+     if(other.enabled&&[...pagesOf(other)].some(candidate=>wanted.has(candidate)))throw Error("Trusted human lease required");
    const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,siteOrigin,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null,resized:new Map(),viewportFailure:false};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
@@ -329,9 +338,9 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      const now=page.viewportSize();
      return now?.width!==input.w||now?.height!==input.h;
    };
-   if(point&&input.kind==="click")invoke=()=>stale()?refusedInput:page.mouse.click(input.x,input.y);
+   if(point&&input.kind==="click")invoke=()=>stale()?staleInput:page.mouse.click(input.x,input.y);
    if(point&&input.kind==="move")invoke=async()=>{
-     if(stale())return refusedInput;
+     if(stale())return staleInput;
      await page.mouse.move(input.x,input.y);
      const cursor=await page.evaluate(({x,y})=>{
        const element=document.elementFromPoint(x,y);
@@ -354,6 +363,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      if(!task)return res.sendStatus(409);
      const output=await task;
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
+     if(output===staleInput)return res.sendStatus(412);
      if(output===refusedInput)return res.sendStatus(409);
      if(input.kind==="move")return res.json({cursor:output});
      return res.sendStatus(204);
