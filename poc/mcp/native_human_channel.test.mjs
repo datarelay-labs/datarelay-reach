@@ -491,3 +491,23 @@ test("a viewer address that is not admitted records why, without identifiers",as
   channel.close();
  }
 });
+
+test("malformed viewer addresses are not noted, and the note budget for real-looking ones is bounded",async()=>{
+ const events=[];
+ const channel=createNativeHumanChannel({origin:"https://fixture.invalid",authorizeOwner:async req=>req.get("x-fixture-owner"),onDiagnostic:event=>events.push(event)});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const base="http://127.0.0.1:"+listener.address().port+"/native-login/";
+  const notes=()=>events.filter(event=>event.kind==="viewer"&&String(event.reason).startsWith("lease_"));
+  for(let index=0;index<40;index++)assert.equal((await fetch(base+"junk-"+index+"/",{headers:{"x-fixture-owner":"owner-a"}})).status,404);
+  assert.equal(notes().length,0,"ids that cannot be a lease are not diagnosed and do not use the budget");
+  for(let index=0;index<40;index++)assert.equal((await fetch(base+"00000000-0000-4000-8000-"+String(index).padStart(12,"0")+"/",{headers:{"x-fixture-owner":"owner-a"}})).status,404);
+  assert.equal(notes().length,32,"lease-shaped misses are noted up to a fixed bound");
+ }finally{
+  await new Promise(resolve=>listener.close(resolve));
+  channel.close();
+ }
+});

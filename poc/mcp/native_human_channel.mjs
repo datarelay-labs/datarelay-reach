@@ -28,7 +28,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  const genericLoginScript=loginScriptFor(continueUrl,true);
  const secondaryLoginScript=loginScriptFor(null,true);
  const router=express.Router(),active=new Map();
- let missNotes=0;
+ let missNotes=0;const leaseShape=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  let closed=false;
  // Secret-free viewer lifecycle (names and counters only), so a stuck sign-in can be explained from the service log.
  const note=(reason,fields={})=>{
@@ -215,7 +215,8 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const entry=await admitted(req);
    if(!entry){
      // Both causes answer the same 404; a bounded, identifier-free note tells them apart in the journal.
-     if(missNotes<32){missNotes++;note(active.has(req.params.id)?"lease_not_admitted":"lease_unknown");}
+     // Only ids shaped like a lease count, so scanners and typos cannot use up the budget.
+     if(leaseShape.test(req.params.id)&&missNotes<32){missNotes++;note(active.has(req.params.id)?"lease_not_admitted":"lease_unknown");}
      return res.sendStatus(404);
    }
    if(!req.path.endsWith("/"))return res.redirect(308,req.baseUrl+"/"+req.params.id+"/");
