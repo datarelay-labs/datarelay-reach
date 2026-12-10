@@ -30,9 +30,9 @@ function validate(snapshot){
   return {metadata:{client_id:m.client_id,...(m.client_id_issued_at===undefined?{}:{client_id_issued_at:m.client_id_issued_at}),redirect_uris:[...m.redirect_uris]},lastUsed:entry.lastUsed};
  });
  const grants=list(snapshot.grants,MAX_GRANTS).map(entry=>{
-  exact(entry,["id","client","expires","hard"]);
-  if(typeof entry.id!=="string"||!idPattern.test(entry.id)||typeof entry.client!=="string"||!idPattern.test(entry.client)||!natural(entry.expires)||!natural(entry.hard))throw fail("INVALID_FORMAT");
-  return {id:entry.id,client:entry.client,expires:entry.expires,hard:entry.hard};
+  exact(entry,["id","client","expires","hard"],["extra"]);
+  if(typeof entry.id!=="string"||!idPattern.test(entry.id)||typeof entry.client!=="string"||!idPattern.test(entry.client)||!natural(entry.expires)||!natural(entry.hard)||!(entry.extra===undefined||typeof entry.extra==="string"&&entry.extra.length>=1&&entry.extra.length<=512))throw fail("INVALID_FORMAT");
+  return {id:entry.id,client:entry.client,expires:entry.expires,hard:entry.hard,...(entry.extra===undefined?{}:{extra:entry.extra})};
  });
  const refresh=list(snapshot.refresh,MAX_REFRESH).map(entry=>{
   exact(entry,["digest","owner","client","expires"]);

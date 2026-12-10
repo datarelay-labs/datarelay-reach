@@ -235,6 +235,21 @@ test("configuration is validated",()=>{
  assert.equal(hashInvitation(code("a")),createHash("sha256").update(code("a")).digest("hex"));
 });
 
+test("a member fingerprint follows the invitation, never reveals it and is empty for an unknown member",()=>{
+ const {channel}=build();
+ const alice=channel.memberFingerprint("alice");
+ assert.match(alice,/^[a-f0-9]{64}$/u);
+ assert.notEqual(alice,hashInvitation(code("a")),"it is not the stored invitation hash");
+ assert.equal(channel.memberFingerprint("alice"),alice,"stable");
+ assert.notEqual(channel.memberFingerprint("bob"),alice);
+ assert.equal(channel.memberFingerprint("nobody"),null);
+ assert.equal(channel.memberFingerprint(undefined),null);
+ channel.reload([{id:"alice",codeHash:hashInvitation(code("a"))},{id:"bob",codeHash:hashInvitation(code("x"))}]);
+ assert.equal(channel.memberFingerprint("alice"),alice,"an unchanged invitation keeps its fingerprint");
+ assert.notEqual(channel.memberFingerprint("bob"),null);
+ assert.equal(channel.memberFingerprint("carol"),null,"a removed member has none");
+});
+
 test("roster reload adds, rotates and removes members without a restart",async()=>{
  const {channel}=build(),web=await serve(channel.router);
  try{

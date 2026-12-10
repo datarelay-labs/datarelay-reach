@@ -2,6 +2,7 @@
 // No authentication fallback, product endpoint, public bind or dynamic code.
 import {isAbsolute,join} from "node:path";
 import {openSessionPersistence} from "../mcp/browser_mcp_server.mjs";
+import {createGrantStore} from "../mcp/oauth_grant_store.mjs";
 import {createServer} from "node:net";
 import {access,open,statfs,constants} from "node:fs/promises";
 import {createRequire} from "node:module";
@@ -17,7 +18,7 @@ const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection","sessionState"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection","sessionState","oauthGrants"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if((Object.hasOwn(raw,"idleTtlMs")&&(!Number.isSafeInteger(raw.idleTtlMs)||raw.idleTtlMs<1||raw.idleTtlMs>2147483647))||
     (["maxSitesPerConnection","maxActiveSitesPerConnection"].some(key=>Object.hasOwn(raw,key)&&(!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>20)))||
     (Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
@@ -36,8 +37,15 @@ export function validateDeploymentConfig(raw){
  if(typeof enabled!=="boolean"||
     (directory!==undefined&&(typeof directory!=="string"||!isAbsolute(directory)||/[\x00-\x1f\x7f]/u.test(directory)))||
     ![maxAgeMs,periodicMs].every(ms=>Number.isSafeInteger(ms)&&ms>0&&ms<=2147483647))throw invalid();
+ // OAuth grants kept across a restart: off unless asked for, and only where there are members to keep them for.
+ const grants=Object.hasOwn(raw,"oauthGrants")?raw.oauthGrants:{};
+ if(!grants||Object.getPrototypeOf(grants)!==Object.prototype||Object.keys(grants).some(key=>!["enabled","directory"].includes(key)))throw invalid();
+ const {enabled:grantsEnabled=false,directory:grantsDirectory}=grants;
+ if(typeof grantsEnabled!=="boolean"||(grantsEnabled&&raw.mode!=="central")||
+    (grantsDirectory!==undefined&&(typeof grantsDirectory!=="string"||!isAbsolute(grantsDirectory)||/[\x00-\x1f\x7f]/u.test(grantsDirectory))))throw invalid();
+ const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
  const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"idleTtlMs")?{idleTtlMs:raw.idleTtlMs}:{}),
    ...Object.fromEntries(["maxSitesPerConnection","maxActiveSitesPerConnection"].filter(key=>Object.hasOwn(raw,key)).map(key=>[key,raw[key]]))});
 }
@@ -100,8 +108,17 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
    ...c.sessionState,directory:c.sessionState.directory??(parent?join(parent,"session-state"):undefined),
    registry:ownerChannel?.registry,memberIds:ownerChannel?.memberIds,onDiagnostic
  }):null;
+ // Kept OAuth grants: a store that cannot be opened, or a channel that cannot vouch for a member, stops the start.
+ let grantStore=null;
+ if(c.oauthGrants.enabled){
+   const root=c.oauthGrants.directory??(parent?join(parent,"oauth"):undefined);
+   try{
+     if(typeof ownerChannel?.memberFingerprint!=="function")throw invalid();
+     grantStore=await createGrantStore({directory:root});
+   }catch{await persistence?.close?.();const e=Error("Invalid OAuth grant storage configuration");e.code="INVALID_OAUTH_GRANT_CONFIG";throw e;}
+ }
  ownerChannel?.attachSessionPersistence?.(persistence);
- return openPlaywrightRuntime({sessionPersistence:persistence,resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
+ return openPlaywrightRuntime({sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
      ...(c.idleTtlMs===undefined?{}:{idleTtlMs:c.idleTtlMs})},

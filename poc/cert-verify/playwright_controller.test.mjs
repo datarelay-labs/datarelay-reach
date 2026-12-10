@@ -239,3 +239,23 @@ test("PC1 trusted member approval leaves the public browser lazy",async t=>{
  await lease.dispose();
  assert.equal(released,2);
 });
+
+test("PC2 a request built for a grant kept across a restart is approved like a live one and reports the member-only profile",async t=>{
+ const resource="https://fixture.invalid/mcp";
+ let released=0;
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:null,idleTtlMs:30000,
+   policyProfile:"universal",authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
+   ownerChannelReady:async()=>true,registry:{},siteConsent:()=>{},
+   admit:async()=>({connectionOnly:true,owner:"alice",release:()=>{released++;}}),
+   openBinding:async()=>assert.fail("no browser is opened")
+ });
+ t.after(()=>controller.close());
+ // The same shape the gateway builds when it brings a stored grant back.
+ const request=Object.freeze({request_id:"00000000-0000-4000-8000-000000000000",client_id:"restored",redirect_uri:"urn:isoc:restored",resource,scope:"mcp:tools",connection_id:"grant-1",signal:new AbortController().signal});
+ assert.equal(await controller.approve(request,Object.freeze({member:"alice",rehydrate:true,abort:()=>{}})),true);
+ assert.equal(controller.approvedProfileKey(request),"member-only");
+ const lease=await controller.prepareNativeBinding(request,()=>assert.fail("unexpected callback"));
+ assert.equal(lease.browserControlAvailable(),false);
+ await lease.dispose();
+ assert.equal(released,1);
+});

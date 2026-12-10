@@ -360,7 +360,7 @@ test("restoring twice, or into a tighter policy, never keeps more than the polic
   await a.e.close();
   b=await w.boot({options:{grantTtlSeconds:120,maxGrantLifetimeSeconds:600}});
   assert.equal(b.restored.grants,1);
-  assert.deepEqual(await b.e.restore(),{grants:1},"a second restore changes nothing");
+  assert.deepEqual(await b.e.restore(),{grants:1,list:[]},"a second restore changes nothing");
   w.advance(121);
   await assert.rejects(w.rotate(b,client,second.refresh_token),"the stored idle deadline is cut to the current, shorter limit");
  }finally{await w.finish(...[a,b].filter(Boolean));}
@@ -417,4 +417,33 @@ test("a grant whose first tokens could not be handed out because it was invalida
   assert.equal(a.e.hasGrant(id),false);
   assert.deepEqual(revoked,["refresh_failed"],"the native side is told the grant ended");
  }finally{release?.();await w.finish(...[a].filter(Boolean));}
+});
+
+test("a grant carries a small note chosen by the provider's owner through a restart, and restore hands it back",{timeout:15000},async()=>{
+ const w=await world();let a,b;
+ try{
+  const note=id=>JSON.stringify({member:"member-1",fingerprint:"f".repeat(64),id:id.slice(0,8)});
+  a=await w.boot({options:{grantExtra:note}});
+  const client=w.register(a);
+  await w.login(a,client);
+  const id=a.owner();
+  await a.e.close();
+  b=await w.boot({options:{grantExtra:note}});
+  assert.deepEqual(b.restored.list,[{id,extra:note(id)}]);
+  assert.equal(b.restored.grants,1);
+ }finally{await w.finish(...[a,b].filter(Boolean));}
+});
+
+test("a note that is too long or throws is not stored, and the grant is then not kept",{timeout:15000},async()=>{
+ for(const grantExtra of [()=>"x".repeat(2000),()=>{throw new Error("fixture");}]){
+  const w=await world();let a,b;
+  try{
+   a=await w.boot({options:{grantExtra}});
+   const client=w.register(a);
+   await w.login(a,client);
+   await a.e.close();
+   b=await w.boot({options:{grantExtra}});
+   assert.equal(b.restored.grants,0);
+  }finally{await w.finish(...[a,b].filter(Boolean));}
+ }
 });

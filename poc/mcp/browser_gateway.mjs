@@ -2,15 +2,17 @@
 // Trusted runtime supplies operator consent and a dedicated native binding.
 import {TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import express from "express";
+import {randomUUID} from "node:crypto";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
 import {createBrowserWorkspace,memberConnectionProfile} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000,grantStore=null,memberFingerprint=null}){
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
+ if(grantStore!==null&&(prepareNativeBinding===null||preparePublic===null||typeof memberFingerprint!=="function"))throw Error("Grant persistence requires member-only native admission and a member fingerprint");
  if((adoptionKey!==null&&typeof adoptionKey!=="function")||(approvedProfileKey!==null&&typeof approvedProfileKey!=="function"))throw Error("Trusted adoption key required");
  if(typeof browserConsent!=="boolean"||(browserConsent&&(consentRouter!==null||prepareNativeBinding===null)))throw Error("Browser consent requires trusted pre-grant controller");
  if(createExecutionBackend!==null&&(typeof createExecutionBackend!=="function"||prepareNativeBinding===null))throw Error("Execution backend requires pre-grant native verification");
@@ -129,6 +131,9 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    if(native.get(owner)?.adopted===true&&(preparing.has(owner)||detach(owner)))return;
    return disposeNative(owner);
  }
+// Stored grants that are being brought back after a restart, with their stored note: until each one has its native entry
+ // it still belongs in the stored file, so another grant failing first cannot drop it.
+ const restoring=new Map();
  const note=reason=>{if(typeof onDiagnostic==="function")try{onDiagnostic({kind:"native_approval",reason});}catch{}};
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
@@ -197,6 +202,8 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      catch{profileKey=undefined;}
    }
    const connectionOnly=preparePublic!==null&&profileKey===memberConnectionProfile;
+   // A grant brought back after a restart is only valid without a browser sign-in; never start one on its behalf.
+   if(context.rehydrate===true&&!connectionOnly){context.abort?.();note("rehydrate_refused");return false;}
    const entry={owner,profileKey,connectionOnly,binding:Promise.resolve().then(async()=>prepareNativeBinding(request,reason=>endPrimary(entry,reason),
      connectionOnly?undefined:await entry.workspace.primaryOptions(entry.primary)))};
    attachWorkspace(entry,context.member,"human_login");
@@ -205,7 +212,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    try{
      const verified=await verifyPrepared(owner,request.signal,true);
      if(!(verified&&!request.signal.aborted))note(request.signal.aborted?"aborted":"login_not_verified");
-     else note("login_verified");
+     else note(context.rehydrate===true?"rehydrated":"login_verified");
      return verified&&!request.signal.aborted;
    }finally{preparing.delete(owner);}
  }
@@ -213,6 +220,12 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    approve:prepareNativeBinding?approveNative:approve,maxGrants:maxSessions,approvalTimeoutMs,validationTimeoutMs,
    onAbandon:prepareNativeBinding?abandonNative:async()=>{},
    validateGrant:prepareNativeBinding?verifyPrepared:async()=>true,
+   // Only grants that need no browser sign-in of their own (member-only entries) can be kept across a restart, and each is
+   // stored with the member it belongs to and a fingerprint of that member's invitation, so a removed member or a changed
+   // invitation still ends it when the service comes back.
+   ...(grantStore===null?{}:{store:grantStore,
+     persistGrant:id=>{if(restoring.has(id))return true;const entry=native.get(id);return entry?.connectionOnly===true&&!entry.detached&&!entry.disposal&&typeof memberOf.get(id)==="string";},
+     grantExtra:id=>{if(restoring.has(id))return restoring.get(id);const member=memberOf.get(id);const print=typeof member==="string"?memberFingerprint(member):null;return typeof print==="string"?JSON.stringify({m:member,f:print}):false;}}),
    onRevoke:async(id,reason)=>{
      const entry=native.get(id);
      const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id)&&detach(id);
@@ -415,7 +428,46 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      throw e;
    }
  }
+ async function restoreGrants(){
+   if(grantStore===null)return;
+   let restored;
+   try{restored=await enrollment.restore();}catch{return;}
+   for(const {id,extra} of restored.list)restoring.set(id,extra??false);
+   const brought=new Map(),members=new Set(),limit=Math.min(approvalTimeoutMs,30000);
+   const parse=extra=>{try{const note=JSON.parse(extra??"");if(typeof note?.m==="string"&&typeof note.f==="string")return {member:note.m,print:note.f};}catch{}return null;};
+   const fingerprint=member=>{try{const value=memberFingerprint(member);return typeof value==="string"?value:null;}catch{return null;}};
+   for(const {id,extra} of restored.list){
+     const stored=parse(extra);
+     const current=stored===null?null:fingerprint(stored.member);
+     let ok=false;
+     if(stored!==null&&current!==null&&current===stored.print&&!members.has(stored.member)){
+       members.add(stored.member);
+       const controller=new AbortController();
+       const request=Object.freeze({request_id:randomUUID(),client_id:"restored",redirect_uri:"urn:isoc:restored",resource,scope:"mcp:tools",connection_id:id,signal:controller.signal});
+       let timer;
+       try{
+         ok=await Promise.race([prepareApproved(request,Object.freeze({member:stored.member,rehydrate:true,abort:()=>controller.abort()})).then(value=>value===true),
+           new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},limit);})]);
+       }catch{ok=false;}finally{clearTimeout(timer);}
+       if(!ok){controller.abort();if(native.has(id))await disposeNative(id).catch(()=>{});}
+     }
+     restoring.delete(id);
+     if(ok){brought.set(id,stored);continue;}
+     // Not brought back: the stored copy goes so it cannot be tried again. The reason is a soft one, so a grant that merely
+     // could not be restored costs the member a new authorization and nothing more; a member who is gone or whose invitation
+     // changed also loses the stored sign-ins, as when that happens while the service runs.
+     await enrollment.revokeConnection(id,"expired").catch(()=>{});
+     if(stored!==null&&current!==stored.print&&sessionPersistence)await Promise.resolve().then(()=>revokeSessionState(stored.member)).catch(()=>{});
+   }
+   // The roster may have changed while the grants were being brought back.
+   for(const [id,stored] of brought){
+     if(fingerprint(stored.member)===stored.print)continue;
+     await enrollment.revokeConnection(id).catch(()=>{});
+     if(sessionPersistence)await Promise.resolve().then(()=>revokeSessionState(stored.member)).catch(()=>{});
+   }
+ }
  try{
+   await restoreGrants();
    http=await openBrowserHttp({browserOperationTimeoutMs,createProductMcpServer,authorize:async token=>{const owner=await enrollment.authorizeToken(token);return owner&&!invalidOwners.has(owner)?owner:null;},
      createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
      allowedOrigins:[u.origin,...enrollment.httpsOrigins]});
@@ -449,5 +501,5 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        if(running.length){let timer;try{await Promise.race([Promise.allSettled(running),new Promise(resolve=>{timer=setTimeout(resolve,closeDrainMs);})]);}finally{clearTimeout(timer);}}
      }
    }});
- }catch(e){consent?.close();await enrollment.close();await http?.close();throw e;}
+ }catch(e){closed=true;consent?.close();await enrollment.close();await http?.close();throw e;}
 }

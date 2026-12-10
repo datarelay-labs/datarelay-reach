@@ -284,6 +284,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.
   loginLink:member=>{sweep();return [...pending.values()].filter(entry=>entry.member===member&&!entry.signal.aborted).at(-1)?.url??null;},
   memberIds:()=>[...roster.keys()].sort(),
+  // A stable, non-secret stand-in for a member's current invitation: it changes when the invitation changes or the member is
+  // removed, and reveals nothing of the stored hash. Lets a grant that was kept across a restart prove it still belongs
+  // to the same invitation.
+  memberFingerprint:member=>{const hash=typeof member==="string"?roster.get(member):undefined;return hash===undefined?null:createHash("sha256").update("isoc-member-fingerprint-v1\u0000").update(hash).digest("hex");},
   // Identity of the member's current DP target; a kept DP session is only taken over for the same target.
   profileKey:member=>keyForProfile(state.get(member)?.profile),
   matchSiteProfile:async(member,profile)=>{

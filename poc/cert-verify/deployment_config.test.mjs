@@ -136,3 +136,27 @@ test("enabled session state fails before runtime start when its directory or key
    await assert.rejects(start(directory),{code:"INVALID_SESSION_STATE_CONFIG"});
  }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+test("kept OAuth grants default off, validate their directory and need a central deployment",()=>{
+ assert.deepEqual(validateDeploymentConfig(base).oauthGrants,{enabled:false});
+ const central={...base,mode:"central",maxSessions:3};
+ assert.deepEqual(validateDeploymentConfig({...central,oauthGrants:{enabled:true}}).oauthGrants,{enabled:true});
+ const oauthGrants={enabled:true,directory:"/var/lib/isoc/oauth"};
+ assert.deepEqual(validateDeploymentConfig({...central,oauthGrants}).oauthGrants,oauthGrants);
+ for(const value of [null,[],{enabled:1},{directory:"relative"},{directory:""},{directory:12},{directory:"/bad\u0000dir"},{key:"reserved"},{ttl:1}])
+  assert.throws(()=>validateDeploymentConfig({...central,oauthGrants:value}),{code:"INVALID_DEPLOYMENT_CONFIG"});
+ assert.throws(()=>validateDeploymentConfig({...base,oauthGrants:{enabled:true}}),{code:"INVALID_DEPLOYMENT_CONFIG"},"a personal deployment has no members to keep grants for");
+});
+
+test("enabled OAuth grant storage fails before the runtime starts when it cannot work",async()=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-oauth-config-"));
+ try{
+  const central={...base,mode:"central",maxSessions:3};
+  const file=join(directory,"not-a-directory");
+  await writeFile(file,"");
+  const ownerChannel={registry:{list:()=>[]},memberIds:()=>[],memberFingerprint:()=>null};
+  const start=(path,channel=ownerChannel)=>openConfiguredPlaywrightRuntime({...central,oauthGrants:{enabled:true,directory:path}},{ownerChannel:channel});
+  await assert.rejects(start(file),{code:"INVALID_OAUTH_GRANT_CONFIG"});
+  await assert.rejects(start(directory,{...ownerChannel,memberFingerprint:undefined}),{code:"INVALID_OAUTH_GRANT_CONFIG"},"no member fingerprint, no kept grants");
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
