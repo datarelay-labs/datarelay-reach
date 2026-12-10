@@ -14,10 +14,10 @@ function resourceUrl(s){
  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/mcp"||u.search||u.hash||u.href!==s)throw Error("Exact HTTPS MCP resource required");
  return u.href;
 }
-const MAX_SPENT_PER_GRANT=4096;
-export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000}={}){
+const MAX_SPENT_PER_GRANT=4096,MAX_STORED_SPENT_PER_GRANT=64;
+export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000,store=null,persistGrant=()=>true,saveTimeoutMs=10000}={}){
  const target=resourceUrl(resource);
- if(typeof allowReplacement!=="boolean"||typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
+ if(store!==null&&(typeof store?.save!=="function"||typeof store.load!=="function"||typeof store.clear!=="function")||typeof persistGrant!=="function"||typeof allowReplacement!=="boolean"||typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
  !Number.isSafeInteger(refreshRetryMs)||refreshRetryMs<0||refreshRetryMs>300000||!Number.isSafeInteger(accessGraceSeconds)||accessGraceSeconds<0||accessGraceSeconds>120||
  !Number.isSafeInteger(grantTtlSeconds)||grantTtlSeconds<60||grantTtlSeconds>86400||!Number.isSafeInteger(maxGrantLifetimeSeconds)||maxGrantLifetimeSeconds<grantTtlSeconds||maxGrantLifetimeSeconds>172800||
@@ -33,6 +33,74 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    try{Promise.resolve(onDiagnostic({kind:"oauth_refresh",reason,client_kind:typeof c?.client_id==="string"&&c.client_id.startsWith("https://")?"metadata_document":"registered"})).catch(()=>{});}catch{}};
  const refuse=(reason,c)=>{refused(reason,c);return new InvalidGrantError("Invalid refresh token");};
  let closed=false,pending=0,exchanging=0;
+ // Optional at-rest copy of the grants (digests and metadata only) so a normal restart keeps them. The copy follows every
+ // change that matters before the caller is answered, and a revoke removes it. Shutting down is not a revoke: it leaves it.
+ const stateNote=(outcome,count)=>{if(typeof onDiagnostic!=="function")return;
+   try{Promise.resolve(onDiagnostic({kind:"oauth_state",outcome,grants:count})).catch(()=>{});}catch{}};
+ const keepable=g=>{try{return persistGrant(g.id)===true;}catch{return false;}};
+ let saving=Promise.resolve();
+ // A disk that does not answer must not hold up a refresh, a revoke or shutdown for ever.
+ const within=work=>{let timer;return Promise.race([Promise.resolve(work),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("store timeout")),saveTimeoutMs);})]).finally(()=>clearTimeout(timer));};
+ // Only the newest spent tokens of each grant are stored: the file stays small and every write stays quick. A token older than
+ // that is still refused after a restart (it is unknown), it just no longer ends the grant as a replay would.
+ const keepNewest=entries=>{const seen=new Map();for(let i=entries.length-1;i>=0;i--){const owner=entries[i][1].owner,n=(seen.get(owner)??0)+1;seen.set(owner,n);if(n>MAX_STORED_SPENT_PER_GRANT)entries.splice(i,1);}return entries;};
+ function snapshot(){
+   const t=now(),kept=[...grants.values()].filter(g=>g.invalidated!==true&&g.expires>t&&keepable(g)),ids=new Set(kept.map(g=>g.id)),owners=new Set(kept.map(g=>g.client));
+   return {
+     clients:[...clients].filter(([id])=>owners.has(id)).map(([,e])=>({metadata:{client_id:e.metadata.client_id,client_id_issued_at:e.metadata.client_id_issued_at,redirect_uris:[...e.metadata.redirect_uris]},lastUsed:e.lastUsed})),
+     grants:kept.map(g=>({id:g.id,client:g.client,expires:g.expires,hard:g.hard})),
+     // A refresh that is still waiting for its proof has consumed its token but has no successor yet: until the successor
+     // exists, that token is the grant's live one, so a restart in that moment loses nothing (and replays nothing).
+     refresh:[...refresh,...[...spent].filter(([,v])=>v.flight&&!v.result)].filter(([,v])=>ids.has(v.owner)).map(([k,v])=>({digest:k,owner:v.owner,client:v.client,expires:v.expires})),
+     spent:keepNewest([...spent].filter(([,v])=>ids.has(v.owner)&&!(v.flight&&!v.result))).map(([k,v])=>({digest:k,owner:v.owner,client:v.client,at:v.at}))
+   };
+ }
+ // The state is captured now and written in order. A failed write must not leave an older state that could bring back a
+ // token that has since been rotated away or revoked, so the stored copy is removed instead; the grant keeps working in memory.
+ function persist(){
+   if(store===null||closed)return Promise.resolve();
+   let captured;try{captured=snapshot();}catch{return Promise.resolve();}
+   // The chain waits for each write to really finish, so a slow one can never land after a newer one. Only the caller
+   // stops waiting after the timeout; later writes queue behind the slow one.
+   const mine=saving=saving.then(async()=>{
+     try{await store.save(captured);}
+     catch{stateNote("SAVE_FAILED",captured.grants.length);try{await store.clear();}catch{stateNote("CLEAR_FAILED",0);}}
+   });
+   return within(mine).catch(()=>stateNote("SAVE_FAILED",captured.grants.length));
+ }
+ let restoredOnce=false;
+ async function restore(){
+   if(store===null||restoredOnce||closed)return {grants:grants.size};
+   restoredOnce=true;
+   let loaded;
+   try{loaded=await store.load();}catch{stateNote("LOAD_FAILED",0);return {grants:0};}
+   const s=loaded?.snapshot;
+   if(!s){stateNote(loaded?.reason==="REJECTED"?"REJECTED":"ABSENT",0);return {grants:0};}
+   const t=now();
+   for(const c of s.clients){
+     if(clients.size>=MAX_CLIENTS||!c.metadata.redirect_uris.every(callbackAllowed))continue;
+     const metadata=Object.freeze({client_id:c.metadata.client_id,client_id_issued_at:c.metadata.client_id_issued_at,redirect_uris:Object.freeze([...c.metadata.redirect_uris]),
+       token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]});
+     clients.set(metadata.client_id,{metadata,lastUsed:t});
+   }
+   const live=new Set(s.refresh.filter(r=>r.expires>t).map(r=>r.owner));
+   for(const g of s.grants){
+     if(grants.size>=maxGrants||g.expires<=t||g.hard<=t||!live.has(g.id)||!(clients.has(g.client)||(cimd!==null&&g.client.startsWith("https://"))))continue;
+     // The current policy is a ceiling for what was stored: a tightened limit applies to old grants too.
+     const hard=Math.min(g.hard,t+maxGrantLifetimeSeconds);
+     grants.set(g.id,{id:g.id,client:g.client,expires:Math.min(g.expires,hard,t+grantTtlSeconds),hard});
+   }
+   for(const r of s.refresh)if(r.expires>t&&grants.get(r.owner)?.client===r.client)refresh.set(r.digest,{owner:r.owner,client:r.client,expires:r.expires});
+   for(const r of s.spent){
+     const g=grants.get(r.owner);
+     if(!g||g.client!==r.client)continue;
+     (g.spentKeys??=[]).push(r.digest);
+     spent.set(r.digest,{owner:r.owner,client:r.client,expires:0,at:r.at,result:null,flight:null});
+     if(g.spentKeys.length>MAX_SPENT_PER_GRANT)spent.delete(g.spentKeys.shift());
+   }
+   stateNote("RESTORED",grants.size);
+   return {grants:grants.size};
+ }
  const pendingControllers=new Map(),pendingClients=new Map(),exchangeFlights=new Map(),refreshFlights=new Map();
  const now=()=>Math.floor(clock()/1000);
  // Reclaim idle dynamic registrations without evicting a client that
@@ -66,7 +134,9 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    while(ended.size>ENDED_MAX)ended.delete(ended.keys().next().value);
    grants.delete(id);
    for(const m of [access,refresh,spent,codes])for(const [k,v] of m)if(v.owner===id)m.delete(k);
-   await onRevoke(id,reason);
+   // Native teardown does not wait for the disk.
+   const saved=persist();
+   try{await onRevoke(id,reason);}finally{await saved;}
  }
  async function reap(){
    const t=now();
@@ -141,7 +211,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      if(redirect!==v.redirect||!sameResource(r))throw new InvalidGrantError("Grant binding mismatch");
      // Consume before awaiting native verification to prevent concurrent replay.
      codes.delete(digest(k));exchanging++;
-     let issued=false,timer,abandoned;
+     let issued=false,timer,abandoned,g=null,out;
      const controller=new AbortController();
      const flight={controller,client:v.client,abandon:()=>abandoned??=Promise.resolve().then(()=>onAbandon(v.owner))};
      exchangeFlights.set(v.owner,flight);
@@ -149,9 +219,17 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      try{
        const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(v.owner,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
        if(valid!==true||closed||controller.signal.aborted||v.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
-       const g={id:v.owner,client:v.client,expires:now()+grantTtlSeconds,hard:now()+maxGrantLifetimeSeconds};grants.set(g.id,g);
-       const result=issue(g);issued=true;return copyResult(result);
+       g={id:v.owner,client:v.client,expires:now()+grantTtlSeconds,hard:now()+maxGrantLifetimeSeconds};grants.set(g.id,g);
+       const result=issue(g);issued=true;out=result;
      }finally{clearTimeout(timer);try{if(!issued){controller.abort();await flight.abandon();}}finally{exchangeFlights.delete(v.owner);exchanging--;}}
+     // Stored only after the exchange flight ended, so a revoke arriving meanwhile takes the normal path and ends the grant.
+     await persist();
+     if(closed||grants.get(g.id)!==g||g.invalidated===true){
+       // Ended meanwhile: a grant that is still held here has no client to use it, so it ends now rather than keep a slot.
+       if(grants.get(g.id)===g)await revoke(g.id,closed?"closed":"refresh_failed");
+       throw new InvalidGrantError("Native authorization unavailable");
+     }
+     return copyResult(out);
    },
    async exchangeRefreshToken(c,k,scopes,r){
      if(closed)throw refuse("provider_closed",c);
@@ -202,7 +280,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
              controller.signal.aborted?"native_timeout":"native_unavailable",c);
            throw new InvalidGrantError("Native authorization unavailable");
          }
-         const result=issue(g);issued=true;record.result=result;return result;
+         const result=issue(g);issued=true;record.result=result;await persist();return result;
        }finally{
          clearTimeout(timer);refreshFlights.delete(g.id);record.flight=null;
          if(!issued){controller.abort();await revoke(g.id,"refresh_failed");}
@@ -225,14 +303,16 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
  };
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
  return Object.freeze({
+  restore,
   hasGrant:id=>{
    const grant=grants.get(id);
    return !closed&&!!grant&&grant.invalidated!==true&&grant.expires>now();
   },
-  provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,clientMetadataSupported:cimd!==null,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g)g.invalidated=true;refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
+  provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,clientMetadataSupported:cimd!==null,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g){g.invalidated=true;void persist();}refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{
    closed=true;clearInterval(timer);for(const c of pendingControllers.values())c.abort();for(const f of exchangeFlights.values())f.controller.abort();for(const c of refreshFlights.values())c.abort();const exchangeCleanup=[...exchangeFlights.values()].map(f=>f.abandon());const unexchanged=[...codes.values()].map(v=>v.owner);codes.clear();access.clear();refresh.clear();spent.clear();clients.clear();
    await Promise.allSettled([...grants.keys()].map(id=>revoke(id,"closed")).concat(unexchanged.map(onAbandon),exchangeCleanup));
+   await within(saving).catch(()=>{});
  }});
 }

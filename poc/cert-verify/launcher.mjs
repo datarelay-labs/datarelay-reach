@@ -104,6 +104,12 @@ export function diagnosticLogger(write){
      client_kind:["registered","metadata_document"].includes(event.client_kind)?event.client_kind:undefined}));
    return;
   }
+  if(event?.kind==="oauth_state"){
+   // Whether the stored OAuth grants were brought back at start, or why not: a fixed outcome and a count.
+   if(["RESTORED","ABSENT","REJECTED","LOAD_FAILED","SAVE_FAILED","CLEAR_FAILED"].includes(event.outcome))
+    write(JSON.stringify({event:"oauth_state",outcome:event.outcome,grants:safeNumber(event.grants)>=0?event.grants:undefined}));
+   return;
+  }
   if(event?.kind==="session_state"){
    if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED",
      "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))

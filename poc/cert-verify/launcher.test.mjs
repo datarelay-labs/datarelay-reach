@@ -168,6 +168,16 @@ test("refused OAuth refreshes are journaled with a fixed reason and client kind 
  assert.equal(JSON.stringify(lines).includes("fixture-private"),false);
 });
 
+test("OAuth state diagnostics log only a fixed outcome and a count",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"oauth_state",outcome:"RESTORED",grants:2,token:"fixture-private-token",path:"/var/lib/fixture-private"});
+ log({kind:"oauth_state",outcome:"REJECTED",grants:0});
+ log({kind:"oauth_state",outcome:"SAVE_FAILED",grants:-1});
+ log({kind:"oauth_state",outcome:"fixture-private-outcome",grants:1});
+ assert.deepEqual(lines,[{event:"oauth_state",outcome:"RESTORED",grants:2},{event:"oauth_state",outcome:"REJECTED",grants:0},{event:"oauth_state",outcome:"SAVE_FAILED"}]);
+ assert.equal(JSON.stringify(lines).includes("fixture-private"),false);
+});
+
 test("transport diagnostics retain only fixed phase, failure category and duration",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  const secrets={body:"fixture-private-payload",host:"fixture-private-origin",error:"fixture-private-error"};
