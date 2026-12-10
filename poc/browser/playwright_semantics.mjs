@@ -814,7 +814,8 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
            // bound keeps a busy page from holding the projection beyond its own timeout.
            const handle=viewportLocator&&locator?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
            let retained=false;
-           const read=async(fn,arg,kind)=>{
+           let budgetCut=false;
+           const readOnce=async(fn,arg,kind)=>{
              if(!viewportLocator){
                const early=ahead?.take(node,kind);
                if(early)return await early;
@@ -827,12 +828,22 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
                  new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
              }catch{return null;}finally{clearTimeout(timer);}
            };
+           // A read that came back empty because the projection budget ran out is not an unreadable element: the item
+           // would be returned without its name, value or identity, so it is left for the next observation instead.
+           const read=async(fn,arg,kind)=>{
+             const value=await readOnce(fn,arg,kind);
+             if(value==null&&paged&&remaining()===1)budgetCut=true;
+             return value;
+           };
+           const cut=()=>{reason="snapshot_budget";truncated=exhausted=true;};
            try{
            const unnamed=actionable&&!rawName;
            const detail=locator&&(generic||unnamed||boxes.length)?
              await read(readProjection,detailArgs(unnamed,generic,boxes.length>0),"detail"):null;
+           if(budgetCut){cut();return;}
            if(detail?.credential||locator&&boxes.length&&!detail)continue;
            const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
+           if(budgetCut){cut();return;}
            const safeRaw=!boxes.length||detail?.safeName;
            const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
@@ -852,6 +863,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
              if(!actionable)item.capture_only=true;
              const identity=(dense||configuredMode!=="snapshot")?
                await read(fastElementIdentity,identityArgs(generic),"identity"):null;
+             if(budgetCut){cut();return;}
              const pinned=viewportLocator&&identity?handle:null;
              if(viewportLocator&&!pinned)continue;
              if(pinned)retained=true;

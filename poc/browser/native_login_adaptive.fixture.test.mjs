@@ -108,6 +108,9 @@ test("the person's window sets the browser viewport, clicks land where they see 
   t.diagnostic(JSON.stringify({window:size1,input_to_new_picture_ms:{p50:percentile(samples,.5),p95:percentile(samples,.95),max:Math.max(...samples)},
     frames:diagnostics.filter(event=>event.reason==="stream_closed").map(({frames,bytes})=>({frames,bytes}))}));
   assert.ok(percentile(samples,.95)<1500,"input to new picture p95 "+percentile(samples,.95)+" ms");
+  // The picture can change before the last click has been delivered, so the count is awaited, not read at once: a click that
+  // is late still arrives, one that is lost never does and fails here, and a duplicate shows as more than 12.
+  await product.waitForFunction(()=>window.clicks.length>=12,null,{timeout:10000});
   assert.equal(await product.evaluate(()=>window.clicks.length),12,"every click arrived once");
 
   // The window changes: the browser follows and clicks stay accurate.

@@ -787,6 +787,59 @@ test("the compact time budget counts the projection, not the accessibility snaps
  assert.equal(result.data.reason,undefined);
 });
 
+test("a compact cursor expires with its observation after the fixed lifetime and a fresh observation pages again",async t=>{
+ t.mock.method(Date,"now");
+ const now=Date.now();
+ const tree=Array.from({length:250},(_,i)=>({role:"heading",name:"H"+i}));
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),
+   evaluate:async()=>tree.length,ariaSnapshotJSON:async()=>tree};
+ const ui=adaptiveUi(page,{compactBudgetMs:30000});
+ const first=(await ui.observe({view:"compact"})).data;
+ assert.equal(first.truncated,true);
+ assert.ok(first.next_cursor);
+ // Inside the lifetime the cursor still works; reading it must not extend the lifetime of the next one.
+ Date.now.mock.mockImplementation(()=>now+299000);
+ const second=(await ui.observe({view:"compact",cursor:first.next_cursor})).data;
+ assert.equal(second.revision,first.revision);
+ Date.now.mock.mockImplementation(()=>now+301000);
+ assert.equal(second.next_cursor,null);
+ // A cursor works once: the one already read stays stale however late it is shown again.
+ assert.deepEqual(await ui.observe({view:"compact",cursor:first.next_cursor}),{status:"STALE_REFERENCE"});
+ const expired=(await ui.observe({view:"compact"})).data;
+ Date.now.mock.mockImplementation(()=>now+301000+310000);
+ assert.deepEqual(await ui.observe({view:"compact",cursor:expired.next_cursor}),{status:"STALE_REFERENCE"});
+ const fresh=(await ui.observe({view:"compact"})).data;
+ assert.notEqual(fresh.revision,first.revision);
+ const next=(await ui.observe({view:"compact",cursor:fresh.next_cursor})).data;
+ assert.equal(next.revision,fresh.revision);
+ assert.equal(next.items[0].name,"H"+fresh.items.length);
+});
+
+test("compact observation never returns a form control whose name and value could not be read before the budget ended",async()=>{
+ // Reads of the first control succeed; later reads hang until their own timeout, as on a page that stops answering.
+ let reads=0;
+ const tree=Array.from({length:6},(_,i)=>({role:"textbox",ref:"e"+(i+1),name:"Field"+i}));
+ const reading={name:"read",value:"v",text:"",safeName:true,label:""};
+ const page={url:()=>adaptiveOrigin+"/home",evaluate:async()=>tree.length,ariaSnapshotJSON:async()=>tree,
+   locator:selector=>selector.startsWith("aria-ref=")?{count:async()=>1,isVisible:async()=>true,
+     async evaluate(fn,arg,options){
+       if(++reads<=2)return reading;
+       await new Promise(resolve=>setTimeout(resolve,options?.timeout??1000));
+       throw Error("timeout");
+     }}:{count:async()=>0,evaluate:async()=>[]}};
+ const ui=adaptiveUi(page,{snapshotBudgetMs:8000,compactBudgetMs:1000});
+ const result=await ui.observe({view:"compact"});
+ assert.equal(result.status,"OK");
+ assert.equal(result.data.truncated,true);
+ assert.equal(result.data.reason,"snapshot_budget");
+ assert.equal(result.data.next_cursor,null);
+ const controls=result.data.items.filter(item=>item.role==="textbox");
+ assert.ok(controls.length>=1);
+ for(const item of controls){
+   assert.ok(item.name&&item.name!=="",`control ${JSON.stringify(item)} was returned without a name`);
+ }
+});
+
 test("interactive cursor preserves one revision and references until replaced or expired",async t=>{
  t.mock.method(Date,"now");
  const now=Date.now();
