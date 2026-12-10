@@ -133,7 +133,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
 // Stored grants that are being brought back after a restart, with their stored note: until each one has its native entry
  // it still belongs in the stored file, so another grant failing first cannot drop it.
- const restoring=new Map();
+ const restoring=new Map(),pinned=new Map();
  const note=reason=>{if(typeof onDiagnostic==="function")try{onDiagnostic({kind:"native_approval",reason});}catch{}};
  async function verifyPrepared(owner,signal=null,waitForLogin=false){
    const entry=native.get(owner);
@@ -225,7 +225,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    // invitation still ends it when the service comes back.
    ...(grantStore===null?{}:{store:grantStore,
      persistGrant:id=>{if(restoring.has(id))return true;const entry=native.get(id);return entry?.connectionOnly===true&&!entry.detached&&!entry.disposal&&typeof memberOf.get(id)==="string";},
-     grantExtra:id=>{if(restoring.has(id))return restoring.get(id);const member=memberOf.get(id);const print=typeof member==="string"?memberFingerprint(member):null;return typeof print==="string"?JSON.stringify({m:member,f:print}):false;}}),
+     grantExtra:id=>{if(restoring.has(id))return restoring.get(id);if(pinned.has(id))return pinned.get(id);const member=memberOf.get(id);const print=typeof member==="string"?memberFingerprint(member):null;return typeof print==="string"?JSON.stringify({m:member,f:print}):false;}}),
    onRevoke:async(id,reason)=>{
      const entry=native.get(id);
      const keep=prepareNativeBinding!==null&&SOFT_REVOCATIONS.has(reason)&&!invalidOwners.has(id)&&!terminalOwners.has(id)&&detach(id);
@@ -433,38 +433,43 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    let restored;
    try{restored=await enrollment.restore();}catch{return;}
    for(const {id,extra} of restored.list)restoring.set(id,extra??false);
-   const brought=new Map(),members=new Set(),limit=Math.min(approvalTimeoutMs,30000);
+   const brought=new Map(),members=new Set(),limit=Math.min(approvalTimeoutMs,30000),deadline=Date.now()+Math.min(2*limit,60000);
+   // A step that never settles must not hold the start; the abandoned work is cleaned up by the same paths as at runtime.
+   const bounded=(work,ms)=>{let timer;return Promise.race([Promise.resolve(work).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,ms);})]).finally(()=>clearTimeout(timer));};
    const parse=extra=>{try{const note=JSON.parse(extra??"");if(typeof note?.m==="string"&&typeof note.f==="string")return {member:note.m,print:note.f};}catch{}return null;};
    const fingerprint=member=>{try{const value=memberFingerprint(member);return typeof value==="string"?value:null;}catch{return null;}};
    for(const {id,extra} of restored.list){
      const stored=parse(extra);
      const current=stored===null?null:fingerprint(stored.member);
      let ok=false;
-     if(stored!==null&&current!==null&&current===stored.print&&!members.has(stored.member)){
+     if(stored!==null&&current!==null&&current===stored.print&&!members.has(stored.member)&&Date.now()<deadline&&enrollment.hasGrant(id)){
        members.add(stored.member);
        const controller=new AbortController();
        const request=Object.freeze({request_id:randomUUID(),client_id:"restored",redirect_uri:"urn:isoc:restored",resource,scope:"mcp:tools",connection_id:id,signal:controller.signal});
        let timer;
        try{
          ok=await Promise.race([prepareApproved(request,Object.freeze({member:stored.member,rehydrate:true,abort:()=>controller.abort()})).then(value=>value===true),
-           new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},limit);})]);
+           new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},Math.max(1,Math.min(limit,deadline-Date.now())));})]);
+         // The provider's own timer may have ended the grant while this one was being brought back.
+         if(ok&&!enrollment.hasGrant(id))ok=false;
        }catch{ok=false;}finally{clearTimeout(timer);}
-       if(!ok){controller.abort();if(native.has(id))await disposeNative(id).catch(()=>{});}
+       if(!ok){controller.abort();if(native.has(id))await bounded(disposeNative(id),5000);}
      }
      restoring.delete(id);
-     if(ok){brought.set(id,stored);continue;}
+     if(ok){brought.set(id,stored);pinned.set(id,extra);continue;}
      // Not brought back: the stored copy goes so it cannot be tried again. The reason is a soft one, so a grant that merely
      // could not be restored costs the member a new authorization and nothing more; a member who is gone or whose invitation
      // changed also loses the stored sign-ins, as when that happens while the service runs.
-     await enrollment.revokeConnection(id,"expired").catch(()=>{});
+     await bounded(enrollment.revokeConnection(id,"expired"),5000);
      if(stored!==null&&current!==stored.print&&sessionPersistence)await Promise.resolve().then(()=>revokeSessionState(stored.member)).catch(()=>{});
    }
    // The roster may have changed while the grants were being brought back.
    for(const [id,stored] of brought){
      if(fingerprint(stored.member)===stored.print)continue;
-     await enrollment.revokeConnection(id).catch(()=>{});
+     await bounded(enrollment.revokeConnection(id),5000);
      if(sessionPersistence)await Promise.resolve().then(()=>revokeSessionState(stored.member)).catch(()=>{});
    }
+   pinned.clear();
  }
  try{
    await restoreGrants();

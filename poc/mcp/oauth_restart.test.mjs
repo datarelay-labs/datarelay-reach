@@ -17,19 +17,20 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function world(){
  const directory=await mkdtemp(join(tmpdir(),"isoc-restart-"));
  const clock={now:Date.now()};
- const fingerprints={alice:"a".repeat(64),bob:"b".repeat(64)};
+ const fingerprints={alice:"a".repeat(64),bob:"b".repeat(64),carol:"d".repeat(64)};
  const profile={key:memberConnectionProfile};
  const history={approvals:[],allocations:0,disposed:0,revokedStates:[]};
  const live=[];
- const behaviour={approve:"yes",fingerprintCalls:null};
+ const behaviour={approve:"yes",saved:[]};
  const boot=async(options={})=>{
-  const store=options.store===null?null:await createGrantStore({directory,clock:()=>clock.now});
+  const real=options.store===null?null:await createGrantStore({directory,clock:()=>clock.now});
+  const store=real===null?null:{...real,save:async snapshot=>{behaviour.saved.push(snapshot);return real.save(snapshot);}};
   const gateway=await openRemoteGateway({resource,redirects:[redirect],browserConsent:true,maxSessions:3,enrollmentClock:()=>clock.now,nativeLoginWaitMs:15000,nativeLoginPollMs:20,
-   consentIdentify:req=>/(?:^|; )m=(alice|bob)/.exec(req.headers.cookie??"")?.[1]??null,
+   consentIdentify:req=>/(?:^|; )m=(alice|bob|carol)/.exec(req.headers.cookie??"")?.[1]??null,
    consentSignInPath:"/native-login/member/",consentLoginLink:()=>null,
-   approve:async(_request,context)=>{history.approvals.push(context?.member);if(behaviour.approve==="deny")return false;if(behaviour.approve==="hang")return new Promise(()=>{});return true;},
+   approve:async(_request,context)=>{history.approvals.push(context?.member);behaviour.onApprove?.(context?.member);if(behaviour.approveDelay)await pause(behaviour.approveDelay);if(behaviour.approve==="deny")return false;if(behaviour.approve==="hang-alice"&&context?.member==="alice")return new Promise(()=>{});if(behaviour.approve==="hang")return new Promise(()=>{});return true;},
    approvedProfileKey:()=>profile.key,preparePublic:async()=>{throw Error("not used");},
-   prepareNativeBinding:async()=>{history.allocations++;
+   prepareNativeBinding:async()=>{history.allocations++;if(behaviour.bindDelay)await pause(behaviour.bindDelay);
     const status=async()=>({authenticated:true,current_user_read:true});
     return {proof:{status,compareVisibleIdentifier:status},dispose:async()=>{history.disposed++;},close:async()=>{}};},
    sessionPersistence:{store:{removeMember:async()=>{}}},revokeSessionState:async member=>{history.revokedStates.push(member);},
@@ -277,5 +278,73 @@ test("a member removed or changed while the service was starting is caught right
   const two=await w.boot({gateway:{memberFingerprint:member=>{calls++;return calls===1?w.fingerprints[member]:"e".repeat(64);}}});
   assert.equal(await status(await w.refresh(two,client,tokens.refresh_token)),400);
   assert.ok(w.history.revokedStates.includes("alice"));
+ }finally{await w.finish();}
+});
+
+test("a grant that expires while another one is being restored is not brought back and holds nothing",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const alice=await w.authorize(one,client,"alice");
+  const bob=await w.authorize(one,client,"bob");
+  await one.gateway.close();
+  // Alice's restore takes the whole approval timeout; by then Bob's stored grant has lapsed.
+  w.behaviour.approve="hang-alice";
+  w.behaviour.onApprove=member=>{if(member==="alice")w.clock.now+=2*3600*1000;};
+  const two=await w.boot({gateway:{approvalTimeoutMs:300,nativeLoginWaitMs:200}});
+  assert.equal(w.history.allocations-w.history.disposed,0,"no native entry or lease is left behind");
+  assert.equal(await status(await w.refresh(two,client,bob.refresh_token)),400);
+  assert.equal(await status(await w.refresh(two,client,alice.refresh_token)),400);
+ }finally{await w.finish();}
+});
+
+test("the restore as a whole is bounded: grants after the budget are ended, not tried",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  await w.authorize(one,client,"alice");
+  await w.authorize(one,client,"bob");
+  await w.authorize(one,client,"carol");
+  await one.gateway.close();
+  w.behaviour.approve="hang";
+  const before=w.history.approvals.length;
+  await w.boot({gateway:{approvalTimeoutMs:300,nativeLoginWaitMs:200}});
+  assert.ok(w.history.approvals.length-before<=2,"the third grant was not tried");
+ }finally{await w.finish();}
+});
+
+test("a grant kept across a restore keeps the note it was stored with while a later grant fails",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  await w.authorize(one,client,"alice");
+  await w.authorize(one,client,"bob");
+  await one.gateway.close();
+  // Alice comes back first; the invitation rotates before Bob's turn, which fails and saves the file.
+  w.behaviour.onApprove=member=>{if(member==="alice")w.fingerprints.alice="f".repeat(64);};
+  w.fingerprints.bob="9".repeat(64);
+  w.behaviour.saved.length=0;
+  await w.boot();
+  const notes=w.behaviour.saved.flatMap(snapshot=>snapshot.grants.map(grant=>JSON.parse(grant.extra).f));
+  assert.ok(notes.length>0);
+  assert.ok(!notes.includes("f".repeat(64)),"the rotated fingerprint was never written into a stored note");
+ }finally{await w.finish();}
+});
+
+test("a grant that lapses while its own restore is running ends and releases what it took",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const alice=await w.authorize(one,client,"alice");
+  await one.gateway.close();
+  w.behaviour.onApprove=()=>{w.clock.now+=2*3600*1000;};
+  w.behaviour.approveDelay=1500;
+  const two=await w.boot({gateway:{approvalTimeoutMs:5000,nativeLoginWaitMs:200}});
+  assert.equal(w.history.allocations-w.history.disposed,0,"no native entry or lease is left behind");
+  assert.equal(await status(await w.refresh(two,client,alice.refresh_token)),400);
  }finally{await w.finish();}
 });
