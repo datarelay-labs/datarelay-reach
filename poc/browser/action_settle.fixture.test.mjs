@@ -59,27 +59,32 @@ async function timed(ui,action){
 
 test("H02 an action does not stack a second settle wait on top of the outcome tracker",{timeout:60000},async()=>{
  await withPage("/quiet",async({page,ui})=>{
-  const outside={fill:[],noop:[],mutate:[]};
-  for(let round=0;round<3;round++){
-   const observed=await ui.observe({view:"interactive"});
-   const fill=await timed(ui,request(observed,item(observed,"Name"),"fill",{text:"n"+round}));
-   const noop=await timed(ui,request(observed,item(observed,"Noop"),"click"));
-   const mutate=await timed(ui,request(observed,item(observed,"Mutate"),"click"));
-   for(const [label,run] of [["fill",fill],["noop",noop],["mutate",mutate]]){
-    assert.equal(run.result.status,"OK",label);
-    assert.equal(typeof run.facts.waited_ms,"number",label);
-    // The time outside the tracker's own wait is resolution, dispatch and readback. A second fixed wait would add 300 ms
-    // to every round on top of the base cost, whereas a loaded machine delays single rounds, so the fastest round of
-    // each kind is compared with the 300 ms the old second wait could never stay under.
-    outside[label].push(run.total-run.facts.waited_ms);
+  // The settle loop is the only code that polls the network every 50 ms from a function named settleNetwork. Counting
+  // those timers states the property directly (no second settle layer) and does not depend on how fast the machine is:
+  // a wall-clock bound on the time outside the tracker failed under load although nothing was stacked.
+  const nativeSetTimeout=globalThis.setTimeout;
+  let settleTimers=0;
+  globalThis.setTimeout=function(callback,delay,...rest){
+   if(delay===50&&/settleNetwork/.test(new Error().stack??""))settleTimers++;
+   return nativeSetTimeout.call(this,callback,delay,...rest);
+  };
+  try{
+   for(let round=0;round<3;round++){
+    const observed=await ui.observe({view:"interactive"});
+    const fill=await timed(ui,request(observed,item(observed,"Name"),"fill",{text:"n"+round}));
+    const noop=await timed(ui,request(observed,item(observed,"Noop"),"click"));
+    const mutate=await timed(ui,request(observed,item(observed,"Mutate"),"click"));
+    for(const [label,run] of [["fill",fill],["noop",noop],["mutate",mutate]]){
+     assert.equal(run.result.status,"OK",label);
+     assert.equal(typeof run.facts.waited_ms,"number",label);
+    }
+    assert.equal(await page.locator("#name").inputValue(),"n"+round);
+    assert.equal(mutate.facts.dom_changed,true);
+    assert.equal(mutate.facts.loading,false);
+    assert.equal(noop.facts.dom_changed,false);
    }
-   assert.equal(await page.locator("#name").inputValue(),"n"+round);
-   assert.equal(mutate.facts.dom_changed,true);
-   assert.equal(mutate.facts.loading,false);
-   assert.equal(noop.facts.dom_changed,false);
-  }
-  for(const [label,values] of Object.entries(outside))
-   assert.ok(Math.min(...values)<300,label+" spent at least "+Math.round(Math.min(...values))+" ms outside the outcome wait in every round");
+  }finally{globalThis.setTimeout=nativeSetTimeout;}
+  assert.equal(settleTimers,0,"an action that already carries the tracker's outcome facts ran the network settle loop again");
  });
 });
 
