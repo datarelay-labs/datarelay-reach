@@ -236,6 +236,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(reason==="idle")site.idleCaptured=!!store;
    return closeSite(site,nativeSiteEndState(reason));
  }
+ const restoredAuthNote="Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
  function registeredStatus(record){
    const site=sites.get(record.site_id);
    const detail=site&&authStatus(site.id);
@@ -247,7 +248,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const session_state=active?"open":"none";
    const control=site?.phase==="ai"?"ai":["human_login","verifying"].includes(site?.phase)?"human":"none";
    const {site_id,alias,origin,kind}=record;
-   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,page_ids:detail?.page_ids??[],
+   // "ready" for a restored session only means saved state loaded and no sign-in form appeared. It is not the application
+   // accepting the session, so say which of the two the AI is relying on.
+   const evidence=auth_state!=="ready"||!site?{}:site.restored===true?{auth_evidence:"restored_unverified",auth_note:restoredAuthNote}:
+     {auth_evidence:"signed_in_by_user"};
+   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,...evidence,page_ids:detail?.page_ids??[],
      ...(detail?.login_url?{login_url:detail.login_url}:{})};
  }
  function registeredList(){return registry.list(member).map(registeredStatus);}
@@ -425,6 +430,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        delete site.loginUrl;
        try{
          if(await handBack()===true&&await bindingReadiness(binding)===true&&current("verifying")){
+           // A person who signed in again replaces the restored state; handing control over and back proves no sign-in.
+           if(!handoff)site.restored=false;
            await markReady(site);
            return true;
          }

@@ -308,3 +308,62 @@ test("CLOSED_ERROR names the step that failed",async t=>{
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false,"the cause is a fixed word, never error text");
  await workspace.close();
 });
+
+test("a restored session is ready but unverified, and a person's sign-in is reported as signed in by the user",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ const workspace=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("ai");
+ }});
+ // Saved browser state that loads and shows no sign-in form is not proof that the application still accepts it.
+ const restored=await workspace.registered.activate(f.first.site_id);
+ assert.equal(restored.auth_state,"ready");
+ assert.equal(restored.auth_evidence,"restored_unverified");
+ assert.match(restored.auth_note,/not confirmed/u);
+ assert.equal(JSON.stringify(restored).includes(secret),false);
+ await workspace.close();
+
+ const signedIn=f.build();
+ const first=await begin(f,signedIn,f.second,fake());
+ assert.equal(await first.handBack(),true);
+ const status=await signedIn.registered.activate(f.second.site_id);
+ assert.equal(status.auth_state,"ready");
+ assert.equal(status.auth_evidence,"signed_in_by_user");
+ assert.equal("auth_note" in status,false,"nothing to caution about after a person signed in");
+ await signedIn.close();
+});
+
+test("without a session there is no auth evidence to report",async t=>{
+ const f=await setup(t);
+ const workspace=f.build();
+ const none=await workspace.registered.activate(f.first.site_id);
+ assert.notEqual(none.auth_state,"ready");
+ assert.equal("auth_evidence" in none,false);
+ await workspace.close();
+});
+
+for(const scenario of [
+ {name:"a forced sign-in by the person replaces restored evidence",handoff:false,expected:"signed_in_by_user"},
+ {name:"handing control over and back does not upgrade restored evidence",handoff:true,expected:"restored_unverified"}
+])test("restored session: "+scenario.name,async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ let verify=null;
+ const workspace=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return {...fake("ai"),reauthenticate:async handBack=>{verify=handBack;return "https://gateway.example.test/native-login/11111111-1111-1111-1111-111111111111/";}};
+ }});
+ assert.equal((await workspace.registered.activate(f.first.site_id)).auth_evidence,"restored_unverified");
+ if(scenario.handoff)await workspace.registered.requestControl(f.first.site_id);
+ else await workspace.registered.activate(f.first.site_id,"redo");
+ assert.equal(typeof verify,"function","the person was handed the browser");
+ assert.equal(await verify(async()=>true),true);
+ const after=await workspace.registered.activate(f.first.site_id);
+ assert.equal(after.auth_state,"ready");
+ assert.equal(after.auth_evidence,scenario.expected);
+ assert.equal("auth_note" in after,scenario.expected==="restored_unverified");
+ await workspace.close();
+});
