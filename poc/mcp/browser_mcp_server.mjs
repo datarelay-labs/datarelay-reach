@@ -688,7 +688,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        // The short form of the primary site's status says no more than the full one: a restored sign-in stays unconfirmed.
        if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready",
          ...(current.auth_evidence?{auth_evidence:current.auth_evidence}:{}),...(current.auth_note?{auth_note:current.auth_note}:{})});
-       return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
+       // The person gets one stable link for one sign-in, never the internal request ticket or a viewer address.
+       return toolResult({status:"OK",...current,...(current.login_url?{login_url:registered.loginLink(id)}:{}),authenticated:current.auth_state==="ready"});
      }
      const result=await registered.activate(id,input.signed_out===true?"expired":forced?"redo":undefined);
      if(implicit&&workspace.canRestore){
@@ -697,7 +698,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        return toolResult(output);
      }
      if(name==="site_login"&&result.status==="OK")return toolResult(signInState(id,result));
-     return toolResult(result.status==="OK"&&result.auth_state!=="ready"&&!result.login_url?
+     // A raw viewer address works only while that viewer lives and only with the member session, so the person is
+     // always given the stable link, which reaches the current viewer after the member sign-in.
+     return toolResult(result.login_url||(result.status==="OK"&&result.auth_state!=="ready")?
        {...result,login_url:registered.loginLink(id)}:result);
    }
    async function requiresLogin(expired=false){

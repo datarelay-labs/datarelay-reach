@@ -184,7 +184,8 @@ async function mcp(t,options){
  const h=await harness(t,options);
  const primary=h.workspace.addPrimary(h.site,Promise.resolve({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
    reauthenticate:options?.reauthenticate??(async()=>viewer(7)),ui:{snapshot:()=>({status:"OK",data:{}})}}),null,"ai");
- const {handlers}=createBrowserMcpServer(null,{workspace:h.workspace,primarySite:primary,policyProfile:"universal",
+ const workspace=options?.activate?{...h.workspace,registered:{...h.workspace.registered,activate:options.activate(h.workspace.registered.activate)}}:h.workspace;
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
   browserUi:{snapshot:()=>({status:"OK",data:{}})},browserControlAvailable:()=>true});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
  return {...h,call};
@@ -374,4 +375,21 @@ test("the control link of a signed-in site opens the viewer during a hand-over a
  const after=await h.get(link.pathname+link.search,cookie);
  assert.equal(after.status,200);
  assert.match(after.text,/already signed in/iu);
+});
+
+test("auth_status gives the person the same stable sign-in link as site_login while a sign-in is pending",async t=>{
+ const h=await mcp(t);
+ const forced=await h.call("site_login",{site_id:h.site.site_id,force:true});
+ assert.equal(forced.login_url,h.link);
+ const status=await h.call("auth_status",{site_id:h.site.site_id});
+ assert.notEqual(status.auth_state,"ready");
+ assert.equal(status.login_url,h.link,"one link for one sign-in, not a request ticket");
+});
+
+test("site_login never hands the person a raw viewer address when a person must sign in",async t=>{
+ const h=await mcp(t,{activate:()=>async()=>({status:"AUTH_REQUIRED",auth_state:"expired",session_state:"open",control:"human",login_url:viewer(5)})});
+ const result=await h.call("site_login",{site_id:h.site.site_id});
+ assert.equal(result.status,"AUTH_REQUIRED");
+ assert.equal(result.login_url,h.link,"the stable link reaches the current viewer after the member sign-in");
+ assert.doesNotMatch(result.login_url,/\/native-login\/[0-9a-f-]{36}\/$/u);
 });

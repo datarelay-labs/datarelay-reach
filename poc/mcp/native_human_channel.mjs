@@ -28,6 +28,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  const genericLoginScript=loginScriptFor(continueUrl,true);
  const secondaryLoginScript=loginScriptFor(null,true);
  const router=express.Router(),active=new Map();
+ let missNotes=0;
  let closed=false;
  // Secret-free viewer lifecycle (names and counters only), so a stuck sign-in can be explained from the service log.
  const note=(reason,fields={})=>{
@@ -212,7 +213,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
  }
  router.get("/:id/",async(req,res)=>{
    const entry=await admitted(req);
-   if(!entry)return res.sendStatus(404);
+   if(!entry){
+     // Both causes answer the same 404; a bounded, identifier-free note tells them apart in the journal.
+     if(missNotes<32){missNotes++;note(active.has(req.params.id)?"lease_not_admitted":"lease_unknown");}
+     return res.sendStatus(404);
+   }
    if(!req.path.endsWith("/"))return res.redirect(308,req.baseUrl+"/"+req.params.id+"/");
    res.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "+
      "connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'");

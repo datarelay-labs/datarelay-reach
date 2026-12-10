@@ -466,3 +466,28 @@ test("two control leases can never exist on the same page at once",async t=>{
  await first.close();
  assert.doesNotThrow(()=>channel.attach(options(page)),"once the first lease ended the page can be leased again");
 });
+
+test("a viewer address that is not admitted records why, without identifiers",async()=>{
+ const events=[];
+ const channel=createNativeHumanChannel({origin:"https://fixture.invalid",authorizeOwner:async req=>req.get("x-fixture-owner"),onDiagnostic:event=>events.push(event)});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async()=>{},stop:async()=>{}},keyboard:{press:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,ready:async()=>false,loadIssue:()=>null,returnControl:async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const base="http://127.0.0.1:"+listener.address().port+"/native-login/";
+  const get=(id,owner)=>fetch(base+id+"/",{headers:owner?{"x-fixture-owner":owner}:{}});
+  assert.equal((await get("00000000-0000-4000-8000-000000000000","owner-a")).status,404);
+  assert.equal((await get(lease.id,"owner-b")).status,404);
+  assert.equal((await get(lease.id,"owner-a")).status,200);
+  assert.deepEqual(events.filter(event=>event.kind==="viewer"&&String(event.reason).startsWith("lease_")).map(event=>event.reason),["lease_unknown","lease_not_admitted"]);
+  assert.doesNotMatch(JSON.stringify(events),new RegExp(lease.id));
+ }finally{
+  controller.abort();
+  await new Promise(resolve=>listener.close(resolve));
+  channel.close();
+ }
+});

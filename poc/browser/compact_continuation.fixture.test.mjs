@@ -147,3 +147,26 @@ test("a compact observation of a very long page stays bounded in time and says i
   assert.deepEqual(headings,Array.from({length:headings.length},(_,i)=>"Section "+i),"what was delivered is a gapless prefix of the page");
  },{snapshotBudgetMs:8000,compactBudgetMs:1000});
 });
+
+test("compact since compares the first page, keeps the continuation reachable and shows a change on that page",{timeout:90000},async t=>{
+ await withPage(t,longDocument(),async({ui,page})=>{
+  const first=await ui.observe({view:"compact"});
+  assert.equal(first.status,"OK");
+  const same=await ui.observe({view:"compact",since:first.data.revision});
+  assert.equal(same.status,"OK");
+  assert.equal(same.data.format,"delta");
+  assert.equal(same.data.items.length,0,"nothing changed on the first page");
+  assert.ok(same.data.next_cursor,"the rest of the document is still reachable");
+  const pages=await readAll(ui,same);
+  const all=[...first.data.items,...pages.slice(1).flatMap(entry=>entry.data.items)];
+  assert.deepEqual(all.filter(item=>item.role==="heading").map(item=>item.name),Array.from({length:SECTIONS},(_,i)=>"Section "+i),
+   "the first page plus the continuation of the delta answer is the whole document, in order");
+  const base=await ui.observe({view:"compact"});
+  await page.evaluate(()=>{const heading=document.createElement("h2");heading.textContent="Added section";document.querySelector("main").prepend(heading);});
+  const changed=await ui.observe({view:"compact",since:base.data.revision});
+  assert.equal(changed.status,"OK");
+  assert.ok(changed.data.items.some(item=>item.name==="Added section"),"a change on the first page is reported");
+  assert.ok(changed.data.next_cursor,"the continuation is still offered after a change");
+ });
+});
+
