@@ -169,3 +169,40 @@ test("compact since compares the first page, keeps the continuation reachable an
   assert.ok(changed.data.next_cursor,"the continuation is still offered after a change");
  });
 });
+
+// A batch step carries the same cursor rules as a direct call: each cursor reads its page once, in order, and a
+// consumed cursor is refused instead of replaying or skipping content.
+test("compact pages can be read as batch steps with the same coverage and one-use cursors",{timeout:90000},async t=>{
+ await withPage(t,longDocument(),async({ui})=>{
+  const first=await ui.observe({view:"compact"});
+  assert.equal(first.status,"OK");
+  const pages=[first];
+  let consumed;
+  while(pages.at(-1).data.next_cursor){
+   assert.ok(pages.length<20,"the continuation must end");
+   const cursor=pages.at(-1).data.next_cursor;
+   if(consumed===undefined)consumed=cursor;
+   const step=await ui.batch({steps:[{op:"observe",args:{view:"compact",cursor}}]});
+   assert.equal(step.status,"OK",JSON.stringify(step).slice(0,300));
+   assert.equal(step.data.complete,true,JSON.stringify(step.data).slice(0,300));
+   assert.equal(step.data.results[0].status,"OK");
+   pages.push({status:"OK",data:step.data.results[0].data});
+   if(cursor===consumed&&pages.at(-1).data.next_cursor){
+    // The chain is still open here, so this refusal is about the used cursor itself, not about a finished chain.
+    const midReplay=await ui.batch({steps:[{op:"observe",args:{view:"compact",cursor:consumed}}]});
+    assert.notEqual(midReplay.data?.results?.[0]?.status,"OK","a consumed cursor is refused while the chain is still open");
+    assert.equal(midReplay.data?.complete,false);
+   }
+  }
+  const all=pages.flatMap(page=>page.data.items);
+  assert.ok(pages.length>=3,"a 200-section document needs several pages: "+pages.length);
+  const names=role=>all.filter(item=>item.role===role).map(item=>item.name);
+  assert.deepEqual(names("heading"),Array.from({length:SECTIONS},(_,i)=>"Section "+i),"every heading once, in order");
+  assert.deepEqual(names("img"),["Figure early","Figure middle","Figure late"],"every named image is reachable through batch steps");
+  assert.equal(pages.at(-1).data.next_cursor,null);
+  assert.equal(new Set(pages.map(page=>page.data.revision)).size,1,"one revision across the continuation");
+  const replay=await ui.batch({steps:[{op:"observe",args:{view:"compact",cursor:consumed}}]});
+  assert.notEqual(replay.data?.results?.[0]?.status,"OK","a consumed cursor is not replayed inside a batch");
+  assert.equal(replay.data?.complete,false);
+ });
+});
