@@ -699,14 +699,14 @@ test("adaptive observe validates view-specific inputs before dispatch and preser
  const reviewed=createDpNavigation(page,adaptiveOrigin,refuse);
  const universal=adaptiveUi(page);
  const valid=[
-   {view:"compact"},{view:"interactive",since:opaqueToken},{view:"interactive",cursor:opaqueToken},
+   {view:"compact"},{view:"interactive",since:opaqueToken},{view:"interactive",cursor:opaqueToken},{view:"compact",cursor:opaqueToken},
    {view:"overview"},{view:"content"},{view:"content",links:true},{view:"content",revision:opaqueToken,offset:0,links:false},
    {view:"rows"},{view:"rows",table:2,row_cursor:opaqueToken,limit:200},
    {view:"region",ref:opaqueToken,revision:opaqueToken}
  ];
  const rejected=[
-   null,{},{view:["overview"]},{view:"detail"},{view:"compact",cursor:opaqueToken},{view:"interactive",since:opaqueToken,cursor:opaqueToken},
-   {view:"interactive",cursor:"bad"},{view:"overview",since:opaqueToken},{view:"content",offset:0},
+   null,{},{view:["overview"]},{view:"detail"},{view:"compact",since:opaqueToken,cursor:opaqueToken},{view:"compact",cursor:"bad"},
+   {view:"interactive",since:opaqueToken,cursor:opaqueToken},{view:"interactive",cursor:"bad"},{view:"overview",since:opaqueToken},{view:"content",offset:0},
    {view:"content",offset:-1,revision:opaqueToken},{view:"content",limit:200},{view:"content",revision:null},
    {view:"content",links:"yes"},{view:"rows",links:true},{view:"region",ref:opaqueToken,revision:opaqueToken,links:false},
    {view:"rows",table:0.5},{view:"rows",table:-1},{view:"rows",row_cursor:50},{view:"rows",limit:0},
@@ -731,7 +731,7 @@ test("universal snapshot measures budget and skips AX above the configurable DOM
      if(timeout)throw Object.assign(new Error("fixture canary error"),{name:"TimeoutError"});
      return [{role:"heading",name:"Fixture"}];
    }};
- for(const [key,values] of Object.entries({snapshotBudgetMs:[999,30001,1000.5,null],denseNodeThreshold:[499,200001,500.5,null]}))
+ for(const [key,values] of Object.entries({snapshotBudgetMs:[999,30001,1000.5,null],compactBudgetMs:[999,30001,1000.5,null],denseNodeThreshold:[499,200001,500.5,null]}))
    for(const value of values)assert.throws(()=>adaptiveUi(page,{[key]:value}),new RegExp(key));
  const ui=adaptiveUi(page,{denseNodeThreshold:500,snapshotBudgetMs:1000});
  for(const view of ["interactive","compact"]){
@@ -770,6 +770,21 @@ test("universal snapshot measures budget and skips AX above the configurable DOM
  assert.equal(reviewedResult.status,"OK");
  assert.equal(budget,2000);
  assert.equal(Object.hasOwn(reviewedResult.data,"counts"),false);
+});
+
+test("the compact time budget counts the projection, not the accessibility snapshot that precedes it",async()=>{
+ // A slow snapshot (1.2 s) that is still inside the overall snapshot budget must not leave nothing of a 1 s compact budget.
+ const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),evaluate:async()=>20,
+   async ariaSnapshotJSON(){
+     await new Promise(resolve=>setTimeout(resolve,1200));
+     return [{role:"heading",name:"First"},{role:"heading",name:"Second"}];
+   }};
+ const ui=adaptiveUi(page,{snapshotBudgetMs:8000,compactBudgetMs:1000});
+ const result=await ui.observe({view:"compact"});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.items.filter(item=>item.role==="heading").map(item=>item.name),["First","Second"]);
+ assert.equal(result.data.truncated,false);
+ assert.equal(result.data.reason,undefined);
 });
 
 test("interactive cursor preserves one revision and references until replaced or expired",async t=>{

@@ -109,7 +109,7 @@ const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since
   ["compact","interactive"].includes(input.view)&&(!Object.hasOwn(input,"since")||opaque(input.since));
 const index=value=>Number.isSafeInteger(value)&&value>=0;
 const observeFields={
-  compact:{since:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
+  compact:{since:opaque,cursor:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
   rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
   region:{revision:opaque,ref:opaque},
@@ -120,7 +120,7 @@ const validUniversalObserve=input=>{
   const fields=observeFields[input.view];
   const supplied=Object.keys(fields).filter(key=>Object.hasOwn(input,key));
   if(!exact(input,["view",...supplied])||!supplied.every(key=>fields[key](input[key])))return false;
-  if(input.view==="interactive")return supplied.length<2;
+  if(input.view==="interactive"||input.view==="compact")return supplied.length<2;
   if(input.view==="content")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
   if(input.view==="target")return supplied.length===1;
   return input.view!=="region"||supplied.length===2;
@@ -149,7 +149,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12}={}){
   const universal=policyProfile==="universal";
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
@@ -225,7 +225,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   });
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,
-    {snapshotBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
+    {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
   const tracker=typeof page.on==="function"?createOutcomeTracker(page,{mainDocumentResponse}):null;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});

@@ -367,3 +367,46 @@ for(const scenario of [
  assert.equal("auth_note" in after,scenario.expected==="restored_unverified");
  await workspace.close();
 });
+
+// What the AI reads: every tool result for a restored site says the sign-in is not confirmed, so none can be taken as proof.
+test("restored site: site_list, site_login, site_request_control and auth_status all carry the unverified evidence",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ const workspace=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return {...fake("ai"),reauthenticate:async()=>"https://gateway.example.test/native-login/11111111-1111-1111-1111-111111111111/"};
+ }});
+ const id=f.first.site_id;
+ const make=primarySite=>{
+   const {handlers,server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>false,
+     ...(primarySite?{primarySite}:{})});
+   t.after(()=>server.close());
+   return async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ };
+ const call=make();
+ t.after(()=>workspace.close());
+ const login=await call("site_login",{site_id:id});
+ assert.equal(login.auth_state,"ready");
+ assert.equal(login.auth_evidence,"restored_unverified");
+ assert.match(login.auth_note,/not confirmed/u);
+ const listed=(await call("site_list")).sites.find(site=>site.site_id===id);
+ assert.equal(listed.auth_state,"ready");
+ assert.equal(listed.auth_evidence,"restored_unverified");
+ assert.match(listed.auth_note,/not confirmed/u);
+ const explicit=await call("auth_status",{site_id:id});
+ assert.equal(explicit.authenticated,true);
+ assert.equal(explicit.auth_evidence,"restored_unverified");
+ assert.match(explicit.auth_note,/not confirmed/u);
+ // The primary site's own status takes a shorter form; it must not say more than the others.
+ await f.registry.change(member,f.second.site_id,null);
+ const implicit=await make({id})("auth_status");
+ assert.equal(implicit.status,"OK");
+ assert.equal(implicit.authenticated,true);
+ assert.equal(implicit.auth_evidence,"restored_unverified",JSON.stringify(implicit));
+ assert.match(implicit.auth_note??"",/not confirmed/u);
+ const control=await call("site_request_control",{site_id:id});
+ assert.equal(control.status,"OK");
+ assert.ok(control.control_url||control.control==="human",JSON.stringify(control).slice(0,300));
+ assert.ok(["restored_unverified"].includes(control.auth_evidence)||control.auth_state!=="ready",JSON.stringify(control).slice(0,300));
+});

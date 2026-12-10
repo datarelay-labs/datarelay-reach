@@ -685,7 +685,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        return toolResult({status:clean===true&&publicClean!==false?"OK":"OUTCOME_UNKNOWN",...(implicit?{}:{site_id:id})});
      }
      if(name==="auth_status"){
-       if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready"});
+       // The short form of the primary site's status says no more than the full one: a restored sign-in stays unconfirmed.
+       if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready",
+         ...(current.auth_evidence?{auth_evidence:current.auth_evidence}:{}),...(current.auth_note?{auth_note:current.auth_note}:{})});
        return toolResult({status:"OK",...current,authenticated:current.auth_state==="ready"});
      }
      const result=await registered.activate(id,input.signed_out===true?"expired":forced?"redo":undefined);

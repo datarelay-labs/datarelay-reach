@@ -322,11 +322,13 @@ function createReadAhead(concurrency){
 const candidateLimit=8;
 
 export function createSemanticObserver(page,approvedFrame=null,universal=false,fileTransfer=false,
- {snapshotBudgetMs=8000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus}={}){
+ {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus}={}){
  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
    throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
    throw Error("Invalid snapshotBudgetMs");
+ if(!Number.isInteger(compactBudgetMs)||compactBudgetMs<1000||compactBudgetMs>30000)
+   throw Error("Invalid compactBudgetMs");
  if(!Number.isInteger(denseNodeThreshold)||denseNodeThreshold<500||denseNodeThreshold>200000)
    throw Error("Invalid denseNodeThreshold");
  if(!["auto","fast","snapshot"].includes(resolveMode))throw Error("Invalid resolveMode");
@@ -430,7 +432,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    };
    const counts={credential_fields:isolation.count};
    const shown={...context.observed,view};
-   if(view==="interactive"){
+   if(view==="interactive"||view==="compact"){
      const state=active;
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
      const mark=await mutationProbe?.();
@@ -616,7 +618,9 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    lastCause="superseded";
    release(previous);
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
-   const paged=universal&&view==="interactive";
+   // Interactive and compact both continue with next_cursor. Only interactive has the viewport-scoped answer for dense pages.
+   const paged=universal&&(view==="interactive"||view==="compact");
+   const viewportScoped=paged&&view==="interactive";
    const isolation=await protectedView();
    if(isolation.denial)return isolation.denial;
    const {entries,count}=isolation;
@@ -639,16 +643,20 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      if(current()&&sameBinding)
        active={revision,observed,documentEpoch,refs:new Map(),view,binding,pointFrames,expires:Date.now()+caps.ttlMs};
      return {status:"OK",data:{...observed,revision,view,items:[],truncated:true,reason,counts,
-       credential_fields:count,next_cursor:null,hint:paged?interactiveHint:adaptiveHint,snapshot_ms:snapshotMs,
+       credential_fields:count,next_cursor:null,hint:viewportScoped?interactiveHint:adaptiveHint,snapshot_ms:snapshotMs,
        ...(since===undefined?{}:{format:"full"})}};
    };
    const dense=counts&&counts.dom_nodes>denseNodeThreshold;
-   if(dense&&!paged)return fallback("dense_page");
+   if(dense&&!viewportScoped)return fallback("dense_page");
    const depthLimit=paged?24:caps.depth;
    const visitLimit=paged?6000:caps.visited;
    const mark=paged?await mutationProbe?.():null;
    const started=performance.now();
-   const remaining=()=>Math.max(1,Math.floor(snapshotBudgetMs-(performance.now()-started)));
+   // A compact answer is the first look at a page: keep it quick even when interactive reads may use the whole budget.
+   const projectionBudgetMs=view==="compact"?Math.min(snapshotBudgetMs,compactBudgetMs):snapshotBudgetMs;
+   // The compact budget bounds the projection only; the accessibility snapshot has its own limit (snapshotBudgetMs).
+   let projectionStarted=started;
+   const remaining=()=>Math.max(1,Math.floor(projectionBudgetMs-(performance.now()-projectionStarted)));
    const projectionTimeout=()=>paged?Math.min(remaining(),caps.timeout):caps.timeout;
    let tree,viewportSelectors;
    try{
@@ -666,6 +674,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    }
    snapshotMs=Math.ceil(performance.now()-started);
    if(universal&&snapshotMs>snapshotBudgetMs)return fallback("snapshot_budget");
+   if(view==="compact")projectionStarted=performance.now();
    recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
    if(!dense&&!Array.isArray(tree))return {status:"BROWSER_UNAVAILABLE"};
    if(!current())return {status:"SURFACE_NOT_OBSERVED"};
@@ -959,7 +968,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    if(paged){
      state.pendingRefs=new Map(refs);
      refs.clear();
-     Object.assign(state,{counts,truncated,reason,hint:dense?viewportHint:interactiveHint,mark,isolation});
+     Object.assign(state,{counts,truncated,reason,hint:dense?viewportHint:viewportScoped?interactiveHint:adaptiveHint,mark,isolation});
      pageData=interactivePage(state,0);
    }else if(universal){
      Object.assign(pageData,{counts:{...counts,items:items.length},next_cursor:null,
