@@ -169,4 +169,3 @@ test("compact since compares the first page, keeps the continuation reachable an
   assert.ok(changed.data.next_cursor,"the continuation is still offered after a change");
  });
 });
-
