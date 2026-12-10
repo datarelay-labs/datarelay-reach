@@ -101,7 +101,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      const g=grants.get(r.owner);
      if(!g||g.client!==r.client)continue;
      (g.spentKeys??=[]).push(r.digest);
-     spent.set(r.digest,{owner:r.owner,client:r.client,expires:0,at:r.at,result:null,flight:null});
+     spent.set(r.digest,{owner:r.owner,client:r.client,expires:0,at:r.at,result:null,flight:null,restored:true});
      if(g.spentKeys.length>MAX_SPENT_PER_GRANT)spent.delete(g.spentKeys.shift());
    }
    stateNote("RESTORED",grants.size);
@@ -252,6 +252,11 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
          if(replayed.flight)return replayed.flight.then(copyResult);
          if(replayed.result&&clock()-replayed.at<=refreshRetryMs&&refresh.has(replayed.result[ISSUED].successor))return copyResult(replayed.result);
        }
+       // The answer to a retry is not stored (it holds the new tokens), so after a restart the newest spent token of a live grant,
+       // still inside its retry window, can only be refused. It is the same client asking again, not a stolen copy: the grant,
+       // which its successor lives in, stays. Anything older, or outside the window, is a replay as before.
+       if(live&&live.invalidated!==true&&live.expires>now()&&replayed.restored===true&&!replayed.result&&!replayed.flight&&
+         clock()-replayed.at<=refreshRetryMs&&live.spentKeys?.at(-1)===hash)throw refuse("replayed_after_restart",c);
        const why=!live?(ended.get(hash)?.reason??"ended_unknown"):live.invalidated===true?"grant_invalidated":live.expires<=now()?"ended_expired":"replayed";
        await revoke(replayed.owner,"replay");throw refuse(why,c);
      }

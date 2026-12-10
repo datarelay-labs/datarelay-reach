@@ -19,9 +19,9 @@ async function world(){
  const clock={now:Date.now()};
  const fingerprints={alice:"a".repeat(64),bob:"b".repeat(64),carol:"d".repeat(64)};
  const profile={key:memberConnectionProfile};
- const history={approvals:[],allocations:0,disposed:0,revokedStates:[]};
+ const history={notes:[],approvals:[],allocations:0,disposed:0,revokedStates:[]};
  const live=[];
- const behaviour={approve:"yes",saved:[]};
+ const behaviour={approve:"yes",saved:[],bindHang:false,hangs:[]};
  const boot=async(options={})=>{
   const real=options.store===null?null:await createGrantStore({directory,clock:()=>clock.now});
   const store=real===null?null:{...real,save:async snapshot=>{behaviour.saved.push(snapshot);return real.save(snapshot);}};
@@ -30,10 +30,10 @@ async function world(){
    consentSignInPath:"/native-login/member/",consentLoginLink:()=>null,
    approve:async(_request,context)=>{history.approvals.push(context?.member);behaviour.onApprove?.(context?.member);if(behaviour.approveDelay)await pause(behaviour.approveDelay);if(behaviour.approve==="deny")return false;if(behaviour.approve==="hang-alice"&&context?.member==="alice")return new Promise(()=>{});if(behaviour.approve==="hang")return new Promise(()=>{});return true;},
    approvedProfileKey:()=>profile.key,preparePublic:async()=>{throw Error("not used");},
-   prepareNativeBinding:async()=>{history.allocations++;if(behaviour.bindDelay)await pause(behaviour.bindDelay);
+   prepareNativeBinding:async()=>{history.allocations++;if(behaviour.bindDelay)await pause(behaviour.bindDelay);if(behaviour.bindHang)await new Promise(resolve=>behaviour.hangs.push(resolve));
     const status=async()=>({authenticated:true,current_user_read:true});
     return {proof:{status,compareVisibleIdentifier:status},dispose:async()=>{history.disposed++;},close:async()=>{}};},
-   sessionPersistence:{store:{removeMember:async()=>{}}},revokeSessionState:async member=>{history.revokedStates.push(member);},
+   onDiagnostic:event=>{if(event?.kind==="native_approval")history.notes.push(event.reason);},sessionPersistence:{store:{removeMember:async()=>{}}},revokeSessionState:async member=>{history.revokedStates.push(member);},
    ...(store===null?{}:{grantStore:store,memberFingerprint:member=>fingerprints[member]??null}),...options.gateway});
   live.push(gateway);
   const base=new URL(gateway.url).origin;
@@ -44,7 +44,7 @@ async function world(){
   const reg=await fetch(server.base+"/register",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({redirect_uris:[redirect],token_endpoint_auth_method:"none"})});
   return reg.json();
  };
- async function authorize(server,client,member){
+ async function authorize(server,client,member,{lenient=false}={}){
   const verifier=randomBytes(32).toString("base64url");
   const args={client_id:client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
   const page=await fetch(server.base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:"m="+member}});
@@ -61,6 +61,8 @@ async function world(){
    if(!location)await pause(20);
   }
   assert.ok(location,"the authorization completes");
+  server.lastError=location.searchParams.get("error")+":"+(location.searchParams.get("error_description")??"");
+  if(lenient&&!location.searchParams.get("code"))return null;
   const response=await fetch(server.base+"/token",server.form({grant_type:"authorization_code",client_id:client.client_id,code:location.searchParams.get("code"),code_verifier:verifier,redirect_uri:redirect,resource}));
   assert.equal(response.status,200);
   return response.json();
@@ -346,5 +348,131 @@ test("a grant that lapses while its own restore is running ends and releases wha
   const two=await w.boot({gateway:{approvalTimeoutMs:5000,nativeLoginWaitMs:200}});
   assert.equal(w.history.allocations-w.history.disposed,0,"no native entry or lease is left behind");
   assert.equal(await status(await w.refresh(two,client,alice.refresh_token)),400);
+ }finally{await w.finish();}
+});
+
+test("a native binding that never settles does not keep its slot after the approval has ended",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const server=await w.boot({gateway:{approvalTimeoutMs:400,nativeLoginWaitMs:200,cleanupTimeoutMs:300}});
+  const client=await w.register(server);
+  w.behaviour.bindHang=true;
+  // The world allows three native entries; three attempts that never settle must not use them up.
+  for(const member of ["alice","bob","carol"])assert.equal(await w.authorize(server,client,member,{lenient:true}),null);
+  w.behaviour.bindHang=false;
+  const tokens=await w.authorize(server,client,"alice").catch(error=>{throw Error(error.message+" notes="+w.history.notes.join(",")+" last="+server.lastError);});
+  assert.equal((await w.initialize(server,tokens.access_token)).status,200,"the member can connect once the stuck attempts are over");
+  const bob=await w.authorize(server,client,"bob");
+  assert.equal((await w.initialize(server,bob.access_token)).status,200,"so can the others, the slots are free");
+ }finally{await w.finish();}
+});
+
+test("a binding that settles after its approval ended is released, and nothing it took is kept",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const server=await w.boot({gateway:{approvalTimeoutMs:400,nativeLoginWaitMs:200,cleanupTimeoutMs:300}});
+  const client=await w.register(server);
+  w.behaviour.bindHang=true;
+  assert.equal(await w.authorize(server,client,"alice",{lenient:true}),null);
+  w.behaviour.bindHang=false;
+  for(const release of w.behaviour.hangs.splice(0))release();
+  await pause(300);
+  assert.equal(w.history.allocations-w.history.disposed,0,"the late binding was disposed");
+  const tokens=await w.authorize(server,client,"alice");
+  assert.equal((await w.initialize(server,tokens.access_token)).status,200);
+ }finally{await w.finish();}
+});
+
+test("a member whose attempt never settled can authorize again, and other members are not affected",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const server=await w.boot({gateway:{approvalTimeoutMs:400,nativeLoginWaitMs:200,cleanupTimeoutMs:300}});
+  const client=await w.register(server);
+  w.behaviour.bindHang=true;
+  assert.equal(await w.authorize(server,client,"alice",{lenient:true}),null);
+  w.behaviour.bindHang=false;
+  const bob=await w.authorize(server,client,"bob");
+  assert.equal((await w.initialize(server,bob.access_token)).status,200,"another member is not affected");
+  const alice=await w.authorize(server,client,"alice");
+  assert.equal((await w.initialize(server,alice.access_token)).status,200,"the member can try again");
+ }finally{await w.finish();}
+});
+
+test("replay window: a stale refresh token used right after a restart does not end the grant its successor lives in",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const first=await w.authorize(one,client,"alice");
+  const rotated=await(await w.refresh(one,client,first.refresh_token)).json();
+  // Without a restart the same stale token inside the window is the client asking again and gets the same answer.
+  assert.equal((await w.refresh(one,client,first.refresh_token)).status,200);
+  await one.gateway.close();
+  w.history.revokedStates.length=0;
+  const two=await w.boot();
+  // After the restart the answer cannot be given again (the new tokens are not stored), but the grant is not a replay victim.
+  assert.equal(await status(await w.refresh(two,client,first.refresh_token)),400);
+  assert.deepEqual(w.history.revokedStates,[],"no stored sign-in was removed");
+  assert.equal((await w.refresh(two,client,rotated.refresh_token)).status,200,"the client that has the successor carries on");
+ }finally{await w.finish();}
+});
+
+test("replay contract is unchanged after a restart: the same stale token after the window ends the grant",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const first=await w.authorize(one,client,"alice");
+  const rotated=await(await w.refresh(one,client,first.refresh_token)).json();
+  await one.gateway.close();
+  w.history.revokedStates.length=0;
+  const two=await w.boot();
+  w.clock.now+=61*1000;
+  assert.equal(await status(await w.refresh(two,client,first.refresh_token)),400);
+  assert.ok(w.history.revokedStates.includes("alice"),"a replay outside the window is still a security event");
+  assert.equal(await status(await w.refresh(two,client,rotated.refresh_token)),400,"and ends the grant");
+ }finally{await w.finish();}
+});
+
+test("replay window: only the newest spent token gets the benefit, a token two refreshes back still ends the grant",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const first=await w.authorize(one,client,"alice");
+  const second=await(await w.refresh(one,client,first.refresh_token)).json();
+  const third=await(await w.refresh(one,client,second.refresh_token)).json();
+  await one.gateway.close();
+  w.history.revokedStates.length=0;
+  const two=await w.boot();
+  assert.equal(await status(await w.refresh(two,client,first.refresh_token)),400);
+  assert.ok(w.history.revokedStates.includes("alice"),"an older token is a replay");
+  assert.equal(await status(await w.refresh(two,client,third.refresh_token)),400);
+ }finally{await w.finish();}
+});
+
+test("repeated restarts leave no slot or lease behind, and a restart after the idle limit brings nothing back",{timeout:30000},async()=>{
+ const w=await world();
+ try{
+  const one=await w.boot();
+  const client=await w.register(one);
+  const alice=await w.authorize(one,client,"alice");
+  const bob=await w.authorize(one,client,"bob");
+  await one.gateway.close();
+  const open=()=>w.history.allocations-w.history.disposed;
+  assert.equal(open(),0,"closing releases everything");
+  for(let round=0;round<3;round++){
+   const server=await w.boot();
+   assert.equal(open(),2,"both members hold exactly one lease each");
+   if(round===0)assert.equal((await w.refresh(server,client,alice.refresh_token)).status,200);
+   await server.gateway.close();
+   assert.equal(open(),0,"no lease is left after the restart "+round);
+  }
+  // Past the idle limit nothing is brought back and nothing is allocated.
+  w.clock.now+=2*3600*1000;
+  const allocations=w.history.allocations;
+  const late=await w.boot();
+  assert.equal(w.history.allocations,allocations,"an expired grant allocates nothing");
+  assert.equal(await status(await w.refresh(late,client,bob.refresh_token)),400);
  }finally{await w.finish();}
 });

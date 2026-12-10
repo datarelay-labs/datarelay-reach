@@ -61,6 +61,17 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      if(!runtimeClean)throw Error("Native execution cleanup incomplete");
    },phase);
  }
+ // Waiting for the binding must end with the approval: an attempt that was given up cannot hold the member's approval lock.
+ function bindingOrAbort(entry,signal){
+   if(!signal)return entry.binding;
+   return new Promise((resolve,reject)=>{
+     const onAbort=()=>reject(Error("aborted"));
+     // The binding's own outcome is always observed, so a rejection after an abort is never unhandled.
+     entry.binding.then(value=>{signal.removeEventListener("abort",onAbort);resolve(value);},error=>{signal.removeEventListener("abort",onAbort);reject(error);});
+     if(signal.aborted){reject(Error("aborted"));return;}
+     signal.addEventListener("abort",onAbort,{once:true});
+   });
+ }
  function siteLifecycle(entry){return entry.workspace.siteLifecycle||entry.workspace.qualified();}
  function endPrimary(entry,reason){
    if(siteLifecycle(entry))void entry.workspace.nativeEnded(entry.primary,reason);
@@ -75,8 +86,14 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    memberOf.delete(owner);entry.detached=false;
    if(!entry.disposal)entry.disposal=entry.workspace.close(reason).then(async clean=>{
      if(clean&&entry.connectionOnly){
-       const lease=await entry.binding.catch(()=>null);
-       await lease?.dispose();
+       // A binding that never settles must not keep the slot: the entry is released after the cleanup bound and the lease is
+       // disposed whenever the binding does settle.
+       let timer;
+       const outcome=await Promise.race([entry.binding.then(lease=>({lease}),()=>({lease:null})),
+         new Promise(resolve=>{timer=setTimeout(()=>resolve(null),cleanupTimeoutMs);})]);
+       clearTimeout(timer);
+       if(outcome===null)void entry.binding.then(lease=>lease?.dispose(),()=>{}).catch(()=>{});
+       else await outcome.lease?.dispose();
      }
      if(clean&&native.get(owner)===entry){
        native.delete(owner);
@@ -139,14 +156,14 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    const entry=native.get(owner);
    if(!entry||entry.disposal||closed)return false;
    if(entry.connectionOnly){
-     try{return !!await entry.binding&&!entry.detached&&!entry.disposal&&!closed&&!signal?.aborted;}
+     try{return !!await bindingOrAbort(entry,signal)&&!entry.detached&&!entry.disposal&&!closed&&!signal?.aborted;}
      catch{return false;}
    }
    if(siteLifecycle(entry)&&(entry.adopted||enrollment.hasGrant(owner))){
      return !entry.detached&&!signal?.aborted&&(enrollment.hasGrant(owner)||entry.workspace.hasReadySite());
    }
    try{
-     const binding=await entry.binding;
+     const binding=await bindingOrAbort(entry,signal);
      const current=()=>!closed&&!entry.disposal&&native.get(owner)===entry&&!signal?.aborted&&
        !["closing","closed"].includes(entry.primary.phase);
      if(!current())return false;
@@ -160,7 +177,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
      const ok=current()&&ready===true;
      if(ok){entry.adopted=false;if(entry.primary.phase!=="ai")await entry.workspace.markReady(entry.primary);}
      return ok;
-   }catch{note("binding_failed");return false;}
+   }catch{if(!signal?.aborted)note("binding_failed");return false;}
  }
  async function approveNative(request){
    if(browserConsent&&!consent?.approved(request)){note("consent_not_approved");return false;}
