@@ -154,6 +154,20 @@ test("login renderer diagnostics log only the fixed milestones and elapsed time"
    {event:"login_render",reason:"dom_content_loaded",ms:440}]);
 });
 
+test("refused OAuth refreshes are journaled with a fixed reason and client kind only",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ const secret={token:"fixture-private-token",client_id:"fixture-private-client",owner:"fixture-private-owner",url:"https://fixture.invalid/?secret=fixture"};
+ log({kind:"oauth_refresh",reason:"unknown_token",client_kind:"registered",...secret});
+ log({kind:"oauth_refresh",reason:"ended_expired",client_kind:"metadata_document",...secret});
+ log({kind:"oauth_refresh",reason:"native_timeout",client_kind:"other-client-name",...secret});
+ log({kind:"oauth_refresh",reason:"fixture-private-reason",client_kind:"registered",...secret});
+ log({kind:"oauth_refresh",client_kind:"registered"});
+ assert.deepEqual(lines,[{event:"oauth_refresh",reason:"unknown_token",client_kind:"registered"},
+   {event:"oauth_refresh",reason:"ended_expired",client_kind:"metadata_document"},
+   {event:"oauth_refresh",reason:"native_timeout"}]);
+ assert.equal(JSON.stringify(lines).includes("fixture-private"),false);
+});
+
 test("transport diagnostics retain only fixed phase, failure category and duration",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  const secrets={body:"fixture-private-payload",host:"fixture-private-origin",error:"fixture-private-error"};

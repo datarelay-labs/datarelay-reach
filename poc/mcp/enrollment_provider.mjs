@@ -26,6 +26,12 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
  // CIMD (HTTPS client_id metadata documents) is on by default; pass clientMetadata:false to disable.
  const cimd=clientMetadata===false?null:createClientMetadataResolver({callbackAllowed,onDiagnostic,...clientMetadata});
  const clients=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),spent=new Map(),grants=new Map();
+ // Why a grant ended, kept by refresh-token digest for a day (at most ENDED_MAX entries) so a later refused refresh can say
+ // "expired", "replayed" or "revoked" instead of only "unknown". No token, client or owner identifier leaves this module.
+ const ended=new Map(),ENDED_MAX=256,ENDED_SECONDS=86400,ENDED_REASONS=new Set(["terminal","expired","replay","refresh_failed","client_revoke","closed","replaced"]);
+ const refused=(reason,c)=>{if(typeof onDiagnostic!=="function")return;
+   try{Promise.resolve(onDiagnostic({kind:"oauth_refresh",reason,client_kind:typeof c?.client_id==="string"&&c.client_id.startsWith("https://")?"metadata_document":"registered"})).catch(()=>{});}catch{}};
+ const refuse=(reason,c)=>{refused(reason,c);return new InvalidGrantError("Invalid refresh token");};
  let closed=false,pending=0,exchanging=0;
  const pendingControllers=new Map(),pendingClients=new Map(),exchangeFlights=new Map(),refreshFlights=new Map();
  const now=()=>Math.floor(clock()/1000);
@@ -55,6 +61,9 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      if(found||controller)await onAbandon(id);
      return;
    }
+   const endedAs="ended_"+(ENDED_REASONS.has(reason)?reason:"other"),endedAt=clock();
+   for(const m of [spent,refresh])for(const [k,v] of m)if(v.owner===id){ended.delete(k);ended.set(k,{reason:endedAs,at:endedAt});}
+   while(ended.size>ENDED_MAX)ended.delete(ended.keys().next().value);
    grants.delete(id);
    for(const m of [access,refresh,spent,codes])for(const [k,v] of m)if(v.owner===id)m.delete(k);
    await onRevoke(id,reason);
@@ -63,6 +72,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    const t=now();
    for(const [k,v] of codes)if(v.expires<=t){codes.delete(k);await onAbandon(v.owner);}
    for(const [k,v] of access)if(v.expires<=t)access.delete(k);
+   for(const [k,v] of ended){if(clock()-v.at>ENDED_SECONDS*1000)ended.delete(k);else break;}
    for(const rec of spent.values())if(rec.result&&clock()-rec.at>refreshRetryMs)rec.result=null;
    for(const [id,g] of grants)if(g.expires<=t)await revoke(id,"expired");
    reapClients();
@@ -144,7 +154,9 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      }finally{clearTimeout(timer);try{if(!issued){controller.abort();await flight.abandon();}}finally{exchangeFlights.delete(v.owner);exchanging--;}}
    },
    async exchangeRefreshToken(c,k,scopes,r){
-     if(closed||!opaque(k)||!sameResource(r))throw new InvalidGrantError("Invalid refresh token");
+     if(closed)throw refuse("provider_closed",c);
+     if(!opaque(k))throw refuse("invalid_format",c);
+     if(!sameResource(r))throw refuse("resource_mismatch",c);
      scope(scopes);
      const hash=digest(k),replayed=spent.get(hash);
      if(replayed?.client===c.client_id){
@@ -156,10 +168,15 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
          if(replayed.flight)return replayed.flight.then(copyResult);
          if(replayed.result&&clock()-replayed.at<=refreshRetryMs&&refresh.has(replayed.result[ISSUED].successor))return copyResult(replayed.result);
        }
-       await revoke(replayed.owner,"replay");throw new InvalidGrantError("Invalid refresh token");
+       const why=!live?(ended.get(hash)?.reason??"ended_unknown"):live.invalidated===true?"grant_invalidated":live.expires<=now()?"ended_expired":"replayed";
+       await revoke(replayed.owner,"replay");throw refuse(why,c);
      }
      const v=refresh.get(hash),g=v&&grants.get(v.owner);
-     if(!v||!g||g.invalidated===true||v.client!==c.client_id||g.expires<=now())throw new InvalidGrantError("Invalid refresh token");
+     if(!v)throw refuse(ended.get(hash)?.reason??"unknown_token",c);
+     if(!g)throw refuse("ended_unknown",c);
+     if(g.invalidated===true)throw refuse("grant_invalidated",c);
+     if(v.client!==c.client_id)throw refuse("client_mismatch",c);
+     if(g.expires<=now())throw refuse("ended_expired",c);
      // How many calls a client makes is not a lifetime: a client may refresh before every tool call. A grant ends only by
      // time (sliding idle limit, absolute lifetime), by a client or security revoke, or by a failed native proof.
      // Consume before awaiting proof. A different, later use of this token revokes the grant, and a late
@@ -179,7 +196,12 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
        let timer,issued=false;
        try{
          const valid=await Promise.race([Promise.resolve().then(()=>controller.signal.aborted?false:validateGrant(g.id,controller.signal)).catch(()=>false),cancelled,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},validationTimeoutMs);})]);
-         if(valid!==true||closed||controller.signal.aborted||grants.get(g.id)!==g||g.invalidated===true||g.expires<=now())throw new InvalidGrantError("Native authorization unavailable");
+         if(valid!==true||closed||controller.signal.aborted||grants.get(g.id)!==g||g.invalidated===true||g.expires<=now()){
+           // Why the proof did not hold, as one fixed word: the grant was ended or closed meanwhile, the proof timed out, or the native side said no.
+           refused(closed?"provider_closed":grants.get(g.id)!==g||g.invalidated===true?"ended_during_refresh":g.expires<=now()?"ended_expired":
+             controller.signal.aborted?"native_timeout":"native_unavailable",c);
+           throw new InvalidGrantError("Native authorization unavailable");
+         }
          const result=issue(g);issued=true;record.result=result;return result;
        }finally{
          clearTimeout(timer);refreshFlights.delete(g.id);record.flight=null;

@@ -82,6 +82,9 @@ export async function readRoster(path,options){
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
 // The asking MCP client as a short fixed-alphabet label; anything else is dropped.
 const clientLabel=value=>typeof value==="string"&&/^[a-z0-9._-]{1,32}$/.test(value)?value:undefined;
+const OAUTH_REFRESH_REASONS=["unknown_token","invalid_format","resource_mismatch","provider_closed","client_mismatch","grant_invalidated","replayed",
+ "ended_expired","ended_replay","ended_refresh_failed","ended_client_revoke","ended_terminal","ended_closed","ended_replaced","ended_other","ended_unknown",
+ "ended_during_refresh","native_timeout","native_unavailable"];
 export function diagnosticLogger(write){
  return event=>{
    if(event?.kind==="consent_rejected"){
@@ -94,6 +97,13 @@ export function diagnosticLogger(write){
    write(JSON.stringify({event:event.kind,reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,code:typeof event.code==="string"?event.code.slice(0,64):undefined}));
    return;
  }
+  if(event?.kind==="oauth_refresh"){
+   // Why a refresh was refused: a fixed reason and the kind of client. No token, client id, owner or URL is ever logged.
+   if(OAUTH_REFRESH_REASONS.includes(event.reason))
+    write(JSON.stringify({event:"oauth_refresh",reason:event.reason,
+     client_kind:["registered","metadata_document"].includes(event.client_kind)?event.client_kind:undefined}));
+   return;
+  }
   if(event?.kind==="session_state"){
    if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED",
      "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
