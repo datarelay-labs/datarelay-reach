@@ -169,12 +169,15 @@ test("a person can sign in and enter a verification code through the shipped vie
   const afterResize=await view.locator("#stage").boundingBox();
   assert.ok(afterResize.width>0&&afterResize.width<beforeResize.width);
   assert.equal(await view.evaluate(()=>getComputedStyle(document.body).zoom),"1.25");
+  // The window change makes the viewer adapt the page viewport and reconnect the picture. A click taken from the old
+  // geometry is refused as stale and never replayed, so wait until the picture and the page viewport agree again.
+  await waitForSettledViewer(view,product);
   await clickRemote("#verify");
   await eventually(()=>product.evaluate(()=>window.events.length),2,"code submitted");
   assert.deepEqual(await product.evaluate(()=>window.events[1]),{kind:"mfa",code:"123567"});
 
   // 8. A pasted code spreads over the boxes only if the product handles paste; here it must at least arrive as typed text.
-  assert.equal(await view.locator("#status").innerText(),"");
+  await eventually(()=>view.locator("#status").innerText(),"","no status text once the picture is back");
   assert.ok(!consoleLines.some(line=>/P@ss|alice@example/.test(line)),"credentials are never logged by the viewer");
  }finally{
   controller.abort();
