@@ -896,11 +896,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           // as typed. Compare the characters, not that substitution. The facts carry no field content.
           const filled=await element.evaluate((node,expected)=>{
             const plain=text=>text.replace(/\u00a0/g," ");
-            if(node.isContentEditable)return {rich:true,match:plain(node.textContent)===plain(expected)};
-            return {rich:false,match:(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement)&&node.value===expected};
+            // `state` says what the field holds now without saying its content: the page may have consumed the value (a recipient
+            // chip empties the input) or rewritten it.
+            if(node.isContentEditable){
+              const now=plain(node.textContent);
+              return {rich:true,match:now===plain(expected),state:now===plain(expected)?"same":now.trim()===""?"emptied":"changed"};
+            }
+            const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
+            return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
           },input.text).catch(()=>null);
           if(!filled?.match||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED",
-            ...(filled&&!reviewedProduct?{data:{outcome_facts:{value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field"}}}:{})};
+            ...(filled&&!reviewedProduct?{data:{outcome_facts:{value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}}}:{})};
         }
         if(kind==="check"&&await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};
         const outcome=(["click","dblclick","contextclick","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":

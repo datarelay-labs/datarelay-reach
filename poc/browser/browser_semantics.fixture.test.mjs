@@ -1356,6 +1356,41 @@ test("filling a rich-text field (contenteditable, as in webmail bodies) with dou
    await page.getByRole("textbox",{name:"Message body"}).evaluate(node=>{node.addEventListener("input",()=>{node.textContent="rewritten by the page";});});
    const rewritten=await ui.act_ref({kind:"fill",revision:observed.data.revision,ref:field.ref,text:"expected text"});
    assert.equal(rewritten.status,"OUTCOME_UNVERIFIED");
-   assert.deepEqual(rewritten.data.outcome_facts,{value_confirmed:false,field_kind:"rich_text"},"the facts name the field kind and never its content");
+   assert.deepEqual(rewritten.data.outcome_facts,{value_confirmed:false,field_kind:"rich_text",field_state:"changed"},"the facts name the field kind and state and never its content");
+ }finally{await browser.close();}
+});
+
+// Webmail recipient fields ("To") turn typed text into a chip and empty the input. The value then no longer reads back, so the
+// fill cannot be confirmed; it must stay unverified (never claimed as done) but the facts say the page consumed the value, so the
+// next step is to look at the page rather than type the address again.
+test("a recipient-style combobox that turns the typed text into a chip stays unverified and reports that the field was emptied",{timeout:30000},async t=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+   const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
+   const body=`<main><h1>Compose</h1>
+<div id="to"><input role="combobox" aria-label="To" aria-autocomplete="list"></div>
+<input aria-label="Subject"></main>
+<script>
+ const input=document.querySelector('[aria-label=To]');
+ input.addEventListener('input',()=>{
+  if(/^\\S+@\\S+\\.\\S+$/.test(input.value)){
+   const chip=document.createElement('span');chip.className='chip';chip.textContent=input.value;
+   document.getElementById('to').prepend(chip);input.value='';
+  }
+ });
+</script>`;
+   await context.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
+   const page=await context.newPage();
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+   await page.goto(origin+"/compose");
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK",JSON.stringify(observed));
+   const field=observed.data.items.find(item=>item.name==="To");
+   assert.ok(field,"the combobox is observed: "+JSON.stringify(observed.data.items.map(item=>[item.role,item.name])));
+   const result=await ui.act_ref({kind:"fill",revision:observed.data.revision,ref:field.ref,text:"person@example.test"});
+   assert.equal(result.status,"OUTCOME_UNVERIFIED",JSON.stringify(result));
+   assert.deepEqual(result.data.outcome_facts,{value_confirmed:false,field_kind:"form_field",field_state:"emptied"});
+   assert.equal(await page.locator(".chip").count(),1,"the page did turn it into exactly one chip: nothing was typed twice");
+   assert.equal(JSON.stringify(result).includes("person@example.test"),false,"the address is not echoed in the facts");
  }finally{await browser.close();}
 });
