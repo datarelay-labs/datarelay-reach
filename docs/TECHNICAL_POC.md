@@ -1,4 +1,4 @@
-# Bounded technical feasibility — Rev20
+# DataRelay Reach — Bounded technical feasibility — Rev20
 
 Authority: the finite list of experiments and their stop conditions. There is no separate PoC roadmap; each experiment belongs to a ROADMAP stage. Record for each: hypothesis, exact candidate, baseline, sample, observed result, alternative, decision and limits. Stop when the design choice has adequate evidence. No internal AI engine, security product, broad API discovery or unrelated rewrite.
 

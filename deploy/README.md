@@ -1,4 +1,4 @@
-# Central Linux deployment — Rev20
+# DataRelay Reach — Central Linux deployment — Rev20
 
 Current selected runtime: direct Playwright/Chromium and existing Rust core. Central hosted first; ten-user target is a measured product goal, not a default config guarantee. No production/release authorization.
 

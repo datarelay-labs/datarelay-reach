@@ -1,4 +1,4 @@
-# Native login viewer — Rev20
+# DataRelay Reach — Native login viewer — Rev20
 
 O-06 confirmed: existing centrally hosted direct Chromium/Playwright viewer, temporary user-only input for native authentication. After hand-back AI operates only the delegated remote context; the user's local browser and input devices remain independently usable. No permanent live viewer, co-browsing or separate Control Manager. Preserve initial native sign-in, MFA/SSO when needed, ordered input drain and explicit hand-back to AI-exclusive context. Stop/revoke remains supported. Member Console pending polling must not reload or interrupt entry forms.
 

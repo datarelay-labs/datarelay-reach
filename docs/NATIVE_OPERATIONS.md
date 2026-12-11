@@ -1,4 +1,4 @@
-# Optional Native API operations — Rev20
+# DataRelay Reach — Optional Native API operations — Rev20
 
 Native API is optional acceleration, not a browser prerequisite (O-05 confirmed). Retain existing supported public adapters, separate regression and actual exposed-surface qualification. No new product-specific API development or completeness target is required for initial browser qualification. Dynamic API Discovery is follow-up. Actual runtime discovery/describe is authoritative for operation names, parameter schema, role, build and availability. Source: poc/mcp/public_native_operations.mjs, catalog_registry.mjs and existing adapters. Never invoke a private/discovery-only operation as public. Use supported existing operations with native scope and readback; consequential actions retain existing applicable confirmation. No API substitution for failed browser navigation.
 
