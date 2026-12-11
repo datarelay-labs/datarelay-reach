@@ -1,4 +1,4 @@
-# Developer verification — Rev20
+# DataRelay Reach — Developer verification — Rev20
 
 Use direct Chromium/Playwright, existing MCP gateway, cert-verify launcher and Rust core. Current product requirements in ../docs/PROJECT_CHARTER.md, design/roadmap and test plan.
 

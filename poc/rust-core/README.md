@@ -1,4 +1,4 @@
-# Rust performance core — Rev20
+# DataRelay Reach — Rust performance core — Rev20
 
 Retain current Rust core for measured server hot paths, native execution support and contract parity. JS/TS and Playwright own direct browser interaction. Do not rewrite Chromium or move browser control to a new language without measured need. No new Rust milestone.
 

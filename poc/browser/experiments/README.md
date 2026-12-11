@@ -1,4 +1,4 @@
-# Capture method experiment
+# DataRelay Reach — Capture method experiment
 
 Run from the repository root with the browser package dependencies and the pinned Playwright Chromium installed.
 
