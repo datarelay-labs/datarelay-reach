@@ -1,4 +1,6 @@
-# ISOC Universal Browser MCP
+# DataRelay Reach
+
+**Universal AI Application Access Gateway.** The current Chromium browser milestone supports public and authenticated web application interaction. The standalone platform gate also covers Windows RDP via Guacamole; the optional Stellar Cyber Native API Plugin follows that gate. See ROADMAP for qualification status.
 
 One MCP connects AI clients to a real Chromium browser. Use it for document search, public browsing, authenticated application navigation, content extraction, native interaction and original evidence. AI clients own planning, reasoning and report authoring.
 

@@ -1,6 +1,9 @@
-# Product charter — Rev20
+# DataRelay Reach — Product charter — Rev20
 
 Status: owner-confirmed requirements, 2026-12-06. Implementation and acceptance are separately measured.
+
+## Product identity
+DataRelay Reach (DR Reach) is the DataRelay Universal AI Application Access Gateway. The standalone Universal Access Platform covers the universal browser and Windows RDP via Guacamole; the optional Stellar Cyber Native API Plugin follows that gate. Rev20 browser requirements and acceptance remain unchanged. See ROADMAP for implementation status; product naming is not qualification evidence.
 
 ## Purpose
 One normally connected MCP enables an external AI client to use a real browser for public information discovery and authenticated web applications. Its primary value is accurate screen representation and precise navigation, not autonomous business reasoning. Representative use: technical research in Stellar Cyber Docs, security investigation in DP Alerts/Cases and DP operational status review, obtaining original evidence for user-requested reports. Future use includes EDR, asset systems and TI; these are applications of the browser, not built-in investigation modules.

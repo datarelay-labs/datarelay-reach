@@ -1,4 +1,4 @@
-# Development roadmap — Rev20
+# DataRelay Reach — Development roadmap — Rev20
 
 Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTER R20-D01–D10. One ACTIVE Issue #2 and PR #92. Technical basis is DESIGN; per-stage implementation units are in CODEX_IMPLEMENTATION; defects are in AUDIT_REMEDIATION; cases, metrics and thresholds are in TEST_PLAN. Stages are executed as bundles inside Issue #2; no per-finding Issue or Work Packet.
 
@@ -23,7 +23,7 @@ Parallelism: A1 (`playwright_semantics`, `playwright_navigation`, new extractor 
 
 Owner-directed roadmap addition: Claude reviews this consolidation, then starts implementation through Codex without further approval if no material disagreement. Keep the existing A1–A4/B/C stages, ACTIVE Issue #2 and PR #92. No Rev21, new work packet, new tool/view, runtime replacement or duplicate implementation. Review source at the latest HEAD, not merely historical E2E findings.
 
-Evidence: ChatGPT and Claude NAVER E2E, Anchor Playground DP and direct ChatGPT Anchor MCP comparative PoC, [Issue #2 intake](https://github.com/isoc-labs/stellar-cyber-isoc-mcp/issues/2#issuecomment-7485451685), and both Claude code-review reports read from dev-atlas:
+Evidence: ChatGPT and Claude NAVER E2E, Anchor Playground DP and direct ChatGPT Anchor MCP comparative PoC, [Issue #2 intake](https://github.com/datarelay-labs/datarelay-reach/issues/2#issuecomment-7485451685), and both Claude code-review reports read from dev-atlas:
 - `/home/aella/isoc-reports/ISOC-BROWSER-MCP-ARCH-ANALYSIS-CLAUDE-2026-12-07.md`
 - `/home/aella/isoc-reports/ISOC-BROWSER-MCP-Q01-Q10-ADVISORY-CLAUDE-2026-12-07.md`
 

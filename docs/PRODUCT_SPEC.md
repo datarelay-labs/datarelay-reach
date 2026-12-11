@@ -1,6 +1,6 @@
-# Product specification — Rev20
+# DataRelay Reach — Product specification — Rev20
 
-Normative scope: PROJECT_CHARTER. All requirements are browser capabilities; AI business decisions are outside the product.
+Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the separate Browser/RDP platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 
 | ID | Requirement | Observable behavior |
 |---|---|---|
