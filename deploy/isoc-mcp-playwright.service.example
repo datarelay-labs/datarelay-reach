@@ -3,7 +3,7 @@
 # the service user, then: systemctl daemon-reload && systemctl enable --now isoc-mcp-playwright
 # Keep the roster file private to the service user and deliver invitations separately.
 [Unit]
-Description=Stellar Cyber ISOC MCP Central Gateway
+Description=DataRelay Reach Central Gateway
 After=network-online.target
 Wants=network-online.target
 
