@@ -6,10 +6,10 @@ export const loginHtml=`<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ISOC MCP \u2013 Stellar Cyber sign-in</title>
+<title>DataRelay Reach \u2013 Stellar Cyber sign-in</title>
 <link rel="stylesheet" href="view.css">
 <header id="bar">
-  <span id="brand"><svg role="img" aria-label="ISOC MCP logo" viewBox="0 0 24 24" width="22" height="22" focusable="false"><path d="M12 2 4 5.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6z" fill="#1f6feb"/><path d="m8.2 12.4 2.7 2.7 5-5.6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="brand-name">ISOC MCP</span></span>
+  <span id="brand"><svg role="img" aria-label="DataRelay Reach logo" viewBox="0 0 24 24" width="22" height="22" focusable="false"><path d="M12 2 4 5.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6z" fill="#1f6feb"/><path d="m8.2 12.4 2.7 2.7 5-5.6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="brand-name">DataRelay Reach</span></span>
   <h1>Stellar Cyber sign-in</h1>
   <span id="target" hidden></span>
   <span id="state">

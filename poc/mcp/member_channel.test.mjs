@@ -63,7 +63,7 @@ test("each member signs in with their own invitation; there is no shared secret"
  const {channel}=build(),web=await serve(channel.router);
  try{
   const page=await web.call("GET","/native-login/member/");
-  assert.equal(page.status,200);assert.match(page.text,/name="member"/);assert.match(page.text,/type="password"/);
+  assert.equal(page.status,200);assert.match(page.text,/<title>DataRelay Reach<\/title>/);assert.match(page.text,/name="member"/);assert.match(page.text,/type="password"/);
   assert.equal(page.headers["cache-control"],"no-store");assert.equal(page.headers["referrer-policy"],"same-origin");
   const wrong=await signIn(web,"alice",code("b"));           // another member's invitation
   const unknown=await signIn(web,"mallory",code("a"));

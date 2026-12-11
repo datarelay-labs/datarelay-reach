@@ -113,7 +113,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  function page(res,body,status=200,poll=false){
   headers(res,poll);
   return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
-   '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title>'+body);
+   '<meta name="viewport" content="width=device-width, initial-scale=1"><title>DataRelay Reach</title>'+body);
  }
  // Plain-language sign-in state for the registered-site list; the raw state stays in data-auth.
  const authLabel=auth=>({ready:"Signed in",expired:"Session expired. Use Start or redo sign-in.",

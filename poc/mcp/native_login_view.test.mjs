@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
-import {loginScript,loginScriptFor} from "./native_login_view.mjs";
+import {loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "./native_login_view.mjs";
 
 function viewer(inputStatus=503){
  const nodes=new Map(),requests=[];
@@ -172,4 +172,15 @@ test("the Enter that ends an input-method composition is not also sent to the pr
   capture.events.keydown({key: "Enter", keyCode: 13, isComposing: false, preventDefault() { prevented++; }});
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.deepEqual(requests.map(([, body]) => JSON.parse(body)), [{kind: "key", key: "Enter"}]);
+});
+
+test("native and generic login viewers expose the Reach product brand",()=>{
+ for(const html of [loginHtml,genericLoginHtml]){
+  assert.match(html,/<title>DataRelay Reach/);
+  assert.match(html,/<span id="brand-name">DataRelay Reach<\/span>/);
+  assert.match(html,/aria-label="DataRelay Reach logo"/);
+  assert.doesNotMatch(html,/ISOC MCP/);
+ }
+ assert.match(loginHtml,/Stellar Cyber sign-in/);
+ assert.match(genericLoginHtml,/Web application sign-in/);
 });
