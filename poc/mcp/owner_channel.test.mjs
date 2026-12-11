@@ -42,6 +42,7 @@ test("owner signs in once with the operator secret and only then is admitted and
    assert.equal(await channel.publishLogin({owner:"owner",url:loginUrl(uuid),signal:new AbortController().signal}),false);
    const form=await web.call("GET","/native-login/owner/");
    assert.equal(form.status,200);
+   assert.match(form.text,/<title>DataRelay Reach owner<\/title>/);
    assert.match(form.text,/type="password"/);
    assert.equal(form.headers["cache-control"],"no-store");
    // Form POSTs carry "Origin: null" under no-referrer, which the Origin check would refuse (seen in real Chromium).

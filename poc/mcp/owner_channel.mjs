@@ -63,7 +63,7 @@ export function createOwnerChannel({origin,secret,target,loginTtlMs,sessionTtlMs
  function page(res,body,status=200){
    headers(res);
    return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
-     '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP owner</title>'+body);
+     '<meta name="viewport" content="width=device-width, initial-scale=1"><title>DataRelay Reach owner</title>'+body);
  }
  const router=express.Router();
  const outer=express.Router();

@@ -42,7 +42,7 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    const token=randomBytes(32).toString("base64url"),key=browserKey(req)??randomBytes(32).toString("base64url");
    returns.set(hash(token),{params,browser:hash(key),expires:clock()+resumeTtlMs});
    res.append("Set-Cookie",resumeCookie+"="+key+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.ceil(resumeTtlMs/1000));
-   return res.status(401).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title><h1>Sign in first</h1><p>Open <a href="'+esc(signInPath)+'?resume='+token+'">the team sign-in page</a> and sign in with your own invitation to continue this connection.</p>');
+   return res.status(401).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DataRelay Reach</title><h1>Sign in first</h1><p>Open <a href="'+esc(signInPath)+'?resume='+token+'">the team sign-in page</a> and sign in with your own invitation to continue this connection.</p>');
  }
  // Diagnostics name the rejected rule and a few non-secret facts. Never the state, PKCE challenge, nonce,
  // cookies, client id, authorization code, or any parameter value except the public resource and scope names.
@@ -153,7 +153,7 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    let link=null;
    try{link=returned?null:loginLink(member);}catch{link=null;}
    if(typeof link==="string"&&link.startsWith(origin+"/native-login/"))return res.status(302).set("Location",link).end();
-   const head='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>Stellar Cyber ISOC MCP</title>';
+   const head='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>DataRelay Reach</title>';
    return res.status(200).type("html").send(returned?head+"<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
      :head+"<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>");
  }
@@ -210,7 +210,7 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    const nonce=randomBytes(32).toString("base64url");
    pending.set(hash(nonce),{params,member,expires:clock()+ttlMs});
    headers(res,new URL(redirect).origin);
-   res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stellar Cyber ISOC MCP</title><h1>Approve MCP connection</h1><p>Gateway: <strong>'+esc(origin)+'</strong><br>Client callback: <strong>'+esc(new URL(redirect).origin)+'</strong></p>'+(member?'<p>Signed in as <strong>'+esc(member)+'</strong></p>':'')+'<p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method="post" action="/authorize"><input type="hidden" name="request" value="'+nonce+'"><button type="submit" name="decision" value="approve">Continue</button> <button type="submit" name="decision" value="deny">Cancel</button></form></html>');
+   res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DataRelay Reach</title><h1>Approve MCP connection</h1><p>Gateway: <strong>'+esc(origin)+'</strong><br>Client callback: <strong>'+esc(new URL(redirect).origin)+'</strong></p>'+(member?'<p>Signed in as <strong>'+esc(member)+'</strong></p>':'')+'<p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method="post" action="/authorize"><input type="hidden" name="request" value="'+nonce+'"><button type="submit" name="decision" value="approve">Continue</button> <button type="submit" name="decision" value="deny">Cancel</button></form></html>');
  });
  router.post("/",express.urlencoded({extended:false,limit:"1kb",parameterLimit:2}),(req,res,next)=>{
    sweep();if(closed)return reject(res,503,"closed");
