@@ -1,4 +1,4 @@
-# 사용자 실제 검증 가이드 — Rev20
+# DataRelay Reach — 사용자 실제 검증 가이드 — Rev20
 
 개발 환경: https://dp.isoc.ooo/mcp. 실제 운영 환경 변경은 포함하지 않는다.
 
