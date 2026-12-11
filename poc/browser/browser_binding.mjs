@@ -174,7 +174,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        if(cookies.length)await context.addCookies(cookies);
        if(items.length)await context.addInitScript(restoreLocalStorage,items);
      }catch{
-       await onRestoreResult?.({outcome:"FAILED"});
+       await onRestoreResult?.({outcome:"FAILED",reason:"apply_failed"});
        throw Object.assign(Error("Browser session state could not be applied"),{code:"SESSION_STATE_APPLY_FAILED"});
      }
      requireActive();
@@ -303,13 +303,16 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      throw Error("Authenticated human control lease required");
    note("viewer_attached");
    if(restoreState!==undefined){
-     let restored=false;
+     let restored=false,loaded=false;
      try{
        await page.waitForLoadState("domcontentloaded",{timeout:15000});
        requireActive();
+       loaded=true;
        restored=await binding.restoreSession();
      }catch{}
-     try{await onRestoreResult?.({outcome:restored?"RESTORED":"FAILED"});}catch{}
+     // A failed restore says which step refused it, as one fixed word.
+     const reason=restored?undefined:!loaded?"load_failed":binding.restoreFailure?.()??"restore_error";
+     try{await onRestoreResult?.(restored?{outcome:"RESTORED"}:{outcome:"FAILED",reason});}catch{}
      if(restored||signal?.aborted)requireActive();
    }
    const reauthenticate=async verify=>{

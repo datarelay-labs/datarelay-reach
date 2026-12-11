@@ -119,7 +119,7 @@ test("persistent DP binding reports failed identity proof and preserves the huma
  }});
  assert.equal(requests.at(-1),"sid=fixture");
  assert.deepEqual(identityRequests,[true]);
- assert.deepEqual(opened.outcomes,[{outcome:"FAILED"}]);
+ assert.deepEqual(opened.outcomes,[{outcome:"FAILED",reason:"identity_mismatch"}],"the failing proof step is named");
  assert.equal(opened.revocations,0);
  assert.equal(opened.page.isClosed(),false);
  assert.equal(await opened.binding.captureState(),null);
@@ -135,6 +135,6 @@ test("a restore whose application shows its sign-in form shortly after load is a
  const restoreState=await first.binding.captureState();
  await first.binding.dispose();
  const restored=await open({restoreState});
- assert.deepEqual(restored.outcomes,[{outcome:"FAILED"}],"the sign-in form that appeared after load was noticed");
+ assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
  assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
 });

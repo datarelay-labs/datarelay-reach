@@ -232,20 +232,30 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return entry?.visitedExternal===true&&entry.visitedApproved===true&&
       !candidate.isClosed()&&!siteMatcher.contains(candidate.url());
   }
-  async function humanReady(candidate){
-    if(phase!=="HUMAN")return false;
-    if(generic)return await genericReady(candidate)&&phase==="HUMAN";
+  // refuse, when given, is told which step said no, as a fixed word; it never sees a value.
+  async function humanReady(candidate,refuse=()=>{}){
+    if(phase!=="HUMAN"){refuse("not_human_phase");return false;}
+    if(generic){
+      const ready=await genericReady(candidate)&&phase==="HUMAN";
+      if(!ready)refuse("not_ready");
+      return ready;
+    }
     try{
       const result=await auth.humanIdentity();
       // Native authentication alone is not proof of the approved account.
       const verified=verifiedIdentity(result)&&(humanFingerprint===null||humanFingerprint===result.binding);
       if(phase==="HUMAN"&&typeof result?.authenticated==="boolean")try{onHumanAuthentication(result.authenticated,verified,verified?result.tenant_digest:null);}catch{}
-      if(phase!=="HUMAN"||!verified)return false;
+      if(phase!=="HUMAN"||!verified){
+        refuse(phase!=="HUMAN"?"not_human_phase":result.authenticated!==true?"not_authenticated":result.identity_match!==true?"identity_mismatch":
+          result.current_user_read!==true?"user_read_failed":typeof result.binding!=="string"||!/^[a-f0-9]{64}$/.test(result.binding)?"identity_unbound":"binding_mismatch");
+        return false;
+      }
       humanFingerprint=result.binding;
       return true;
     }catch{
       // A failed proof cannot preserve the previously verified initialization authority.
       if(phase==="HUMAN")try{onHumanAuthentication(null,false,null);}catch{}
+      refuse("proof_error");
       return false;
     }
   }
@@ -492,8 +502,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     })();
     return handBack;
   }
+  // Which step refused the last restore, as one fixed word; null when none has failed. It is the only trace a failed restore leaves,
+  // because the stored state is deleted when the restore fails.
+  let restoreRefusal=null;
+  const restoreFailure=()=>restoreRefusal;
   async function restoreSession(){
-    if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return false;
+    restoreRefusal=null;
+    const refuse=reason=>{restoreRefusal=reason;return false;};
+    if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return refuse("expired");
     if(generic){
       // Restored cookies are not proof that the application still accepts them. A single-page application draws its
       // sign-in form after the document has loaded, so the page must stay free of credential fields for a short window.
@@ -502,9 +518,10 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         scan:()=>protectedBrowserView(page,{universal:true}),
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
-      if(!quiet)return false;
+      if(!quiet)return refuse("sign_in_form");
     }
-    return await humanReady(page)&&await returnControl(page);
+    if(!await humanReady(page,reason=>{restoreRefusal=reason;}))return restoreRefusal===null?refuse("not_ready"):false;
+    return await returnControl(page)||refuse("handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
   async function captureState(){
@@ -610,7 +627,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,captureState}:{}),dispose,
+    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureState}:{}),dispose,
     ...(beforeIdleClose?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

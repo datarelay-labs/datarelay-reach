@@ -116,6 +116,9 @@ export function diagnosticLogger(write){
      write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id,
        // Why there was nothing to restore, from a fixed vocabulary; any other value is dropped.
        reason:event.outcome==="NO_STATE"&&["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"].includes(event.reason)?event.reason:
+         // The step that refused a restore, again a fixed word.
+         event.outcome==="RESTORE_FAILED"&&["expired","apply_failed","load_failed","sign_in_form","not_ready","not_authenticated","identity_mismatch","user_read_failed",
+           "identity_unbound","binding_mismatch","proof_error","not_human_phase","handback_refused","restore_error"].includes(event.reason)?event.reason:
          // The step that failed when a session closed with an error, again a fixed word.
          event.outcome==="CLOSED_ERROR"&&["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error",
            "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"].includes(event.reason)?event.reason:undefined}));

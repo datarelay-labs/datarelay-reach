@@ -101,6 +101,21 @@ test("restore uses the registered binding and failed proof drops only its file a
  await workspace.close();
 });
 
+test("a failed restore keeps the refusing step in the trace and still drops only its own file",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ const workspace=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"FAILED",reason:"identity_mismatch"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("human");
+ }});
+ assert.equal((await workspace.registered.activate(f.first.site_id)).status,"AUTH_REQUIRED");
+ const failed=f.diagnostics.filter(event=>event.outcome==="RESTORE_FAILED");
+ assert.deepEqual(failed.map(event=>event.reason),["identity_mismatch"]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
+ await workspace.close();
+});
+
 test("hand-back, periodic cookie change, native idle, eviction and shutdown save once per trigger",async t=>{
  const f=await setup(t,{periodicMs:20});
  const workspace=f.build({capacity:1});

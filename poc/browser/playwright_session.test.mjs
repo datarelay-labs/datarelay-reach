@@ -432,6 +432,32 @@ test("registered generic site detects a dominant credential form before browser 
  }finally{await binding.dispose();}
 });
 
+test("a failed DP restore names the step that refused it, and a good restore names none",async()=>{
+ const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const cases=[
+  [{...good,authenticated:false},"not_authenticated"],
+  [{...good,identity_match:false},"identity_mismatch"],
+  [{...good,current_user_read:false},"user_read_failed"],
+  [{...good,binding:"short"},"identity_unbound"],
+  [new Error("secret token abc"),"proof_error"],
+  [good,null]
+ ];
+ for(const [answer,reason] of cases){
+  const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
+   createSessionAuth:()=>({humanIdentity:async()=>{if(answer instanceof Error)throw answer;return answer;},identity:async()=>good,logout:async()=>({})})});
+  try{
+   assert.equal(binding.restoreFailure(),null,"nothing has failed before a restore is tried");
+   assert.equal(await binding.restoreSession(),reason===null);
+   assert.equal(binding.restoreFailure(),reason);
+  }finally{await binding.dispose();}
+ }
+ const expired=fixture({restoredExpiresAt:Date.now()-1});
+ try{
+  assert.equal(await expired.binding.restoreSession(),false);
+  assert.equal(expired.binding.restoreFailure(),"expired");
+ }finally{await expired.binding.dispose();}
+});
+
 test("restored DP session keeps human control when the initial identity proof fails",async()=>{
  let revocations=0,proofs=0,ready=false;
  const identity={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};

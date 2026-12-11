@@ -96,9 +96,9 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(!store||!site.profile?.site_id)return {};
    return {
      beforeIdleClose:binding=>snapshot(site,"idle",binding),
-     ...(restoreState?{restoreState,onRestoreResult:async({outcome})=>{
+     ...(restoreState?{restoreState,onRestoreResult:async({outcome,reason})=>{
        if(outcome==="RESTORED"){site.restored=true;note(site,"RESTORED");return;}
-       note(site,"RESTORE_FAILED");
+       note(site,"RESTORE_FAILED",reason);
        site.authRequired=true;
        expired.add(site.id);
        try{await store.remove(identity(site));}
