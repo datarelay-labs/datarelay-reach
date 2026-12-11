@@ -460,44 +460,51 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   const listPages=()=>phase==="AI"?(publicContext?tabs.list():tabs.app()).map(({id,page})=>({id,ui:pageUi(page)})):[];
   const recoverablePages=()=>tabs.list().filter(({page})=>navigationRecoverable(page))
     .map(({id,page})=>({id,ui:pageUi(page)}));
+  // Which step of the last hand-back said no, as one fixed word (never a value); the first refusal stays.
+  let handbackRefusal=null;
+  const decline=reason=>{handbackRefusal??=reason;return false;};
   function returnControl(candidate=page){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
     handBack=(async()=>{
       try{
-        if(await Promise.resolve().then(revokeHuman)!==true||phase!=="HUMAN")return false;
+        if(await Promise.resolve().then(revokeHuman)!==true)return decline("revoke_refused");
+        if(phase!=="HUMAN")return decline("phase_changed");
         phase="VERIFYING";
         if(generic){
-          if(!await genericSettled(candidate)||phase!=="VERIFYING")return false;
+          if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
           if(tabs){
             const authenticationOnly=other=>!onApprovedSite(other)||
               other!==candidate&&tabs.find(other)?.visitedExternal;
             await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
-            if(!await genericSettled(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return false;
+            if(!await genericSettled(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return decline("not_settled");
           }
         }else{
           const result=await auth.identity();
-          if(phase!=="VERIFYING"||!verifiedIdentity(result)||(humanFingerprint!==null&&humanFingerprint!==result.binding))return false;
+          if(phase!=="VERIFYING")return decline("phase_changed");
+          if(!verifiedIdentity(result))return decline("identity_unverified");
+          if(humanFingerprint!==null&&humanFingerprint!==result.binding)return decline("identity_changed");
           fingerprint=result.binding;
           humanFingerprint=null;
           initializationRecovery=await recoverInitialization();
-          if(phase!=="VERIFYING")return false;
+          if(phase!=="VERIFYING")return decline("phase_changed");
           if(initializationRecovery!=="SKIPPED"){
             // A refreshed document is not proof of authentication or data readiness.
             const fresh=await auth.identity();
-            if(phase!=="VERIFYING"||!verifiedIdentity(fresh)||fresh.binding!==fingerprint||
-               fresh.tenant_digest!==result.tenant_digest)return false;
+            if(phase!=="VERIFYING")return decline("phase_changed");
+            if(!verifiedIdentity(fresh))return decline("recheck_unverified");
+            if(fresh.binding!==fingerprint||fresh.tenant_digest!==result.tenant_digest)return decline("recheck_changed");
           }
           reviewedScope?.enableOrdinary(result.tenant_digest);
         }
-        if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return false;
+        if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
         onControlVerified();
         phase="AI";
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();
         deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
         return true;
-      }catch{return false;}
+      }catch{return decline("handback_error");}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
     })();
     return handBack;
@@ -521,7 +528,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       if(!quiet)return refuse("sign_in_form");
     }
     if(!await humanReady(page,reason=>{restoreRefusal=reason;}))return restoreRefusal===null?refuse("not_ready"):false;
-    return await returnControl(page)||refuse("handback_refused");
+    return await returnControl(page)||refuse(handbackRefusal??"handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
   async function captureState(){

@@ -458,6 +458,25 @@ test("a failed DP restore names the step that refused it, and a good restore nam
  }finally{await expired.binding.dispose();}
 });
 
+test("a restore whose hand-back is refused names the hand-back step",async()=>{
+ const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const cases=[
+  [{revokeHuman:async()=>false},"revoke_refused"],
+  [{identity:async()=>({authenticated:false})},"identity_unverified"],
+  [{identity:async()=>({...good,binding:"b".repeat(64)})},"identity_changed"],
+  [{identity:async()=>{throw new Error("secret token abc");}},"handback_error"]
+ ];
+ for(const [override,reason] of cases){
+  const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
+   ...(override.revokeHuman?{revokeHuman:override.revokeHuman}:{}),
+   createSessionAuth:()=>({humanIdentity:async()=>good,identity:override.identity??(async()=>good),logout:async()=>({})})});
+  try{
+   assert.equal(await binding.restoreSession(),false);
+   assert.equal(binding.restoreFailure(),reason);
+  }finally{await binding.dispose();}
+ }
+});
+
 test("restored DP session keeps human control when the initial identity proof fails",async()=>{
  let revocations=0,proofs=0,ready=false;
  const identity={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
