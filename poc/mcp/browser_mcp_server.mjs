@@ -453,6 +453,7 @@ const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:J
 function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,createSiteServer}){
  const children=new Map(),active=workspace.access(),registered=workspace.registered,publicContext=workspace.publicContext;
  let closed=false;
+ const track=(route,call)=>workspace.track(route,call,()=>closed);
  async function serverFor(site){
    if(site===primarySite)return local;
    if(!children.has(site)){
@@ -582,7 +583,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    if(!route?.site.publicContext)return toolResult({status:"ROUTE_UNAVAILABLE"});
    const target=await serverFor(route.site);
    if(!target||!stillLive(route)||!target.listed.some(tool=>tool.name===name))return toolResult({status:"ROUTE_UNAVAILABLE"});
-   const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+   const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
    if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
    const payload=JSON.parse(result.content.find(item=>item.type==="text")?.text??"null");
    if(payload?.registered_site_id){
@@ -729,7 +730,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    const target=await serverFor(route.site);
    if(!target||!stillLive(route))return unavailable();
    if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION",...(implicit?{}:{site_id:id})});
-   const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+   const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
    const body=result?.content.find(item=>item.type==="text");
    const payload=body&&JSON.parse(body.text);
    if(payload?.status==="AUTH_REQUIRED"&&(!implicit||payload.native_sign_in===true||
@@ -827,7 +828,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        const lifecycle=["logout","auth_status","authenticate"].includes(name);
        if(!lifecycle&&!route)return toolResult({status:"ROUTE_UNAVAILABLE"});
        const result=lifecycle?await local.callTool(request,context):
-         await workspace.track(route,()=>local.callTool(request,context,page?.ui));
+         await track(route,()=>local.callTool(request,context,page?.ui));
        // A plain logout ends the connection's browser state, including the public context (it is no longer
        // closed as a side effect of the MCP session ending).
        if(name==="logout"&&publicContext)await publicContext.disconnect();
@@ -844,7 +845,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const target=await serverFor(route.site);
      if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION"});
-     const result=await workspace.track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
+     const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
      if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      return kind?annotate(result,route,name):result;
    },
@@ -854,7 +855,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const match=/^(isoc-artifact:\/\/(?:capture|download|upload)\/)([a-f0-9-]{36})\/(.+)$/u.exec(uri);
      if(!match&&primarySite&&!workspace.qualified()&&!closed){
        const route=workspace.resolve(primarySite?.id,undefined,false);
-       const result=route&&await workspace.track(route,()=>local.readResource(request));
+       const result=route&&await track(route,()=>local.readResource(request));
        if(result&&stillLive(route))return result;
        throw new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      }
@@ -862,7 +863,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const target=route&&await serverFor(route.site);
      const unavailable=()=>new McpError(ErrorCode.InvalidParams,"Artifact unavailable");
      if(!target||!stillLive(route))throw unavailable();
-     const result=await workspace.track(route,()=>target.readResource({params:{uri:match[1]+match[3]}}));
+     const result=await track(route,()=>target.readResource({params:{uri:match[1]+match[3]}}));
      if(!result||!stillLive(route))throw unavailable();
      const {contents}=result;
      return {contents:contents.map(resource=>({...resource,uri:qualifiedUri(resource.uri,route.site.id)}))};

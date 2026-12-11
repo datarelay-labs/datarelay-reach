@@ -502,13 +502,16 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    }
    return {status:"OK",...registeredStatus(record)};
  }
- function track(route,call){
+ // `ended` tells whether the MCP session that made the call has closed by now. A client that reconnects supersedes its old
+ // session and the call still running on it is refused as AUTH_REQUIRED when it completes; that says the session ended, not that
+ // the site's sign-in did, so it must not stop the site's later saves (a stale saved state would no longer restore).
+ function track(route,call,ended=()=>false){
    if(!live(route))return null;
    route.site.lastUsed=++usage;
    const task=Promise.resolve().then(async()=>{
      if(!live(route))return null;
      const result=await call();
-     if(store&&result?.isError){
+     if(store&&result?.isError&&!ended()){
        try{
          const body=JSON.parse(result.content.find(item=>item.type==="text")?.text);
          if(body.status==="AUTH_REQUIRED")

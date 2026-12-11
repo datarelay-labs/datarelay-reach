@@ -274,6 +274,76 @@ test("a registered route reporting AUTH_REQUIRED stops later snapshots even whil
  assert.deepEqual(await f.files(),[f.first.site_id+".enc"]);
 });
 
+test("a call cut short because its MCP session was superseded does not stop later snapshots of the site",async t=>{
+ const f=await setup(t,{periodicMs:10});
+ const workspace=f.build();
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ const handle={...fake(),browserControlAvailable:()=>true,ui:{snapshot:async()=>{await gate;return {status:"OK",data:{items:[]}};}}};
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.handBack(),true);
+ const api=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ // A client that reconnects supersedes its old MCP session; a call still running on the old one is answered with the fixed
+ // stale-session guidance and its child servers close, so the operation that completes afterwards is refused as AUTH_REQUIRED.
+ const running=api.handlers.callTool({params:{name:"browser_snapshot",arguments:{site_id:f.first.site_id}}},{});
+ await delay(30);
+ api.handlers.close();
+ release();
+ const refused=JSON.parse((await running).content[0].text);
+ assert.equal(refused.status,"AUTH_REQUIRED","the old session's call is refused because its session ended, not because the sign-in ended");
+ handle.rotate("changed-after-the-old-session-ended");
+ await delay(60);
+ await workspace.close();
+ assert.ok(f.saves.length>=2,"the site's sign-in is still valid, so its state keeps being saved: "+JSON.stringify(f.saves));
+});
+
+test("a sign-out reported by the page in a live MCP session leaves the saved state alone",async t=>{
+ const f=await setup(t,{periodicMs:10});
+ assert.equal((await f.registry.change(member,f.second.site_id,null)).status,"OK");
+ const workspace=f.build();
+ const handle={...fake(),browserControlAvailable:()=>true,ui:{snapshot:async()=>({status:"AUTH_REQUIRED"})}};
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.handBack(),true);
+ const api=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ t.after(()=>api.handlers.close());
+ const refused=JSON.parse((await api.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{})).content[0].text);
+ // The handler answers the page's sign-out with its re-authentication step (this fixture cannot re-authenticate).
+ assert.notEqual(refused.status,"OK");
+ handle.rotate("changed-after-the-page-signed-out");
+ await delay(60);
+ await workspace.close();
+ assert.deepEqual(f.saves,[f.first.site_id],"the signed-out page must not overwrite the saved state");
+});
+
+test("after a superseded session's call was refused, a sign-out the next session reports still leaves the saved state alone",async t=>{
+ const f=await setup(t,{periodicMs:10});
+ assert.equal((await f.registry.change(member,f.second.site_id,null)).status,"OK");
+ const workspace=f.build();
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ let signedOut=false;
+ const handle={...fake(),browserControlAvailable:()=>true,
+   ui:{snapshot:async()=>{if(!signedOut){await gate;return {status:"OK",data:{items:[]}};}return {status:"AUTH_REQUIRED"};}}};
+ const site=await begin(f,workspace,f.first,handle);
+ assert.equal(await site.handBack(),true);
+ const old=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ const running=old.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{});
+ await delay(30);
+ old.handlers.close();
+ release();
+ await running;
+ signedOut=true;
+ const fresh=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ t.after(()=>fresh.handlers.close());
+ const refused=JSON.parse((await fresh.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{})).content[0].text);
+ assert.notEqual(refused.status,"OK");
+ const before=f.saves.length;
+ handle.rotate("changed-after-the-page-signed-out");
+ await delay(60);
+ await workspace.close();
+ assert.equal(f.saves.length,before,"the new session reports a genuine sign-out, so nothing is saved afterwards");
+});
+
 test("every site closure leaves a fixed-vocabulary diagnostic naming why it closed (capacity, idle, shutdown)",async t=>{
  const f=await setup(t,{periodicMs:60000});
  const workspace=f.build({capacity:1});
