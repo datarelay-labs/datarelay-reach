@@ -477,6 +477,32 @@ test("a restore whose proof could not run names the gate that stopped it",async(
  }finally{await gone.binding.dispose();}
 });
 
+// An open page whose identity read threw said only "proof_error". What the read threw, as one fixed word chosen from the
+// product's own failure messages and the browser's navigation failure, tells a session the application refused from a page
+// that was still loading. An unknown message stays proof_error, and no message text is ever reported.
+test("a restore whose identity read threw names what kind of failure it was",async()=>{
+ const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const cases=[
+  ["page.evaluate: SyntaxError: Unexpected token '<', \"<!DOCTYPE secret-token-abc\" is not valid JSON","proof_parse"],
+  ["page.evaluate: Error: Response too large","proof_parse"],
+  ["page.evaluate: Error: Invalid response type secret-token-abc","proof_response_type"],
+  ["page.evaluate: Error: Invalid native auth state","proof_auth_state"],
+  ["page.evaluate: Error: Native upstream unavailable","proof_upstream"],
+  ["page.evaluate: Error: Build unavailable","proof_build"],
+  ["page.evaluate: Error: Unsupported product build","proof_build"],
+  ["page.evaluate: Execution context was destroyed, most likely because of a navigation","proof_navigated"],
+  ["secret token abc","proof_error"]
+ ];
+ for(const [text,reason] of cases){
+  const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
+   createSessionAuth:()=>({humanIdentity:async()=>{throw new Error(text);},identity:async()=>good,logout:async()=>({})})});
+  try{
+   assert.equal(await binding.restoreSession(),false);
+   assert.equal(binding.restoreFailure(),reason,text);
+  }finally{await binding.dispose();}
+ }
+});
+
 test("a restore whose hand-back is refused names the hand-back step",async()=>{
  const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
  const cases=[

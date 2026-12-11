@@ -232,6 +232,15 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return entry?.visitedExternal===true&&entry.visitedApproved===true&&
       !candidate.isClosed()&&!siteMatcher.contains(candidate.url());
   }
+  // What an identity read that threw was, as one fixed word. Only the product's own failure messages and the browser's
+  // navigation failure are recognised; the message itself is never kept, and anything else stays proof_error.
+  function proofFailureWord(error){
+    const text=typeof error?.message==="string"?error.message:"";
+    return /Invalid response type/u.test(text)?"proof_response_type":
+      /Invalid native auth state/u.test(text)?"proof_auth_state":/Native upstream unavailable/u.test(text)?"proof_upstream":
+      /Build unavailable|Unsupported product build/u.test(text)?"proof_build":
+      /Execution context was destroyed/u.test(text)?"proof_navigated":/not valid JSON|Unexpected (token|end of JSON)|Response too large/u.test(text)?"proof_parse":"proof_error";
+  }
   // refuse, when given, is told which step said no, as a fixed word; it never sees a value.
   async function humanReady(candidate,refuse=()=>{}){
     if(phase!=="HUMAN"){refuse("not_human_phase");return false;}
@@ -256,11 +265,11 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       // A failed proof cannot preserve the previously verified initialization authority.
       if(phase==="HUMAN")try{onHumanAuthentication(null,false,null);}catch{}
       // One fixed word, never the error text. proof_origin: the page was not on the site the proof is for. proof_page_closed:
-      // the page reported itself closed when the proof failed (it does not say why it closed). proof_error: the proof threw
-      // on a page that was open, such as an evaluate that failed or a page that navigated away mid-read.
+      // the page reported itself closed when the proof failed (it does not say why it closed). Otherwise the throw is
+      // named by proofFailureWord, and proof_error is a throw on an open page that none of those words describe.
       let gone=false;
       try{gone=candidate.isClosed?.()===true;}catch{}
-      refuse(error?.proofReason==="proof_origin"?"proof_origin":gone?"proof_page_closed":"proof_error");
+      refuse(error?.proofReason==="proof_origin"?"proof_origin":gone?"proof_page_closed":proofFailureWord(error));
       return false;
     }
   }
