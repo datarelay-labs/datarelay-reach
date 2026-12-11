@@ -606,3 +606,26 @@ test("typed text replaces a preview that is showing, and is plain key input once
   assert.equal(sessions,2);
  }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
 });
+
+test("a composition left open when the lease ends is cleared, and the next lease starts with plain typing",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid",log=[];
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>Buffer.from("frame"),
+   context:()=>({newCDPSession:async()=>({send:async(method,params)=>{log.push(["cdp",method,params.text]);}})}),
+   keyboard:{press:async key=>{log.push(["press",key]);},type:async text=>{log.push(["type",text]);}}};
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const first=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+  const post=async(id,body)=>(await fetch("http://127.0.0.1:"+listener.address().port+"/native-login/"+id+"/input",{method:"POST",headers:{"x-fixture-owner":"owner-a",origin,"content-type":"application/json"},body:JSON.stringify(body)})).status;
+  assert.equal(await post(first.id,{kind:"compose",text:"한"}),204);
+  await first.close();
+  assert.deepEqual(log,[["cdp","Input.imeSetComposition","한"],["cdp","Input.imeSetComposition",""]]);
+  log.length=0;
+  const second=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+  assert.equal(await post(second.id,{kind:"text",text:"a"}),204);
+  assert.deepEqual(log,[["type","a"]]);
+ }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});

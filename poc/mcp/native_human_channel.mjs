@@ -73,7 +73,15 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    entry.untrack?.();
    let deadline;
    // The AI gets its viewport back even when the stream could not be stopped cleanly; hand-back then still reports the failure.
-   const drained=entry.inputTail.then(()=>entry.stream?.stop()).then(()=>true,()=>false)
+   // A syllable still being composed when the person leaves must not stay in the product's field, and the next person's
+   // first text must be typed, not inserted as if it replaced a composition.
+   const clearCompositions=async()=>{
+     for(const page of new Set([entry.page,...(entry.tabs?.list?.()??[]).map(tab=>tab.page)])){
+       if(!composing.delete(page))continue;
+       try{await inputMethodSend(page,"Input.imeSetComposition",{text:"",selectionStart:0,selectionEnd:0});}catch{}
+     }
+   };
+   const drained=entry.inputTail.then(clearCompositions).then(()=>entry.stream?.stop()).then(()=>true,()=>false)
      .then(async stopped=>{await restoreViewports(entry);return stopped&&!entry.streamFailure&&!entry.viewportFailure;})
      .catch(()=>false);
    entry.closing=Promise.race([drained,new Promise(resolve=>{

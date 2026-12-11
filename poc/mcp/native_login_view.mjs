@@ -448,8 +448,11 @@ capture.addEventListener("compositionupdate",event=>{
 function endComposition(committed) {
   composing = false;
   capture.value = "";
-  if (committed) sendText(committed);
-  else enqueue({kind:"compose",text:""});
+  if (committed) {
+    sendText(committed);
+    // A commit with nothing the product accepts (control characters only) sends no text, so the preview has to be taken back here.
+    dropPreview();
+  } else enqueue({kind:"compose",text:""});
 }
 capture.addEventListener("compositionend",event=>{ endComposition(event?.data || capture.value); });
 capture.addEventListener("input",event=>{ if (!event.isComposing && !composing) flushCapture(); });

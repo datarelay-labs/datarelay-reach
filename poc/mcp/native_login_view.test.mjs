@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
-import {loginScript} from "./native_login_view.mjs";
+import {loginScript,loginScriptFor} from "./native_login_view.mjs";
 
 function viewer(inputStatus=503){
  const nodes=new Map(),requests=[];
@@ -113,4 +113,37 @@ test("a commit that never reached the product also clears the preview that was s
  await new Promise(resolve=>setTimeout(resolve,100));
  assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[
   {kind:"compose",text:"하"},{kind:"text",text:"하"},{kind:"compose",text:""}]);
+});
+
+test("a commit that holds nothing the product accepts still takes the preview back out", async () => {
+  const {element, requests} = viewer();
+  const capture = element("capture");
+  capture.events.compositionstart({});
+  capture.events.compositionupdate({data: "하"});
+  capture.events.compositionend({data: "\n"});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(requests.map(([, body]) => JSON.parse(body)), [
+    {kind: "compose", text: "하"}, {kind: "compose", text: ""}]);
+});
+
+test("a commit refused while the picture is being replaced also takes the preview back out", async () => {
+  const nodes = new Map(), requests = [];
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, {dataset: {}, events: {}, value: "", hidden: false, removeAttribute() {}, addEventListener(name, fn) { this.events[name] = fn; }});
+    return nodes.get(id);
+  };
+  const context = {document: {getElementById: element}, window: {addEventListener() {}}, setTimeout, clearTimeout, AbortController,
+    fetch: async (path, options) => { requests.push([path, options?.body]); return {ok: path !== "input", status: path === "input" ? 503 : 204}; }};
+  // The test needs to move the viewer between "a picture is acknowledged" and "none is" the way a stream reconnect does.
+  const script = loginScriptFor(null, true).replace(/void connect\(\);\nvoid checkReadiness\(\);/u, "")
+    .replace("let switching = false, acknowledgedStream = null, tabOptions = \"\";", "let switching = false, acknowledgedStream = \"s1\", tabOptions = \"\"; globalThis.setStream = value => { acknowledgedStream = value; };");
+  runInNewContext(script, context);
+  const capture = element("capture");
+  capture.events.compositionstart({});
+  capture.events.compositionupdate({data: "하"});
+  context.setStream(null);
+  capture.events.compositionend({data: "하"});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(requests.map(([, body]) => JSON.parse(body)), [
+    {kind: "compose", text: "하"}, {kind: "compose", text: ""}]);
 });
