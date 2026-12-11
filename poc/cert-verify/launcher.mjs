@@ -121,6 +121,18 @@ export function diagnosticLogger(write){
            "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"].includes(event.reason)?event.reason:undefined}));
    return;
   }
+  if(event?.kind==="session_state_shape"){
+   // What a stored sign-in looks like when it is saved or loaded: a fixed phase and trigger and counts only. No cookie or storage name, value or domain is ever logged.
+   if(["saved","loaded"].includes(event.phase)&&/^[a-f0-9-]{36}$/u.test(event.site_id)){
+    const record={event:"session_state_shape",phase:event.phase,
+     trigger:event.phase==="saved"&&["handback","idle","close"].includes(event.trigger)?event.trigger:undefined,site_id:event.site_id};
+    for(const key of ["age_s","cookies","session_only","persistent","http_only","secure","same_site_none","same_site_lax","same_site_strict","origins","local_storage_keys"])
+     if(Number.isSafeInteger(event[key])&&event[key]>=0)record[key]=event[key];
+    if(Number.isSafeInteger(event.earliest_expiry_s))record.earliest_expiry_s=event.earliest_expiry_s;
+    write(JSON.stringify(record));
+   }
+   return;
+  }
   if(event?.kind==="viewer"){
    // Viewer lifecycle: a fixed reason and numeric counters only.
    const record={event:"viewer",reason:typeof event.reason==="string"?event.reason.slice(0,32):undefined};

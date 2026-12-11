@@ -96,7 +96,7 @@ test("restore uses the registered binding and failed proof drops only its file a
  // Each restore attempt is traceable by fixed outcome words, so an expired sign-in can be told apart from a failed restore.
  const trace=f.diagnostics.filter(event=>["LOADED","RESTORED","RESTORE_FAILED","NO_STATE"].includes(event.outcome));
  assert.deepEqual(trace.map(event=>event.outcome),["LOADED","RESTORED","LOADED","RESTORE_FAILED"]);
- for(const event of f.diagnostics)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ for(const event of f.diagnostics.filter(event=>event.kind==="session_state"))assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
@@ -409,4 +409,44 @@ test("restored site: site_list, site_login, site_request_control and auth_status
  assert.equal(control.status,"OK");
  assert.ok(control.control_url||control.control==="human",JSON.stringify(control).slice(0,300));
  assert.ok(["restored_unverified"].includes(control.auth_evidence)||control.auth_state!=="ready",JSON.stringify(control).slice(0,300));
+});
+
+// A restore that fails gives nothing to look at afterwards, because the failed state is deleted. What a stored sign-in looks like
+// (how many cookies, which kinds, when they expire, how many storage keys) is therefore written down when it is saved and when it
+// is loaded: counts only, never a name or a value.
+const richState=()=>{
+ const soon=Math.floor(Date.now()/1000);
+ return {cookies:[
+  {name:"sid",value:secret,domain:"app.example.test",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"},
+  {name:"persist-name",value:secret,domain:"app.example.test",path:"/",expires:soon+3600,httpOnly:false,secure:true,sameSite:"None"},
+  {name:"other-name",value:secret,domain:"app.example.test",path:"/",expires:soon+7200,httpOnly:false,secure:false,sameSite:"Strict"}],
+  origins:[{origin,localStorage:[{name:"key-one",value:secret},{name:"key-two",value:secret}]}]};
+};
+const expectedShape={cookies:3,session_only:1,persistent:2,http_only:1,secure:2,same_site_none:1,same_site_lax:1,same_site_strict:1,origins:1,local_storage_keys:2};
+
+test("a saved and a loaded sign-in are described by counts only, so a failed restore can be explained",async t=>{
+ const f=await setup(t);
+ const workspace=f.build();
+ const handle=fake();
+ handle.captureState=async()=>richState();
+ const first=await begin(f,workspace,f.first,handle);
+ assert.equal(await first.handBack(),true);
+ const saved=f.diagnostics.filter(event=>event.kind==="session_state_shape"&&event.phase==="saved");
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].site_id,f.first.site_id);
+ assert.equal(saved[0].trigger,"handback");
+ for(const [key,value] of Object.entries(expectedShape))assert.equal(saved[0][key],value,key);
+ assert.ok(saved[0].earliest_expiry_s>=3590&&saved[0].earliest_expiry_s<=3600,String(saved[0].earliest_expiry_s));
+ await workspace.closeSite(f.first.site_id,"closed_idle");
+ const loader=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});onViewer("https://gateway.example.test/native-login/fixture/");return fake("ai");}});
+ await loader.registered.activate(f.first.site_id);
+ const loaded=f.diagnostics.filter(event=>event.kind==="session_state_shape"&&event.phase==="loaded");
+ assert.equal(loaded.length,1);
+ for(const [key,value] of Object.entries(expectedShape))assert.equal(loaded[0][key],value,key);
+ assert.ok(Number.isSafeInteger(loaded[0].age_s)&&loaded[0].age_s>=0);
+ const text=JSON.stringify(f.diagnostics.filter(event=>event.kind==="session_state_shape"));
+ for(const forbidden of [secret,"sid","persist-name","other-name","key-one","key-two"])assert.equal(text.includes(forbidden),false,forbidden);
+ await loader.close();
+ await workspace.close();
 });

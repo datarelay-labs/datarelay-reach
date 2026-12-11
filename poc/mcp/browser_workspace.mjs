@@ -18,6 +18,24 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  function note(site,outcome,reason){
    try{sessionPersistence.onDiagnostic?.({kind:"session_state",outcome,site_id:site.id,...(reason?{reason}:{})});}catch{}
  }
+ // What a stored sign-in looks like, as counts only (never a name or a value). A failed restore deletes the state, so this is the
+ // only record left of what was saved and loaded.
+ function noteShape(site,phase,state,extra){
+   try{
+     const cookies=Array.isArray(state?.cookies)?state.cookies:[];
+     const nowSeconds=Math.floor(now()/1000);
+     const lifetimes=cookies.filter(cookie=>Number.isFinite(cookie?.expires)&&cookie.expires>0).map(cookie=>Math.round(cookie.expires-nowSeconds));
+     const count=test=>cookies.filter(test).length;
+     const origins=Array.isArray(state?.origins)?state.origins:[];
+     sessionPersistence.onDiagnostic?.({kind:"session_state_shape",phase,site_id:site.id,...extra,
+       cookies:cookies.length,session_only:cookies.length-lifetimes.length,persistent:lifetimes.length,
+       http_only:count(cookie=>cookie?.httpOnly===true),secure:count(cookie=>cookie?.secure===true),
+       same_site_none:count(cookie=>cookie?.sameSite==="None"),same_site_lax:count(cookie=>cookie?.sameSite==="Lax"),
+       same_site_strict:count(cookie=>cookie?.sameSite==="Strict"),
+       ...(lifetimes.length?{earliest_expiry_s:Math.min(...lifetimes)}:{}),
+       origins:origins.length,local_storage_keys:origins.reduce((total,entry)=>total+(Array.isArray(entry?.localStorage)?entry.localStorage.length:0),0)});
+   }catch{}
+ }
  function snapshot(site,trigger,binding){
    if(!store||!site.profile?.site_id)return Promise.resolve(false);
    const generation=site.generation;
@@ -34,7 +52,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(Number.isFinite(nativeExpiresAt)&&nativeExpiresAt<=now())return false;
      await store.save({...identity(site),state:{...state,nativeExpiresAt}});
      site.digest=digest;
-     if(trigger!=="periodic")note(site,trigger==="idle"?"SAVED_IDLE":trigger==="handback"?"SAVED_HANDBACK":"SAVED_CLOSE");
+     if(trigger!=="periodic"){
+       note(site,trigger==="idle"?"SAVED_IDLE":trigger==="handback"?"SAVED_HANDBACK":"SAVED_CLOSE");
+       noteShape(site,"saved",state,{trigger});
+     }
      return true;
    }).catch(()=>{note(site,"SAVE_FAILED");return false;});
    site.snapshot=task;
@@ -64,7 +85,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        note(site,"NO_STATE",Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now()?"NATIVE_EXPIRED":"EXPIRED");
        return null;
      }
-     if(result?.state)note(site,"LOADED");else note(site,"NO_STATE",reason??"ABSENT");
+     if(result?.state){
+       note(site,"LOADED");
+       noteShape(site,"loaded",result.state,{age_s:Math.max(0,Math.round((now()-result.savedAt)/1000))});
+     }else note(site,"NO_STATE",reason??"ABSENT");
      return result?.state??null;
    }catch{note(site,"LOAD_FAILED");return null;}
  }
