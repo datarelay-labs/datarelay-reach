@@ -1,4 +1,4 @@
-# Browser technology evaluation — Rev20
+# DataRelay Reach — Browser technology evaluation — Rev20
 
 Authority: technique selection and the experiment each technique needs. Selected foundation: direct Playwright 1.63.0 and Chromium, with CDP only as a narrow helper where a public API is missing (for example `Page.captureScreenshot` clip scale and `Accessibility.getPartialAXTree`). Do not add a second browser engine or an agent framework. Platform alternatives researched earlier (Steel, Browserless, Browserbase, Stagehand, Browser Use, noVNC/KasmVNC, Playwright MCP as a server) are not dependencies; the record is in Git history.
 

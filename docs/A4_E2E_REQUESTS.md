@@ -1,4 +1,4 @@
-# R20-A4 — Owner-supplied report requests (frozen 2026-12-07)
+# DataRelay Reach — R20-A4 — Owner-supplied report requests (frozen 2026-12-07)
 
 Source: Owner directive "Rev20 실제 E2E 및 최종 개발 완료 지시" (2026-12-07). These three requests are the official R20-A4
 E2E requests (O-01). Each is run in real ChatGPT and real Claude (six workflow/client combinations). The report quality

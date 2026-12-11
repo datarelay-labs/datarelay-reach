@@ -1,4 +1,4 @@
-# Native authentication and session restoration — Rev20
+# DataRelay Reach — Native authentication and session restoration — Rev20
 
 Authority: the feasibility matrix for session continuity (R20-D06). Design context is in DESIGN "Native session persistence"; the owner-confirmed permission for encrypted at-rest native state is DECISIONS O-04 (2026-12-06). The mechanism is selected from a fixture experiment; restoration on Docs and DP is not yet verified and nothing is implemented.
 

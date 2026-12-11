@@ -1,4 +1,4 @@
-# Current findings and closure — Rev20
+# DataRelay Reach — Current findings and closure — Rev20
 
 Authority: the open-finding register. It is not a roadmap; findings are closed inside ROADMAP stages. Basis: source at 2d4bafb (code unchanged through fb8f189), the defects reported from actual ChatGPT and Claude runs, and the bounded experiments in DESIGN ("Feasibility evidence"). VERIFIED means read in source. MEASURED means observed on a synthetic fixture with the pinned Playwright and Chromium; it proves a mechanism, not the DP behavior. HYPOTHESIS means a plausible cause not yet reproduced on the real target. Record the exact candidate, reproduction, affected test, real result, CI and remaining limitation when closing; do not repeat verified work.
 
