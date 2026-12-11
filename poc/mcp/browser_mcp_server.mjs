@@ -229,6 +229,9 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      return {status,expired_at,message};
    }
    if(result?.status==="ARTIFACT_READ_BUSY")return {status:result.status,use:"artifact_fetch"};
+   // The store answers one read at a time per binding. A read that arrives meanwhile is retryable, and the artifact is still
+   // there: it must not be reported as unavailable.
+   if(result?.status==="BROWSER_BUSY")return {status:"BROWSER_BUSY"};
    if(["INVALID_OFFSET","AUTH_REQUIRED"].includes(result?.status)&&typeof browserUi?.file_put==="function")
      return {status:result.status};
    const {metadata,bytes,range_start}=result?.data??{};

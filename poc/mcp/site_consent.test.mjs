@@ -86,3 +86,30 @@ test("UB14 retained secondary profiles revalidate the app and the signed-in memb
   assert.equal(await channel.matchSiteProfile("alice",profile),false);
  }finally{await channel.close();}
 });
+
+test("UB14 a retained profile still matches when DNS rotates the order of the app's addresses",async()=>{
+ let answer=["93.184.216.34","93.184.216.35"],script=[];
+ const dpPolicy=createDpTargetPolicy({
+  resolve:async()=>[...(script.length?script.shift():answer)],
+  probe:async()=>trusted
+ });
+ const member={id:"alice",codeHash:"a".repeat(64)};
+ const channel=createMemberChannel({origin:"https://service.example",members:[member],dpPolicy,loginTtlMs:1000,maxSessions:1,siteConsentEnabled:true});
+ try{
+  const profile=await dpPolicy.validateSite(app);
+  assert.equal(profile.connectAddress,"93.184.216.34");
+  // A load-balanced host answers with the same addresses in another order: the address the profile was pinned to is still served.
+  answer=["93.184.216.35","93.184.216.34"];
+  assert.equal(await channel.matchSiteProfile("alice",profile),true);
+  // Once the pinned address is no longer served, the profile is not the same target any more.
+  answer=["93.184.216.35","93.184.216.36"];
+  assert.equal(await channel.matchSiteProfile("alice",profile),false);
+  // Every address of an answer has to pass the address policy: a forbidden address in the validation answer is refused outright,
+  answer=["93.184.216.35","10.0.0.1","93.184.216.34"];
+  await assert.rejects(channel.matchSiteProfile("alice",profile),{code:"DP_ADDRESS_FORBIDDEN"});
+  // and one that only shows up in the second lookup (the check of the pinned address) does not keep the profile alive either.
+  script=[["93.184.216.35","93.184.216.34"],["93.184.216.35","10.0.0.1","93.184.216.34"]];
+  assert.equal(await channel.matchSiteProfile("alice",profile),false);
+  assert.equal(script.length,0);
+ }finally{await channel.close();}
+});

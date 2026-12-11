@@ -274,6 +274,17 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
 
  function liveConsole(member){sweep();for(const entry of consoles.values())if(entry.member===member)return true;return false;}
 
+ // The same target: origin, certificate pin and trust source are unchanged, and the address the profile was pinned to is still one
+ // the host answers with (every answer has to pass the address policy). A load-balanced host rotates the order of its addresses, so
+ // the first address alone is not an identity; an address the host no longer serves is a different target.
+ async function sameTarget(profile,fresh){
+  if(["origin","pin","source"].some(field=>fresh[field]!==profile[field]))return false;
+  if(fresh.connectAddress===profile.connectAddress)return true;
+  try{
+   const host=new URL(profile.origin).hostname.replace(/^\[|\]$/gu,"");
+   return (await dpPolicy.resolveDestination(host,{all:true})).includes(profile.connectAddress);
+  }catch{return false;}
+ }
  return Object.freeze({
   ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,registry,...options})}:{}),
   ...(registry?{registry,registryDirectory,attachSessionPersistence:value=>{persistence=value;},
@@ -298,11 +309,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     if(!record||record.origin!==profile.origin||record.account!==profile.account)return false;
     const fresh=await registry.prepare(record);
     return !closed&&roster.get(member)===identity&&registry.list(member).some(site=>site.site_id===record.site_id&&site.origin===record.origin)&&
-     ["origin","connectAddress","pin","source"].every(field=>fresh[field]===profile[field]);
+     await sameTarget(profile,fresh);
    }
    const fresh=await dpPolicy.validateSite(profile.origin);
-   const same=(a,b)=>["origin","connectAddress","pin","source"].every(field=>a[field]===b[field]);
-   return !closed&&roster.get(member)?.equals(identity)===true&&same(profile,fresh);
+   return !closed&&roster.get(member)?.equals(identity)===true&&await sameTarget(profile,fresh);
   },
   // Roster reload without a restart: new sign-ins and new connections change at once.
   // Consoles and pending links of removed or re-keyed members are dropped here; `ended` lists

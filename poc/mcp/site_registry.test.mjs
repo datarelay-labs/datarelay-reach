@@ -272,3 +272,33 @@ test("Member Console resumes OAuth without selecting a registered site",async t=
  assert.equal(admitted.connectionOnly,true);
  admitted.release();
 });
+
+test("a registered site keeps its saved target when its DNS answer rotates, and loses it when the pinned address is gone",async t=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-site-rotation-"));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ let answer=["8.8.8.8","8.8.4.4"],script=[];
+ const dpPolicy=createDpTargetPolicy({resolve:async()=>[...(script.length?script.shift():answer)],probe:async()=>({authorized:true,hostnameOk:true,pin})});
+ const code="fixture-"+"x".repeat(40);
+ const channel=createMemberChannel({origin:"https://service.example",members:[{id:"alice",codeHash:hashInvitation(code)}],dpPolicy,
+   registryDirectory:directory,genericEnabled:true,siteConsentEnabled:true,loginTtlMs:1000,maxSessions:10});
+ t.after(()=>channel.close());
+ const aliceIdentity={};
+ const registry=createSiteRegistry({directory,dpPolicy,identity:member=>member==="alice"?aliceIdentity:undefined});
+ const added=await registry.add("alice",[entry("app")]);
+ assert.equal(added.status,"OK");
+ const profile=await registry.prepare(added.sites[0]);
+ assert.equal(profile.connectAddress,"8.8.8.8");
+ assert.equal(await channel.matchSiteProfile("alice",profile),true);
+ // The same addresses in another order are the same target.
+ answer=["8.8.4.4","8.8.8.8"];
+ assert.equal(await channel.matchSiteProfile("alice",profile),true);
+ // An address that is no longer served is not.
+ answer=["8.8.4.4","1.1.1.1"];
+ assert.equal(await channel.matchSiteProfile("alice",profile),false);
+ // A forbidden address that appears only in the second lookup is not.
+ script=[["8.8.4.4","8.8.8.8"],["8.8.4.4","10.0.0.1","8.8.8.8"]];
+ assert.equal(await channel.matchSiteProfile("alice",profile),false);
+ // Another member never matches it.
+ answer=["8.8.8.8","8.8.4.4"];
+ assert.equal(await channel.matchSiteProfile("bob",profile),false);
+});

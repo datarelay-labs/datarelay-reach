@@ -528,3 +528,38 @@ test("artifact_fetch and browser_preview expose the measured response shapes", a
   assert.deepEqual(screenshots, [false]);
   assert.deepEqual(Object.keys(JSON.parse(preview.content[1].text).data).sort(), ["height", "surface", "width"]);
 });
+
+test("a concurrent artifact_fetch that finds the store reading says it is busy, not that the artifact is unavailable", async t => {
+  const pixels = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const page = {
+    url: () => origin + "/", locator: () => ({count: async () => 0}), viewportSize: () => ({width: 320, height: 200}),
+    screenshot: async () => Buffer.from(pixels)
+  };
+  const ui = createBrowserNavigation(page, origin, async () => ({authenticated: true}), {
+    policyProfile: "universal", effectGate: createEffectGate(), captureAllowed: () => true, artifacts: {}
+  });
+  // The artifact store answers one read at a time per binding; a read that arrives meanwhile gets BROWSER_BUSY.
+  let reading = false, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const {client} = await connect(t, {browserUi: ui, policyProfile: "universal", browserControlAvailable: () => true,
+    readArtifact: async () => {
+      if (reading) return {status: "BROWSER_BUSY"};
+      reading = true;
+      try {
+        await gate;
+        const bytes = Buffer.alloc(16, 42);
+        return {status: "OK", data: {bytes, metadata: {id, bytes: 16, mime_type: "image/png", sha256: hash(bytes)}}};
+      } finally { reading = false; }
+    }
+  });
+  const first = client.callTool({name: "artifact_fetch", arguments: {id}});
+  try {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const second = await callBody(client, "artifact_fetch", {id});
+    // Busy is retryable and says so; unavailable would tell the caller the artifact is gone.
+    assert.equal(second.status, "BROWSER_BUSY");
+  } finally { release(); }
+  assert.equal((await first).isError, false);
+  const again = await client.callTool({name: "artifact_fetch", arguments: {id}});
+  assert.equal(again.isError, false);
+});
