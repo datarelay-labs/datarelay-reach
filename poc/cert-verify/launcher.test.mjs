@@ -316,7 +316,7 @@ test("a RESTORE_FAILED line carries only the refusing step from the fixed vocabu
    const started=await startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
    const site_id="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
    const known=["expired","apply_failed","load_failed","sign_in_form","not_authenticated","identity_mismatch","user_read_failed","identity_unbound",
-     "binding_mismatch","proof_error","not_human_phase","handback_refused","not_ready","restore_error","revoke_refused","phase_changed","not_settled","identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error"];
+     "binding_mismatch","proof_error","proof_origin","proof_page_closed","not_human_phase","handback_refused","not_ready","restore_error","revoke_refused","phase_changed","not_settled","identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error"];
    for(const reason of [...known,"Error: token abc","https://leak.example/",7,undefined])
      f.state.onDiagnostic({kind:"session_state",outcome:"RESTORE_FAILED",site_id,reason});
    f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id,reason:"expired"});

@@ -458,6 +458,25 @@ test("a failed DP restore names the step that refused it, and a good restore nam
  }finally{await expired.binding.dispose();}
 });
 
+// A proof that cannot run at all said only "proof_error", which does not separate a page that drifted off the site, or one
+// that is already gone, from an application answer the proof could not use. The two the product can tell apart name themselves.
+test("a restore whose proof could not run names the gate that stopped it",async()=>{
+ const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const offSite=fixture();
+ offSite.state.origin="https://elsewhere.example.test";
+ try{
+  assert.equal(await offSite.binding.restoreSession(),false);
+  assert.equal(offSite.binding.restoreFailure(),"proof_origin","the page was not on the site the proof is for");
+ }finally{await offSite.binding.dispose();}
+ const gone=fixture({createAdapter:null,effectGate:createEffectGate(),
+  createSessionAuth:()=>({humanIdentity:async()=>{throw new Error("secret token abc");},identity:async()=>good,logout:async()=>({})})});
+ gone.page.isClosed=()=>true;
+ try{
+  assert.equal(await gone.binding.restoreSession(),false);
+  assert.equal(gone.binding.restoreFailure(),"proof_page_closed","the page the proof needed had already gone");
+ }finally{await gone.binding.dispose();}
+});
+
 test("a restore whose hand-back is refused names the hand-back step",async()=>{
  const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
  const cases=[

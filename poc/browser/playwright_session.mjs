@@ -252,10 +252,15 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       }
       humanFingerprint=result.binding;
       return true;
-    }catch{
+    }catch(error){
       // A failed proof cannot preserve the previously verified initialization authority.
       if(phase==="HUMAN")try{onHumanAuthentication(null,false,null);}catch{}
-      refuse("proof_error");
+      // One fixed word, never the error text. proof_origin: the page was not on the site the proof is for. proof_page_closed:
+      // the page reported itself closed when the proof failed (it does not say why it closed). proof_error: the proof threw
+      // on a page that was open, such as an evaluate that failed or a page that navigated away mid-read.
+      let gone=false;
+      try{gone=candidate.isClosed?.()===true;}catch{}
+      refuse(error?.proofReason==="proof_origin"?"proof_origin":gone?"proof_page_closed":"proof_error");
       return false;
     }
   }

@@ -56,7 +56,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     identityBinding:async(expected,binding=null)=>{
       if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
          (binding!==null&&!/^[a-f0-9]{64}$/.test(binding)))throw new Error("Invalid trusted identity binding");
-      if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
+      if(new URL(page.url()).origin!==origin)throw Object.assign(new Error("Wrong browser origin"),{proofReason:"proof_origin"});
       return page.evaluate(browserRead,{origin,op:operation("user.current"),field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
     compareVisibleIdentifier:(expected)=>{
