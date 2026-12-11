@@ -46,7 +46,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      const handle=binding??await site.binding;
      const state=await handle?.captureState?.();
      if(!state||!eligible())return false;
-     const digest=createHash("sha256").update(JSON.stringify(state.cookies)).digest("hex");
+     // An application can refresh what it keeps in local storage without touching its cookies, so both parts decide whether a
+     // periodic save has anything new to write; comparing the cookies alone silently kept the older stored data. The native
+     // expiry below stays out of the comparison only because it is decided once per session and never extended; if it ever
+     // becomes extendable it has to join the comparison, or a periodic save would keep a stored expiry that has moved on.
+     const digest=createHash("sha256").update(JSON.stringify([state.cookies,state.origins])).digest("hex");
      if(trigger==="periodic"&&digest===site.digest)return false;
      const nativeExpiresAt=handle.sessionExpiresAt?.();
      if(Number.isFinite(nativeExpiresAt)&&nativeExpiresAt<=now())return false;

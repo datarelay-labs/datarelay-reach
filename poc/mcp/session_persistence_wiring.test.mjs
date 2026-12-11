@@ -12,7 +12,8 @@ import {createMemberChannel} from "./member_channel.mjs";
 const member="alice",resource="https://gateway.example.test/mcp",origin="https://app.example.test";
 const options={owner:"connection",member,resource};
 const secret="fixture-value-that-must-never-be-logged";
-const state=value=>({cookies:[{name:"sid",value,domain:"app.example.test",path:"/",expires:-1}],origins:[]});
+const state=(value,stored=null)=>({cookies:[{name:"sid",value,domain:"app.example.test",path:"/",expires:-1}],
+ origins:stored===null?[]:[{origin,localStorage:[{name:"token",value:stored}]}]});
 const key=(site,owner=member)=>({member:owner,siteId:site.site_id,origin:site.origin});
 const memberPath=(directory,owner)=>join(directory,createHash("sha256").update(owner).digest("hex"));
 
@@ -46,12 +47,12 @@ async function setup(t,{periodicMs=60000,clock=Date.now,maxAgeMs=60000}={}){
 }
 
 function fake(initialPhase="human"){
- let phase=initialPhase,value=secret,captures=0;
+ let phase=initialPhase,value=secret,captures=0,stored=null;
  const status=async()=>({authenticated:phase==="ai",current_user_read:phase==="ai"});
  return {
    policyProfile:"universal",proof:{status,compareVisibleIdentifier:status},
-   dispose:async()=>{phase="closed";}, captureState:async()=>{captures++;return phase==="ai"?state(value):null;},
-   captures:()=>captures, phase:next=>{phase=next;}, rotate:next=>{value=next;}
+   dispose:async()=>{phase="closed";}, captureState:async()=>{captures++;return phase==="ai"?state(value,stored):null;},
+   captures:()=>captures, phase:next=>{phase=next;}, rotate:next=>{value=next;}, rotateStorage:next=>{stored=next;}
  };
 }
 async function begin(f,workspace,record,handle){
@@ -463,5 +464,30 @@ test("a saved and a loaded sign-in are described by counts only, so a failed res
  const text=JSON.stringify(f.diagnostics.filter(event=>event.kind==="session_state_shape"));
  for(const forbidden of [secret,"sid","persist-name","other-name","key-one","key-two"])assert.equal(text.includes(forbidden),false,forbidden);
  await loader.close();
+ await workspace.close();
+});
+
+// An application can refresh what it keeps in local storage without touching its cookies. The periodic save compared only the
+// cookies, so that change was never written, and a session restored after an unclean stop fell back to the older stored data.
+test("a periodic save notices a change that is only in local storage",async t=>{
+ const f=await setup(t,{periodicMs:20});
+ const workspace=f.build({capacity:1});
+ const handle=fake();
+ const first=await begin(f,workspace,f.first,handle);
+ assert.equal(await first.handBack(),true);
+ assert.deepEqual(f.saves,[f.first.site_id]);
+ await delay(60);
+ assert.deepEqual(f.saves,[f.first.site_id],"an unchanged session is not written again");
+ // Only the triggers a person can observe are announced, so a save that announced nothing is the periodic one.
+ const announced=()=>f.diagnostics.filter(event=>String(event.outcome).startsWith("SAVED_")).length;
+ assert.equal(announced(),1,"the hand-back save is the only announced one so far");
+ handle.rotateStorage(secret);
+ for(let attempt=0;f.saves.length<2&&attempt<60;attempt++)await delay(10);
+ assert.deepEqual(f.saves,[f.first.site_id,f.first.site_id],"the local storage change is written by the periodic save");
+ assert.equal(announced(),1,"the second save announced nothing, so the periodic trigger wrote it");
+ const saved=await f.store.load(key(f.first));
+ assert.deepEqual(saved.state.origins,[{origin,localStorage:[{name:"token",value:secret}]}]);
+ assert.equal(saved.state.cookies[0].value,secret,"the cookies did not change");
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
