@@ -170,7 +170,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     const scheduled=setTimeout(async()=>{
       if(reason==="idle"&&beforeIdleClose&&phase==="AI"){
         let saved=false;
-        try{saved=await beforeIdleClose({captureState,sessionExpiresAt});}catch{}
+        try{saved=await beforeIdleClose({captureState,storageUsage,sessionExpiresAt});}catch{}
         if(timer!==scheduled||phase!=="AI")return;
         preserve=saved===true&&absoluteEnd>Date.now();
       }
@@ -561,6 +561,31 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       return {cookies,origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))};
     }catch{return null;}
   }
+  // What the browser holds that a restore cannot bring back: the saved state carries cookies and localStorage, not sessionStorage or
+  // IndexedDB. Counts only; no name, key or value leaves this function. Null when the page cannot be read in time.
+  async function storageUsage(){
+    if(phase!=="AI")return null;
+    const epoch=clientEpoch;
+    const within=(promise,ms)=>{
+      let timer;
+      return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
+    };
+    try{
+      let indexeddbDatabases=0,indexeddbRecords=0,sessionStorageKeys=0;
+      const state=await within(context.storageState({indexedDB:true}),3000);
+      for(const entry of state.origins??[]){
+        if(!siteMatcher.contains(entry.origin))continue;
+        for(const database of entry.indexedDB??[]){
+          indexeddbDatabases++;
+          for(const store of database.stores??[])indexeddbRecords+=Array.isArray(store.records)?store.records.length:0;
+        }
+      }
+      const open=(tabs?tabs.app().map(item=>item.page):[page]).filter(candidate=>!candidate.isClosed()&&onApprovedSite(candidate));
+      for(const candidate of open)sessionStorageKeys+=await within(candidate.evaluate(()=>sessionStorage.length),1500).catch(()=>0);
+      if(phase!=="AI"||epoch!==clientEpoch)return null;
+      return {session_storage_keys:sessionStorageKeys,indexeddb_databases:indexeddbDatabases,indexeddb_records:indexeddbRecords};
+    }catch{return null;}
+  }
   function clearClientState(){
     if(phase!=="AI")return false;
     clientEpoch++;
@@ -649,7 +674,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureState}:{}),dispose,
+    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureState,storageUsage}:{}),dispose,
     ...(beforeIdleClose?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

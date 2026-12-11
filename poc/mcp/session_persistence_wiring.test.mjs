@@ -467,6 +467,49 @@ test("a saved and a loaded sign-in are described by counts only, so a failed res
  await workspace.close();
 });
 
+// A restore carries cookies and localStorage only. When a sign-in is saved the browser also says how much sessionStorage and
+// IndexedDB it holds, as counts, so that a failed restore can be matched against what the restore could not bring back. A binding
+// that cannot tell, or a load, adds nothing.
+test("a saved sign-in also reports sessionStorage and IndexedDB usage as counts, and a binding that cannot tell adds nothing",async t=>{
+ const f=await setup(t);
+ const workspace=f.build();
+ const handle=fake();
+ handle.captureState=async()=>richState();
+ handle.storageUsage=async()=>({session_storage_keys:3,indexeddb_databases:2,indexeddb_records:40,secret_name:secret});
+ const first=await begin(f,workspace,f.first,handle);
+ assert.equal(await first.handBack(),true);
+ const saved=f.diagnostics.filter(event=>event.kind==="session_state_shape"&&event.phase==="saved");
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].session_storage_keys,3);
+ assert.equal(saved[0].indexeddb_databases,2);
+ assert.equal(saved[0].indexeddb_records,40);
+ assert.equal(JSON.stringify(saved).includes(secret),false);
+ await workspace.closeSite(f.first.site_id,"closed_idle");
+ const loader=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});onViewer("https://gateway.example.test/native-login/fixture/");return fake("ai");}});
+ await loader.registered.activate(f.first.site_id);
+ const loaded=f.diagnostics.filter(event=>event.kind==="session_state_shape"&&event.phase==="loaded");
+ assert.equal(loaded.length,1);
+ assert.equal(loaded[0].session_storage_keys,undefined);
+ await loader.close();
+ await workspace.close();
+});
+
+test("a binding without a usage reading still saves and reports its shape",async t=>{
+ const f=await setup(t);
+ const workspace=f.build();
+ const handle=fake();
+ handle.captureState=async()=>richState();
+ handle.storageUsage=async()=>{throw Error("page unavailable");};
+ const first=await begin(f,workspace,f.first,handle);
+ assert.equal(await first.handBack(),true);
+ const saved=f.diagnostics.filter(event=>event.kind==="session_state_shape"&&event.phase==="saved");
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].cookies,3);
+ assert.equal(saved[0].session_storage_keys,undefined);
+ await workspace.close();
+});
+
 // An application can refresh what it keeps in local storage without touching its cookies. The periodic save compared only the
 // cookies, so that change was never written, and a session restored after an unclean stop fell back to the older stored data.
 test("a periodic save notices a change that is only in local storage",async t=>{

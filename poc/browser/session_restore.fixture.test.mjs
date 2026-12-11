@@ -164,3 +164,32 @@ test("a restored DP sign-in whose proof and hand-back both pass is handed to the
  const saved=await opened.binding.captureState();
  assert.deepEqual(saved?.cookies.map(({name,value})=>({name,value})),[{name:"sid",value:"fixture"}]);
 });
+
+// D2 What a restore cannot bring back. The saved state carries cookies and localStorage; sessionStorage and IndexedDB are not part of
+// it. Whether a site keeps anything there is measured on the live browser as counts, never a name or a value, so that the cause of a
+// failed restore is read from data and not assumed.
+test("D2 the browser reports how much sessionStorage and IndexedDB it holds, as counts only, and the saved state carries neither",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t);
+ const first=await open();
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ assert.deepEqual(await first.binding.storageUsage(),{session_storage_keys:0,indexeddb_databases:0,indexeddb_records:0});
+ await first.page.evaluate(async()=>{
+  sessionStorage.setItem("tab-secret-name","tab-secret-value");
+  await new Promise((resolve,reject)=>{
+   const request=indexedDB.open("app-db-name",1);
+   request.onupgradeneeded=()=>request.result.createObjectStore("store-name");
+   request.onsuccess=()=>{
+    const tx=request.result.transaction("store-name","readwrite");
+    tx.objectStore("store-name").put("record-value","record-key");
+    tx.oncomplete=()=>{request.result.close();resolve();};
+    tx.onerror=()=>reject(tx.error);
+   };
+   request.onerror=()=>reject(request.error);
+  });
+ });
+ const usage=await first.binding.storageUsage();
+ assert.deepEqual(usage,{session_storage_keys:1,indexeddb_databases:1,indexeddb_records:1});
+ const text=JSON.stringify(usage)+JSON.stringify(await first.binding.captureState());
+ for(const forbidden of ["tab-secret","app-db-name","store-name","record-value","record-key"])assert.equal(text.includes(forbidden),false,forbidden);
+});

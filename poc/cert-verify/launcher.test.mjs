@@ -52,7 +52,8 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id:"not-an-id"});
    // The shape of a stored sign-in: a fixed phase and trigger, numbers only. Names, values and anything else are dropped.
    const shape={cookies:3,session_only:1,persistent:2,http_only:1,secure:2,same_site_none:1,same_site_lax:1,same_site_strict:1,earliest_expiry_s:3600,origins:1,local_storage_keys:2};
-   f.state.onDiagnostic({kind:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,cookie_names:["sid"],secret:"leak",age_s:"x"});
+   f.state.onDiagnostic({kind:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,cookie_names:["sid"],secret:"leak",age_s:"x",
+     session_storage_keys:2,indexeddb_databases:1,indexeddb_records:7,indexeddb_names:["db"]});
    f.state.onDiagnostic({kind:"session_state_shape",phase:"loaded",site_id:siteId,age_s:75,...shape,cookies:-1,origins:1.5});
    f.state.onDiagnostic({kind:"session_state_shape",phase:"other",site_id:siteId,...shape});
    f.state.onDiagnostic({kind:"session_state_shape",phase:"saved",site_id:"not-an-id",...shape});
@@ -67,7 +68,7 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    assert.deepEqual(states.map(row=>row.outcome),["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED","CLOSED_CAPACITY","CLOSED_IDLE"]);
    assert.ok(states.every(row=>row.site_id===siteId&&Object.keys(row).length===3));
    assert.deepEqual(f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state_shape"),[
-    {event:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape},
+    {event:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,session_storage_keys:2,indexeddb_databases:1,indexeddb_records:7},
     {event:"session_state_shape",phase:"loaded",site_id:siteId,age_s:75,...Object.fromEntries(Object.entries(shape).filter(([key])=>key!=="cookies"&&key!=="origins"))}]);
    assert.deepEqual(JSON.parse(f.lines[0]),{event:"started",mode:"personal",port:18546,max_sessions:1});
    assert.deepEqual(JSON.parse(f.lines.at(-1)),{event:"shutdown",signal:"SIGTERM",exit_code:0});

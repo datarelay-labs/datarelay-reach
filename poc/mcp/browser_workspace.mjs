@@ -58,7 +58,12 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      site.digest=digest;
      if(trigger!=="periodic"){
        note(site,trigger==="idle"?"SAVED_IDLE":trigger==="handback"?"SAVED_HANDBACK":"SAVED_CLOSE");
-       noteShape(site,"saved",state,{trigger});
+       // Read after the save so that it can never hold the save back. A reading that fails adds nothing.
+       let usage=null;
+       try{usage=await handle.storageUsage?.();}catch{}
+       const counts=Object.fromEntries(["session_storage_keys","indexeddb_databases","indexeddb_records"]
+         .filter(key=>Number.isSafeInteger(usage?.[key])&&usage[key]>=0).map(key=>[key,usage[key]]));
+       noteShape(site,"saved",state,{trigger,...counts});
      }
      return true;
    }).catch(()=>{note(site,"SAVE_FAILED");return false;});
