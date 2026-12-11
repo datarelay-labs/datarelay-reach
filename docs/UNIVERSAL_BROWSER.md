@@ -1,6 +1,6 @@
-# Universal browser capability contract — Rev20
+# DataRelay Reach — Universal browser capability contract — Rev20
 
-Authority: the interface intent, the MCP surface plan and the implementation status of each browser capability. Normative requirements are PRODUCT_SPEC; architecture is DESIGN; units are CODEX_IMPLEMENTATION; defects are AUDIT_REMEDIATION. The product is a browser interface for an external AI, not a reasoning or security product. Exact current schemas are in `poc/mcp/browser_tools.mjs` and `browser_mcp_server.mjs`; runtime discovery is authoritative.
+Authority: the interface intent, the MCP surface plan and the implementation status of each browser capability. Normative requirements are PRODUCT_SPEC; architecture is DESIGN; units are CODEX_IMPLEMENTATION; defects are AUDIT_REMEDIATION. The DataRelay Reach browser component is an interface for external AI, not a reasoning or security product. Exact current schemas are in `poc/mcp/browser_tools.mjs` and `browser_mcp_server.mjs`; runtime discovery is authoritative.
 
 Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, VERIFY (feasibility must be tested), EXTERNAL (client or target constraint).
 

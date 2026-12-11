@@ -1,4 +1,4 @@
-# Current decisions — Rev20
+# DataRelay Reach — Current decisions — Rev20
 
 Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 

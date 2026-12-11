@@ -1,4 +1,4 @@
-# System design — Rev20
+# DataRelay Reach — System design — Rev20
 
 Authority: architecture and technical rationale. Requirements are in PRODUCT_SPEC; owner decisions in PROJECT_CHARTER; order, units and exit conditions in ROADMAP; per-stage implementation units in CODEX_IMPLEMENTATION; verification in TEST_PLAN; findings in AUDIT_REMEDIATION. Evidence classes: VERIFIED (read in source at 2d4bafb; code is unchanged through fb8f189) and MEASURED (bounded experiments in "Feasibility evidence", Playwright 1.63.0, bundled Chromium, synthetic fixture pages on the development host, 2026-12-06). HYPOTHESIS and EXPERIMENT are not facts until measured on the real target. A MEASURED fact on a fixture is a mechanism, not a statement about Stellar Cyber DP or Docs.
 

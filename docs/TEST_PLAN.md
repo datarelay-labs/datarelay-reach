@@ -1,4 +1,4 @@
-# Verification and acceptance plan — Rev20
+# DataRelay Reach — Verification and acceptance plan — Rev20
 
 Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 

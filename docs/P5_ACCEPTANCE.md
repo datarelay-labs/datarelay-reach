@@ -1,4 +1,4 @@
-# Representative acceptance run sheet — Rev20 Stage A
+# DataRelay Reach — Representative acceptance run sheet — Rev20 Stage A
 
 Authority: run order and evidence checklist for Stage A only. Cases, thresholds and definitions are in TEST_PLAN and are not repeated here. Status: requirements, not completed testing. Actual supported ChatGPT and Claude, the exact deployed candidate, Docs and an authorized DP. No production access. The file name is historical.
 
