@@ -2,6 +2,21 @@
 
 Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 
+## Native RDP acceptance — O-12 (mandatory standalone platform gate)
+
+| Case | Required witness |
+|---|---|
+| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. |
+| NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
+| NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
+| NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |
+| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. |
+| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. |
+| NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. |
+| NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. |
+
+Freeze case inputs, workload, timing scope and thresholds before tests. Measure initial connect-to-stable-frame, click-to-frame, capture, input accuracy, impaired network and sustained operation separately. L1/L2/L3 remain independent. No PoC or idle-daemon substitution for actual user gates.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.

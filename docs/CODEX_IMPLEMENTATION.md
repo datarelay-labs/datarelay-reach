@@ -55,3 +55,6 @@ Paths are under `poc/` unless stated. "Change" lists existing modules to modify;
 ### R20-B and R20-C
 - B: `browser/playwright_navigation.mjs` (`type`, key chords with modifiers, upload through existing `file_put` and chooser), `mcp/browser_tools.mjs`; fixtures for forms with mixed credential fields; T11. Real verification on reversible run-owned DP configuration with exact readback and cleanup. Risks: native validation and confirmation dialogs; consequential actions keep the existing confirmation boundary.
 - C: new `mcp` tool `browser_act_point` (revision, viewport, DPR, scroll and frame bound), `dblclick`, `contextclick`, `drag`, slider in `act_ref`; T12 on DP dashboard widgets with saved and rendered state. Risks: canvas targets need preview plus geometry; drag needs intermediate pointer moves and a settle check.
+
+## O-12 execution units — Native RDP
+Implement NR0–NR4 in ROADMAP within the existing workstream. Sole main implementer owns product edits; independent PoC is evidence. Directly remove dedicated legacy RDP code/config/dependencies and replace with IronRDP, preserving generic Web. No legacy fallback. Failing-first tests, audit, exact SHA CI and actual gates. Update executable test registry with actual implementation; do not delete generic regression coverage.

@@ -2,6 +2,9 @@
 
 Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
+## O-12 — Owner-confirmed direct Native RDP replacement
+2026-12-12: IronRDP is the sole RDP engine. Direct replacement, no interim provider or fallback. Earlier optional-provider/default-Guacamole proposal is superseded. No further engine-selection approval required; production/release and credential/permission changes remain separately governed. Open engineering choices are bounded IPC, worker lifecycle, viewer/NLA hand-back, reconnect and measured performance. M-RUST stays deferred.
+
 ## Engineering dispositions
 | Decision | Disposition |
 |---|---|

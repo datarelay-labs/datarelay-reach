@@ -25,3 +25,6 @@ Applies only when the target is Stellar Cyber (the Docs site and the Data Proces
 - Product URLs and menu paths are not fixed in the tools: discover them from the page, and tell the person when a page differs from what this text says.
 
 Both parts are kept short on purpose. When a real client shows that a step is misread, change the sentence that was misread, not the tool.
+
+## Native RDP usage (target instructions; not an available-tool claim)
+Use the same Reach MCP and registered authorized desktop target; discover actual supported tools at runtime. Human NLA login and explicit hand-back; use native framebuffer and coordinates, verify visible/readback results, never guess DOM refs or replay uncertain writes. Capture original artifacts and verify hashes. IronRDP is the only RDP engine; use after integrated qualification.

@@ -16,3 +16,5 @@ Authority: run order and evidence checklist for Stage A only. Cases, thresholds 
 | R9 | Exact-candidate CI and findings reconciliation. | AUDIT_REMEDIATION | No unresolved blocking defect; Stage A result only, B and C follow. |
 
 An inaccessible site, client tool limit or native restriction is not a browser success; classify it per TEST_PLAN. Existing formal release and approval authority remains. Other applications and real SSO are follow-up.
+
+Stage A remains Web-specific. Standalone platform acceptance additionally requires the IronRDP-only Native RDP NR-T01–NR-T08 in TEST_PLAN and applicable formal gates.

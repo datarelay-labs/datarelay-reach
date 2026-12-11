@@ -2,7 +2,33 @@
 
 Authority: architecture and technical rationale. Requirements are in PRODUCT_SPEC; owner decisions in PROJECT_CHARTER; order, units and exit conditions in ROADMAP; per-stage implementation units in CODEX_IMPLEMENTATION; verification in TEST_PLAN; findings in AUDIT_REMEDIATION. Evidence classes: VERIFIED (read in source at 2d4bafb; code is unchanged through fb8f189) and MEASURED (bounded experiments in "Feasibility evidence", Playwright 1.63.0, bundled Chromium, synthetic fixture pages on the development host, 2026-12-06). HYPOTHESIS and EXPERIMENT are not facts until measured on the real target. A MEASURED fact on a fixture is a mechanism, not a statement about Stellar Cyber DP or Docs.
 
-## Architecture
+## Final target architecture — O-12 (owner-confirmed 2026-12-12)
+
+```text
+External AI (ChatGPT / Claude / compatible MCP clients)
+                  |
+          DataRelay Reach — one MCP
+        OAuth / identity / target registry
+        session / control / artifact lifecycle
+           |              |                |
+      Web execution    Native RDP      Optional Native API
+      Playwright       IronRDP         Stellar Cyber plugin
+      Chromium         Rust worker     after platform gate
+           |              |                |
+      HTTP(S) apps     Windows RDP     Authorized app API
+```
+
+Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replace the browser-mediated RDP architecture directly; no parallel provider, interim compatibility mode or fallback. Preserve generic Web capabilities. This is the final target, not implementation or release evidence.
+
+- Reuse common registry/identity/authorization, control lease, artifact ownership and bounded cleanup; distinguish Web and RDP target types. Use authorized network routing including DataRelay Link as applicable.
+- One isolated worker/session ownership boundary per authorized member/target; pinned Rust build, bounded IPC and typed commands. No raw shell or credential access exposed to MCP. Human-only NLA login and native framebuffer viewer; exclusive ordered hand-back/takeover.
+- Native lossless framebuffer capture; true resolution negotiation, frame sequence and resolution epochs; snapshot under lock and encode outside only if verified. No DPR proxy, false business outcome, or uncertain replay. Original bytes, hash, owner and expiry preserved.
+- Strict TLS and endpoint identity; bounded disconnect/reconnect, native expiry, revoke and process teardown; no browser storageState or password replay for RDP. Real verification of initial connect, restart/reconnect, impaired network and authenticated concurrent users required.
+- IronRDP is an independently selected component, not M-RUST gateway migration. Generic Web viewer and tools remain unchanged. No provider selector or legacy fallback.
+
+The following design and historical evidence apply to Web only.
+
+## Web architecture (existing Rev20 baseline)
 ```text
 AI client (planning / reasoning / report authoring)
   |

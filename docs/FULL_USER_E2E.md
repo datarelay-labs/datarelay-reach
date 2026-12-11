@@ -28,6 +28,9 @@ Use actual supported public surfaces. Stage A Docs/DP browser work first; B ordi
 | U18 | Actual disconnect/reconnect, switch, durable site registration and supported profile restore; verify native expiry/logout and cleanup. |
 | U19 | A original file download/materialization and client evidence; B authorized upload with native readback when supported. Both actual clients. |
 
+## Mandatory Native RDP scenarios (O-12)
+For standalone platform acceptance execute TEST_PLAN NR-T01–NR-T08 on the same integrated candidate, including actual supported ChatGPT/Claude, human login/control, actual Windows input/resolution, artifact materialization, ten authenticated users and cleanup. Include applicable scenarios in the candidate-bound ledger and reconcile actual surface coverage. Existing Web scenarios remain mandatory. No legacy fallback or PoC substitution.
+
 ## Evidence and convergence
 Maintain private candidate-bound machine-readable scenario/finding ledgers, timestamps, role, screenshots/readback, actual outcomes and run-owned session/process/resource registry. Continue every safe independent scenario, freeze complete findings before remediation, final report/readback/offboarding, then bounded batched fixes. Rebind changed candidate/contract and rerun affected scenarios until all frozen findings are targeted-clean; then one brand-new complete confirmation with new run identity. New findings return to targeted convergence; no fixed pass ceiling. Zero mandatory FAIL/PARTIAL/BLOCKED or unresolved blocking findings; prove cleanup/orphan truth. Evidence JSON follows canonical schema; structural validation is not execution PASS. Both gates must PASS at same exact HEAD before candidate freeze; release authority remains separate.
 PASS additionally requires use_case_coverage_pct=100, real_effect_coverage_pct=100 and cleanup PASS. Requalify Surface Reconciliation if remediation changes its contract.

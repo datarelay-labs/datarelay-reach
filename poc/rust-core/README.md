@@ -14,3 +14,6 @@ node tool-contract.mjs
 cargo build --locked --bin native_execution --example native_channel_probe
 ```
 Select affected registered commands in ../../.engineering/tests.yaml, preserve parity and existing supported runtime contracts. Performance measurements must identify exact candidate and actual workload; earlier microbenchmarks are not current product evidence. Source/tests govern operation behavior; no claim of real browser/client acceptance from Rust checks.
+
+## Scope separation (O-12)
+The selected IronRDP worker is a distinct Native RDP component, not a decision to migrate the gateway or Web engine to Rust. M-RUST stays deferred; PoC does not prove integrated qualification.

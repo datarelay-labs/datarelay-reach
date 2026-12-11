@@ -4,7 +4,7 @@ Owner-selected product identity: **DataRelay Reach (DR Reach)**, Universal AI Ap
 
 ## Scope and authoritative documents
 
-The current Rev20 browser milestone and its acceptance requirements remain in PROJECT_CHARTER, PRODUCT_SPEC, DESIGN, ROADMAP and TEST_PLAN. Browser and Windows RDP via Guacamole form the standalone Universal Access Platform gate. The optional Stellar Cyber Native API Plugin follows that gate; RDP and Native API completion must not be inferred from product branding. M-RUST remains deferred under its existing roadmap decision. External AI owns reasoning and reporting.
+The current Rev20 browser milestone and its acceptance requirements remain in PROJECT_CHARTER, PRODUCT_SPEC, DESIGN, ROADMAP and TEST_PLAN. Browser and Windows Native RDP via IronRDP form the standalone Universal Access Platform gate. The optional Stellar Cyber Native API Plugin follows that gate; RDP and Native API completion must not be inferred from product branding. M-RUST remains deferred under its existing roadmap decision. External AI owns reasoning and reporting.
 
 ## Naming and compatibility
 
@@ -25,3 +25,6 @@ This register is not permission to change production, authorization, domains, cr
 ## Continuation
 
 Use the current ACTIVE Issue #2, exact Git/worktree/PR/CI evidence and ROADMAP. Resume unfinished implementation and real-client verification when authorized by the owner; do not reconstruct or repeat completed work merely because the project name changed.
+
+## RDP identity
+Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replace the browser-mediated RDP architecture directly; no parallel provider, interim compatibility mode or fallback. Preserve generic Web capabilities. This is the final target, not implementation or release evidence.

@@ -15,3 +15,6 @@ npm run test:cli:fixture
 cargo test --locked
 ```
 Use current fixture setup instructions and locked Playwright Chromium for browser tests. Legacy fixtures are regression only; no alternative product runtime. No real credentials in fixtures/logs. Actual Docs and DP with ChatGPT/Claude and original artifacts are the product acceptance surface. Confirm current worktree/CI/runtime; no source changes without authorized execution.
+
+## Native RDP PoC evidence (O-12)
+IronRDP is selected for direct replacement. Prior report at dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md is evidence only; reuse proven pinned code and tests. No second provider or fallback. Integrated qualification requires NR-T01–NR-T08.

@@ -2,6 +2,8 @@
 
 Authority: the interface intent, the MCP surface plan and the implementation status of each browser capability. Normative requirements are PRODUCT_SPEC; architecture is DESIGN; units are CODEX_IMPLEMENTATION; defects are AUDIT_REMEDIATION. The DataRelay Reach browser component is an interface for external AI, not a reasoning or security product. Exact current schemas are in `poc/mcp/browser_tools.mjs` and `browser_mcp_server.mjs`; runtime discovery is authoritative.
 
+Scope boundary: this is the Web Browser contract only. The O-12 Native RDP surface is specified in PRODUCT_SPEC and DESIGN, with no browser-mediated RDP provider or fabricated DOM contract. Generic authorized Web use is unchanged.
+
 Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, VERIFY (feasibility must be tested), EXTERNAL (client or target constraint).
 
 | Capability | Interface intent | Stage | Status |

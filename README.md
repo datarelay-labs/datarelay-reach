@@ -1,10 +1,12 @@
 # DataRelay Reach
 
-**Universal AI Application Access Gateway.** The current Chromium browser milestone supports public and authenticated web application interaction. The standalone platform gate also covers Windows RDP via Guacamole; the optional Stellar Cyber Native API Plugin follows that gate. See ROADMAP for qualification status.
+**Universal AI Application Access Gateway.** The current Chromium browser milestone supports public and authenticated web application interaction. The standalone platform gate also covers Windows Native RDP via IronRDP (target, not yet qualified); the optional Stellar Cyber Native API Plugin follows that gate. See ROADMAP for qualification status.
 
-One MCP connects AI clients to a real Chromium browser. Use it for document search, public browsing, authenticated application navigation, content extraction, native interaction and original evidence. AI clients own planning, reasoning and report authoring.
+One MCP connects AI clients to Chromium web applications, native Windows RDP (IronRDP target), and later optional product APIs. Use it for document search, public browsing, authenticated application navigation, content extraction, native interaction and original evidence. AI clients own planning, reasoning and report authoring.
 
 Current product: Rev20. Hybrid semantic/visual and adaptive observations are the core. Central Linux service first, ten concurrent users. Representative first qualification: actual Stellar Cyber Docs and DP UI with user-requested reports, then ordinary and complex authorized UI operations. Broader compatibility and API discovery follow.
+
+Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replace the browser-mediated RDP architecture directly; no parallel provider, interim compatibility mode or fallback. Preserve generic Web capabilities. This is the final target, not implementation or release evidence.
 
 ## Read in order
 - [Product identity and compatibility migration](docs/PRODUCT_IDENTITY.md)

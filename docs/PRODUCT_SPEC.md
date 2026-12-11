@@ -1,6 +1,6 @@
 # DataRelay Reach — Product specification — Rev20
 
-Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the separate Browser/RDP platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
+Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the standalone Web/Native RDP (IronRDP-only) platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 
 | ID | Requirement | Observable behavior |
 |---|---|---|
@@ -36,3 +36,20 @@ Connect once; browse public pages or select registered authenticated site. Batch
 
 ## Staged validation
 A: the three report workflows in TEST_PLAN: Docs search/read/source/illustration/PDF; DP Alerts/Cases/detail/timeline/observables/search/filter/capture; and DP Dashboard/Sensor/Connector/System operational status. B: reversible ordinary lab input/upload/configuration and readback. C: complex visual manipulation such as supported dashboard widgets/layout. Existing supported Native API operations retain separate regression and actual exposed-surface qualification, not a browser prerequisite. Stage A completion does not waive mandatory formal release gates; no API expansion is needed merely to qualify the browser. No guaranteed compatibility for every website, or permanent authentication.
+
+## Native RDP functional requirements (O-12; target, not implemented)
+
+| ID | Requirement | Observable behavior |
+|---|---|---|
+| RDP-FR-01 | Native target access | Register/select authorized Windows RDP endpoint; approved transport including DataRelay Link where applicable; no Chromium, Guacamole or guacd in RDP execution. |
+| RDP-FR-02 | Authentication | Human-only NLA/native credentials; Windows native permissions; no secret export to AI/logs. |
+| RDP-FR-03 | Control | Same-session explicit hand-back, human takeover and stop/revoke; exclusive input ownership; no local-device takeover. |
+| RDP-FR-04 | Interaction | Mouse/click/double-click/drag/scroll, keyboard/chords, Unicode and supported IME; truthful result, no uncertain-write replay. |
+| RDP-FR-05 | Display | True FHD/QHD and dynamic resolution where supported; faithful framebuffer, no DPR substitute, masking or overlays. |
+| RDP-FR-06 | Evidence | Original PNG, resolution, source/session context, time, size and SHA-256; scoped retention, chunked delivery, report embedding in both clients. |
+| RDP-FR-07 | Lifecycle | Member/target isolation, bounded resource cleanup, disconnect/reconnect, supported continuity; explicit AUTH_REQUIRED when needed, no password replay. |
+| RDP-FR-08 | Transport | Strict TLS/NLA and verified endpoint identity; untrusted/changed certificates rejected according to existing trust policy. |
+| RDP-FR-09 | Client and scale | Single MCP and shared identity/registry/artifacts; actual ChatGPT and Claude, ten authenticated concurrent users. |
+| RDP-FR-10 | Replacement | No Guacamole-specific runtime, config, dependency, fallback or obsolete dedicated tests/docs in target. Preserve generic Web and historical evidence. |
+
+RDP is a native desktop/visual surface, not a DOM browser. No invented semantic controls or business readback; report frame changes or unknown. AI owns reasoning and report authoring.

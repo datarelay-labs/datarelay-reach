@@ -2,6 +2,21 @@
 
 Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTER R20-D01–D10. One ACTIVE Issue #2 and PR #92. Technical basis is DESIGN; per-stage implementation units are in CODEX_IMPLEMENTATION; defects are in AUDIT_REMEDIATION; cases, metrics and thresholds are in TEST_PLAN. Stages are executed as bundles inside Issue #2; no per-finding Issue or Work Packet.
 
+## O-12 — Direct Native RDP replacement (owner decision 2026-12-12)
+
+Supersedes optional-provider evaluation and BR06 deferral. Directly replace the old RDP architecture; no interim Guacamole development, dual providers or fallback. The sole main implementer finishes the current coherent Web stability unit and continues existing Rev20 Web acceptance and this replacement in roadmap order. Independent RDP PoC is evidence only.
+
+| Unit | Work and exit |
+|---|---|
+| NR0 | Inventory legacy RDP-specific source/config/dependencies/tests/docs, separate shared Web code; freeze PoC evidence and exact-candidate test contract. |
+| NR1 | Remove the old dedicated RDP path and implement IronRDP-only native target, pinned build, strict TLS/NLA, isolated worker/session lifecycle and authorized transport. No compatibility provider. |
+| NR2 | Human-only NLA login, native framebuffer viewer, exclusive hand-back/takeover, stop/revoke, mouse/keyboard/Unicode and actual dynamic resolution. |
+| NR3 | Shared artifacts, native capture/hash/chunk delivery, frame-sequence observation, bounded resources, reconnect and cleanup; preserve Web and existing Native API regression. |
+| NR4 | Exact-candidate L1/L2, actual ChatGPT/Claude L3, ten authenticated concurrent users, mixed Web/RDP isolation, formal gates and removal audit. No legacy RDP-specific runtime/config/dependency/fallback. |
+| NR5 | Standalone platform acceptance, then M-NATIVE; M-RUST remains deferred. |
+
+Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md. Unequal timing, resolution and memory scopes, small samples and competing-client activity limit quantitative claims. No legacy-only RDP input/resize/capture enhancement; fix common Web defects only when independently reproduced. Retain historical Git evidence. No production deployment or release implied.
+
 ## Stages
 | Stage | Work | Depends on | Exit (all required) |
 |---|---|---|---|
@@ -12,7 +27,7 @@ Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTE
 | R20-A4 Three representative report workflows | E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status (owner-confirmed); the Owner-supplied request files frozen; run in ChatGPT and Claude (six combinations); ten-user mixed workload on the exact candidate. | A1–A3; O-01 request files | TEST_PLAN Stage A table satisfied, or each miss classified as product defect, AI-client behavior or target-site limit; product defects are fixed and the affected case rerun, other classes are reported with evidence. |
 | R20-B | Typing, key chords, upload, ordinary reversible DP changes; normal controls on mixed settings forms. | A4 | Native readback, cleanup, affected regression on the same candidate. |
 | R20-C | Drag and drop, context and double click, coordinates, sliders, chart and layout manipulation on DP. | B | Saved and rendered state verified, cleanup, formal gates on the same candidate. |
-| Universal Access Platform (standalone Core; long-term DataRelay Link — Universal AI Access Gateway) | General-purpose Universal Web Browser and Windows RDP via Guacamole (web-based GUI, not a native RDP protocol client); shared MCP transport, Native Login, session/identity lifecycle, human/AI control and artifacts. No product-specific routes, schemas or business logic in Core. | Existing Rev20 A→B→C and Browser/RDP stabilization | Existing qualification and formal gates remain required; Core works with zero product plugins. |
+| Universal Access Platform (standalone Core; long-term DataRelay Link — Universal AI Access Gateway) | General-purpose Universal Web Browser and Windows Native RDP via IronRDP (sole RDP engine; direct replacement); shared MCP transport, Native Login, session/identity lifecycle, human/AI control and artifacts. No product-specific routes, schemas or business logic in Core. | Existing Rev20 A→B→C and O-12 Native RDP replacement NR0–NR4 | Existing qualification and formal gates remain required; Core works with zero product plugins. |
 | H07 / M-NATIVE — Stellar Cyber Native API Plugin | Optional first product module: minimal shared plugin registration/catalog, authorized session binding, read/write execution and result verification; reuse the 66 existing Native Operations and evaluate 32 private Candidates. Prioritize ATH, Sensor, Receiver, Parser, Threat Hunting and System; validate needed Case/operational queries and DP versions in authorized labs. | Universal Access Platform completion gate | Core-only and core-plus-plugin qualification independently; supported operations verified on real DP, correct annotations/effect enforcement, identity/RBAC/MFA/isolation/control ownership maintained. |
 | M-RUST — Rust Core Evolution / Selective Infrastructure Migration | Evidence-driven selective server infrastructure migration; reuse existing Rust PoC; retain Node.js/Playwright browser worker and optional product plugins. | H07 / M-NATIVE | Deferred roadmap only; profile first, separately admit only migrations with measured net benefit and contract parity. |
 | Follow-up — Plugin Ecosystem | Other product adapters, OpenAPI import, browser-assisted API discovery, external SDK/marketplace, independent plugin deployment, real external SSO, DataRelay Link integration, personal installation and commercial launch. | H07 / M-NATIVE | Long-term roadmap only; separate decision before implementation. |
@@ -106,7 +121,7 @@ Source: the owner found that `site_add`/`site_login` sent the user to the Regist
 
 ### Independent audit confirmation (Owner direction 2026-12-11 22:23 KST, inside this milestone, Issue #2 and PR #92)
 
-Source: the independent competitive and source audit of BR01–BR11 (`/home/aella/isoc-reports/competitor-audit-20261211/DataRelay-Reach-competitive-source-audit-20261211.md`) and its PoCs. No new Work Packet, Issue, PR or workstream; M-NATIVE and M-RUST priorities are unchanged; RDP stays low priority (BR06 DEFER). Each unit: failing-first test, implementation, audit, affected-scope tests, same-condition measurement, commit, CI. Evidence and raw measurements: `/home/aella/isoc-reports/reach-d1-d6-20261211/`.
+Source: the independent competitive and source audit of BR01–BR11 (`/home/aella/isoc-reports/competitor-audit-20261211/DataRelay-Reach-competitive-source-audit-20261211.md`) and its PoCs. No new Work Packet, Issue, PR or workstream; M-NATIVE and M-RUST priorities are unchanged; BR06 historical deferral superseded by O-12. Each unit: failing-first test, implementation, audit, affected-scope tests, same-condition measurement, commit, CI. Evidence and raw measurements: `/home/aella/isoc-reports/reach-d1-d6-20261211/`.
 
 | Unit | Status |
 |---|---|
@@ -116,7 +131,7 @@ Source: the independent competitive and source audit of BR01–BR11 (`/home/aell
 | D4 Clickable generic order | **Implemented, Level 1.** A role-less clickable element (toolbar of pointer-cursor divs) is placed before the first native control that is lower on the screen instead of after all of them: with 300 controls the toolbar was on page 3 and is now on page 1; all 11 clickable elements are still found once, native controls keep their order, references, pagination and the existing "stable ordering" test are unchanged. The dense (viewport-scoped) path does not collect role-less clickable elements at all; that is a separate, existing limit. |
 | D5 Tool schema size | **Analysed, no change.** `tools/list` for the browser tools is 32.9 KB; `browser_batch` is 16.5 KB of it, and 9.4 KB of that repeats the single tools' own schemas (observe, act_ref, act_point, navigate, ready, capture). Every tool schema must stand alone, so the repetition cannot be shared by reference, and shortening it would mean dropping features or validation, which is not allowed. Change only if a real AI client shows a benefit. |
 | D6 Skill text | **Documents first.** `REACH_SKILL.md`: Part 1 general Reach skill, Part 2 Stellar Cyber skill, kept apart. A packaged Skill follows real-client use. |
-| Follow-ups | BR02 and BR05 KEEP with the dialog exception; BR06 RDP DEFER; conditional screenshot and Semantic Action Cache DEFER; no internal agent, event bus or workflow engine. |
+| Follow-ups | BR02 and BR05 KEEP with the dialog exception; BR06 historical deferral superseded by O-12; conditional screenshot and Semantic Action Cache DEFER; no internal agent, event bus or workflow engine. |
 
 ## Termination rules (O-07)
 - Each stage is closed by its frozen case set and exit table, not by open-ended hardening. Cases, expected witnesses and thresholds are frozen and committed before measurement; thresholds are adopted at the baseline review and recorded in Issue #2 (TEST_PLAN).
@@ -132,7 +147,7 @@ Source: the independent competitive and source audit of BR01–BR11 (`/home/aell
 
 Source baseline inspected at `c915fb4`: the running dev service uses Node.js and Playwright/Chromium. `poc/rust-core` already contains experimental gateway, HTTP transport, session ledger, catalog, confirmation, audit, native channel and projection modules; its Native Operation catalog covers only `auth.status` and `user.current`. These are PoC assets, not evidence of production readiness or parity with the 66 existing JavaScript operations. Reuse only after current contract, dependency and security review. No new performance claim was measured for this registration.
 
-Target architecture, conditional on evidence: Rust for selected server-side common infrastructure; Node.js/Playwright and Chromium retained for browser/Guacamole GUI operations; optional product plugins may use the appropriate language behind the minimal shared interface. Core remains usable with zero product plugins. Preserve current MCP semantics, original bytes, session isolation, native RBAC/MFA and human/AI ownership. Avoid unnecessary cross-process serialization, double buffering, duplicate authentication or dual state owners. Prefer small independently reversible migrations over a wholesale rewrite.
+Target architecture, conditional on evidence: Rust for selected server-side common infrastructure; Node.js/Playwright and Chromium retained for Web operations; the separately admitted IronRDP worker owns RDP; optional product plugins may use the appropriate language behind the minimal shared interface. Core remains usable with zero product plugins. Preserve current MCP semantics, original bytes, session isolation, native RBAC/MFA and human/AI ownership. Avoid unnecessary cross-process serialization, double buffering, duplicate authentication or dual state owners. Prefer small independently reversible migrations over a wholesale rewrite.
 
 | Unit | Candidate and method | Entry/exit condition |
 |---|---|---|
@@ -143,7 +158,7 @@ Target architecture, conditional on evidence: Rust for selected server-side comm
 | R05 | Common Plugin Execution Engine: typed catalog, input/result schema, read/write effects and verified outcomes. Reuse existing adapter/operation logic; do not port 66 operations solely for language consistency. | Core-only and core-plus-plugin parity, real DP contracts and supported versions, no uncertain-write replay, correct annotations and authorization. |
 | R06 | Reconcile the validated hybrid architecture with long-term DataRelay Link integration. | Separate architecture/deployment decision; preserve optional plugins and existing product compatibility. |
 
-KEEP `playwright_navigation.mjs`, `playwright_semantics.mjs`, `playwright_capture.mjs`, `playwright_session.mjs`, `page_extract.mjs`, browser-executed JS, viewer frontend and Guacamole control in Node.js/browser JS; consider a pure bounded projection only if profiling proves it worthwhile. No Chromium/Playwright rewrite or native RDP protocol client. Rust does not itself fix OAuth persistence, upstream page latency, model reasoning or client approvals.
+KEEP `playwright_navigation.mjs`, `playwright_semantics.mjs`, `playwright_capture.mjs`, `playwright_session.mjs`, `page_extract.mjs`, browser-executed JS, Web viewer frontend in Node.js/browser JS; consider a pure bounded projection only if profiling proves it worthwhile. No Chromium/Playwright rewrite; O-12 Native RDP is independently admitted, not part of M-RUST. Rust does not itself fix OAuth persistence, upstream page latency, model reasoning or client approvals.
 
 Qualification for each admitted unit: baseline vs candidate on equivalent workloads, contract differential tests, affected L1/L2 and applicable real L3/client gates, independent audit where required, exact candidate CI, migration/rollback evidence and no degradation of existing invariants. Reject migrations with no demonstrated net benefit. No blanket Rust percentage target.
 
