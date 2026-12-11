@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
 import {loginScript} from "./native_login_view.mjs";
 
-function viewer(){
+function viewer(inputStatus=503){
  const nodes=new Map(),requests=[];
  const element=id=>{
    if(!nodes.has(id))nodes.set(id,{dataset:{},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
  const context={document:{getElementById:element},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
-   fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?503:204};}};
+   fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
  runInNewContext(loginScript.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
 }
@@ -45,4 +45,72 @@ test("new input cannot turn an outstanding loss confirmation into an ordinary re
  element("capture").events.input({});
  assert.equal(element("return").textContent,"Return control without that input");
  assert.deepEqual(requests.map(([path])=>path),["input","input"]);
+});
+
+test("a refused composition preview is not a lost keystroke, so it never blocks hand-back",async()=>{
+ const {element,requests,returnControl}=viewer();
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"\ud558"});
+ capture.events.compositionend({data:""});
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[{kind:"compose",text:"\ud558"},{kind:"compose",text:""}]);
+ await returnControl();
+ assert.deepEqual(requests.map(([path])=>path),["input","input","return"]);
+ assert.notEqual(element("return").textContent,"Return control without that input");
+});
+
+test("the commit is sent the moment a composition ends, ahead of the next syllable's preview, and only once",async()=>{
+ const {element,requests}=viewer();
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"한"});
+ capture.value="한";
+ capture.events.compositionend({data:"한"});
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"ㄱ"});
+ capture.events.input({isComposing:true});
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[
+  {kind:"compose",text:"한"},{kind:"text",text:"한"},{kind:"compose",text:"ㄱ"}]);
+ assert.equal(capture.value,"","the capture field is emptied when the composition ends");
+});
+
+test("a cancelled composition clears the preview at the product",async()=>{
+ const {element,requests}=viewer();
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"ㅎ"});
+ capture.events.compositionend({data:""});
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[{kind:"compose",text:"ㅎ"},{kind:"compose",text:""}]);
+});
+
+test("previews that pile up while the screen is busy are reduced to the latest one",async()=>{
+ const {element,requests}=viewer();
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ for(const data of ["ㅎ","하","한"])capture.events.compositionupdate({data});
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.deepEqual(requests.map(([,body])=>JSON.parse(body).text),["ㅎ","한"]);
+});
+
+test("a preview is tried once: retrying a superseded preview would only hold up the commit behind it",async()=>{
+ const {element,requests}=viewer(409);
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"하"});
+ await new Promise(resolve=>setTimeout(resolve,500));
+ assert.equal(requests.length,1);
+});
+
+test("a commit that never reached the product also clears the preview that was showing there",async()=>{
+ const {element,requests}=viewer();
+ const capture=element("capture");
+ capture.events.compositionstart({});
+ capture.events.compositionupdate({data:"하"});
+ capture.events.compositionend({data:"하"});
+ await new Promise(resolve=>setTimeout(resolve,100));
+ assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[
+  {kind:"compose",text:"하"},{kind:"text",text:"하"},{kind:"compose",text:""}]);
 });

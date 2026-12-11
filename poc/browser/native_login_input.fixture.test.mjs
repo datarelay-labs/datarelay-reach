@@ -113,12 +113,11 @@ test("a person can sign in and enter a verification code through the shipped vie
   await view.keyboard.press("Backspace");await view.keyboard.press("Backspace");
   await eventually(()=>remoteValue("#user"),"alice@example.test","Backspace");
 
-  // 2b. Real IME composition (Korean): half-built syllables are never sent; only the committed text is, once.
+  // 2b. Real IME composition (Korean): the half-built syllable is shown at the product while it is typed; the commit leaves it once.
   const ime=await human.newCDPSession(view);
   await ime.send("Input.imeSetComposition",{text:"ㅎ",selectionStart:1,selectionEnd:1});
   await ime.send("Input.imeSetComposition",{text:"하",selectionStart:1,selectionEnd:1});
-  await view.waitForTimeout(700);
-  assert.equal(await remoteValue("#user"),"alice@example.test","composition in progress is not sent");
+  await eventually(()=>remoteValue("#user"),"alice@example.test하","composition in progress is shown at the product, as with direct typing");
   await ime.send("Input.insertText",{text:"하"});
   await eventually(()=>remoteValue("#user"),"alice@example.test하","committed IME text");
   await view.keyboard.press("Backspace");

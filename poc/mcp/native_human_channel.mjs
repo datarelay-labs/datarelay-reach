@@ -19,6 +19,28 @@ const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete
 const cursorStyle=new Set(["text","pointer","wait","not-allowed","crosshair","grab"]);
 const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+// A half-built syllable of the person's input method (IME) is shown at the product as a real composition, so a
+// Korean word appears while it is typed instead of one syllable behind. One session per page; a failed attempt is retried next time.
+const compositionLimit=64;
+const inputMethods=new WeakMap();
+// Pages that hold a preview right now. Typed text that arrives then is the commit of that composition and replaces it; typed as
+// key events it would sit next to the preview (a Latin commit such as pinyin or romaji would appear twice).
+const composing=new WeakSet();
+function inputMethod(page){
+  let session=inputMethods.get(page);
+  if(!session){
+    session=Promise.resolve().then(()=>page.context().newCDPSession(page));
+    inputMethods.set(page,session);
+    session.catch(()=>{if(inputMethods.get(page)===session)inputMethods.delete(page);});
+  }
+  return session;
+}
+// A session that has died is dropped, so the next preview makes a new one instead of failing for the rest of the page's life.
+async function inputMethodSend(page,method,params){
+  const session=inputMethod(page);
+  try{return await (await session).send(method,params);}
+  catch(error){if(inputMethods.get(page)===session)inputMethods.delete(page);throw error;}
+}
 
 export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null,onDiagnostic=null}){
  const browserOrigin=new URL(origin);
@@ -356,7 +378,17 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    };
    if(exact(input,["kind","key"])&&input.kind==="key"&&allowedKey.has(input.key))invoke=()=>page.keyboard.press(input.key);
    if(exact(input,["kind","text"])&&input.kind==="text"&&typeof input.text==="string"&&input.text.length<=2048&&
-      !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))invoke=()=>page.keyboard.type(input.text);
+      !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))invoke=async()=>{
+       if(!composing.has(page))return page.keyboard.type(input.text);
+       composing.delete(page);
+       await inputMethodSend(page,"Input.insertText",{text:input.text});
+     };
+   if(exact(input,["kind","text"])&&input.kind==="compose"&&typeof input.text==="string"&&input.text.length<=compositionLimit&&
+      !/[\x00-\x1f\x7f-\x9f]/u.test(input.text))
+     invoke=async()=>{
+       await inputMethodSend(page,"Input.imeSetComposition",{text:input.text,selectionStart:input.text.length,selectionEnd:input.text.length});
+       if(input.text)composing.add(page);else composing.delete(page);
+     };
    if(exact(input,["kind","pixels"])&&input.kind==="scroll"&&Number.isSafeInteger(input.pixels)&&Math.abs(input.pixels)<=1600)
      invoke=()=>page.mouse.wheel(0,input.pixels);
    if(!invoke)return res.sendStatus(422);

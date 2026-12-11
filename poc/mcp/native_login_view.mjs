@@ -105,6 +105,8 @@ let failedInputs = 0, acknowledgedFailures = 0;
 // Set when a click was dropped as out of date: keys and text wait until the person clicks again, so they cannot land in whichever field was focused before.
 // A new click clears it when queued; if that click is dropped too, it is set again and everything queued behind it is dropped with it.
 let needsClick = false;
+// A preview is showing at the product (sent, not yet committed or cleared). A commit that never arrives must not leave it there.
+let previewing = false, previewSeq = 0;
 const flushLimitMs = 30000;
 let nextFrame, rendering = false;
 let viewportTimer, lastViewport = "", viewportBlockedUntil = 0;
@@ -302,12 +304,13 @@ async function connect() {
 async function post(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
-      const {epoch,viewerStream,...inputAction} = action;
+      const {epoch,viewerStream,preview,...inputAction} = action;
       const headers = {"Content-Type":"application/json"};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{method:"POST",headers,body:JSON.stringify(inputAction)});
       if (response.status === 404) { stop(""); notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
+        if (action.kind === "compose") return true;
         if (action.kind === "move") {
           const {cursor} = await response.json();
           if (epoch === pointerEpoch && viewerStream === acknowledgedStream && !stopped) screen.dataset.cursor = cursor;
@@ -321,19 +324,30 @@ async function post(action) {
       if (action.kind === "move" && response.status === 412) return false;
       if (action.kind === "click" && response.status === 412) {
         failedInputs++;
-        if (queue.some(queued => queued.kind !== "move")) failedInputs++;
+        if (queue.some(queued => queued.kind !== "move" && queued.kind !== "compose")) failedInputs++;
         queue.length = 0;
         needsClick = true;
+        dropPreview();
         status.textContent = "The screen changed, so your click was not sent. Click again.";
         return false;
       }
-      if (response.status !== 409) break;
+      // A preview is tried once: it is replaced by the next one, and waiting to retry it would only hold up the commit behind it.
+      if (response.status !== 409 || action.kind === "compose") break;
     } catch { break; }
     await pause(150);
   }
-  if (action.kind !== "move") failedInputs++;
-  if (!stopped && action.kind !== "move") status.textContent = "Input was not accepted. Try again.";
+  if (action.kind !== "move" && action.kind !== "compose") failedInputs++;
+  if (!stopped && action.kind !== "move" && action.kind !== "compose") status.textContent = "Input was not accepted. Try again.";
+  // The text that should have replaced the preview was lost: take the preview back out, unless a newer one has replaced it.
+  if (action.kind === "text" && action.preview && action.preview === previewSeq) dropPreview(true);
   return false;
+}
+// Takes the half-built syllable back out of the product's field after the text that should have replaced it was lost.
+function dropPreview(showing = previewing) {
+  if (!showing) return;
+  previewing = false;
+  queue.push({kind:"compose",text:"",viewerStream:acknowledgedStream});
+  void pump();
 }
 async function pump() {
   if (pumping) return;
@@ -345,23 +359,28 @@ function enqueue(action) {
   if (stopped || returning || switching) return;
   action.viewerStream ??= acknowledgedStream;
   if (tabOrigin && !tabOrigin.hidden && !action.viewerStream) {
-    if (action.kind !== "move") {
+    if (action.kind !== "move" && action.kind !== "compose") {
       failedInputs++;
       status.textContent = "Wait for the sign-in image before entering input.";
     }
     return;
   }
   if (action.kind === "click") needsClick = false;
+  if (needsClick && action.kind === "compose") return;
   if (needsClick && (action.kind === "text" || action.kind === "key")) {
     failedInputs++;
     status.textContent = "Your click was not sent, so this was not typed. Click where you want to type, then type again.";
+    dropPreview();
     return;
   }
+  if (action.kind === "compose") { previewing = action.text !== ""; previewSeq++; }
+  else if (action.kind === "text") { action.preview = previewing ? previewSeq : 0; previewing = false; }
   const last = queue[queue.length - 1];
   if (action.kind === "text" && last?.kind === "text" && last.viewerStream === action.viewerStream && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
+  else if (action.kind === "compose" && last?.kind === "compose") queue[queue.length - 1] = action;
   else if (queue.length < 500) queue.push(action);
-  else if (action.kind !== "move") {
+  else if (action.kind !== "move" && action.kind !== "compose") {
     failedInputs++;
     status.textContent = "Input is backed up. Wait a moment, then try again.";
   }
@@ -419,8 +438,20 @@ capture.addEventListener("keydown",event=>{
   enqueue({kind:"key",key});
 });
 // Typing, paste (Ctrl/Cmd+V, context menu) and IME commits all arrive as text in the capture field.
+// The half-built syllable is shown at the product as it is typed (a composition there), so a Korean word is not one
+// syllable behind. The commit is sent the moment the composition ends, before the next syllable's preview, so the
+// product never sees them out of order; nothing is sent twice because the capture field is emptied at that moment.
 capture.addEventListener("compositionstart",()=>{ composing = true; });
-capture.addEventListener("compositionend",()=>{ composing = false; setTimeout(flushCapture,0); });
+capture.addEventListener("compositionupdate",event=>{
+  if (typeof event.data === "string" && event.data.length <= 64) enqueue({kind:"compose",text:event.data});
+});
+function endComposition(committed) {
+  composing = false;
+  capture.value = "";
+  if (committed) sendText(committed);
+  else enqueue({kind:"compose",text:""});
+}
+capture.addEventListener("compositionend",event=>{ endComposition(event?.data || capture.value); });
 capture.addEventListener("input",event=>{ if (!event.isComposing && !composing) flushCapture(); });
 stage.addEventListener("wheel",event=>{
   event.preventDefault();

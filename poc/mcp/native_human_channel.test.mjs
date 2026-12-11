@@ -511,3 +511,98 @@ test("malformed viewer addresses are not noted, and the note budget for real-loo
   channel.close();
  }
 });
+
+test("a composition in progress is forwarded to the product's input method; only short plain text is accepted",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid",log=[];let sessions=0;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>Buffer.from("frame"),
+   context:()=>({newCDPSession:async()=>{sessions++;return {send:async(method,params)=>{log.push(["cdp",method,params]);}};}}),
+   keyboard:{press:async key=>{log.push(["press",key]);},type:async text=>{log.push(["type",text]);}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/input";
+  const post=async body=>(await fetch(url,{method:"POST",headers:{"x-fixture-owner":"owner-a",origin,"content-type":"application/json"},body:JSON.stringify(body)})).status;
+
+  // The half-built syllable reaches the product as a real composition, in order with the commit that follows.
+  assert.equal(await post({kind:"compose",text:"ㅎ"}),204);
+  assert.equal(await post({kind:"compose",text:"한"}),204);
+  assert.equal(await post({kind:"text",text:"한"}),204);
+  assert.equal(await post({kind:"compose",text:""}),204);
+  assert.deepEqual(log,[
+   ["cdp","Input.imeSetComposition",{text:"ㅎ",selectionStart:1,selectionEnd:1}],
+   ["cdp","Input.imeSetComposition",{text:"한",selectionStart:1,selectionEnd:1}],
+   ["cdp","Input.insertText",{text:"한"}],
+   ["cdp","Input.imeSetComposition",{text:"",selectionStart:0,selectionEnd:0}]]);
+  assert.equal(sessions,1,"one input-method session per page");
+  assert.equal(await post({kind:"compose",text:"x".repeat(64)}),204,"the limit itself is accepted");
+  log.length=0;
+
+  // Refused, and nothing reaches the product page.
+  const before=log.length;
+  for(const body of [
+    {kind:"compose",text:"a\nb"},{kind:"compose",text:"tab\there"},{kind:"compose",text:"nul\u0000"},{kind:"compose",text:"c1\u0085"},
+    {kind:"compose",text:"x".repeat(65)},{kind:"compose",text:5},{kind:"compose",text:"ok",extra:1},{kind:"compose"},{kind:"compose",text:null}])
+   assert.equal(await post(body),422,JSON.stringify(body).slice(0,60));
+  assert.equal(log.length,before);
+ }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});
+
+test("a product page without an input-method session still takes typed text; the composition preview is only refused",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid",log=[];
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>Buffer.from("frame"),
+   context:()=>({newCDPSession:async()=>{throw Error("no session");}}),
+   keyboard:{press:async key=>{log.push(["press",key]);},type:async text=>{log.push(["type",text]);}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/input";
+  const post=async body=>(await fetch(url,{method:"POST",headers:{"x-fixture-owner":"owner-a",origin,"content-type":"application/json"},body:JSON.stringify(body)})).status;
+  assert.equal(await post({kind:"compose",text:"한"}),502);
+  assert.equal(await post({kind:"text",text:"한"}),204);
+  assert.equal(await post({kind:"key",key:"Backspace"}),204);
+  assert.deepEqual(log,[["type","한"],["press","Backspace"]]);
+ }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});
+
+test("typed text replaces a preview that is showing, and is plain key input once none is",{timeout:15000},async()=>{
+ const origin="https://fixture.invalid",log=[];let sessions=0,failNext=false;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.get("x-fixture-owner")});
+ const controller=new AbortController();
+ const page={viewportSize:()=>({width:640,height:480}),screenshot:async()=>Buffer.from("frame"),
+   context:()=>({newCDPSession:async()=>{sessions++;return {send:async(method,params)=>{
+     if(failNext){failNext=false;throw Error("session closed");}
+     log.push(["cdp",method,params]);}};}}),
+   keyboard:{press:async key=>{log.push(["press",key]);},type:async text=>{log.push(["type",text]);}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>true});
+ const app=express();app.use("/native-login",channel.router);
+ const listener=app.listen(0,"127.0.0.1");
+ try{
+  await new Promise((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
+  const url="http://127.0.0.1:"+listener.address().port+"/native-login/"+lease.id+"/input";
+  const post=async body=>(await fetch(url,{method:"POST",headers:{"x-fixture-owner":"owner-a",origin,"content-type":"application/json"},body:JSON.stringify(body)})).status;
+  // A Latin commit (pinyin, romaji, a virtual keyboard) must replace its preview, not follow it as key presses.
+  assert.equal(await post({kind:"compose",text:"nihao"}),204);
+  assert.equal(await post({kind:"text",text:"nihao"}),204);
+  // Once committed, or cleared, the next text is ordinary typing again.
+  assert.equal(await post({kind:"text",text:"a"}),204);
+  assert.equal(await post({kind:"compose",text:"b"}),204);
+  assert.equal(await post({kind:"compose",text:""}),204);
+  assert.equal(await post({kind:"text",text:"c"}),204);
+  assert.deepEqual(log.map(entry=>entry[0]==="cdp"?[entry[1],entry[2].text]:entry),[
+   ["Input.imeSetComposition","nihao"],["Input.insertText","nihao"],["type","a"],
+   ["Input.imeSetComposition","b"],["Input.imeSetComposition",""],["type","c"]]);
+  // A session that died is replaced by the next preview instead of failing for the rest of the page's life.
+  failNext=true;
+  assert.equal(await post({kind:"compose",text:"d"}),502);
+  assert.equal(await post({kind:"compose",text:"e"}),204);
+  assert.equal(sessions,2);
+ }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
+});
