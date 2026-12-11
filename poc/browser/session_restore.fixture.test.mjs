@@ -7,7 +7,7 @@ import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 
-async function fixture(t,{lateLoginForm=false}={}){
+async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
  const {key,cert,pin}=await createRelayCertificate();
  const requests=[],identityRequests=[];
  const server=createServer({key,cert},(req,res)=>{
@@ -16,7 +16,7 @@ async function fixture(t,{lateLoginForm=false}={}){
   const json=value=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(value));
   if(req.url==="/auth/getcurrentuser"){
    identityRequests.push(cookie.includes("sid=fixture"));
-   return json({authenticated:cookie.includes("sid=fixture"),name:"wrong-user"});
+   return json({authenticated:cookie.includes("sid=fixture"),name:user});
   }
   if(req.url==="/login"){
    res.setHeader("set-cookie",["sid=fixture; Secure; Path=/","private=fixture; Secure; HttpOnly; Path=/"]);
@@ -137,4 +137,30 @@ test("a restore whose application shows its sign-in form shortly after load is a
  const restored=await open({restoreState});
  assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
  assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
+});
+
+// A restored sign-in that the application still accepts has to reach the AI, not merely avoid a wrong answer. Only the refusals
+// were covered here, so a hand-back step that refuses a good DP restore would have gone unnoticed.
+test("a restored DP sign-in whose proof and hand-back both pass is handed to the AI",{timeout:30000},async t=>{
+ const {open,requests}=await fixture(t,{user:"approved-user"});
+ // A saved sign-in always carries the native expiry, so both expiry gates are the ones a real restore passes through.
+ const restoreState={
+  cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
+  origins:[],nativeExpiresAt:Date.now()+60000
+ };
+ const opened=await open({generic:false,account:"approved-user",restoreState,createSessionAuth:({page,account})=>{
+  const identity=async()=>{
+   const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
+   return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
+  };
+  // A session the AI accepts is logged out when it is disposed, which the refusal cases never reach.
+  return {humanIdentity:identity,identity,logout:async()=>({})};
+ }});
+ assert.equal(requests.at(-1),"sid=fixture");
+ assert.deepEqual(opened.outcomes,[{outcome:"RESTORED"}],"a good restore names no refusing step");
+ assert.equal(opened.revocations,1,"the human viewer is revoked once when control returns");
+ // Only an AI-held session answers captureState, so a saved state that still carries the restored cookie is the proof that
+ // control reached the AI with the sign-in intact.
+ const saved=await opened.binding.captureState();
+ assert.deepEqual(saved?.cookies.map(({name,value})=>({name,value})),[{name:"sid",value:"fixture"}]);
 });
