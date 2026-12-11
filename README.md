@@ -7,6 +7,7 @@ One MCP connects AI clients to a real Chromium browser. Use it for document sear
 Current product: Rev20. Hybrid semantic/visual and adaptive observations are the core. Central Linux service first, ten concurrent users. Representative first qualification: actual Stellar Cyber Docs and DP UI with user-requested reports, then ordinary and complex authorized UI operations. Broader compatibility and API discovery follow.
 
 ## Read in order
+- [Product identity and compatibility migration](docs/PRODUCT_IDENTITY.md)
 - [Charter](docs/PROJECT_CHARTER.md), [decisions](docs/DECISIONS.md), [requirements](docs/PRODUCT_SPEC.md)
 - [Design](docs/DESIGN.md), [roadmap](docs/ROADMAP.md), [browser capabilities](docs/UNIVERSAL_BROWSER.md)
 - [Test plan](docs/TEST_PLAN.md), [acceptance](docs/P5_ACCEPTANCE.md), [owner guide](docs/P5_OWNER_GUIDE_KO.md)
