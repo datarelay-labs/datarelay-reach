@@ -1,5 +1,5 @@
 {
-  "name": "isoc-mcp-transport-poc",
+  "name": "datarelay-reach-mcp-transport-poc",
   "version": "0.0.1",
   "private": true,
   "type": "module",
