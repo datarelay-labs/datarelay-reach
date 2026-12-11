@@ -482,10 +482,13 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
     handBack=(async()=>{
+      // The step in progress, as the fixed word a throw from it is reported as; the message is never kept.
+      let thrownAs="handback_revoke_error";
       try{
         if(await Promise.resolve().then(revokeHuman)!==true)return decline("revoke_refused");
         if(phase!=="HUMAN")return decline("phase_changed");
         phase="VERIFYING";
+        thrownAs="handback_error";
         if(generic){
           if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
           if(tabs){
@@ -495,21 +498,25 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
             if(!await genericSettled(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return decline("not_settled");
           }
         }else{
+          thrownAs="handback_identity_error";
           const result=await auth.identity();
           if(phase!=="VERIFYING")return decline("phase_changed");
           if(!verifiedIdentity(result))return decline("identity_unverified");
           if(humanFingerprint!==null&&humanFingerprint!==result.binding)return decline("identity_changed");
           fingerprint=result.binding;
           humanFingerprint=null;
+          thrownAs="handback_recovery_error";
           initializationRecovery=await recoverInitialization();
           if(phase!=="VERIFYING")return decline("phase_changed");
           if(initializationRecovery!=="SKIPPED"){
             // A refreshed document is not proof of authentication or data readiness.
+            thrownAs="handback_recheck_error";
             const fresh=await auth.identity();
             if(phase!=="VERIFYING")return decline("phase_changed");
             if(!verifiedIdentity(fresh))return decline("recheck_unverified");
             if(fresh.binding!==fingerprint||fresh.tenant_digest!==result.tenant_digest)return decline("recheck_changed");
           }
+          thrownAs="handback_error";
           reviewedScope?.enableOrdinary(result.tenant_digest);
         }
         if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
@@ -519,7 +526,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         const remaining=absoluteEnd-Date.now();
         deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
         return true;
-      }catch{return decline("handback_error");}
+      }catch{return decline(thrownAs);}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
     })();
     return handBack;

@@ -538,11 +538,20 @@ test("a restore whose hand-back is refused names the hand-back step",async()=>{
   [{revokeHuman:async()=>false},"revoke_refused"],
   [{identity:async()=>({authenticated:false})},"identity_unverified"],
   [{identity:async()=>({...good,binding:"b".repeat(64)})},"identity_changed"],
-  [{identity:async()=>{throw new Error("secret token abc");}},"handback_error"]
+  // A throw is named by the step it came from, so a restore that fails on an exception says which one (L3 2026-12-12 showed only the
+  // single word handback_error, with no way to tell a navigation during the second proof from anything else).
+  [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
+  [{identity:async()=>{throw new Error("secret token abc");}},"handback_identity_error"],
+  [{recover:async()=>{throw new Error("secret token abc");}},"handback_recovery_error"],
+  [{recover:async()=>"REFRESHED",identity:(()=>{let calls=0;return async()=>{if(++calls>1)throw new Error("Execution context was destroyed");return good;};})()},
+   "handback_recheck_error"],
+  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_error"]
  ];
  for(const [override,reason] of cases){
   const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
    ...(override.revokeHuman?{revokeHuman:override.revokeHuman}:{}),
+   ...(override.recover?{recoverInitialization:override.recover}:{}),
+   ...(override.onControlVerified?{onControlVerified:override.onControlVerified}:{}),
    createSessionAuth:()=>({humanIdentity:async()=>good,identity:override.identity??(async()=>good),logout:async()=>({})})});
   try{
    assert.equal(await binding.restoreSession(),false);
