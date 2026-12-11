@@ -299,13 +299,13 @@ test("the viewer keeps its controls in one slim top bar and the generic viewer s
  assert.match(bar(genericLoginHtml),/id="tab-origin"/u);
 });
 
-test("both sign-in viewers identify themselves as ISOC MCP with an inline logo, without external assets",()=>{
+test("both sign-in viewers identify themselves as DataRelay Reach with an inline logo, without external assets",()=>{
  const bar=html=>html.match(/<header id="bar">[\s\S]*?<\/header>/u)?.[0]||"";
  for(const html of [loginHtml,genericLoginHtml]){
-  assert.match(html.match(/<title>([^<]*)<\/title>/u)?.[1]??"",/ISOC MCP/u,"the tab title names ISOC MCP");
+  assert.match(html.match(/<title>([^<]*)<\/title>/u)?.[1]??"",/DataRelay Reach/u,"the tab title names DataRelay Reach");
   const brand=bar(html).match(/<span id="brand"[^>]*>[\s\S]*?<\/span>\s*<\/span>|<span id="brand"[^>]*>[\s\S]*?<\/svg>[\s\S]*?<\/span>/u)?.[0]||"";
-  assert.match(brand,/<svg[^>]*role="img"[^>]*aria-label="ISOC MCP logo"/u,"an inline, labelled logo");
-  assert.match(brand,/ISOC MCP/u,"the wordmark text is present");
+  assert.match(brand,/<svg[^>]*role="img"[^>]*aria-label="DataRelay Reach logo"/u,"an inline, labelled logo");
+  assert.match(brand,/DataRelay Reach/u,"the wordmark text is present");
   assert.doesNotMatch(brand,/https?:|<img|url\(/u,"the logo loads nothing external");
  }
 });
