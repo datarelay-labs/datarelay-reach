@@ -538,14 +538,14 @@ test("a composition in progress is forwarded to the product's input method; only
    ["cdp","Input.insertText",{text:"한"}],
    ["cdp","Input.imeSetComposition",{text:"",selectionStart:0,selectionEnd:0}]]);
   assert.equal(sessions,1,"one input-method session per page");
-  assert.equal(await post({kind:"compose",text:"x".repeat(64)}),204,"the limit itself is accepted");
+  assert.equal(await post({kind:"compose",text:"x".repeat(512)}),204,"the limit itself is accepted");
   log.length=0;
 
   // Refused, and nothing reaches the product page.
   const before=log.length;
   for(const body of [
     {kind:"compose",text:"a\nb"},{kind:"compose",text:"tab\there"},{kind:"compose",text:"nul\u0000"},{kind:"compose",text:"c1\u0085"},
-    {kind:"compose",text:"x".repeat(65)},{kind:"compose",text:5},{kind:"compose",text:"ok",extra:1},{kind:"compose"},{kind:"compose",text:null}])
+    {kind:"compose",text:"x".repeat(513)},{kind:"compose",text:5},{kind:"compose",text:"ok",extra:1},{kind:"compose"},{kind:"compose",text:null}])
    assert.equal(await post(body),422,JSON.stringify(body).slice(0,60));
   assert.equal(log.length,before);
  }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}

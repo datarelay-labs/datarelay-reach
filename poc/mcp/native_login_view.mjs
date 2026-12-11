@@ -430,7 +430,8 @@ stage.addEventListener("click",event=>{
   if (point) enqueue({kind:"click",...point});
 });
 capture.addEventListener("keydown",event=>{
-  if (event.isComposing || composing || event.key === "Process") return;
+  // keyCode 229 is the key an input method consumed: Safari reports the one that ends a composition after compositionend.
+  if (event.isComposing || composing || event.key === "Process" || event.keyCode === 229) return;
   const selectAll = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a";
   const key = selectAll ? "Control+a" : event.shiftKey && keys.has("Shift+" + event.key) ? "Shift+" + event.key : event.key;
   if ((!selectAll && (event.ctrlKey || event.metaKey)) || event.altKey || !keys.has(key)) return;
@@ -443,7 +444,7 @@ capture.addEventListener("keydown",event=>{
 // product never sees them out of order; nothing is sent twice because the capture field is emptied at that moment.
 capture.addEventListener("compositionstart",()=>{ composing = true; });
 capture.addEventListener("compositionupdate",event=>{
-  if (typeof event.data === "string" && event.data.length <= 64) enqueue({kind:"compose",text:event.data});
+  if (typeof event.data === "string" && event.data.length <= 512) enqueue({kind:"compose",text:event.data});
 });
 function endComposition(committed) {
   composing = false;

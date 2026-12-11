@@ -147,3 +147,29 @@ test("a commit refused while the picture is being replaced also takes the previe
   assert.deepEqual(requests.map(([, body]) => JSON.parse(body)), [
     {kind: "compose", text: "하"}, {kind: "compose", text: ""}]);
 });
+
+test("a long composition (a Japanese or Chinese clause) is previewed up to the limit, and not beyond it", async () => {
+  const {element, requests} = viewer();
+  const capture = element("capture");
+  capture.events.compositionstart({});
+  capture.events.compositionupdate({data: "\u3042".repeat(512)});
+  await new Promise(resolve => setTimeout(resolve, 30));
+  capture.events.compositionupdate({data: "\u3042".repeat(513)});
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(requests.map(([, body]) => JSON.parse(body).text.length), [512]);
+});
+
+test("the Enter that ends an input-method composition is not also sent to the product as a key", async () => {
+  const {element, requests} = viewer();
+  const capture = element("capture");
+  let prevented = 0;
+  // Safari reports the key that ends a composition after compositionend, as keyCode 229 with isComposing already false.
+  capture.events.keydown({key: "Enter", keyCode: 229, isComposing: false, preventDefault() { prevented++; }});
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(requests.length, 0);
+  assert.equal(prevented, 0);
+  // A real Enter is still sent.
+  capture.events.keydown({key: "Enter", keyCode: 13, isComposing: false, preventDefault() { prevented++; }});
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(requests.map(([, body]) => JSON.parse(body)), [{kind: "key", key: "Enter"}]);
+});

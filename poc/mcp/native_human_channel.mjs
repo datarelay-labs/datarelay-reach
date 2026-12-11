@@ -21,7 +21,7 @@ const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype
   Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 // A half-built syllable of the person's input method (IME) is shown at the product as a real composition, so a
 // Korean word appears while it is typed instead of one syllable behind. One session per page; a failed attempt is retried next time.
-const compositionLimit=64;
+const compositionLimit=512;
 const inputMethods=new WeakMap();
 // Pages that hold a preview right now. Typed text that arrives then is the commit of that composition and replaces it; typed as
 // key events it would sit next to the preview (a Latin commit such as pinyin or romaji would appear twice).

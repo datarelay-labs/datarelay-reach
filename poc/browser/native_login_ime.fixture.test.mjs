@@ -162,3 +162,49 @@ test("a Latin commit replaces its preview at the product instead of doubling it"
   await eventually("nihao","nothing doubles afterwards");
  });
 });
+
+// Other writing systems go through the same two paths: text composed by an input method (Japanese, Chinese, Portuguese
+// dead keys) and text that arrives already finished (punctuation, right-to-left, combining marks, characters outside
+// the Basic Multilingual Plane). Each case runs after the previous one in the same field, so what an earlier case left
+// behind would show up in a later one. Non-ASCII characters are written as escapes so no editor can alter them.
+const compose=(ime,text)=>ime.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
+const commit=(ime,text)=>ime.send("Input.insertText",{text});
+const LANGUAGES=[
+ // Japanese: kana grow, a conversion replaces the whole preview with other characters, Enter commits the conversion.
+ {name:"Japanese conversion",steps:[{compose:"に",hold:1},{compose:"にほ",hold:1},{compose:"にほん",hold:1},{compose:"日本",hold:1},{commit:"日本"}],expect:"日本"},
+ {name:"Japanese kana committed as typed",steps:[{compose:"ご",hold:1},{commit:"ご"}],expect:"ご"},
+ // Chinese: pinyin is shown as Latin text, a candidate commits Chinese characters, punctuation commits with no composition.
+ {name:"Chinese pinyin candidate",steps:[{compose:"n",hold:1},{compose:"ni",hold:1},{compose:"ni h",hold:1},{compose:"ni hao",hold:1},{commit:"你好"}],expect:"你好"},
+ {name:"Chinese punctuation without a composition",steps:[{commit:"，"}],expect:"，"},
+ {name:"Chinese phrase after a cancelled pinyin",steps:[{compose:"shi",hold:1},{compose:""},{compose:"shi jie",hold:1},{commit:"世界"}],expect:"世界"},
+ // Portuguese: a dead key shows the accent alone, the vowel then commits the accented letter; a dead key plus space commits the accent.
+ {name:"Portuguese acute accent",steps:[{compose:"´",hold:1},{commit:"á"}],expect:"á"},
+ {name:"Portuguese tilde",steps:[{compose:"˜",hold:1},{commit:"ã"}],expect:"ã"},
+ {name:"Portuguese cedilla and a bare accent",steps:[{compose:"´",hold:1},{commit:"ç"},{compose:"´",hold:1},{commit:"´"}],expect:"ç´"},
+ // Already finished text: no composition at all.
+ {name:"Arabic (right to left)",steps:[{commit:"سلام"}],expect:"سلام"},
+ {name:"Thai with combining marks",steps:[{commit:"สวัสดี"}],expect:"สวัสดี"},
+ {name:"Hindi with a conjunct",steps:[{commit:"नमस्ते"}],expect:"नमस्ते"},
+ {name:"Characters outside the Basic Multilingual Plane",steps:[{compose:"𠮷",hold:1},{commit:"𠮷"},{commit:"😀"}],expect:"𠮷😀"},
+ // A long unconverted Japanese clause: the preview follows it all the way, and the commit replaces it.
+ {name:"A long Japanese composition",steps:[{compose:"あ".repeat(200),hold:1},{commit:"亜".repeat(200)}],expect:"亜".repeat(200)},
+];
+test("text typed in Japanese, Chinese, Portuguese and other writing systems reaches the product exactly once and in order",{timeout:180000},async()=>{
+ await withViewer(async({ime,eventually,view,product})=>{
+  let accumulated="";
+  for(const language of LANGUAGES){
+   let preview="";
+   for(const step of language.steps){
+    if(step.commit!==undefined){await commit(ime,step.commit);preview="";accumulated+=step.commit;}
+    else{await compose(ime,step.compose);preview=step.compose;}
+    if(step.hold)await eventually(accumulated+preview,language.name+": the preview is shown while it is composed");
+   }
+   await eventually(accumulated,language.name+": the committed text is there exactly once");
+  }
+  await view.waitForTimeout(600);
+  await eventually(accumulated,"nothing arrives late or twice");
+  // Ordinary typing still works around all of it.
+  await view.keyboard.type("-7");
+  await eventually(accumulated+"-7","plain typing continues after every composition");
+ });
+});
