@@ -503,6 +503,35 @@ test("a restore whose identity read threw names what kind of failure it was",asy
  }
 });
 
+// Measured on a real DP: the identity proof ran while the page was still navigating and threw "Execution context was
+// destroyed", so a valid saved sign-in was refused as proof_navigated. The page now settles before the proof, and a proof
+// that failed only because the page navigated is made again, a few times and never for any other failure. Every attempt is a
+// whole proof of the same account; nothing is accepted that the proof does not confirm.
+test("a restore whose page was still navigating settles and proves again, a bounded number of times, and only for that",async()=>{
+ const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
+ const navigated=()=>new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation");
+ const run=async(failures,failure=navigated)=>{
+  const order=[];let proofs=0;
+  const outcomes=[];
+  const {binding,page}=fixture({createAdapter:null,effectGate:createEffectGate(),
+   createSessionAuth:()=>({humanIdentity:async()=>{order.push("proof");proofs++;if(proofs<=failures)throw failure();return good;},identity:async()=>good,logout:async()=>({})})});
+  page.waitForLoadState=async()=>{order.push("settle");};
+  try{return {ok:await binding.restoreSession(),reason:binding.restoreFailure(),order,proofs:()=>proofs};}finally{await binding.dispose();}
+ };
+ const twice=await run(2);
+ assert.equal(twice.ok,true,"a page that stopped navigating is proved and accepted");
+ assert.equal(twice.reason,null);
+ assert.deepEqual(twice.order,["settle","proof","settle","proof","settle","proof"],"the page settles before every proof");
+ const always=await run(99);
+ assert.equal(always.ok,false);
+ assert.equal(always.reason,"proof_navigated");
+ assert.equal(always.proofs(),3,"the proof is made three times at most");
+ const other=await run(99,()=>new Error("secret token abc"));
+ assert.equal(other.ok,false);
+ assert.equal(other.reason,"proof_error");
+ assert.equal(other.proofs(),1,"a failure that is not a navigation is not made again");
+});
+
 test("a restore whose hand-back is refused names the hand-back step",async()=>{
  const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
  const cases=[

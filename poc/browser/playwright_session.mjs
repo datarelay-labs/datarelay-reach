@@ -542,7 +542,18 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       if(!quiet)return refuse("sign_in_form");
     }
-    if(!await humanReady(page,reason=>{restoreRefusal=reason;}))return restoreRefusal===null?refuse("not_ready"):false;
+    // A native page can still be navigating when the proof first runs (an application redirect after load), which destroys the
+    // proof's execution context. The page settles before each proof, and a proof that failed only for that reason is made
+    // again, at most three times; any other failure ends the restore at once. Each attempt is a whole proof of the account.
+    const settle=()=>Promise.resolve().then(()=>page.waitForLoadState("networkidle",{timeout:3000})).catch(()=>{});
+    let ready=false;
+    for(let attempt=1;attempt<=3;attempt++){
+      restoreRefusal=null;
+      if(!generic)await settle();
+      ready=await humanReady(page,reason=>{restoreRefusal=reason;});
+      if(ready||restoreRefusal!=="proof_navigated")break;
+    }
+    if(!ready)return restoreRefusal===null?refuse("not_ready"):false;
     return await returnControl(page)||refuse(handbackRefusal??"handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
