@@ -908,9 +908,32 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
    // Prefer smaller and deeper targets when the remaining item budget is tight.
    const area=({item:{box}})=>box.width*box.height;
    generics.sort((left,right)=>area(left)-area(right)||right.item.depth-left.item.depth);
+   const nativeCount=items.length;
    for(const {item,selected} of generics){
      if(!append(item,selected))break;
      itemEntries.set(item,byFrame.get(selected.frame));
+   }
+   // Which of them fit is decided above; where they are listed follows the screen, so a toolbar at the top is read before the
+   // controls under it instead of after all of them. A clickable element goes before the first native control that is lower on
+   // the screen; the native controls keep their order, and clickable elements that land at the same place keep the order above.
+   if(items.length>nativeCount){
+     const placed=items.splice(nativeCount);
+     const lead=items.findIndex(item=>!item.credential);
+     const natives=items.splice(lead===-1?items.length:lead);
+     const lower=(item,other)=>{
+       const row=Math.floor(item.box.y/16),otherRow=Math.floor(other.box.y/16);
+       return row<otherRow||row===otherRow&&item.box.x<other.box.x;
+     };
+     const anchored=placed.map(item=>{
+       const at=natives.findIndex(native=>lower(item,native));
+       return {item,at:at===-1?natives.length:at};
+     }).sort((left,right)=>left.at-right.at);
+     let next=0;
+     natives.forEach((native,index)=>{
+       while(next<anchored.length&&anchored[next].at<=index)items.push(anchored[next++].item);
+       items.push(native);
+     });
+     while(next<anchored.length)items.push(anchored[next++].item);
    }
    const discard=result=>{
      release({refs});
