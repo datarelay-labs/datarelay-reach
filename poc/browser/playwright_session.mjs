@@ -4,6 +4,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {createBrowserFileTransfer} from "./file_transfer.mjs";
 import {createSessionArtifacts,originalDownloadLimit} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createDialogControl} from "./dialog_control.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
@@ -457,7 +458,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(navigation.has(candidate))return navigation.get(candidate).ui;
     const verify=tabs?async()=>({authenticated:phase==="AI"&&(publicContext?!candidate.isClosed():onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {captureAllowed,artifacts,transfer,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
+     {dialogs:policyProfile==="universal"?createDialogControl(candidate):null,captureAllowed,artifacts,transfer,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
      ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
      approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
      downloadBrowserOriginal:policyProfile==="universal"&&spool&&context?downloadBrowserOriginal:null,

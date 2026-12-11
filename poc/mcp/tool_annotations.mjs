@@ -43,6 +43,8 @@ export const toolAnnotations=Object.freeze({
  // Operate the real page or session: a click or fill can submit, delete or send; closing ends a session.
  browser_act_ref:entry("Operate an element",false,true,false,true),
  browser_act_point:entry("Operate a point on the page",false,true,false,true),
+ // Accepting a confirm can submit or delete what the page asked about; status only reads.
+ browser_dialog:entry("Answer a page dialog",false,true,false,true),
  browser_batch:entry("Run page steps",false,true,false,true),
  browser_click:entry("Click a reviewed control",false,true,false,true),
  browser_keypress:entry("Send a reviewed key",false,true,false,true),

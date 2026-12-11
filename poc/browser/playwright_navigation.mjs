@@ -6,6 +6,7 @@ import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
+import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
@@ -68,7 +69,7 @@ function bindTarget({target,results,complete}){
 // for a named target: the scope is searched directly instead.
 const observationUndecided=new Set(["no_observation","partial_observation","observation_truncated"]);
 const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target"]);
-const refusedBeforeDispatch=new Set(["INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS"]);
+const refusedBeforeDispatch=new Set(["INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS","DIALOG_PENDING"]);
 // true only when the step is known to have dispatched, false only when it is known not to have, otherwise unknown, so
 // that nobody repeats a write that may have happened.
 function dispatchMarker(op,result){
@@ -79,6 +80,8 @@ function dispatchMarker(op,result){
 }
 export {dispatchMarker};
 function recoveryHint(op,reason,dispatched){
+  if(reason==="DIALOG_PENDING")return "A page dialog is waiting. Answer it with browser_dialog (accept or dismiss, by dialog_id) before any other call."+
+    (dispatched===true?" The step that opened it was dispatched; its outcome is known once the dialog is answered.":" The step was not dispatched.");
   if(!dispatchingOps.has(op))return "No change was made by the failed step. Observe again or wait longer, then retry the remaining steps.";
   if(reason==="TARGET_AMBIGUOUS"||reason==="TARGET_NOT_FOUND")
     return "Nothing was dispatched for the failed step. Pick a candidate and call browser_act_ref with the revision and ref shown, or observe again and name the control more exactly.";
@@ -149,8 +152,10 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
   const universal=policyProfile==="universal";
+  // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
+  // wait for the caller, alert and beforeunload are accepted and reported. Without one the browser's own default applies.
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");
@@ -273,6 +278,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     busy=true;
     try{
       const ready=await authorized();
+      // A waiting dialog stops the page, so every command says so at once instead of hanging behind it.
+      if(dialogs&&ready){
+        const waiting=dialogs.current();
+        if(waiting)return {status:"DIALOG_PENDING",data:{dialog:waiting}};
+        await dialogs.quiesce();
+      }
       if(publicContext){
         const current=publicWebUrl(page.url()),site=current&&registeredOrigin(current.origin);
         if(site&&!allowNavigationRecovery)return {status:"AUTH_REQUIRED",registered_site_id:site};
@@ -287,11 +298,22 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
       const prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
-      let result=await action();
+      let result;
+      if(dialogs){
+        // The action stalls behind a dialog it opened; the dialog ends the wait and is returned to the caller.
+        const raced=await dialogs.guard(action());
+        result=raced.dialog?{status:"OK",data:{outcome:"DISPATCHED",dialog:raced.dialog,outcome_facts:{dialog_pending:true}}}:raced.value;
+        const told=dialogs.take();
+        if(told.length)result={...result,data:{...result.data,dialogs:told}};
+      }else result=await action();
       if(publicContext){
         const outcome=publicNavigation();
         if(outcome)return outcome;
       }
+      // The page is stopped behind the dialog: reading it for downloads, new pages or a sign-in form would only stall, and
+      // a check that cannot read the page closes the call. Only the dialog's own text is returned; the session was checked
+      // before the action, and the next command, once the dialog is answered, runs every check.
+      if(result.data?.dialog)return await authorized()?result:{status:"AUTH_REQUIRED"};
       if(mark!==undefined){
         if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
         const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
@@ -1390,14 +1412,26 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const entry=universal?{op:step.op,...result,executed:true,...marker}:{op:step.op,...result};
         results.push(entry);
         if(step.op==="observe"&&!Object.hasOwn(step.args,"cursor")&&step.args.view!=="target")complete.add(entry);
-        const reason=result.status!=="OK"?result.status:step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
+        const reason=result.status!=="OK"?result.status:result.data?.dialog?"DIALOG_PENDING":step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
         if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
           ...(universal?{not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched)}:{}),results}};
       }
       return {status:"OK",data:{complete:true,results}};
     }finally{batchReservation=null;}
   }
+  // Answers or reads the dialogs of this page. The dialog_id is only known to this page's session.
+  async function dialogTool(input){
+    const request=parseDialogInput(input);
+    if(!request)return {status:"INVALID_INPUT"};
+    const generation=clientGeneration;
+    try{if((await verify()).authenticated!==true||generation!==clientGeneration)return {status:"AUTH_REQUIRED"};}
+    catch{return {status:"AUTH_REQUIRED"};}
+    if(!dialogs)return {status:"DIALOG_UNAVAILABLE"};
+    if(request.action==="status")return {status:"OK",data:dialogs.status()};
+    return dialogs.respond(request.action,request.dialog_id,request.text);
+  }
   return Object.freeze({
+    ...(universal?{dialog:dialogTool}:{}),
     ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,...objectTool,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))

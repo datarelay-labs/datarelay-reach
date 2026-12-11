@@ -342,7 +342,7 @@ test("browser input schema and navigation validator match the measured different
 
 const baseNames = [
   "auth_status", "authenticate", "browser_snapshot", "browser_observe", "browser_inspect_ref",
-  "browser_act_ref", "browser_act_point", "browser_navigate", "browser_ready", "browser_preview",
+  "browser_act_ref", "browser_act_point", "browser_navigate", "browser_ready", "browser_dialog", "browser_preview",
   "browser_scroll", "browser_capture", "browser_batch", "artifact_list", "file_put"
 ];
 const siteNames = ["site_list", "site_add", "site_update", "site_remove", "site_login", "site_close", "site_request_control"];
@@ -353,7 +353,7 @@ const reviewedPrimaryNames = [
   "browser_navigate", "browser_ready", "browser_inspect_object", "browser_search_events",
   "browser_count_events", "browser_preview_query", "browser_preview", "browser_post_install_audit",
   "browser_click", "browser_select", "browser_hover", "browser_wait", "browser_fill", "browser_search",
-  "browser_keypress", "browser_scroll", "browser_capture", "browser_batch", "browser_act_point",
+  "browser_keypress", "browser_scroll", "browser_capture", "browser_batch", "browser_act_point", "browser_dialog",
   "artifact_list", "file_put", ...siteNames
 ];
 
