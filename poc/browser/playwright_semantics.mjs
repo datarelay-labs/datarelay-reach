@@ -770,7 +770,14 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
      }
      return jobs;
    };
-   async function project(nodes,entry,depth=0,viewportLocator=null){
+   const resolveControl=async(locator,selector)=>{
+     const handle=await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null);
+     if(!handle)return null;
+     const same=await handle.evaluate((element,path)=>element.matches(path),selector).catch(()=>false);
+     if(!same)void handle.dispose().catch(()=>{});
+     return same?handle:null;
+   };
+   async function project(nodes,entry,depth=0,viewportLocator=null,viewportSelector=null){
      if(!Array.isArray(nodes))return;
      for(const node of nodes){
        if(!plain(node))continue;
@@ -807,12 +814,15 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
          const candidate=eligible&&!seen.has(key);
          if((generic||roles.has(role))&&(view!=="interactive"||actionable)){
            const ariaLocator=validRef?refLocator(ref,frame):null;
-           const locator=viewportLocator&&ariaLocator?viewportLocator.and(ariaLocator):ariaLocator;
+           const locator=ariaLocator;
            // A selector resolution on a dense document costs tens of milliseconds, a read on a resolved
            // element handle almost nothing. The dense viewport projection therefore resolves each node once
            // and reads it through that handle, which is also the handle a retained reference pins. The
            // bound keeps a busy page from holding the projection beyond its own timeout.
-           const handle=viewportLocator&&locator?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
+           // The reference alone finds the element at a fixed cost; intersecting it with the control's selector costs more
+           // the larger the document is. The element found is then checked against that selector, so it is still the control
+           // the snapshot was taken of and not one of its descendants.
+           const handle=viewportLocator&&locator?await resolveControl(locator,viewportSelector):null;
            let retained=false;
            let budgetCut=false;
            const readOnce=async(fn,arg,kind)=>{
@@ -892,7 +902,7 @@ export function createSemanticObserver(page,approvedFrame=null,universal=false,f
        const locator=page.locator(selector);
        const nodes=await locator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
          .catch(()=>[]);
-       await project(nodes,top,0,locator);
+       await project(nodes,top,0,locator,selector);
        if(exhausted)break;
      }
      snapshotMs=Math.ceil(performance.now()-started);

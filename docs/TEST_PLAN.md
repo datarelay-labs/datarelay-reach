@@ -80,6 +80,9 @@ Ten distinct member identities (separate OAuth members and separate native sessi
 | T13 | Follow-up compatibility: other applications and real external-IdP SSO. |
 | T14 | Core and adapter separation: browser core modules do not import adapter modules; no product URL or label catalog in core. |
 
+## Independent audit confirmation checks (2026-12-11)
+Real-Chromium fixture tests registered in `poc/browser` `test:fixture`: `dialog_control.fixture.test.mjs` and `dialog_mcp.fixture.test.mjs` (D1: alert and beforeunload reported, confirm and prompt answered only explicitly, timeout, duplicate and foreign ids, batch stop, no wait behind a dialog); `generic_order.fixture.test.mjs` (D4: toolbar on the first page, 11/11 clickable elements once, native order and references kept); `dense_snapshot_serial.fixture.test.mjs` (D3: one control snapshot at a time, controls inside controls, references usable, no selector intersection). `session_restore.fixture.test.mjs` and `session_persistence_wiring.test.mjs` cover the D2 storage counts. Measurement tool: `bench_observe_stages.mjs` (wall p50/p95, bytes, per-stage call counts on a shared fixture, `FILLER`, `BELOW` and `DENSE_THRESHOLD` variables); same fixture, alternating before and after runs.
+
 ## Legacy regression identifiers
 tests.yaml and test names use earlier identifiers. Mapping: UB01, UB02 → T05; UB03, UB12, UB13, UB14 → T03; UB04 → T06; UB05, G05 → T07; UB06, UB15, A07 → T08 and the real client mission; UB07, V05, A08 → T10; UB08 → A-DP; UB09 → T14; UB10 → T08; UB11, G01 → T04; G02, G03 → T05; A01–A05 → T05, T06; A06 → T07; V01–V04 → T03 (viewer). Identifiers are kept in test names; this table is the only place they are interpreted.
 

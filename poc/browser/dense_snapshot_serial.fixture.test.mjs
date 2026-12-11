@@ -87,3 +87,23 @@ test("D3 a reference from the dense projection still resolves",{timeout:120000},
  });
 });
 
+// D3 (changed) The handle of a control used to be found by intersecting the control's selector with its reference over the whole
+// document, which costs more the larger the document is (16 ms per control at 6,000 nodes, 38 ms at 24,000, against 10 and 12 ms
+// by the reference alone). The reference alone finds the element and the element is then checked against the selector.
+test("D3 a control's handle is found by its reference and checked against its selector, not by intersecting the two",{timeout:120000},async()=>{
+ await withPage(async tab=>{
+  const prototype=Object.getPrototypeOf(tab.locator("html"));
+  const original=prototype.and;
+  let intersections=0;
+  prototype.and=function(...args){intersections++;return original.apply(this,args);};
+  try{
+   const pages=await observeAll(navigation(tab));
+   assert.equal(pages[0].reason,"viewport_scope");
+   const names=pages.flatMap(data=>data.items).map(item=>item.name??item.text).filter(Boolean);
+   assert.ok(names.length>60,"controls found: "+names.length);
+   for(const prefix of ["Inner button ","Inner link "])
+    for(let index=0;index<6;index++)assert.equal(names.filter(name=>name===prefix+index).length,1,prefix+index);
+   assert.equal(intersections,0,"selector intersections: "+intersections);
+  }finally{prototype.and=original;}
+ });
+});

@@ -14,7 +14,7 @@ import {denseOrigin,denseObservationHtml} from "./observe_fixture_page.mjs";
 
 const N=Number(process.argv[2]??20),OUT=process.argv[3];
 // FILLER=<inert nodes> and DENSE_THRESHOLD=<dom nodes above which the viewport-scoped path is used> change the fixture and the path under test.
-const FILLER=Number(process.env.FILLER??6000),DENSE_THRESHOLD=process.env.DENSE_THRESHOLD===undefined?undefined:Number(process.env.DENSE_THRESHOLD);
+const FILLER=Number(process.env.FILLER??6000),BELOW=Number(process.env.BELOW??0),DENSE_THRESHOLD=process.env.DENSE_THRESHOLD===undefined?undefined:Number(process.env.DENSE_THRESHOLD);
 const stages=new Map();
 let recording=false;
 const stage=(name)=>{let entry=stages.get(name);if(!entry)stages.set(name,entry={calls:0,ms:0});return entry;};
@@ -50,7 +50,7 @@ function wrap(target,name,kind=name){
 const browser=await chromium.launch({headless:true,chromiumSandbox:true});
 try{
  const page=await browser.newPage({viewport:{width:1200,height:800}});
- await page.route(denseOrigin+"/**",route=>route.fulfill({contentType:"text/html",body:denseObservationHtml({filler:FILLER})}));
+ await page.route(denseOrigin+"/**",route=>route.fulfill({contentType:"text/html",body:denseObservationHtml({filler:FILLER,below:BELOW})}));
  await page.goto(denseOrigin+"/dense");
  const locatorPrototype=Object.getPrototypeOf(page.locator("body"));
  const framePrototype=Object.getPrototypeOf(page.mainFrame());
@@ -65,7 +65,7 @@ try{
  const ui=createBrowserNavigation(page,denseOrigin,async()=>({authenticated:true}),
    {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,
     ...(DENSE_THRESHOLD===undefined?{}:{denseNodeThreshold:DENSE_THRESHOLD})});
- const report={n:N,filler:FILLER,dense_threshold:DENSE_THRESHOLD??"default",fixture:{nodes:await page.evaluate(()=>document.getElementsByTagName("*").length)},views:{}};
+ const report={n:N,filler:FILLER,below:BELOW,dense_threshold:DENSE_THRESHOLD??"default",fixture:{nodes:await page.evaluate(()=>document.getElementsByTagName("*").length)},views:{}};
  for(const view of ["overview","compact","interactive"]){
   await ui.observe({view});
   const wall=[],bytes=[];
