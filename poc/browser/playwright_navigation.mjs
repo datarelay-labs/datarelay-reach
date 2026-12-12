@@ -155,7 +155,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
   const universal=policyProfile==="universal";
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
-  // wait for the caller, alert and beforeunload are accepted and reported. Without one the browser's own default applies.
+  // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const reviewedProduct=!universal&&!!product;
   const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
   if(!product&&!effectGate)throw Error("Generic browser effect gate required");

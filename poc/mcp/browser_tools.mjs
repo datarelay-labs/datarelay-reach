@@ -129,7 +129,7 @@ const tools=[
  ["ready","Check visible witnesses and wait for a quiet period (quiet_ms) within wait_ms. Returns readiness, matched witnesses, busy regions, and elapsed time.",model({
    target,witnesses,wait_ms:{type:"integer",minimum:0,maximum:5000},
    quiet_ms:quietMs},["target","witnesses","wait_ms"])],
- ["dialog","Read or answer a JavaScript dialog of the page. A confirm or prompt waits for you: the action that opened it returns data.dialog, and every other call returns DIALOG_PENDING until you accept or dismiss it with its dialog_id (text answers a prompt). An unanswered dialog is dismissed after 30 s. status lists the waiting and recent dialogs. An alert or beforeunload is accepted automatically and listed in data.dialogs.",
+ ["dialog","Read or answer a JavaScript dialog of the page. A confirm or prompt waits for you: the action that opened it returns data.dialog, and every other call returns DIALOG_PENDING until you accept or dismiss it with its dialog_id (text answers a prompt). An unanswered dialog is dismissed after 30 s. status lists the waiting and recent dialogs. An alert is accepted automatically and listed in data.dialogs. While you hold the page, a beforeunload (the page asks before it is left) waits like a confirm: accept leaves the page and loses its unsaved changes, dismiss stays.",
    {...model({action:choice("accept","dismiss","status"),dialog_id:{type:"string",format:"uuid"},text:{type:"string",maxLength:1000}},["action"]),
     if:{properties:{action:{const:"status"}}},then:{properties:{dialog_id:false,text:false}},else:{required:["dialog_id"]}}],
  ["preview","View an image of the current browser viewport as rendered by the browser.",model()],

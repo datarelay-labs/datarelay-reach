@@ -194,3 +194,59 @@ test("maximum-size staging uses ordered disk chunks and supplies a native path",
    assert.equal(metadata.sha256,params.sha256);
  }finally{attachment.release();}
 });
+
+// AL-07: whatever ends a binding (new grant or re-authentication clears it; logout, revoke and close end it) removes the bytes
+// the AI staged or downloaded, from memory and from the spool directory, and the old ids read as unavailable.
+test("clearing or closing the store removes every staged file from the spool and the old ids stop resolving",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const spool=await createFileSpool(root);
+ const store=createSessionArtifacts({origin:"https://example.test",verify:async()=>({authenticated:true}),spool});
+ t.after(()=>store.close());
+ const stage=async name=>{
+  const bytes=Buffer.from(name+"-"+randomUUID());
+  const result=await store.put({upload_id:randomUUID(),name,mime_type:"application/octet-stream",total_bytes:bytes.length,
+    sha256:createHash("sha256").update(bytes).digest("hex"),offset:0,data_base64:bytes.toString("base64")});
+  assert.equal(result.status,"OK",JSON.stringify(result));
+  return result.data;
+ };
+ const staged=async()=>(await readdir(spool.directory)).filter(entry=>entry!==".isoc-owner"&&entry!=="browser");
+ const first=await stage("one.bin"),second=await stage("two.bin");
+ assert.equal((await staged()).length,2,"each staged file has a directory in the spool");
+ assert.equal((await store.read(first.id)).status,"OK");
+ store.clear();
+ assert.deepEqual(await staged(),[],"clear (grant replacement, re-authentication) leaves nothing on disk");
+ for(const id of [first.id,second.id])assert.equal((await store.read(id)).status,"NOT_OBSERVED","an id from before the clear no longer resolves");
+ assert.equal((await store.list()).data.artifacts.length,0);
+ // The store keeps working after a clear, and close (logout, revoke, browser close) removes what was staged since.
+ const third=await stage("three.bin");
+ assert.equal((await staged()).length,1);
+ assert.equal((await store.read(third.id)).status,"OK");
+ store.close();
+ assert.deepEqual(await staged(),[],"close leaves nothing on disk");
+ assert.equal((await store.read(third.id)).status,"AUTH_REQUIRED","a closed store answers nothing");
+});
+
+test("a file that is still being attached is removed when the last attachment ends, not left in the spool",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"isoc-test-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const spool=await createFileSpool(root);
+ const store=createSessionArtifacts({origin:"https://example.test",verify:async()=>({authenticated:true}),spool});
+ t.after(()=>store.close());
+ const total=48*1024*1024,chunk=Buffer.alloc(512*1024,0x5a);
+ const hash=createHash("sha256");
+ for(let offset=0;offset<total;offset+=chunk.length)hash.update(chunk);
+ const params={upload_id:randomUUID(),name:"attached.bin",mime_type:"application/octet-stream",total_bytes:total,
+   sha256:hash.digest("hex"),data_base64:chunk.toString("base64")};
+ let put;
+ for(let offset=0;offset<total;offset+=chunk.length){put=await store.put({...params,offset});assert.equal(put.status,"OK");}
+ const attachment=await store.attachments([put.data.id]);
+ assert.equal(attachment.status,"OK",JSON.stringify(attachment).slice(0,200));
+ const staged=async()=>(await readdir(spool.directory)).filter(entry=>entry!==".isoc-owner"&&entry!=="browser");
+ assert.equal((await staged()).length,1);
+ store.clear();
+ assert.equal((await staged()).length,1,"the file stays only while the attachment still uses it");
+ assert.equal((await store.read(put.data.id)).status,"NOT_OBSERVED","but its id no longer resolves");
+ attachment.release();
+ assert.deepEqual(await staged(),[],"and it is removed when the attachment ends");
+});

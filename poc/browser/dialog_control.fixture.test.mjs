@@ -8,8 +8,9 @@ import {createDialogControl} from "./dialog_control.mjs";
 
 // D1 JavaScript dialogs. A page dialog stops the page's script and every browser command that needs the page, so a
 // dialog the caller cannot see makes the next call hang. The contract pinned here, against a real browser:
-// - alert and beforeunload are accepted at once (alert has nothing to decide; accepting beforeunload keeps the
-//   navigation the caller asked for) and the caller is told what was said;
+// - alert is accepted at once (it has nothing to decide) and the caller is told what was said; beforeunload is accepted the
+//   same way unless the session holds it (the AI phase), in which case it is asked like a confirm, because leaving may lose
+//   the user's unsaved changes;
 // - confirm and prompt are never decided on the caller's behalf: the action that opened one returns at once with
 //   the dialog, and only an explicit accept or dismiss answers it;
 // - while a dialog is waiting every other call says so at once instead of hanging;
@@ -39,8 +40,8 @@ async function withSession(path,options,body){
  try{
   const open=async()=>{
    const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-   const {dialogTimeoutMs,...rest}=options;
-   const dialogs=createDialogControl(page,dialogTimeoutMs===undefined?{}:{timeoutMs:dialogTimeoutMs});
+   const {dialogTimeoutMs,holdBeforeUnload,...rest}=options;
+   const dialogs=createDialogControl(page,{...(dialogTimeoutMs===undefined?{}:{timeoutMs:dialogTimeoutMs}),...(holdBeforeUnload?{holdBeforeUnload}:{})});
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),dialogs,...rest});
    await page.goto(origin+path);
    return {page,ui};
@@ -174,6 +175,91 @@ test("D1 a beforeunload prompt keeps the navigation and is reported",{timeout:60
   assert.equal(new URL(page.url()).pathname,"/plain");
   const status=await ui.dialog({action:"status"});
   assert.equal(status.data.pending,null);
+  assert.deepEqual(status.data.recent.map(({type,state})=>({type,state})),[{type:"beforeunload",state:"auto_accepted"}]);
+ });
+});
+
+// While the AI holds the page, a beforeunload prompt is a decision about the user's unsaved work, so it is asked, not accepted.
+const dirtyAndLeave=async(ui,origin)=>{
+ const edit=await press(ui,"Edit");
+ assert.equal(edit.result.status,"OK",JSON.stringify(edit.result));
+ return ui.navigate({surface:"page",path:"/plain"});
+};
+
+test("D1 an AI navigation away from a page with unsaved changes asks, and stays when dismissed",{timeout:60000},async()=>{
+ await withSession("/dirty",{holdBeforeUnload:()=>true},async({page,origin,ui})=>{
+  const started=performance.now();
+  const left=await dirtyAndLeave(ui,origin);
+  assert.ok(performance.now()-started<8000,"the navigation must not wait for the prompt");
+  assert.equal(left.status,"OK",JSON.stringify(left));
+  assert.equal(left.data.dialog.type,"beforeunload");
+  assert.equal(left.data.dialog.state,"pending");
+  assert.equal(left.data.dialogs,undefined,"a prompt that waits is not also reported as accepted");
+  assert.equal(new URL(page.url()).pathname,"/dirty","the page has not been left");
+  const waiting=await ui.observe({view:"overview"});
+  assert.equal(waiting.status,"DIALOG_PENDING");
+  const stayed=await ui.dialog({action:"dismiss",dialog_id:left.data.dialog.dialog_id});
+  assert.equal(stayed.status,"OK",JSON.stringify(stayed));
+  assert.equal(stayed.data.dialog.state,"dismissed");
+  assert.equal(new URL(page.url()).pathname,"/dirty");
+  assert.equal(await page.evaluate(()=>typeof window.onbeforeunload),"function","the unsaved state is still there");
+  assert.equal((await ui.observe({view:"overview"})).status,"OK");
+ });
+});
+
+test("D1 accepting the beforeunload prompt leaves the page",{timeout:60000},async()=>{
+ await withSession("/dirty",{holdBeforeUnload:()=>true},async({page,origin,ui})=>{
+  const left=await dirtyAndLeave(ui,origin);
+  assert.equal(left.data.dialog.type,"beforeunload");
+  const answered=await ui.dialog({action:"accept",dialog_id:left.data.dialog.dialog_id});
+  assert.equal(answered.status,"OK",JSON.stringify(answered));
+  assert.equal(answered.data.dialog.state,"accepted");
+  await page.waitForURL("**/plain",{timeout:10000});
+  assert.equal((await ui.observe({view:"overview"})).status,"OK");
+ });
+});
+
+test("D1 an unanswered beforeunload prompt stays on the page and says so",{timeout:60000},async()=>{
+ await withSession("/dirty",{dialogTimeoutMs:400,holdBeforeUnload:()=>true},async({page,origin,ui})=>{
+  const left=await dirtyAndLeave(ui,origin);
+  assert.equal(left.data.dialog.type,"beforeunload");
+  await new Promise(resolve=>setTimeout(resolve,1200));
+  const status=await ui.dialog({action:"status"});
+  assert.equal(status.data.pending,null);
+  assert.equal(status.data.recent[0].state,"timed_out_dismissed");
+  assert.equal(new URL(page.url()).pathname,"/dirty");
+  assert.equal((await ui.observe({view:"overview"})).status,"OK");
+ });
+});
+
+test("D1 while a beforeunload waits another navigation is refused at once, and text is not accepted for it",{timeout:60000},async()=>{
+ await withSession("/dirty",{holdBeforeUnload:()=>true},async({page,origin,ui})=>{
+  const left=await dirtyAndLeave(ui,origin);
+  const id=left.data.dialog.dialog_id;
+  const started=performance.now();
+  const again=await ui.navigate({surface:"page",path:"/plain"});
+  assert.ok(performance.now()-started<3000);
+  assert.equal(again.status,"DIALOG_PENDING");
+  assert.equal(again.data.dialog.dialog_id,id);
+  assert.equal((await ui.dialog({action:"accept",dialog_id:id,text:"x"})).status,"INVALID_INPUT");
+  assert.equal((await ui.dialog({action:"status"})).data.pending.dialog_id,id,"the refused answer left it waiting");
+  assert.equal((await ui.dialog({action:"dismiss",dialog_id:id})).status,"OK");
+  assert.equal(new URL(page.url()).pathname,"/dirty");
+  // After the answer the next navigation asks again.
+  const once=await ui.navigate({surface:"page",path:"/plain"});
+  assert.equal(once.data.dialog.type,"beforeunload");
+  assert.notEqual(once.data.dialog.dialog_id,id);
+ });
+});
+
+test("D1 the hold follows the phase: released, the same prompt is accepted and reported as before",{timeout:60000},async()=>{
+ let hold=true;
+ await withSession("/dirty",{holdBeforeUnload:()=>hold},async({page,origin,ui})=>{
+  await press(ui,"Edit");
+  hold=false;
+  await page.goto(origin+"/plain",{timeout:15000});
+  assert.equal(new URL(page.url()).pathname,"/plain");
+  const status=await ui.dialog({action:"status"});
   assert.deepEqual(status.data.recent.map(({type,state})=>({type,state})),[{type:"beforeunload",state:"auto_accepted"}]);
  });
 });

@@ -5,8 +5,10 @@ import {randomUUID} from "node:crypto";
 // A page that opens a dialog stops its script and every browser command that needs the page, so a dialog the caller
 // cannot see makes the next call hang. This owner of the page's "dialog" event therefore decides, for each kind,
 // whether the caller has anything to decide:
-// - alert has nothing to decide and beforeunload is accepted so that the navigation the caller asked for happens;
-//   both are recorded and reported, never silent;
+// - alert has nothing to decide, so it is accepted, recorded and reported, never silent;
+// - beforeunload is accepted too, so that the navigation the caller asked for happens, unless the owner of the page holds it
+//   (holdBeforeUnload): while the AI drives the page, leaving may throw away the user's unsaved work, so it is asked like a
+//   confirm: accept leaves, dismiss stays, and a prompt nobody answers stays on the page;
 // - confirm and prompt change what the page does next, so they wait for an explicit accept or dismiss; the action
 //   that opened one returns at once with the dialog (guard), and a dialog nobody answers is dismissed after
 //   timeoutMs, which is the cancel the page would have seen without any caller.
@@ -14,7 +16,7 @@ import {randomUUID} from "node:crypto";
 const messageLimit=500,recentLimit=8,inputLimit=1000;
 const clip=value=>typeof value==="string"?value.slice(0,messageLimit):"";
 
-export function createDialogControl(page,{timeoutMs=30000}={}){
+export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>false}={}){
  const recent=[],unreported=[],waiters=new Set();
  let pending=null,detached=null;
  const view=record=>({dialog_id:record.dialog_id,type:record.type,message:record.message,state:record.state,
@@ -35,7 +37,7 @@ export function createDialogControl(page,{timeoutMs=30000}={}){
   const type=dialog.type();
   const record={dialog_id:randomUUID(),type,message:clip(dialog.message()),state:"pending",
     default_value:type==="prompt"?clip(dialog.defaultValue()):undefined};
-  if(type==="alert"||type==="beforeunload"){
+  if(type==="alert"||(type==="beforeunload"&&!holdBeforeUnload())){
    remember(record,"auto_accepted");
    unreported.push(view(record));
    unreported.splice(0,Math.max(0,unreported.length-recentLimit));
