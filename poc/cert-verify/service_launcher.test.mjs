@@ -41,7 +41,8 @@ test("service launcher builds the member channel from the roster and stops clean
   const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
   assert.equal(f.state.opened,1);
   const channel=f.state.channel;
-  assert.equal(channel.idleTtlMs,30*60*1000);
+  assert.equal(channel.idleTtlMs,4*60*60*1000);
+  assert.equal(channel.memberIdleTtlMs,24*60*60*1000);
   assert.equal(channel.sessionTtlMs,null);
   assert.equal(typeof channel.identify,"function");
   assert.equal(typeof channel.router,"function");

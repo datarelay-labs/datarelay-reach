@@ -113,7 +113,7 @@ test("everything that ended a grant before the restart still ends it",{timeout:6
    if(how==="revoke member")await one.gateway.revokeMember("alice");
    if(how==="logout of the connector"){await status(await fetch(one.base+"/revoke",one.form({client_id:client.client_id,token:tokens.access_token})));}
    await one.gateway.close();
-   if(how==="idle limit")w.clock.now+=3601000;
+   if(how==="idle limit")w.clock.now+=25*3600*1000;
    if(how==="member removed")w.fingerprints.alice=undefined;
    if(how==="invitation changed")w.fingerprints.alice="c".repeat(64);
    const two=await w.boot();
@@ -249,7 +249,7 @@ test("a stored grant waiting its turn is not dropped from the file because anoth
  }finally{await w.finish();}
 });
 
-test("two stored grants of one member bring back only one",{timeout:30000},async()=>{
+test("two stored grants of one member are both restored",{timeout:30000},async()=>{
  const w=await world();
  try{
   const one=await w.boot();
@@ -263,9 +263,9 @@ test("two stored grants of one member bring back only one",{timeout:30000},async
   await store.save({...snapshot,grants:[...snapshot.grants,twin],refresh:[...snapshot.refresh,fake]});
   const before=w.history.approvals.length;
   await w.boot();
-  assert.equal(w.history.approvals.length-before,1,"one rehydration for the member");
+  assert.equal(w.history.approvals.length-before,2,"both connections are rehydrated");
   const after=(await store.load()).snapshot;
-  assert.equal(after.grants.length,1);
+  assert.equal(after.grants.length,2);
  }finally{await w.finish();}
 });
 
@@ -293,7 +293,7 @@ test("a grant that expires while another one is being restored is not brought ba
   await one.gateway.close();
   // Alice's restore takes the whole approval timeout; by then Bob's stored grant has lapsed.
   w.behaviour.approve="hang-alice";
-  w.behaviour.onApprove=member=>{if(member==="alice")w.clock.now+=2*3600*1000;};
+  w.behaviour.onApprove=member=>{if(member==="alice")w.clock.now+=25*3600*1000;};
   const two=await w.boot({gateway:{approvalTimeoutMs:300,nativeLoginWaitMs:200}});
   assert.equal(w.history.allocations-w.history.disposed,0,"no native entry or lease is left behind");
   assert.equal(await status(await w.refresh(two,client,bob.refresh_token)),400);
@@ -343,7 +343,7 @@ test("a grant that lapses while its own restore is running ends and releases wha
   const client=await w.register(one);
   const alice=await w.authorize(one,client,"alice");
   await one.gateway.close();
-  w.behaviour.onApprove=()=>{w.clock.now+=2*3600*1000;};
+  w.behaviour.onApprove=()=>{w.clock.now+=25*3600*1000;};
   w.behaviour.approveDelay=1500;
   const two=await w.boot({gateway:{approvalTimeoutMs:5000,nativeLoginWaitMs:200}});
   assert.equal(w.history.allocations-w.history.disposed,0,"no native entry or lease is left behind");
@@ -469,7 +469,7 @@ test("repeated restarts leave no slot or lease behind, and a restart after the i
    assert.equal(open(),0,"no lease is left after the restart "+round);
   }
   // Past the idle limit nothing is brought back and nothing is allocated.
-  w.clock.now+=2*3600*1000;
+  w.clock.now+=25*3600*1000;
   const allocations=w.history.allocations;
   const late=await w.boot();
   assert.equal(w.history.allocations,allocations,"an expired grant allocates nothing");

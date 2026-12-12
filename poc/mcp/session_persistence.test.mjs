@@ -6,6 +6,7 @@ import "./session_persistence_wiring.test.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";
+import {createMemberChannel,hashInvitation} from "./member_channel.mjs";
 import {openRemoteGateway} from "./remote_gateway.mjs";
 const resource="https://fixture.invalid/mcp",origin=new URL(resource).origin,redirect="https://client.invalid/callback";
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -30,18 +31,19 @@ async function harness(options={}){
  const client=await reg.json();
  const form=body=>({method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(body)});
  // One complete connection of a member: consent, the same-tab flight, then the token exchange.
- async function authorize(member){
+ async function authorize(member,{memberCookie="m="+member,expectedStatus=200}={}){
   const verifier=randomBytes(32).toString("base64url");
   const args={client_id:client.client_id,redirect_uri:redirect,response_type:"code",code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256",resource,state:"s"};
-  const page=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:"m="+member}});
-  assert.equal(page.status,200);
+  const page=await fetch(base+"/authorize?"+new URLSearchParams(args),{redirect:"manual",headers:{Cookie:memberCookie}});
+  assert.equal(page.status,expectedStatus);
+  if(expectedStatus!==200){await page.body.cancel();return null;}
   const request=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
-  const post=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m="+member,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision:"approve"})});
+  const post=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:memberCookie,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request,decision:"approve"})});
   const cookie=post.headers.getSetCookie().find(value=>value.startsWith("__Host-isoc_oauth_return="))?.split(";")[0];
   await post.body.cancel();
   let location=null;
   for(let attempt=0;attempt<300&&!location;attempt++){
-   const next=await fetch(base+"/authorize?continue=1",{redirect:"manual",headers:{Cookie:["m="+member,cookie].join("; ")}});
+   const next=await fetch(base+"/authorize?continue=1",{redirect:"manual",headers:{Cookie:[memberCookie,cookie].join("; ")}});
    if(next.status===302&&next.headers.get("location").startsWith(redirect))location=new URL(next.headers.get("location"));
    await next.body.cancel();
    if(!location)await pause(20);
@@ -64,12 +66,13 @@ async function harness(options={}){
   return sid;
  };
  const list=async(token,sid,id)=>{const r=await mcp(token,{jsonrpc:"2.0",id,method:"tools/list"},sid);const status=r.status;await r.body.cancel();return status;};
- const expire=()=>{now+=3601000;};
+ const advance=hours=>{now+=hours*3600*1000;};
+ const expire=()=>advance(25);
  const revoke=token=>fetch(base+"/revoke",form({client_id:client.client_id,token})).then(async response=>{
   assert.equal(response.status,200);
   await response.body.cancel();
  });
- return {gateway,state,base,client,authorize,refresh,mcp,initialize,list,expire,revoke};
+ return {gateway,state,base,client,authorize,refresh,mcp,initialize,list,advance,expire,revoke};
 }
 
 test("refresh, parallel calls and a lost refresh response keep one MCP session and one DP session",{timeout:30000},async()=>{
@@ -232,7 +235,7 @@ test("a request that needs an MCP session says why it was refused, with fixed vo
 
 test("a kept DP session is taken over only by its own member and only for the same DP target",{timeout:30000},async()=>{
  const keys={};
- const h=await harness({adoptionKey:member=>keys[member]??"target-one"});
+ const h=await harness({maxConnectionsPerMember:1,adoptionKey:member=>keys[member]??"target-one"});
  try{
   const first=await h.authorize("alice");
   h.expire();
@@ -297,6 +300,7 @@ test("UB14 explicit OAuth revocation destroys the retained browser and ends its 
 test("UB14 the replacement grant owns the surviving sites and the former grant cannot reach them",{timeout:30000},async()=>{
  let sites,disposed=0;
  const h=await harness({
+  maxConnectionsPerMember:1,
   adoptionKey:()=>JSON.stringify([false,"https://primary.invalid","pin","fixture-account"]),
   siteConsentRouter:controller=>{sites=controller;return (_req,_res,next)=>next();},
   matchSiteProfile:(member,profile)=>member==="alice"&&profile.origin==="https://keep.invalid"
@@ -335,4 +339,63 @@ test("UB14 the replacement grant owns the surviving sites and the former grant c
   await h.revoke(replacement.refresh_token);
   await until(()=>disposed===2&&h.state.disposed===1,"every revoked site closes");
  }finally{await h.gateway.close();}
+});
+
+test("C14 three same-member grants stay usable and the fourth replaces only the least recently used",async()=>{
+ const events=[],removed=[];
+ const h=await harness({maxSessions:4,adoptionKey:()=>null,onDiagnostic:event=>events.push(event),
+  sessionPersistence:{store:{}},revokeSessionState:async member=>{removed.push(member);}});
+ try{
+  const connect=async member=>{
+   const tokens=await h.authorize(member);
+   return {...tokens,sid:await h.initialize(tokens.access_token)};
+  };
+  const use=async (connection,id,expected=200)=>{
+   const response=await h.mcp(connection.access_token,{jsonrpc:"2.0",id,method:"tools/call",
+    params:{name:"auth_status",arguments:{}}},connection.sid);
+   assert.equal(response.status,expected);
+   if(expected===200)assert.ok((await response.json()).result);
+   else await response.body.cancel();
+  };
+  const a=await connect("alice"),b=await connect("alice"),c=await connect("alice"),bob=await connect("bob");
+  await use(b,2);
+  await use(a,3);
+  const foreign=await h.list(bob.access_token,a.sid,4);
+  assert.ok(foreign===400||foreign===404);
+  const d=await connect("alice");
+  await use(c,5,401);
+  assert.equal((await h.refresh(c.refresh_token)).status,400);
+  assert.ok(events.some(event=>event.reason==="ended_replaced"));
+  await use(a,6);await use(b,7);await use(d,8);
+  assert.equal(await h.gateway.revokeMember("alice"),3);
+  await use(a,9,401);await use(b,10,401);await use(d,11,401);
+  assert.ok(removed.length&&removed.every(member=>member==="alice"));
+  await use(bob,12);
+ }finally{await h.gateway.close();}
+});
+
+test("C14 a 23-hour Reach sign-in can adopt a native session, and 25 idle hours requires Reach sign-in",async()=>{
+ let now=Date.now();
+ const invitation="a".repeat(40);
+ const channel=createMemberChannel({origin,members:[{id:"alice",codeHash:hashInvitation(invitation)}],
+  dpPolicy:{validate:async()=>null},loginTtlMs:60000,maxSessions:3,clock:()=>now});
+ const events=[];
+ const h=await harness({maxConnectionsPerMember:1,nativeLoginRouter:channel.router,
+  consentIdentify:channel.identify,adoptionKey:()=>null,onDiagnostic:event=>events.push(event)});
+ try{
+  const login=await fetch(h.base+"/native-login/member/session",{method:"POST",redirect:"manual",
+   headers:{Origin:origin},body:new URLSearchParams({member:"alice",code:invitation})});
+  assert.equal(login.status,303);
+  const memberCookie=login.headers.getSetCookie()[0].split(";")[0];
+  await login.body.cancel();
+  await h.authorize("alice",{memberCookie});
+  now+=23*3600*1000;
+  const second=await h.authorize("alice",{memberCookie});
+  assert.ok(second.access_token);
+  assert.equal(h.state.allocations,1);
+  assert.ok(events.some(event=>event.reason==="native_adopted"));
+  now+=25*3600*1000;
+  await h.authorize("alice",{memberCookie,expectedStatus:401});
+  assert.equal(h.state.allocations,1);
+ }finally{await h.gateway.close();await channel.close();}
 });

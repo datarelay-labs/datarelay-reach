@@ -251,7 +251,7 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  return Object.freeze({runtime,shutdown});
 }
 
-export async function startServiceLauncher({configPath,membersPath,sourceRevision,stateDirectory=process.env.STATE_DIRECTORY||dirname(membersPath),loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=30*60*1000,
+export async function startServiceLauncher({configPath,membersPath,sourceRevision,stateDirectory=process.env.STATE_DIRECTORY||dirname(membersPath),loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=4*60*60*1000,
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
@@ -263,7 +263,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  try{
   const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
-  ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.idleTtlMs??idleTtlMs,
+  ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.siteIdleTtlMs??idleTtlMs,memberIdleTtlMs:config.memberIdleTtlMs,
    maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:true,siteConsentEnabled:true,registryDirectory:join(stateDirectory,"registered-sites")});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;

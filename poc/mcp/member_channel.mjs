@@ -63,11 +63,11 @@ function keyForProfile(profile){
  return profile?JSON.stringify([profile.generic===true,profile.origin,profile.pin,profile.account,...(profile.site_id?[profile.site_id,profile.connectAddress,profile.source]:[])]):null;
 }
 
-export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=30*60*1000,captureSurfaces=[],
-  genericEnabled=false,siteConsentEnabled=false,registryDirectory=null,consoleTtlMs=15*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
+export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=4*60*60*1000,captureSurfaces=[],
+  genericEnabled=false,siteConsentEnabled=false,registryDirectory=null,consoleTtlMs,memberIdleTtlMs=consoleTtlMs??24*60*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||((genericEnabled||siteConsentEnabled)&&typeof dpPolicy.validateSite!=="function")||
-    ![loginTtlMs,idleTtlMs,consoleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
+    ![loginTtlMs,idleTtlMs,memberIdleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>64||
     ![maxConsolesPerMember,maxPendingPerMember,maxFailures].every(value=>Number.isSafeInteger(value)&&value>0&&value<=64)||
     typeof clock!=="function"||!Array.isArray(captureSurfaces)||captureSurfaces.length>16||
@@ -82,7 +82,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  const state=new Map([...roster.keys()].map(id=>[id,{profile:null,validating:false,failures:0,lockedUntil:0}]));
  const consoles=new Map();   // session key -> {member, expires}
  const pending=new Map();    // link key -> {member,url,expires,signal,cancel}
- const leases=new Map();     // member -> lease
+ const leases=new Map();     // admission key -> lease
  let unknownFailures=0,unknownLockedUntil=0,closed=false;
 
  const sweep=()=>{
@@ -98,12 +98,21 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   }
   return null;
  }
+ function setConsoleCookie(res,token,ttl){
+  res.append("Set-Cookie",COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.floor(ttl/1000));
+ }
  function session(req){
   sweep();
   const value=cookieValue(req);
   if(closed||typeof value!=="string"||!/^[A-Za-z0-9_-]{43}$/u.test(value))return null;
   const key=digest(value).toString("hex");
-  return consoles.has(key)?{key,member:consoles.get(key).member}:null;
+  const entry=consoles.get(key);
+  if(!entry)return null;
+  if(req.res&&!req.res.headersSent){
+   entry.expires=clock()+memberIdleTtlMs;
+   setConsoleCookie(req.res,value,memberIdleTtlMs);
+  }
+  return {key,member:entry.member};
  }
  function headers(res,poll=false){
   res.set({"Cache-Control":"no-store","Referrer-Policy":"same-origin","X-Content-Type-Options":"nosniff",
@@ -197,9 +206,9 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const own=[...consoles.values()].filter(entry=>entry.member===body.member).length;
   if(own>=maxConsolesPerMember)return res.sendStatus(429);
   const token=randomBytes(32).toString("base64url");
-  consoles.set(digest(token).toString("hex"),{member:body.member,expires:now+consoleTtlMs});
+  consoles.set(digest(token).toString("hex"),{member:body.member,expires:now+memberIdleTtlMs});
   headers(res);
-  res.append("Set-Cookie",COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.floor(consoleTtlMs/1000));
+  setConsoleCookie(res,token,memberIdleTtlMs);
   return res.redirect(303,validNext(body.next)?body.next:PREFIX+"/"+returnQuery(body.resume));
  });
  router.post("/target",express.urlencoded({extended:false,limit:"2kb",parameterLimit:4}),async(req,res)=>{
@@ -261,9 +270,16 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
     '<h1>Site action unavailable</h1><p>'+esc(result?.status??"CONNECT_VIA_ASSISTANT")+'</p><a href="'+PREFIX+'/">Return to sites</a>',409);
   });
  }
- router.post("/logout",(req,res)=>{
-  const current=session(req);
-  if(current)consoles.delete(current.key);
+ router.post("/logout",async(req,res)=>{
+  const current=session({headers:req.headers});
+  if(current){
+   for(const [key,entry] of consoles)if(entry.member===current.member)consoles.delete(key);
+   for(const [key,entry] of pending)if(entry.member===current.member)remove(key);
+   try{
+    if(workingSites)await workingSites.revokeMember(current.member);
+    else await persistence?.store.removeMember(current.member);
+   }catch{return res.sendStatus(500);}
+  }
   headers(res);
   res.append("Set-Cookie",COOKIE+"=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
   return res.redirect(303,PREFIX+"/");
@@ -289,7 +305,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   ...(registry?{registry,registryDirectory,attachSessionPersistence:value=>{persistence=value;},
     revokeSessionState:member=>persistence?.store.removeMember(member),attachWorkingSites:sites=>{workingSites=sites;}}:{}),
   resolveDestination:dpPolicy.resolveDestination,
-  router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,signInPath:PREFIX+"/",
+  router:outer,loginTtlMs,sessionTtlMs,idleTtlMs,memberIdleTtlMs,signInPath:PREFIX+"/",
   identify:req=>session(req)?.member??null,
   // The newest live trusted-login link of this member, for the same-tab continuation of an approved connection.
   loginLink:member=>{sweep();return [...pending.values()].filter(entry=>entry.member===member&&!entry.signal.aborted).at(-1)?.url??null;},
@@ -341,10 +357,11 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    if(closed||typeof member!=="string"||!state.has(member))return null;
    const mine=state.get(member);
    const profile=mine.profile;
-   if((!registry&&!profile)||leases.has(member)||leases.size>=maxSessions)return null;
+   const key=registry?Symbol(member):member;
+   if((!registry&&!profile)||leases.has(key)||leases.size>=maxSessions)return null;
    let released=false;
-   const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(member)===lease)leases.delete(member);}});
-   leases.set(member,lease);                    // reserved before any await: pending counts as capacity
+   const lease=Object.freeze({release:()=>{if(released)return;released=true;if(leases.get(key)===lease)leases.delete(key);}});
+   leases.set(key,lease);                    // reserved before any await: pending counts as capacity
    if(registry)return {connectionOnly:true,owner:member,release:lease.release};
    try{
     const fresh=await (profile.generic?dpPolicy.validateSite(profile.address):dpPolicy.validate(profile.address));

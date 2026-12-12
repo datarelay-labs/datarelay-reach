@@ -77,7 +77,7 @@ test("each member signs in with their own invitation; there is no shared secret"
   assert.equal(await channel.authorizeOwner(asRequest(cookieOf(ok))),"alice");
   assert.equal(channel.identify(asRequest(cookieOf(ok))),"alice");
   assert.equal(channel.identify({headers:{}}),null);
-  assert.equal(channel.idleTtlMs,30*60*1000);assert.equal(channel.signInPath,"/native-login/member/");
+  assert.equal(channel.idleTtlMs,4*60*60*1000);assert.equal(channel.signInPath,"/native-login/member/");
   assert.equal(channel.identify(asRequest("__Host-isoc_member="+"x".repeat(43))),null);
  }finally{await web.close();}
 });
@@ -194,7 +194,7 @@ test("login links are listed only to the member they belong to",async()=>{
  }finally{await web.close();}
 });
 
-test("sign-out and expiry end a member's console but not their running binding",async()=>{
+test("sign-out ends the local console and expiry rejects its cookie",async()=>{
  const {channel,advance}=build({consoleTtlMs:5000}),web=await serve(channel.router);
  try{
   const cookie=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
@@ -456,4 +456,27 @@ test("UB12 member console reviews and confirms the app origin through the pendin
  const retry=new URL((await post({action:"start"})).headers.location).searchParams.get("request");
  assert.equal((await post({action:"decline",request:retry})).status,200);
  assert.ok(workspace.list().every(site=>site.phase==="closed"));
+});
+
+test("C14 signing out clears every member console and revokes the member through the gateway",async t=>{
+ const {mkdtemp,rm}=await import("node:fs/promises");
+ const {tmpdir}=await import("node:os");
+ const {join}=await import("node:path");
+ const registryDirectory=await mkdtemp(join(tmpdir(),"reach-signout-"));
+ t.after(()=>rm(registryDirectory,{recursive:true,force:true}));
+ const {channel}=build({registryDirectory}),web=await serve(channel.router),revoked=[];
+ t.after(async()=>{await web.close();await channel.close();});
+ channel.attachWorkingSites({revokeMember:async id=>{revoked.push(id);}});
+ const alice=cookieOf(await signIn(web,"alice",code("a")));
+ const otherAlice=cookieOf(await signIn(web,"alice",code("a")));
+ const bob=cookieOf(await signIn(web,"bob",code("b")));
+ const a=await channel.admit({},{member:"alice"}),b=await channel.admit({},{member:"alice"});
+ assert.ok(a?.connectionOnly&&b?.connectionOnly);
+ const out=await web.call("POST","/native-login/member/logout",{headers:{Origin:origin,Cookie:alice}});
+ assert.equal(out.status,303);
+ assert.deepEqual(revoked,["alice"]);
+ assert.equal(channel.identify(asRequest(alice)),null);
+ assert.equal(channel.identify(asRequest(otherAlice)),null);
+ assert.equal(channel.identify(asRequest(bob)),"bob");
+ a.release();b.release();
 });

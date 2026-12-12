@@ -739,3 +739,49 @@ test("logout submitted while activation loads state removes the restored session
  assert.ok((await workspace.registered.activate(id)).login_url);
  assert.equal(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").at(-1).reason,"LOGOUT");
 });
+
+test("same-member connection handoff closes the old browser before restoring the saved sign-in",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ const siteOwners=new Map();
+ let live=0,peak=0,restores=0;
+ const prepareRegistered=async({restoreState,onRestoreResult})=>{
+   assert.equal(restoreState.cookies[0].value,secret);
+   const binding=fake("ai");
+   restores++;
+   peak=Math.max(peak,++live);
+   await onRestoreResult({outcome:"RESTORED"});
+   return {...binding,dispose:async()=>{await binding.dispose();live--;}};
+ };
+ const a=f.build({siteOwners,prepareRegistered});
+ const b=f.build({owner:"second-connection",siteOwners,prepareRegistered});
+ const bob=f.build({owner:"bob-connection",member:"bob",siteOwners,prepareRegistered});
+ try{
+   assert.equal((await a.registered.activate(f.first.site_id)).auth_state,"ready");
+   assert.equal((await bob.registered.activate(f.first.site_id)).status,"SITE_UNAVAILABLE");
+   assert.equal((await b.registered.activate(f.first.site_id)).auth_state,"ready");
+   assert.equal(a.resolve(f.first.site_id,undefined,false),null);
+   assert.equal(restores,2);
+   assert.equal(peak,1);
+ }finally{await Promise.all([a.close(),b.close(),bob.close()]);}
+});
+
+test("same-member handoff can carry a transient sign-in when state files are disabled",async t=>{
+ const f=await setup(t);
+ const siteOwners=new Map();
+ const a=f.build({siteOwners,sessionPersistence:null});
+ const binding=fake();
+ let disposed=false;
+ const b=f.build({owner:"second-connection",siteOwners,sessionPersistence:null,prepareRegistered:async({restoreState,onRestoreResult})=>{
+   assert.equal(disposed,true);
+   assert.equal(restoreState.cookies[0].value,secret);
+   await onRestoreResult({outcome:"RESTORED"});
+   return fake("ai");
+ }});
+ try{
+   const started=await begin(f,a,f.first,{...binding,dispose:async()=>{await binding.dispose();disposed=true;}});
+   assert.equal(await started.handBack(),true);
+   assert.equal((await b.registered.activate(f.first.site_id)).auth_state,"ready");
+   assert.deepEqual(await f.files(),[]);
+ }finally{await Promise.all([a.close(),b.close()]);}
+});

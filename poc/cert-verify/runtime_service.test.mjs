@@ -37,7 +37,10 @@ test("a service controller makes consent member-bound and its approval sees the 
   const nonce=(await page.text()).match(/name="request" value="([A-Za-z0-9_-]{43})"/)[1];
   const done=await fetch(base+"/authorize",{method:"POST",redirect:"manual",headers:{Origin:origin,Cookie:"m=alice","Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({request:nonce,decision:"approve"})});
   assert.equal(done.status,302);assert.equal(new URL(done.headers.get("location")).searchParams.get("error"),"access_denied");await done.body.cancel();
-  assert.deepEqual(seen,[{member:"alice"}]);
+  assert.equal(seen.length,1);
+  assert.deepEqual(Object.keys(seen[0]).sort(),["current","member"]);
+  assert.equal(seen[0].member,"alice");
+  assert.equal(seen[0].current(),false);
  }finally{await service.close();}
  await assert.rejects(openNativeRuntime({resource,redirects,controller:{...controller,consentIdentify:"x"}}),error=>error.code==="TRUSTED_LOGIN_CONTROLLER_REQUIRED");
 });

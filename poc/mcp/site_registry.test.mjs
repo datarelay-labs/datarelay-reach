@@ -256,7 +256,11 @@ test("Member Console resumes OAuth without selecting a registered site",async t=
  assert.equal(empty.connectionOnly,true);
  assert.equal(empty.owner,"alice");
  assert.equal(empty.origin,undefined);
- assert.equal(await channel.admit(null,{member:"alice"}),null);
+ // Owner decision 2026-12-12: a member may hold concurrent connections; the gateway enforces the per-member cap.
+ const second=await channel.admit(null,{member:"alice"});
+ assert.equal(second.connectionOnly,true);
+ assert.equal(second.owner,"alice");
+ second.release();
  empty.release();
  const first=await request("/member/target",{genericOrigin:"https://first.example",resume},cookie);
  assert.equal(first.location,"/authorize?resume="+resume);

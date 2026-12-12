@@ -516,7 +516,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       return lifecycle.nativeClosed("revoked");
     },
     ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureState,storageUsage}:{}),dispose,
-    ...(beforeIdleClose?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
+    ...(!publicContext?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;
     await dispose();

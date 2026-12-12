@@ -71,7 +71,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const origin="https://127.0.0.1:"+frontPort;
  const redirect="https://client.example.invalid/callback";
  const callbackHost=new URL(redirect).hostname;
- const config={version:1,mode:"central",resource:origin+"/mcp",redirects:[redirect],port:gatewayPort,maxSessions:10,rustProfile:"debug"};
+ const config={version:1,mode:"central",resource:origin+"/mcp",redirects:[redirect],port:gatewayPort,maxSessions:10,...(genericTarget?{maxConnectionsPerMember:1}:{}),rustProfile:"debug"};
  const readiness=await playwrightDeploymentPreflight(config);
  if(!readiness.prerequisites_ready){
   assert.notEqual(process.env.ISOC_POLICY_FIXTURE_REQUIRED,"1",JSON.stringify(readiness));

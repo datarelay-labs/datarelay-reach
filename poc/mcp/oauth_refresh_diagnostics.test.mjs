@@ -38,7 +38,7 @@ test("a refresh token the provider never issued is reported as unknown",{timeout
 test("a refresh after the idle limit names the expired grant",{timeout:10000},async()=>{
  const c=await connect();
  try{
-  c.advance(3601);
+  c.advance(25*3600);
   await c.e.sweep();
   await assert.rejects(c.rotate(c.first.refresh_token));
   assert.deepEqual(reasons(c),["ended_expired"]);

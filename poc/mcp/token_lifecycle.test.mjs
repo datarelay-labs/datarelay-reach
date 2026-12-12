@@ -96,7 +96,7 @@ test("a request already in flight on the previous access token still succeeds fo
 });
 
 test("regular sequential refreshes keep one connection alive past the first hour, within an absolute limit",{timeout:15000},async()=>{
- const c=await connect();
+ const c=await connect({grantTtlSeconds:3600});
  try{
   let token=c.first;
   for(let step=0;step<10;step++){
@@ -116,7 +116,7 @@ test("regular sequential refreshes keep one connection alive past the first hour
 });
 
 test("the grant has an absolute lifetime no refresh can extend",{timeout:15000},async()=>{
- const c=await connect({maxGrantLifetimeSeconds:7200});
+ const c=await connect({grantTtlSeconds:3600,maxGrantLifetimeSeconds:7200});
  try{
   let token=c.first,rejected=false;
   for(let step=0;step<40&&!rejected;step++){
@@ -177,4 +177,22 @@ test("after many rotations a recently spent refresh token still revokes the gran
   await assert.rejects(c.rotate(previous.refresh_token));
   assert.deepEqual(c.state.revoked,[{id:c.owner,reason:"replay"}]);
  }finally{await c.e.close();}
+});
+
+test("default grants expire after 24 idle hours or 48 hours from issue",async()=>{
+ const hour=3600;
+ const active=await connect();
+ try{
+  active.advance(23*hour);
+  let tokens=await active.rotate(active.first.refresh_token);
+  active.advance(23*hour);
+  tokens=await active.rotate(tokens.refresh_token);
+  active.advance(2*hour+1);
+  await assert.rejects(active.rotate(tokens.refresh_token));
+ }finally{await active.e.close();}
+ const idle=await connect();
+ try{
+  idle.advance(25*hour);
+  await assert.rejects(idle.rotate(idle.first.refresh_token));
+ }finally{await idle.e.close();}
 });

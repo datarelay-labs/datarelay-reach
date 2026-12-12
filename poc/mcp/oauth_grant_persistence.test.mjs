@@ -125,7 +125,7 @@ test("idle lifetime and absolute lifetime still apply across a restart",{timeout
   const client=idle.register(a);
   const first=await idle.login(a,client);
   await a.e.close();
-  idle.advance(3601);
+  idle.advance(25*3600);
   b=await idle.boot();
   assert.equal(b.restored.grants,0,"an idle grant is not brought back");
   await assert.rejects(idle.rotate(b,client,first.refresh_token));

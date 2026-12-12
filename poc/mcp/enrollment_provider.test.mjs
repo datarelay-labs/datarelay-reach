@@ -76,7 +76,7 @@ test("SDK OAuth enrollment requires operator approval and enforces PKCE, binding
    const final=await auth(),code3=new URL(final.headers.get("location")).searchParams.get("code");
    const finalResponse=await post("/token",{...exchange,code:code3});assert.equal(finalResponse.status,200);
    const lastGrant=await finalResponse.json(),owner3=await e.authorizeToken(lastGrant.access_token);
-   offset+=3601000;await e.sweep();
+   offset+=25*3600*1000;await e.sweep();
    assert.equal(await e.authorizeToken(lastGrant.access_token),null);assert.deepEqual(revoked,[owner,owner2,owner3]);
  }finally{await client?.close().catch(()=>{});await e.close();await http?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });

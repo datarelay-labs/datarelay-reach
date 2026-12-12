@@ -15,7 +15,7 @@ function resourceUrl(s){
  return u.href;
 }
 const MAX_SPENT_PER_GRANT=4096,MAX_STORED_SPENT_PER_GRANT=64;
-export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=3600,maxGrantLifetimeSeconds=28800,approvalTimeoutMs=60000,validationTimeoutMs=15000,store=null,persistGrant=()=>true,grantExtra=null,saveTimeoutMs=10000}={}){
+export function createEnrollmentProvider({resource,allowedRedirects=[],clientMetadata={},onDiagnostic=null,approve,onRevoke=async()=>{},onAbandon=async()=>{},validateGrant=async()=>true,clock=()=>Date.now(),allowReplacement=false,maxGrants=4,refreshRetryMs=60000,accessGraceSeconds=30,grantTtlSeconds=86400,maxGrantLifetimeSeconds=172800,approvalTimeoutMs=60000,validationTimeoutMs=15000,store=null,persistGrant=()=>true,grantExtra=null,saveTimeoutMs=10000}={}){
  const target=resourceUrl(resource);
  if(store!==null&&(typeof store?.save!=="function"||typeof store.load!=="function"||typeof store.clear!=="function")||typeof persistGrant!=="function"||(grantExtra!==null&&typeof grantExtra!=="function")||typeof allowReplacement!=="boolean"||typeof approve!=="function"||typeof onRevoke!=="function"||typeof onAbandon!=="function"||typeof validateGrant!=="function"||!Number.isSafeInteger(maxGrants)||maxGrants<1||maxGrants>20||
  !Number.isSafeInteger(approvalTimeoutMs)||approvalTimeoutMs<1||approvalTimeoutMs>300000||!Number.isSafeInteger(validationTimeoutMs)||validationTimeoutMs<1||validationTimeoutMs>120000||
@@ -108,6 +108,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    return {grants:grants.size,list};
  }
  const pendingControllers=new Map(),pendingClients=new Map(),exchangeFlights=new Map(),refreshFlights=new Map();
+ let grantUsage=0;
  const now=()=>Math.floor(clock()/1000);
  // Reclaim idle dynamic registrations without evicting a client that
  // still owns a pending authorization, code, exchange or grant.
@@ -161,6 +162,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
  }
  function issue(g){
    // The grant slides with every successful issue, bounded by its absolute lifetime.
+   g.lastUsed=++grantUsage;
    g.expires=Math.min(g.hard,now()+grantTtlSeconds);
    const a=secret(),r=secret(),expires=Math.min(now()+600,g.expires);
    access.set(digest(a),{owner:g.id,client:g.client,expires});
@@ -304,6 +306,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
      if(closed||!opaque(k))throw new InvalidTokenError("Invalid access token");
      const v=access.get(digest(k)),g=v&&grants.get(v.owner);
      if(!v||!g||g.invalidated===true||v.expires<=now()||g.expires<=now())throw new InvalidTokenError("Invalid access token");
+     g.lastUsed=++grantUsage;
      return {token:k,clientId:v.client,scopes:[SCOPE],expiresAt:v.expires,resource:new URL(target),extra:{connection_id:g.id}};
    },
    async revokeToken(c,request){
@@ -315,6 +318,7 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
  const timer=setInterval(()=>{void reap().catch(()=>{});},1000);timer.unref();
  return Object.freeze({
   restore,
+  grantUsage:id=>grants.get(id)?.lastUsed??0,
   hasGrant:id=>{
    const grant=grants.get(id);
    return !closed&&!!grant&&grant.invalidated!==true&&grant.expires>now();

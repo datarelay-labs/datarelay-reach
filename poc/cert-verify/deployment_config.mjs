@@ -18,8 +18,10 @@ const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
 function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","maxSitesPerConnection","maxActiveSitesPerConnection","sessionState","oauthGrants"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
- if((Object.hasOwn(raw,"idleTtlMs")&&(!Number.isSafeInteger(raw.idleTtlMs)||raw.idleTtlMs<1||raw.idleTtlMs>2147483647))||
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","sessionState","oauthGrants"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(["idleTtlMs","memberIdleTtlMs","siteIdleTtlMs"].some(key=>Object.hasOwn(raw,key)&&
+    (!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>2147483647))||
+    (Object.hasOwn(raw,"maxConnectionsPerMember")&&(!Number.isSafeInteger(raw.maxConnectionsPerMember)||raw.maxConnectionsPerMember<1||raw.maxConnectionsPerMember>20))||
     (["maxSitesPerConnection","maxActiveSitesPerConnection"].some(key=>Object.hasOwn(raw,key)&&(!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>20)))||
     (Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
     !Number.isSafeInteger(raw.port)||raw.port<1024||raw.port>65535||
@@ -43,10 +45,13 @@ export function validateDeploymentConfig(raw){
  const {enabled:grantsEnabled=false,directory:grantsDirectory}=grants;
  if(typeof grantsEnabled!=="boolean"||(grantsEnabled&&raw.mode!=="central")||
     (grantsDirectory!==undefined&&(typeof grantsDirectory!=="string"||!isAbsolute(grantsDirectory)||/[\x00-\x1f\x7f]/u.test(grantsDirectory))))throw invalid();
+ const siteIdleTtlMs=raw.siteIdleTtlMs??raw.idleTtlMs;
  const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
  const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
  return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
-   ...(Object.hasOwn(raw,"idleTtlMs")?{idleTtlMs:raw.idleTtlMs}:{}),
+   ...(Object.hasOwn(raw,"memberIdleTtlMs")?{memberIdleTtlMs:raw.memberIdleTtlMs}:{}),
+   ...(siteIdleTtlMs===undefined?{}:{siteIdleTtlMs}),
+   ...(Object.hasOwn(raw,"maxConnectionsPerMember")?{maxConnectionsPerMember:raw.maxConnectionsPerMember}:{}),
    ...Object.fromEntries(["maxSitesPerConnection","maxActiveSitesPerConnection"].filter(key=>Object.hasOwn(raw,key)).map(key=>[key,raw[key]]))});
 }
 export async function readDeploymentConfig(path){
@@ -121,8 +126,8 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
  return openPlaywrightRuntime({sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
-     ...(c.idleTtlMs===undefined?{}:{idleTtlMs:c.idleTtlMs})},
-   maxSitesPerConnection:c.maxSitesPerConnection,maxActiveSitesPerConnection:c.maxActiveSitesPerConnection,
+     idleTtlMs:c.siteIdleTtlMs??ownerChannel?.idleTtlMs},
+   maxConnectionsPerMember:c.maxConnectionsPerMember,maxSitesPerConnection:c.maxSitesPerConnection,maxActiveSitesPerConnection:c.maxActiveSitesPerConnection,
    onDiagnostic,browserOperationTimeoutMs,rustProfile:c.rustProfile,browserConsent:true,
    // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.
    approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000),

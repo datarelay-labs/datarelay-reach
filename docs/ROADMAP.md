@@ -2,6 +2,8 @@
 
 Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTER R20-D01–D10. One ACTIVE Issue #2 and PR #92. Technical basis is DESIGN; per-stage implementation units are in CODEX_IMPLEMENTATION; defects are in AUDIT_REMEDIATION; cases, metrics and thresholds are in TEST_PLAN. Stages are executed as bundles inside Issue #2; no per-finding Issue or Work Packet.
 
+- Owner decision 2026-12-12: concurrent connections per member, grant 24h idle / 48h max, member sign-in 24h idle, site browser 4h idle
+
 ## O-12 — Direct Native RDP replacement (owner decision 2026-12-12)
 
 Supersedes optional-provider evaluation and BR06 deferral. Directly replace the old RDP architecture; no interim Guacamole development, dual providers or fallback. The sole main implementer finishes the current coherent Web stability unit and continues existing Rev20 Web acceptance and this replacement in roadmap order. Independent RDP PoC is evidence only.

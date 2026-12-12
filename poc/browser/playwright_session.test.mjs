@@ -678,3 +678,28 @@ test("original file streaming keeps the marked response private and refuses trun
    }
  }
 });
+
+test("C14 a four-hour idle site saves its sign-in before closing",async t=>{
+ t.mock.timers.enable({apis:["setTimeout","Date"],now:Date.now()});
+ const hour=60*60*1000;
+ const cookie={name:"sid",value:"fixture",domain:"fixture.invalid",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"};
+ let saved=null;
+ const {binding,state}=fixture({sessionTtlMs:null,idleTtlMs:4*hour,
+   context:{storageState:async()=>({cookies:[cookie],origins:[]})},
+   beforeIdleClose:async handle=>{saved=await handle.captureState();return !!saved;}});
+ try{
+   assert.equal(await binding.returnControl(),true);
+   t.mock.timers.tick(4*hour-60000);
+   assert.equal(state.closed,0);
+   assert.equal(saved,null);
+   const closed=once(state.notifications,"cleanup");
+   t.mock.timers.tick(60001);
+   await closed;
+   assert.deepEqual(saved,{cookies:[cookie],origins:[]});
+   assert.equal(state.closed,1);
+   assert.equal(state.auth,true);
+   const restored=fixture({sessionTtlMs:null,idleTtlMs:4*hour});
+   try{assert.equal(await restored.binding.restoreSession(),true);}
+   finally{await restored.binding.dispose();}
+ }finally{await binding.dispose();}
+});
