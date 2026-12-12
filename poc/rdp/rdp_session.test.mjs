@@ -222,7 +222,6 @@ test("projects only fixed worker failure codes during pre-authentication", async
   for (const code of ["ADDRESS_REQUIRED", "CONNECT_FAILED", "CONNECT_TIMEOUT",
     "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]) {
     const {session} = fixture({ready: false, send() {
-      session.onWorkerMessage({type: "error", code: "SECRET-MARKER"});
       session.onWorkerMessage({type: "error", code});
       session.onWorkerMessage({type: "status", state: "auth_required"});
     }});
@@ -249,3 +248,65 @@ test("connection-time literals skip DNS and closure during DNS prevents a late w
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(closing.sent, []);
 });
+
+const authRequired = {type: "status", state: "auth_required"};
+
+for (const {name, actions, expected, events} of [
+  {name: "session close while connecting", actions: ["close"], expected: "CONNECT_FAILED", events: ["connect_aborted"]},
+  {name: "worker close while connecting", actions: ["exit"], expected: "CONNECT_FAILED", events: ["connect_aborted"]},
+  {name: "close then result in the same turn", actions: ["close", "auth"], expected: "CONNECT_FAILED", events: ["connect_aborted"]},
+  {name: "result then close in the same turn", actions: ["auth", "close"], expected: "AUTH_REQUIRED", events: []},
+  {name: "success followed by a conflicting failure", actions: ["auth", "failure", "close"], expected: "AUTH_REQUIRED", events: []},
+  {name: "failure followed by a conflicting success", actions: ["failure", "auth", "close"], expected: "CONNECT_TIMEOUT", events: []},
+  {name: "worker close after authentication is required", actions: ["auth", "turn", "exit"], expected: "AUTH_REQUIRED", events: []}
+]) {
+  test(name, {timeout: 1000}, async () => {
+    const seen = [];
+    let sent;
+    const connecting = new Promise(resolve => { sent = resolve; });
+    const session = createRdpSession({channel: {send: sent}, onEvent: event => seen.push(event)});
+    const connection = session.connect({...targetRecord, port: 44123}, {policy, resolve: () => ["192.0.2.9"]});
+    await connecting;
+    assert.equal(session.snapshot().connectionState, "CONNECTING");
+    for (const action of actions) {
+      if (action === "close") session.close();
+      else if (action === "exit") session.onWorkerClosed("WORKER_EXITED");
+      else if (action === "auth") session.onWorkerMessage(authRequired);
+      else if (action === "failure") session.onWorkerMessage({type: "error", code: "CONNECT_TIMEOUT"});
+      else await connection;
+    }
+    assert.equal(await connection, expected);
+    assert.equal(session.snapshot().connectionState, expected);
+    assert.equal(session.snapshot().closed, true);
+    assert.equal(session.snapshot().pending, 0);
+    assert.deepEqual(seen, [
+      {type: "connect_started"},
+      ...events.map(type => ({type})),
+      {type: "connect_settled", code: expected}
+    ]);
+    assert.doesNotMatch(JSON.stringify(seen), /desk\.example|192\.0\.2\.9|44123|a1a1|Desk/);
+  });
+}
+
+for (const message of [
+  {type: "status", state: "SECRET-MARKER"},
+  {type: "error", code: "SECRET-MARKER"}
+]) {
+  test(`invalid worker ${message.type} fails closed with fixed words`, {timeout: 1000}, async t => {
+    const logs = ["log", "info", "warn", "error", "debug"].map(method =>
+      t.mock.method(console, method, () => {}));
+    const seen = [];
+    const session = createRdpSession({
+      channel: {send() {
+        session.onWorkerMessage(message);
+        session.onWorkerMessage(authRequired);
+      }},
+      onEvent: event => seen.push(event)
+    });
+    assert.equal(await session.connect(targetRecord, {policy, resolve: () => ["192.0.2.9"]}), "BAD_FRAME");
+    assert.equal(session.snapshot().closedReason, "BAD_FRAME");
+    assert.deepEqual(seen, [{type: "connect_started"}, {type: "connect_settled", code: "BAD_FRAME"}]);
+    assert.doesNotMatch(JSON.stringify(session.snapshot()), /SECRET-MARKER/);
+    assert.deepEqual(logs.map(log => log.mock.callCount()), [0, 0, 0, 0, 0]);
+  });
+}

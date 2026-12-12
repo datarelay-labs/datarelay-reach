@@ -60,7 +60,7 @@ function isCapturedAt(value) {
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
 
-function validate(value) {
+export function validateControl(value) {
   if (!value || Object.getPrototypeOf(value) !== Object.prototype) fail("BAD_CONTROL");
   const exact = (...fields) => {
     const keys = Reflect.ownKeys(value);
@@ -134,7 +134,7 @@ function encode(kind, bytes) {
 }
 
 export function encodeControl(value) {
-  return encode(CONTROL, Buffer.from(JSON.stringify(validate(value))));
+  return encode(CONTROL, Buffer.from(JSON.stringify(validateControl(value))));
 }
 
 export function encodeBinary(value) {
@@ -143,7 +143,7 @@ export function encodeBinary(value) {
 }
 
 export function encodeFrame(metadata, pixels) {
-  if (validate(metadata).type !== "frame") fail("BAD_CONTROL");
+  if (validateControl(metadata).type !== "frame") fail("BAD_CONTROL");
   if (!Buffer.isBuffer(pixels) || pixels.length !== metadata.bytes) fail("BAD_FRAME");
   return Buffer.concat([encodeControl(metadata), encode(BINARY, pixels)]);
 }
@@ -155,7 +155,7 @@ function decodeControl(bytes) {
   } catch {
     fail("BAD_JSON");
   }
-  return validate(value);
+  return validateControl(value);
 }
 
 // Retain just one header and one payload, even if a chunk contains many frames.

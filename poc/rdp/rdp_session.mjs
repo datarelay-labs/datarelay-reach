@@ -1,12 +1,9 @@
 import {createControlGate} from "./rdp_control_gate.mjs";
+import {validateControl} from "./rdp_worker_protocol.mjs";
 import {prepareRdpConnect} from "./rdp_target.mjs";
 
 const WORKER_CLOSE_REASONS = new Set([
-  "WORKER_EXITED", "LIFETIME_EXPIRED", "STOPPED", "SPAWN_FAILED", "HELLO_TIMEOUT", "SHUTDOWN"
-]);
-
-const CONNECT_FAILURES = new Set([
-  "ADDRESS_REQUIRED", "CONNECT_FAILED", "CONNECT_TIMEOUT", "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"
+  "WORKER_EXITED", "LIFETIME_EXPIRED", "STOPPED", "SPAWN_FAILED", "HELLO_TIMEOUT", "SHUTDOWN", "BAD_FRAME"
 ]);
 
 /**
@@ -14,7 +11,7 @@ const CONNECT_FAILURES = new Set([
  * inputs were sent, so the session keeps a FIFO of sent IDs. An input that was already settled as UNKNOWN (control
  * transfer) stays in the FIFO until its late result arrives, so that result is consumed and never mis-assigned.
  */
-export function createRdpSession({channel, gate = createControlGate()}) {
+export function createRdpSession({channel, gate = createControlGate(), onEvent}) {
   const pending = new Map();
   const inflight = [];
   let closedReason = null;
@@ -22,11 +19,27 @@ export function createRdpSession({channel, gate = createControlGate()}) {
   let settled = 0;
   let connectionState;
   let finishConnect;
+  let resolution;
 
-  function settleConnect(code) {
-    connectionState = code;
-    finishConnect(code);
+  function emit(event) {
+    try {
+      onEvent?.(event);
+    } catch {
+      // Diagnostics must not affect the session.
+    }
+  }
+
+  function settleConnect(code, aborted = false) {
+    if (!finishConnect) return;
+    const finish = finishConnect;
     finishConnect = undefined;
+    connectionState = code;
+    const resolving = resolution;
+    resolution = undefined;
+    resolving?.abort();
+    finish(code);
+    if (aborted) emit({type: "connect_aborted"});
+    emit({type: "connect_settled", code});
   }
 
   function finish(result) {
@@ -40,9 +53,10 @@ export function createRdpSession({channel, gate = createControlGate()}) {
   function close(reason) {
     if (closedReason !== null) return;
     closedReason = reason;
-    if (finishConnect) settleConnect("CONNECT_FAILED");
     inflight.length = 0;
     for (const result of gate.close()) finish({...result, reason});
+    const badFrame = reason === "BAD_FRAME";
+    settleConnect(badFrame ? "BAD_FRAME" : "CONNECT_FAILED", !badFrame);
   }
 
   return {
@@ -50,17 +64,21 @@ export function createRdpSession({channel, gate = createControlGate()}) {
       if (closedReason !== null || connectionState !== undefined) return Promise.resolve("CONNECT_FAILED");
       connectionState = "RESOLVING";
       const result = new Promise(resolve => { finishConnect = resolve; });
-      void prepareRdpConnect(target, options).then(prepared => {
-        if (closedReason !== null) return;
+      emit({type: "connect_started"});
+      if (!finishConnect) return result;
+      resolution = new AbortController();
+      const {signal} = resolution;
+      const resolve = host => options?.resolve(host, {signal});
+      void prepareRdpConnect(target, {...options, resolve}).then(prepared => {
+        if (!finishConnect) return;
+        resolution = undefined;
         if (!prepared.ok) {
           settleConnect(prepared.code);
           return;
         }
         connectionState = "CONNECTING";
         channel.send(prepared.message);
-      }).catch(() => {
-        if (finishConnect) settleConnect("CONNECT_FAILED");
-      });
+      }).catch(() => settleConnect("CONNECT_FAILED"));
       return result;
     },
 
@@ -103,10 +121,16 @@ export function createRdpSession({channel, gate = createControlGate()}) {
           return;
         }
         if (outcome.settled !== false) finish(outcome);
-      } else if (connectionState === "CONNECTING" && message?.type === "status" && message.state === "auth_required") {
-        settleConnect("AUTH_REQUIRED");
-      } else if (connectionState === "CONNECTING" && message?.type === "error" && CONNECT_FAILURES.has(message.code)) {
-        settleConnect(message.code);
+      } else if (connectionState === "CONNECTING" && (message?.type === "status" || message?.type === "error")) {
+        try {
+          validateControl(message);
+          if (message.type === "status" && message.state === undefined) throw new Error("BAD_FRAME");
+        } catch {
+          close("BAD_FRAME");
+          return;
+        }
+        if (message.type === "error") settleConnect(message.code);
+        else if (message.state === "auth_required") settleConnect("AUTH_REQUIRED");
       } else if (message?.type === "frame") {
         const {width, height} = message;
         if (!Number.isSafeInteger(width) || width < 1 ||
@@ -118,6 +142,11 @@ export function createRdpSession({channel, gate = createControlGate()}) {
         if (!state.ready) gate.markReady({width, height});
         else if (width !== state.width || height !== state.height) gate.setSize({width, height});
       }
+    },
+
+    close() {
+      close("STOPPED");
+      return channel.close?.();
     },
 
     onWorkerClosed(reason) {

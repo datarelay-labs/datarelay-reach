@@ -126,6 +126,12 @@ pixels go to `onFrame`, and the worker's closure closes the session. The Rust wo
 Pass the normalized `validatedTarget` from `validateRdpTarget` with the current `policy` and injected `resolve` to start pre-authentication
 when opening the session. The returned `connection` promise and `session.snapshot().connectionState` report `AUTH_REQUIRED` or a fixed
 failure code without the target name, address, or pin. At `AUTH_REQUIRED` the worker has verified the endpoint and dropped the TLS stream.
+The first result or closure settles the promise and fixes the connection state. Late results cannot change it. `session.close()`
+stops the worker, and worker retirement aborts pending resolution via the resolver's `{signal}` argument. Failed attempts
+retire their worker. At `AUTH_REQUIRED` the worker remains supervised until close or exit. Cleanup releases the timers,
+subscriber, socket and capacity reservation before `handle.closed` completes.
+An optional `onEvent` receives `connect_started`, `connect_aborted` on closure before a result, and exactly one
+`connect_settled` with the fixed result `code`. Events contain no target details or member identity.
 
 
 ## Member and target isolation (NR1-B)

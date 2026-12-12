@@ -37,6 +37,10 @@ export function createRdpWorkerSupervisor({
   function close(worker, reason) {
     if (worker.closing) return worker.closing;
     worker.reason = reason;
+    worker.beginClose(reason);
+    worker.listener = undefined;
+    worker.backlog.length = 0;
+    worker.backlogBytes = 0;
     for (const id of [worker.helloTimer, worker.idleTimer, worker.lifetimeTimer]) timers.clearTimeout(id);
     worker.socket?.destroy();
     const child = worker.child;
@@ -118,14 +122,20 @@ export function createRdpWorkerSupervisor({
       worker.ready = true;
       touch(worker);
       worker.resolve(Object.freeze({
-        socketPath: worker.socketPath, touch: () => touch(worker), closed: worker.closed,
+        socketPath: worker.socketPath, touch: () => touch(worker),
+        closing: worker.closingNotice, closed: worker.closed,
         // One subscriber receives every decoded frame after hello; without one, anything after hello is a protocol violation.
         subscribe(listener) {
+          if (worker.reason) return;
           if (typeof listener !== "function" || worker.listener) throw fault("BAD_SUBSCRIBER");
           worker.listener = listener;
-          for (const frame of worker.backlog.splice(0)) listener(frame);
+          for (const frame of worker.backlog.splice(0)) {
+            if (worker.reason) break;
+            listener(frame);
+          }
           worker.backlogBytes = 0;
         },
+        close: () => close(worker, "STOPPED"),
         // Throws if the worker is closing or the message is not in the closed control vocabulary.
         send(message) {
           if (worker.reason || !worker.socket || worker.socket.destroyed) throw fault("WORKER_CLOSED");
@@ -135,23 +145,29 @@ export function createRdpWorkerSupervisor({
         }
       }));
     });
-    socket.on("data", chunk => {
+    function onData(chunk) {
       try {
         decoder.push(chunk);
       } catch {
         retire(worker, worker.ready ? "BAD_FRAME" : "BAD_HELLO");
       }
-    });
-    socket.on("end", () => {
+    }
+    function onEnd() {
       try {
         decoder.end();
         retire(worker, "WORKER_EXITED");
       } catch {
         retire(worker, worker.ready ? "BAD_FRAME" : "BAD_HELLO");
       }
+    }
+    const onError = () => retire(worker, "WORKER_EXITED");
+    socket.on("data", onData);
+    socket.once("end", onEnd);
+    socket.on("error", onError);
+    socket.once("close", () => {
+      socket.off("data", onData).off("end", onEnd).off("error", onError);
+      retire(worker, "WORKER_EXITED");
     });
-    socket.on("error", () => retire(worker, "WORKER_EXITED"));
-    socket.on("close", () => retire(worker, "WORKER_EXITED"));
   }
 
   async function launch(worker) {
@@ -178,14 +194,16 @@ export function createRdpWorkerSupervisor({
       if (worker.reason) return;
       const child = spawnChild(executable, [worker.socketPath], {env: {}, stdio: "ignore", shell: false});
       worker.child = child;
+      const onError = () => retire(worker, "SPAWN_FAILED");
       worker.exit = new Promise(resolve => {
         child.once("close", () => {
+          child.off("error", onError);
           worker.exited = true;
           resolve();
           retire(worker, "WORKER_EXITED");
         });
       });
-      child.once("error", () => retire(worker, "SPAWN_FAILED"));
+      child.once("error", onError);
     } catch (error) {
       retire(worker, ["SOCKET_PATH", "BAD_BINARY"].includes(error.code) ? error.code : "START_FAILED");
     }
@@ -205,6 +223,7 @@ export function createRdpWorkerSupervisor({
     }
     const worker = {key, member, backlog: [], backlogBytes: 0};
     worker.started = new Promise((resolve, reject) => Object.assign(worker, {resolve, reject}));
+    worker.closingNotice = new Promise(resolve => { worker.beginClose = resolve; });
     worker.closed = new Promise(finish => { worker.finish = finish; });
     workers.set(key, worker);
     worker.helloTimer = timers.setTimeout(() => retire(worker, "HELLO_TIMEOUT"), helloMs);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -185,3 +185,101 @@ for (const code of ["auth_required", "ADDRESS_REQUIRED", "CONNECT_FAILED", "CONN
     assert.equal(session.snapshot().ready, false);
   });
 }
+
+for (const [mode, expected, reason, close] of [
+  ["hold", "CONNECT_FAILED", "STOPPED", "before"],
+  ["exit", "CONNECT_FAILED", "WORKER_EXITED"],
+  ["exit-nonzero", "CONNECT_FAILED", "WORKER_EXITED"],
+  ["auth-exit", "AUTH_REQUIRED", "WORKER_EXITED"],
+  ["auth-duplicate", "AUTH_REQUIRED", "STOPPED", "after"],
+  ["CONNECT_TIMEOUT", "CONNECT_TIMEOUT", "STOPPED"],
+  ["bad-status", "BAD_FRAME", "BAD_FRAME"],
+  ["bad-error", "BAD_FRAME", "BAD_FRAME"]
+]) {
+  test(`pre-authentication ${mode} cleans up the supervised worker`, {timeout: 5000}, async t => {
+    const activeTimers = new Set();
+    const timers = {
+      setTimeout() {
+        const id = Symbol();
+        activeTimers.add(id);
+        return id;
+      },
+      clearTimeout(id) { activeTimers.delete(id); }
+    };
+    let child;
+    const supervisor = await setup(t, `connect:${mode}`, {
+      capacity: 1, timers,
+      spawnChild(executable, args, config) {
+        child = spawn(executable, [fixture, `connect:${mode}`, ...args], config);
+        return child;
+      }
+    });
+    const policy = {allowHosts: null, allowCidrs: ["192.0.2.0/24"]};
+    const validatedTarget = {
+      alias: "Desk", host: "192.0.2.9", port: 44123, certificateSha256: "b".repeat(64)
+    };
+    const events = [];
+    const logs = ["log", "info", "warn", "error", "debug"].map(method =>
+      t.mock.method(console, method, () => {}));
+    const {session, handle, connection} = await openRdpSession({
+      supervisor, member: "member-private", target: "desk-private", validatedTarget, policy,
+      onEvent: event => events.push(event)
+    });
+    if (close === "before") {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(session.snapshot().connectionState, "CONNECTING");
+      await session.close();
+    }
+    assert.equal(await connection, expected);
+    if (close === "after") await session.close();
+    assert.equal(await handle.closed, reason);
+    assert.equal(session.snapshot().connectionState, expected);
+    assert.equal(session.snapshot().closedReason, reason);
+    assert.equal(activeTimers.size, 0);
+    assert.equal(child.listenerCount("error"), 0);
+    if (mode === "exit" || mode === "exit-nonzero") assert.equal(child.exitCode, mode === "exit" ? 0 : 7);
+    assert.deepEqual(await readdir(dirname(dirname(handle.socketPath))), []);
+    assert.equal(events.filter(event => event.type === "connect_settled").length, 1);
+    assert.doesNotMatch(JSON.stringify([events, session.snapshot()]),
+      /PRIVATE-WIRE-MARKER|member-private|desk-private|192\.0\.2\.9|44123|bbbb/);
+    assert.deepEqual(logs.map(log => log.mock.callCount()), [0, 0, 0, 0, 0]);
+    const replacement = await supervisor.start("member-private", "desk-private");
+    assert.notEqual(replacement, handle);
+    await session.close();
+    assert.equal(replacement.touch(), true);
+  });
+}
+
+test("worker retirement cancels resolution before asynchronous cleanup finishes", {timeout: 1000}, async () => {
+  let retire;
+  let cleaned;
+  let resolverSignal;
+  let releaseResolver;
+  const closing = new Promise(resolve => { retire = resolve; });
+  const closed = new Promise(resolve => { cleaned = resolve; });
+  const handle = {closing, closed, subscribe() {}, send: assert.fail, close: () => closed};
+  const {session, connection} = await openRdpSession({
+    supervisor: {start: async () => handle},
+    member: "member-private", target: "desk-private",
+    validatedTarget: {alias: "Desk", host: "desk.example", certificateSha256: "b".repeat(64)},
+    policy: {allowHosts: null, allowCidrs: ["192.0.2.0/24"]},
+    resolve(_host, options) {
+      resolverSignal = options.signal;
+      return new Promise(resolve => {
+        releaseResolver = resolve;
+        resolverSignal.addEventListener("abort", () => resolve(["192.0.2.9"]), {once: true});
+      });
+    }
+  });
+  try {
+    assert.equal(session.snapshot().connectionState, "RESOLVING");
+    retire("WORKER_EXITED");
+    await Promise.resolve();
+    assert.equal(resolverSignal.aborted, true);
+    assert.equal(await connection, "CONNECT_FAILED");
+    assert.equal(session.snapshot().closedReason, "WORKER_EXITED");
+  } finally {
+    releaseResolver(["192.0.2.9"]);
+    cleaned("WORKER_EXITED");
+  }
+});

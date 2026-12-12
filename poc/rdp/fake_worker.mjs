@@ -19,9 +19,25 @@ const socket = createConnection(path, () => {
     const code = mode.slice("connect:".length);
     const decoder = createDecoder(({kind, value}) => {
       if (kind === "control" && value.type === "connect") {
-        socket.write(encodeControl(code === "auth_required"
-          ? {type: "status", state: code}
-          : {type: "error", code}));
+        if (code === "hold") return;
+        if (code === "exit" || code === "exit-nonzero") {
+          process.exit(code === "exit" ? 0 : 7);
+        } else if (code === "bad-status" || code === "bad-error") {
+          const invalid = code === "bad-status"
+            ? {type: "status", state: "PRIVATE-WIRE-MARKER"}
+            : {type: "error", code: "PRIVATE-WIRE-MARKER"};
+          const payload = Buffer.from(JSON.stringify(invalid));
+          const header = Buffer.alloc(5);
+          header.writeUInt32BE(payload.length + 1);
+          header[4] = 1;
+          socket.write(Buffer.concat([header, payload]));
+        } else {
+          const reply = encodeControl({type: "status", state: "auth_required"});
+          if (code === "auth-exit") socket.end(reply);
+          else if (code === "auth-duplicate") {
+            socket.write(Buffer.concat([reply, encodeControl({type: "error", code: "CONNECT_TIMEOUT"})]));
+          } else socket.write(code === "auth_required" ? reply : encodeControl({type: "error", code}));
+        }
       }
     });
     socket.on("data", chunk => decoder.push(chunk));

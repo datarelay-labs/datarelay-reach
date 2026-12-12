@@ -213,5 +213,9 @@ test("pre-authentication results are fixed words that never echo the target", ()
   for (const value of [{type: "status", state: "connected"}, {type: "error", code: "CERTIFICATE_MISMATCH:10.0.0.1"},
     {type: "error", code: "connect_failed"}]) {
     assert.throws(() => encodeControl(value), fails("BAD_CONTROL"));
+    const decoder = createDecoder(assert.fail);
+    const invalid = frame(1, Buffer.from(JSON.stringify(value)));
+    assert.throws(() => decoder.push(Buffer.concat([invalid, encodeControl(ready)])), fails("BAD_CONTROL"));
+    assert.throws(() => decoder.push(encodeControl(ready)), fails("DECODER_CLOSED"));
   }
 });
