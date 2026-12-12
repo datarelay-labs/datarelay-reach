@@ -1977,3 +1977,37 @@ test("UB16 an account site signs in and hands control back through the productio
  assert.equal(workspace.registered.status(record.site_id).auth_state,"ready");
  assert.equal(app.state.completedSignIns,1);
 });
+
+test("C15 observes native sign-out without sending upstream traffic while idle",{timeout:60000},async t=>{
+ const app=await startApp("a",undefined,{signIn:true});
+ t.after(()=>app.close());
+ for(const signal of ["navigation","response"]){
+   let viewer,resolveEnd;
+   const ended=new Promise(resolve=>{resolveEnd=resolve;});
+   const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
+     generic:true,registeredSite:true,loginTtlMs:20000,sessionTtlMs:null,onClosed:resolveEnd,
+     attachHuman:async lease=>{viewer=lease;return {revoke:async()=>true,close:async()=>{}};}});
+   try{
+     const {page}=viewer;
+     await page.locator('input[name="answer"]').fill("fixture-password");
+     await page.getByRole("button",{name:"Continue"}).click();
+     await page.getByRole("heading",{name:"Verification code"}).waitFor();
+     await page.locator('input[name="answer"]').fill("314159");
+     await page.getByRole("button",{name:"Continue"}).click();
+     await page.getByRole("heading",{name:"Inventory"}).waitFor();
+     await page.waitForLoadState("networkidle");
+     assert.equal(await viewer.returnControl(),true);
+     assert.equal((await binding.captureState()).upstreamExpiresAt,null);
+     const requests=app.state.requests;
+     await new Promise(resolve=>setTimeout(resolve,300));
+     assert.equal(app.state.requests,requests);
+     assert.equal(binding.browserControlAvailable(),true);
+     // These two synthetic app events originate in the existing renderer.
+     if(signal==="navigation")
+       void page.evaluate(()=>{location.assign("/fixture-password");}).catch(()=>{});
+     else void page.evaluate(()=>fetch("/fixture-session-401")).catch(()=>{});
+     assert.equal(await ended,"UPSTREAM_SIGNED_OUT");
+     assert.equal(binding.browserControlAvailable(),false);
+   }finally{await binding.dispose();}
+ }
+});

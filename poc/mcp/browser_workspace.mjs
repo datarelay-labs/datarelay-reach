@@ -1,14 +1,17 @@
 import {createHash,randomUUID} from "node:crypto";
 import {bindingReadiness} from "./native_login_ready.mjs";
+import {storedSessionExpiry} from "../browser/session_state.mjs";
 import {canonicalSiteOrigin} from "./dp_target.mjs";
 
 export const memberConnectionProfile="member-only";
-export const nativeSiteEndState=reason=>reason==="expired"?"closed_expired":reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
+const upstreamEnd=reason=>reason==="UPSTREAM_EXPIRED"||reason==="UPSTREAM_SIGNED_OUT";
+export const nativeSiteEndState=reason=>reason==="expired"||upstreamEnd(reason)?"closed_expired":reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
 
 // The gateway retains this registry across trusted replacement grants.
-export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,waitCleanup=cleanup=>cleanup,closedTtlMs=300000,siteLifecycle=false,registry=null,sessionPersistence=null,siteOwners=new Map(),prepareRegistered=null,preparePublic=null,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
+export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,waitCleanup=cleanup=>cleanup,closedTtlMs=300000,siteLifecycle=false,registry=null,sessionPersistence=null,onDiagnostic=sessionPersistence?.onDiagnostic,siteOwners=new Map(),siteCapacity=null,prepareRegistered=null,preparePublic=null,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
  const sites=new Map(),retired=new Map(),expired=new Set(),loginReasons=new Map();
  let activating=Promise.resolve(),usage=0;
+ const activity=()=>siteCapacity?++siteCapacity.usage:++usage;
  let suspended=false,adopting=false,epoch=0;
  let closed=false,qualified=false,publicSite;
  const store=registry&&sessionPersistence?.store;
@@ -18,7 +21,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(!registry||!site.profile?.site_id)return true;
    const key=siteKey(site.id);
    if(siteOwners.has(key))return false;
-   site.claim={close:reason=>closeSite(site,reason),handoff:async()=>{
+   site.claim={member,
+     evictable:()=>site.phase==="ai"&&!site.evicting&&!site.operations.size,
+     lastUsed:()=>site.lastUsed,
+     evict:()=>evictSite(site),
+     close:reason=>closeSite(site,reason),handoff:async()=>{
      if(site.phase!=="ai")return site.cleanup?{clean:await site.cleanup}:null;
      // If disk persistence is disabled, carry the snapshot only through this handoff.
      const transfer=store?null:{state:null};
@@ -28,11 +35,32 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    siteOwners.set(key,site.claim);
    return true;
  }
+ function capacityPeers(){
+   if(!siteCapacity)return null;
+   const all=[...siteOwners.values()];
+   const own=all.filter(claim=>claim.member===member);
+   return own.length>=capacity?own:all.length>=siteCapacity.limit?all:null;
+ }
+ async function evictSite(site){
+   if(site.phase!=="ai"||site.evicting||site.operations.size)return false;
+   site.evicting=true;
+   try{
+     if(site.profile?.site_id){
+       if(!store&&siteCapacity)return false;
+       if(store&&!await snapshot(site,"close"))return false;
+     }
+     return site.phase==="ai"&&await waitCleanup(closeSite(site,"closed_idle","capacity"));
+   }finally{site.evicting=false;}
+ }
+ async function makeSiteRoom(peers){
+   const victim=peers.filter(claim=>claim.evictable()).sort((a,b)=>a.lastUsed()-b.lastUsed())[0];
+   return victim?await victim.evict():false;
+ }
  const registeredSiteMatches=site=>site.profile?.site_id===site.id&&
    registry?.select(member,site.id).site?.origin===site.profile.origin&&!registry.changing(member,site.id);
  const registeredSite=site=>store&&registeredSiteMatches(site);
  function note(site,outcome,reason){
-   try{sessionPersistence?.onDiagnostic?.({kind:"session_state",outcome,site_id:site.id,...(reason?{reason}:{})});}catch{}
+   try{onDiagnostic?.({kind:"session_state",outcome,site_id:site.id,...(reason?{reason}:{})});}catch{}
  }
  // What a stored sign-in looks like, as counts only (never a name or a value). A failed restore deletes the state, so this is the
  // only record left of what was saved and loaded.
@@ -66,10 +94,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      // periodic save has anything new to write; comparing the cookies alone silently kept the older stored data. The native
      // expiry below stays out of the comparison only because it is decided once per session and never extended; if it ever
      // becomes extendable it has to join the comparison, or a periodic save would keep a stored expiry that has moved on.
-     const digest=createHash("sha256").update(JSON.stringify([state.cookies,state.origins])).digest("hex");
+     const digest=createHash("sha256").update(JSON.stringify([state.cookies,state.origins,state.upstreamExpiresAt])).digest("hex");
      if(trigger==="periodic"&&digest===site.digest)return false;
      const nativeExpiresAt=handle.sessionExpiresAt?.();
-     if(Number.isFinite(nativeExpiresAt)&&nativeExpiresAt<=now())return false;
+     if([nativeExpiresAt,state.upstreamExpiresAt].some(end=>Number.isFinite(end)&&end<=now()))return false;
      await store.save({...identity(site),state:{...state,nativeExpiresAt}});
      site.digest=digest;
      if(trigger!=="periodic"){
@@ -106,9 +134,11 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    try{
      let reason;
      const result=await store.load({...identity(site),maxAgeMs:sessionPersistence.maxAgeMs,report:value=>{reason=value;}});
-     if(result&&((Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now())||now()-result.savedAt>=sessionPersistence.maxAgeMs)){
+     const expiry=result&&(Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now()?
+       "NATIVE_EXPIRED":storedSessionExpiry(result.state,result.savedAt,now(),sessionPersistence.maxAgeMs));
+     if(expiry){
        await store.remove(identity(site));
-       site.loginReason=Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now()?"NATIVE_EXPIRED":"EXPIRED";
+       site.loginReason=expiry;
        note(site,"NO_STATE",site.loginReason);
        return null;
      }
@@ -147,7 +177,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    catch{note(site,"DELETE_FAILED");return false;}
  }
  function insert(profile,phase,binding,dispose){
-   const site={id:profile?.site_id??randomUUID(),profile,phase,binding,dispose,generation:0,lastUsed:++usage,operations:new Set(),pages:new Map(),controller:new AbortController()};
+   const site={id:profile?.site_id??randomUUID(),profile,phase,binding,dispose,generation:0,lastUsed:activity(),operations:new Set(),pages:new Map(),controller:new AbortController()};
    // Bindings without a native registry retain the original single-page route.
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
@@ -172,7 +202,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(registry&&site.reason==="closed_expired")expired.add(site.id);
    if(site.profile?.site_id){
      if(reason==="closed_logout")loginReasons.set(site.id,"LOGOUT");
-     if(reason==="closed_expired")loginReasons.set(site.id,"NATIVE_EXPIRED");
+     if(reason==="closed_expired")loginReasons.set(site.id,upstreamEnd(cause)?cause:"NATIVE_EXPIRED");
      if(reason==="closed_error"&&!site.cleanup&&!site.authRequired)loginReasons.set(site.id,cause??"CLOSED_ERROR");
    }
    // Replacement can retire the browser route while the registered sign-in remains reusable.
@@ -180,8 +210,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const deletion=drop?discard(site):null;
    if(site.cleanup)return deletion?Promise.all([site.cleanup,deletion]).then(results=>results.every(Boolean)):site.cleanup;
    // A failure end carries the failing step as a fixed word (never error text); capacity and request TTL are outcomes of their own.
-   note(site,closeOutcome(reason,cause),reason==="closed_error"&&typeof cause==="string"&&!["capacity","request_ttl"].includes(cause)?cause:undefined);
-   const save=!!store&&site.profile?.site_id&&site.phase==="ai"&&["closed_by_request","closed_idle","shutdown","disconnected"].includes(reason)&&
+   note(site,closeOutcome(reason,cause),cause==="capacity"?"EVICTED":upstreamEnd(cause)?cause:reason==="closed_error"&&typeof cause==="string"&&!["capacity","request_ttl"].includes(cause)?cause:undefined);
+   const save=cause!=="capacity"&&!!store&&site.profile?.site_id&&site.phase==="ai"&&["closed_by_request","closed_idle","shutdown","disconnected"].includes(reason)&&
      !(reason==="closed_idle"&&site.idleCaptured);
 
    site.phase="closing";
@@ -206,7 +236,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
            if(state&&!site.discardState)transfer.state={...state,nativeExpiresAt:binding.sessionExpiresAt?.()};
          }catch{}
        }
-       if((preserved||save&&reason==="closed_by_request"||transfer?.state)&&!site.discardState)binding.preserveSession?.();
+       if((preserved||cause==="capacity"&&store||save&&reason==="closed_by_request"||transfer?.state)&&!site.discardState)binding.preserveSession?.();
        if(site.dispose)await site.dispose(binding);
        else await binding.dispose();
      }catch{return false;}
@@ -223,7 +253,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(site.secondary)release();
      return deleted!==false;
    });
-   if(!save&&!transfer)site.controller.abort();
+   if(!save&&!transfer&&cause!=="capacity")site.controller.abort();
    else void site.cleanup.finally(()=>site.controller.abort());
    if(![...sites.values()].some(candidate=>candidate.phase==="ai"))onNoReady();
    return site.cleanup;
@@ -232,8 +262,9 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(closed||suspended||typeof member!=="string")return {status:"AUTH_REQUIRED"};
    if(registry&&!profile?.site_id)return {status:"INVALID_INPUT"};
    if(registry&&siteOwners.has(siteKey(profile.site_id)))return {status:"SITE_BUSY",site_id:profile.site_id};
-   const secondary=!registry||[...sites.values()].some(site=>!site.secondary);
-   if(sites.size>=capacity||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",
+   const shared=!!(registry&&siteCapacity);
+   const secondary=!shared&&(!registry||[...sites.values()].some(site=>!site.secondary));
+   if((shared?capacityPeers()!==null:sites.size>=capacity)||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",
      ...(registry?{active_sites:occupiedSites()}:{})};
    if(qualifyRequest)qualified=true;
    const site=insert(profile,"pending",null,null);
@@ -299,7 +330,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        clearTimeout(site.timer);
        if(!site.pages.size)site.pages.set(randomUUID(),null);
        delete site.loginUrl;
-       site.lastUsed=++usage;
+       site.lastUsed=activity();
        await markReady(site);
        return true;
      }catch{void closeSite(site,undefined,"verify_error");return false;}
@@ -309,7 +340,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  function nativeEnded(site,reason){
    if(sites.get(site.id)!==site)return null;
    if(reason==="idle")site.idleCaptured=!!store;
-   return closeSite(site,nativeSiteEndState(reason));
+   return closeSite(site,nativeSiteEndState(reason),upstreamEnd(reason)?reason:null);
  }
  const restoredAuthNote="Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
  function registeredStatus(record){
@@ -376,14 +407,19 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        if(sites.get(id)?.phase==="closing"||!sites.has(id))return activateSite(id);
      }
      const current=sites.get(id);
-     if(current)current.lastUsed=++usage;
+     if(current)current.lastUsed=activity();
      return {status:"OK",...registeredStatus(record)};
    }
-   if(sites.size>=capacity){
+   const peers=capacityPeers();
+   if(peers){
+     if(!evict||!await makeSiteRoom(peers))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     return activateSite(id,reason,evict,handoffState);
+   }
+   if(!siteCapacity&&sites.size>=capacity){
      if(!evict)return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
      const idle=[...sites.values()].filter(candidate=>candidate.phase==="ai"&&!candidate.operations.size)
        .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
-     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle","capacity")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     if(!idle||!await evictSite(idle))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
      return activateSite(id,reason,evict,handoffState);
    }
    const requested=requestSite(record,!!reason,false);
@@ -428,14 +464,14 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(closed||suspended)return {status:"AUTH_REQUIRED"};
    if(publicSite?.phase==="ai")return {status:"OK",id:publicSite.id};
    if(publicSite&&!await waitCleanup(publicSite.cleanup))return {status:"OUTCOME_UNKNOWN"};
-   if(sites.size>=capacity){
+   if(!siteCapacity&&sites.size>=capacity){
      const idle=[...sites.values()].filter(site=>site.phase==="ai"&&!site.operations.size)
        .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
-     if(!idle||!await waitCleanup(closeSite(idle,"closed_idle","capacity")))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     if(!idle||!await evictSite(idle))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
    }
    if(closed||suspended)return {status:"AUTH_REQUIRED"};
-   const secondary=[...sites.values()].some(site=>!site.secondary);
-   if(sites.size>=capacity||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+   const secondary=!siteCapacity&&[...sites.values()].some(site=>!site.secondary);
+   if((!siteCapacity&&sites.size>=capacity)||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
    qualified=true;
    const site=publicSite=insert(null,"opening",null,null);
    site.publicContext=true;
@@ -505,7 +541,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  }
  async function reauthenticate(id,{handoff=false,loginReason="NATIVE_EXPIRED"}={}){
    const site=sites.get(id);
-   if(closed||suspended||site?.phase!=="ai")return authStatus(id);
+   if(closed||suspended||site?.phase!=="ai"||site.evicting)return authStatus(id);
    site.phase="human_login";
    site.handoff=handoff;
    const generation=++site.generation;
@@ -570,7 +606,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  // the site's sign-in did, so it must not stop the site's later saves (a stale saved state would no longer restore).
  function track(route,call,ended=()=>false){
    if(!live(route))return null;
-   route.site.lastUsed=++usage;
+   route.site.lastUsed=activity();
    const task=Promise.resolve().then(async()=>{
      if(!live(route))return null;
      const result=await call();
@@ -587,7 +623,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    return task.finally(()=>route.site.operations.delete(task));
  }
  function live({site,page,ui,recovering=false,generation=site.generation,ownerEpoch=epoch}){
-   if(closed||suspended||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
+   if(closed||suspended||site.evicting||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
    if(registry&&site.profile?.site_id&&(registry.changing(member,site.id)||registry.select(member,site.id).site?.origin!==site.profile.origin))return false;
    if(page===undefined)return true;
    const available=pages(site);
@@ -628,7 +664,13 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(registry&&site.profile?.site_id){
        const held=siteOwners.get(siteKey(site.id));
        const handoff=held?await waitCleanup(held.handoff()):null;
-       if((held&&!handoff?.clean)||site.controller.signal.aborted||!claimSite(site))throw Error("Site binding is busy");
+       if(held&&!handoff?.clean)throw Error("Site binding is busy");
+       while(!site.controller.signal.aborted){
+         const peers=capacityPeers();
+         if(!peers)break;
+         if(!await makeSiteRoom(peers))throw Error("Site binding capacity reached");
+       }
+       if(site.controller.signal.aborted||!claimSite(site))throw Error("Site binding is busy");
        return bindingOptions(site,handoff?.state??await loadSnapshot(site));
      }
      return bindingOptions(site,await loadSnapshot(site));
@@ -636,7 +678,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
    requestSite,beginSite,resolve,
    ...(registry?{registered:Object.freeze({list:registeredList,select,activate,
-     // Prepares sign-in without closing another working session to make room.
+     // Site registration can prepare sign-in without closing another working session.
      prepare:id=>{
        const task=activating.then(()=>activateSite(id,undefined,false));
        activating=task.catch(()=>{});

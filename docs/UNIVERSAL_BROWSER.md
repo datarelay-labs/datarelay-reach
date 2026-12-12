@@ -26,10 +26,13 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Event | Saved sign-in |
 |---|---|
 | Repeated calls, reconnect, or same-member connection replacement | Reuse the working browser when available. Restore saved state for the same member and site when a new browser is needed. |
-| `site_close`, Reach browser idle timeout, or clean service shutdown | Retain the encrypted snapshot and save eligible AI-controlled browser state before closing. A service restart can reuse the snapshot. |
+| `site_close`, explicitly configured browser idle timeout, or clean service shutdown | Retain the encrypted snapshot and save eligible AI-controlled browser state before closing. A service restart can reuse the snapshot. |
 | `site_login` with `force` | Ask the member to sign in. Verified hand-back replaces the saved state. |
 | `logout`, explicit member revocation, or site removal | Delete the saved state for the affected scope. |
+| LRU capacity eviction (three open sites per member and twenty per service by default) | Save eligible state encrypted before closing. Reopen with the saved session if the site still accepts it. If storage is disabled or the snapshot fails, keep the live site and return a capacity limit. |
 | Native or stored-state expiry, or rejection during restore | Delete the expired or rejected state and require human sign-in. |
+
+Open site browsers have no fixed idle deadline by default. Reach closes a browser and deletes its snapshot when the earliest expiry of a new or changed site login cookie is reached (`UPSTREAM_EXPIRED`), or when the page reaches a sign-in form or receives HTTP 401 from the site (`UPSTREAM_SIGNED_OUT`). Reach observes these signals without sending probes, refreshes, or keep-alives. Saved state with a known expiry is retained until that time, capped at 48 hours from the save. The default age for unknown expiry is 24 hours.
 
 `LOGIN_REQUIRED` in the `session_state` journal records a fixed reason word, such as `ABSENT`, `LOGOUT`, or `sign_in_form`.
 

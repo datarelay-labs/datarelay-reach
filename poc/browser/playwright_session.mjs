@@ -9,7 +9,7 @@ import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
-import {protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 import {waitUntilQuiet} from "./restore_quiet.mjs";
 
@@ -122,22 +122,111 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  beforeIdleClose,restoredExpiresAt,restoredUpstreamExpiresAt=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
        (typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||typeof createSessionAuth!=="function"))||
      ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures].every(fn=>typeof fn==="function")||
-     !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
+     !duration(loginTtlMs)||(sessionTtlMs===null?(!registeredSite&&!duration(idleTtlMs)):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
-  let preserve=false;
+  let preserve=false,loginBaseline=null,upstreamExpiresAt=restoredUpstreamExpiresAt;
+  let upstreamTimer,upstreamKeys=null;
+  const observedPages=new Map(),approvedPages=new WeakSet();
+  async function loginCookies(){
+    const {hostname}=new URL(origin);
+    const cookies=(await context.cookies()).filter(({domain})=>domain===hostname||
+      domain.startsWith(".")&&(hostname===domain.slice(1)||hostname.endsWith(domain)));
+    return new Map(cookies.map(({name,domain,path,value,expires,httpOnly,secure,sameSite,partitionKey})=>[
+      JSON.stringify([name,domain,path,partitionKey]),
+      {digest:createHash("sha256").update(JSON.stringify([value,expires,httpOnly,secure,sameSite])).digest("hex"),expires}
+    ]));
+  }
+  async function captureLoginBaseline(){
+    if(!registeredSite)return;
+    try{loginBaseline=await loginCookies();}catch{loginBaseline=null;}
+  }
+  function upstreamEnded(reason){
+    preserve=true; // Closing a dead session must not issue a native logout or identity request.
+    browserClosed(reason);
+  }
+  function watchUpstreamDeadline(){
+    clearTimeout(upstreamTimer);
+    if(!Number.isFinite(upstreamExpiresAt))return;
+    const remaining=upstreamExpiresAt-Date.now();
+    if(remaining<=0){void recheckUpstreamExpiry();return;}
+    upstreamTimer=setTimeout(watchUpstreamDeadline,Math.min(remaining,2147483647));
+    upstreamTimer.unref?.();
+  }
+  // Upstreams that slide their cookie expiry on use keep the session alive past the expiry seen at hand-back.
+  // Re-read the browser's own cookie jar (no network request) and end only when a login cookie is gone or expired.
+  async function recheckUpstreamExpiry(){
+    if(phase==="CLOSED")return;
+    if(!upstreamKeys){upstreamEnded("UPSTREAM_EXPIRED");return;}
+    let current;
+    try{current=await loginCookies();}catch{upstreamEnded("UPSTREAM_EXPIRED");return;}
+    if(phase==="CLOSED")return;
+    const ends=[];
+    for(const key of upstreamKeys){
+      const end=current.get(key)?.expires*1000;
+      if(!Number.isFinite(end)||end<=0){upstreamEnded("UPSTREAM_EXPIRED");return;}
+      ends.push(end);
+    }
+    const next=Math.min(...ends);
+    if(next<=Date.now()){upstreamEnded("UPSTREAM_EXPIRED");return;}
+    upstreamExpiresAt=next;
+    watchUpstreamDeadline();
+  }
+  function observePage(candidate){
+    if(!registeredSite||observedPages.has(candidate))return;
+    let revision=0;
+    const scan=async(waitForForm=false)=>{
+      if(phase!=="AI")return;
+      if(siteMatcher.contains(candidate.url()))approvedPages.add(candidate);
+      if(!approvedPages.has(candidate)&&tabs?.find(candidate)?.visitedApproved!==true)return;
+      const current=revision,epoch=clientEpoch;
+      if(waitForForm){
+        // SPA routing can commit before the sign-in form is rendered. Wait in the DOM only.
+        try{await candidate.waitForSelector(credentialFields,{state:"attached",timeout:2500});}catch{return;}
+      }
+      if(phase!=="AI"||current!==revision||epoch!==clientEpoch)return;
+      const {loginPage}=await protectedBrowserView(candidate);
+      if(loginPage&&phase==="AI"&&current===revision&&epoch===clientEpoch&&!candidate.isClosed?.())
+        upstreamEnded("UPSTREAM_SIGNED_OUT");
+    };
+    const documentLoaded=()=>void scan();
+    const navigate=frame=>{if(frame===candidate.mainFrame()){revision++;void scan(true);}};
+    const response=value=>{
+      // Only a document navigation refused with 401 means signed out; a single API call can return 401 for one
+      // resource while the session is alive, and closing on it would force a needless human sign-in.
+      if(phase==="AI"&&value.status()===401&&siteMatcher.contains(value.url())&&
+         value.request?.().isNavigationRequest?.()===true)
+        upstreamEnded("UPSTREAM_SIGNED_OUT");
+    };
+    const remove=()=>{
+      candidate.off("framenavigated",navigate);
+      candidate.off("domcontentloaded",documentLoaded);
+      candidate.off("load",documentLoaded);
+      candidate.off("response",response);
+      candidate.off("close",remove);
+      observedPages.delete(candidate);
+    };
+    candidate.on("framenavigated",navigate);
+    candidate.on("domcontentloaded",documentLoaded);
+    candidate.on("load",documentLoaded);
+    candidate.on("response",response);
+    candidate.once("close",remove);
+    observedPages.set(candidate,remove);
+  }
   let clientEpoch=0;
   let stopTracking;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     clearTimeout(timer);
+    clearTimeout(upstreamTimer);
+    for(const remove of observedPages.values())remove();
     stopTracking?.();
     if(tabs)context.off("close",browserClosed);
     page.off("close",browserClosed);
@@ -155,6 +244,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     transfer?.clear();
     artifacts.close();
     clearTimeout(timer);
+    clearTimeout(upstreamTimer);
   }
   function browserClosed(reason="error"){
     endBrowserScope();
@@ -162,6 +252,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }
   function deadline(ms,reason="error"){
     clearTimeout(timer);
+    if(ms===Infinity){timer=undefined;return;}
     const scheduled=setTimeout(async()=>{
       if(reason==="idle"&&beforeIdleClose&&phase==="AI"){
         let saved=false;
@@ -349,7 +440,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   // Which step of the last hand-back said no, as one fixed word (never a value); the first refusal stays.
   let handbackRefusal=null;
   const decline=reason=>{handbackRefusal??=reason;return false;};
-  function returnControl(candidate=page){
+  function returnControl(candidate=page,restoring=false){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
     handBack=(async()=>{
@@ -383,6 +474,19 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         }
         thrownAs="handback_error";
         if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
+        if(!restoring&&loginBaseline){
+          const before=loginBaseline;
+          loginBaseline=null;
+          const after=await loginCookies().catch(()=>new Map());
+          if(phase!=="VERIFYING")return decline("phase_changed");
+          const changed=[...after].filter(([key,cookie])=>before.get(key)?.digest!==cookie.digest);
+          if(changed.length){
+            const expiring=changed.filter(([,cookie])=>Number.isFinite(cookie.expires*1000)&&cookie.expires>0);
+            upstreamKeys=expiring.length?expiring.map(([key])=>key):null;
+            upstreamExpiresAt=expiring.length?Math.min(...expiring.map(([,cookie])=>cookie.expires*1000)):null;
+          }
+        }
+        loginBaseline=null;
         thrownAs="handback_activate_error";
         onControlVerified();
         thrownAs="handback_error";
@@ -390,7 +494,11 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();
         deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
-        return true;
+        for(const observed of observedPages.keys()){
+          if(siteMatcher.contains(observed.url()))approvedPages.add(observed);
+        }
+        watchUpstreamDeadline();
+        return phase==="AI";
       }catch{return decline(thrownAs);}
       finally{if(phase!=="AI"&&phase!=="CLOSED")browserClosed();}
     })();
@@ -426,7 +534,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       if(ready||restoreRefusal!=="proof_navigated")break;
     }
     if(!ready)return restoreRefusal===null?refuse("not_ready"):false;
-    return await returnControl(page)||refuse(handbackRefusal??"handback_refused");
+    return await returnControl(page,true)||refuse(handbackRefusal??"handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
   async function captureState(){
@@ -441,7 +549,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         if(!origins.has(origin))origins.set(origin,[]);
         origins.get(origin).push({name,value});
       }
-      return {cookies,origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))};
+      return {cookies,...(registeredSite?{upstreamExpiresAt}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))};
     }catch{return null;}
   }
   // What the browser holds that a restore cannot bring back: the saved state carries cookies and localStorage, not sessionStorage or
@@ -490,10 +598,13 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     endBrowserScope();
     return lifecycle.dispose();
   }
+  observePage(page);
   if(tabs){
+    for(const entry of tabs.list())observePage(entry.page);
     context.once("close",browserClosed);
     stopTracking=tabs.subscribe((entry,removed)=>{
-      if(!removed)return;
+      if(!removed){observePage(entry.page);return;}
+      observedPages.get(entry.page)?.();
       navigation.get(entry.page)?.clearClientState();
       navigation.delete(entry.page);
       const remaining=phase==="HUMAN"||publicContext?tabs.list():tabs.app();
@@ -505,7 +616,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }
   if(publicContext){
     absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
-    if(idleTtlMs===null)deadline(sessionTtlMs);
+    if(idleTtlMs===null)deadline(sessionTtlMs??Infinity);
     else touch();
   }else deadline(loginTtlMs);
   return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),humanReady,
@@ -515,7 +626,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureState,storageUsage}:{}),dispose,
+    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureLoginBaseline,captureState,storageUsage}:{}),dispose,
     ...(!publicContext?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

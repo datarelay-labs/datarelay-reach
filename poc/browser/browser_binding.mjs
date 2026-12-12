@@ -230,7 +230,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      await installPublicAdmission(page);
    }
    binding=bindPlaywrightSession({page,publicContext,registeredOrigin,
-     publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,
+     publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,context,tabs,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
@@ -261,6 +261,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");throw error;}
    requireActive();
    note("document_committed");
+   await binding.captureLoginBaseline();
+   requireActive();
    const attached=Promise.resolve().then(()=>attachHuman({page,tabs,signal:lifecycle.signal,
      ready:binding.humanReady,loadIssue:loginLoadIssue,
      cancelSignIn:binding.cancelHuman,returnControl:async candidate=>{
@@ -309,6 +311,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    loginPage=candidate;
    if(new URL(candidate.url()).origin!==target.origin)
      await candidate.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
+   requireActive();
+   await binding.captureLoginBaseline();
    requireActive();
    const channel=await attachReauthentication({page:candidate,tabs,signal:lifecycle.signal,ready:binding.humanReady,
      loadIssue:loginLoadIssue,cancelSignIn:binding.cancelHuman,

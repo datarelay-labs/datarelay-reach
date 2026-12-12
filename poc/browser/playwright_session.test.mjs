@@ -703,3 +703,85 @@ test("C14 a four-hour idle site saves its sign-in before closing",async t=>{
    finally{await restored.binding.dispose();}
  }finally{await binding.dispose();}
 });
+
+test("registered browser follows changed login cookies and sends no idle upstream requests",async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=(name,value,expires)=>({name,value,expires,domain:"fixture.invalid",path:"/"});
+ const baseline=cookie("preferences","same",start/1000+hour/1000);
+ let cookies=[baseline,cookie("login","before",-1)];
+ const ends=[];
+ const {binding,state}=fixture({registeredSite:true,sessionTtlMs:null,context:{cookies:async()=>cookies},
+   onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[baseline,cookie("login","after",(start+6*hour)/1000),
+   {...cookie("scoped","later",(start+7*hour)/1000),path:"/app"},
+   {...cookie("unrelated","other",(start+hour)/1000),domain:"foreign.invalid"}];
+ assert.equal(await binding.returnControl(),true);
+ state.evaluations.length=0;
+ t.mock.timers.tick(6*hour-60000);
+ assert.deepEqual(ends,[]);
+ t.mock.timers.tick(60000);
+ await new Promise(resolve=>setImmediate(resolve));
+ await binding.dispose();
+ assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
+ assert.deepEqual(state.evaluations,[]);
+});
+
+for(const ending of ["expires","is removed"])test(`registered browser follows a sliding login cookie until it ${ending}`,async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=(value,expires)=>({name:"login",value,expires,domain:"fixture.invalid",path:"/"});
+ let cookies=[];
+ const ends=[];
+ const {binding,state}=fixture({registeredSite:true,sessionTtlMs:null,context:{cookies:async()=>cookies},
+   onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[cookie("signed-in",(start+hour)/1000)];
+ assert.equal(await binding.returnControl(),true);
+ state.evaluations.length=0;
+ // The site slid its own cookie while the member used it; Reach only reads the browser's cookie jar.
+ cookies=[cookie("signed-in",(start+3*hour)/1000)];
+ t.mock.timers.tick(hour);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(ends,[]);
+ if(ending==="is removed"){
+   cookies=[];
+   t.mock.timers.tick(2*hour);
+ }else t.mock.timers.tick(2*hour);
+ await new Promise(resolve=>setImmediate(resolve));
+ await binding.dispose();
+ assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
+ assert.deepEqual(state.evaluations,[]);
+});
+
+for(const signal of ["login navigation","navigation 401"])test(`session cookies stay live until ${signal}`,async t=>{
+ const hour=3600000;
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+ const page=new EventEmitter(),ends=[];
+ let cookies=[],href=origin,form=false;
+ page.url=()=>href;
+ page.mainFrame=()=>page;
+ page.evaluate=async()=>true;
+ page.waitForSelector=async()=>{};
+ page.locator=()=>({count:async()=>Number(form),evaluateAll:async()=>0});
+ const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,effectGate:createEffectGate({adapter:()=>true}),context:{cookies:async()=>cookies},
+   loginTtlMs:60000,sessionTtlMs:null,revokeHuman:async()=>true,closeBrowser:async()=>{},
+   onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[{name:"login",domain:"fixture.invalid",path:"/",value:"only in browser",expires:-1}];
+ assert.equal(await binding.returnControl(),true);
+ t.mock.timers.tick(48*hour);
+ assert.deepEqual(ends,[]);
+ const nav=()=>({isNavigationRequest:()=>true}),xhr=()=>({isNavigationRequest:()=>false});
+ page.emit("response",{status:()=>401,url:()=>"https://foreign.invalid/login",request:nav});
+ page.emit("response",{status:()=>401,url:()=>origin+"/api/one-resource",request:xhr});
+ assert.deepEqual(ends,[]);
+ if(signal==="login navigation"){
+   form=true;href=origin+"/signed-out";
+   page.emit("framenavigated",page);
+   await new Promise(resolve=>setImmediate(resolve));
+ }else page.emit("response",{status:()=>401,url:()=>origin+"/private",request:nav});
+ await binding.dispose();
+ assert.deepEqual(ends,["UPSTREAM_SIGNED_OUT"]);
+});

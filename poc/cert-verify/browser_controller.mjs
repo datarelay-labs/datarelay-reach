@@ -13,9 +13,9 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
     url.username||url.password||url.search||url.hash||
     ![authorizeOwner,admit,publishLogin,ownerChannelReady].every(value=>typeof value==="function")||
-    !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
+    !duration(loginTtlMs)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     (ownerRouter!==undefined&&typeof ownerRouter!=="function")||(closeOwner!==undefined&&typeof closeOwner!=="function")||
-    (idleTtlMs!==undefined&&!duration(idleTtlMs))||
+    (idleTtlMs!=null&&!duration(idleTtlMs))||
     (identify!==undefined&&typeof identify!=="function")||(profileKey!==undefined&&typeof profileKey!=="function")||(onDiagnostic!==undefined&&onDiagnostic!==null&&typeof onDiagnostic!=="function")||(loginLink!==undefined&&typeof loginLink!=="function")||(openBinding!==undefined&&typeof openBinding!=="function"))
    throw Error("Trusted Playwright controller configuration required");
  // Member mode: after a hand-back this same tab returns to the Gateway to finish the OAuth connection.
@@ -77,7 +77,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      ...(registry?{preparePublic:({signal,registeredOrigin,onEnded})=>{
        if(closed||signal.aborted)throw Error("Native browser admission unavailable");
        return openBinding({publicContext:true,generic:true,signal,registeredOrigin,
-         resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded});
+         resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??(sessionTtlMs===null?4*60*60*1000:null),onDiagnostic,onClosed:onEnded});
      }}:{}),
      siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered,...(typeof onDiagnostic==="function"?{diagnose:onDiagnostic}:{})})
    }:{}),

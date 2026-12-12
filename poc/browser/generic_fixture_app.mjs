@@ -57,6 +57,7 @@ $("panel").textContent="Overview of the application";load();`;
  const css=`@font-face{font-family:F;src:url(/static/f-${revision}.woff2)}body{font-family:F,sans-serif}`+
   (revision==="b"?"main{margin-left:12rem}aside{float:left;max-width:12rem}footer{margin-top:5rem}":"");
  const app=express();
+ app.use((_req,_res,next)=>{state.requests=(state.requests??0)+1;next();});
  if(signIn){
   const sessionName=idp?"fixture_session_"+revision:"fixture_session";
   if(idp){
@@ -261,6 +262,7 @@ $("panel").textContent="Overview of the application";load();`;
  app.get(`/static/logo-${revision}.png`,(_q,r)=>{state.images++;r.type("png").send(png1);});
  app.get("/fixture-boot-error",(_req,res)=>res.type("html").end(
   '<script defer src="/fixture-failed-script.js"></script><h1>Loading</h1>'));
+ app.get("/fixture-session-401",(_req,res)=>res.sendStatus(401));
  app.get("/fixture-failed-script.js",(_req,res)=>res.sendStatus(522));
  app.get("/fixture-network-error",req=>req.socket.destroy());
  app.get("/fixture-events",(_req,res)=>{

@@ -375,7 +375,8 @@ test("every site closure leaves a fixed-vocabulary diagnostic naming why it clos
  const closed=f.diagnostics.filter(event=>String(event.outcome).startsWith("CLOSED_"));
  assert.deepEqual(closed.map(event=>[event.outcome,event.site_id]),[
   ["CLOSED_CAPACITY",f.first.site_id],["CLOSED_IDLE",f.second.site_id]],"the evicted site says capacity, the idle one says idle");
- for(const event of closed)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ assert.deepEqual(closed.map(event=>event.reason),["EVICTED",undefined]);
+ for(const event of closed)assert.deepEqual(Object.keys(event).filter(key=>key!=="reason").sort(),["kind","outcome","site_id"]);
  assert.equal(JSON.stringify(closed).includes(secret),false);
 });
 
@@ -784,4 +785,78 @@ test("same-member handoff can carry a transient sign-in when state files are dis
    assert.equal((await b.registered.activate(f.first.site_id)).auth_state,"ready");
    assert.deepEqual(await f.files(),[]);
  }finally{await Promise.all([a.close(),b.close()]);}
+});
+
+test("member and service LRU limits span workspaces and restore only the same member's state",async t=>{
+ const f=await setup(t);
+ const siteOwners=new Map(),siteCapacity={limit:3,usage:0};
+ const third=(await f.registry.add(member,[{origin,kind:"dp",account:"c"}])).sites[0];
+ const bobSecond=(await f.registry.add("bob",[{origin,kind:"dp",account:"b"}])).sites[0];
+ const shared={siteOwners,siteCapacity,capacity:2};
+ let restores=0;
+ const a=f.build({...shared,prepareRegistered:async({restoreState,onRestoreResult})=>{
+   assert.equal(restoreState.cookies[0].value,secret);
+   restores++;
+   await onRestoreResult({outcome:"RESTORED"});
+   return fake("ai");
+ }});
+ const aPeer=f.build(shared);
+ const b=f.build({...shared,owner:"bob-connection",member:"bob",prepareRegistered:()=>assert.fail("foreign sign-in restored")});
+ t.after(async()=>{await Promise.all([a.close(),aPeer.close(),b.close()]);});
+ assert.equal(await (await begin(f,a,f.first,fake())).handBack(),true);
+ assert.equal(await (await begin(f,aPeer,f.second,fake())).handBack(),true);
+ // First is newer across connections, so second is the member's LRU.
+ await a.track(a.resolve(f.first.site_id,undefined,false),async()=>({}));
+ assert.equal(await (await begin(f,aPeer,third,fake())).handBack(),true);
+ assert.equal(aPeer.authStatus(f.second.site_id).state,"closed_idle");
+ assert.equal(a.authStatus(f.first.site_id).state,"ready");
+ assert.equal((await b.registered.activate(f.other.site_id)).auth_state,"login_required");
+ assert.equal(a.authStatus(f.first.site_id).state,"ready");
+ // Bob's second site hits the service limit and evicts Alice's oldest open site.
+ assert.equal((await b.registered.activate(bobSecond.site_id)).auth_state,"login_required");
+ assert.equal(a.authStatus(f.first.site_id).state,"closed_idle");
+ assert.ok(await f.store.exists(key(f.first)));
+ assert.equal(await f.store.load(key(f.first,"bob")),null);
+ await b.registered.close(f.other.site_id,"closed_logout");
+ assert.equal((await a.registered.activate(f.first.site_id)).auth_state,"ready");
+ assert.equal(restores,1);
+ assert.equal(await a.registered.close(f.first.site_id,"closed_logout"),true);
+ assert.equal((await a.registered.activate(f.first.site_id)).auth_state,"login_required");
+ assert.equal(restores,1);
+ const evicted=f.diagnostics.filter(event=>event.outcome==="CLOSED_CAPACITY");
+ assert.deepEqual(evicted.map(event=>[event.site_id,event.reason]),[[f.second.site_id,"EVICTED"],[f.first.site_id,"EVICTED"]]);
+});
+
+test("passive upstream ends close the site, delete its snapshot and journal a fixed reason",async t=>{
+ const f=await setup(t);
+ const workspace=f.build();
+ t.after(()=>workspace.close());
+ for(const [record,reason] of [[f.first,"UPSTREAM_EXPIRED"],[f.second,"UPSTREAM_SIGNED_OUT"]]){
+   assert.equal(await (await begin(f,workspace,record,fake())).handBack(),true);
+   assert.ok(await f.store.exists(key(record)));
+   await workspace.nativeEnded(workspace.resolve(record.site_id,undefined,false).site,reason);
+   assert.equal(workspace.authStatus(record.site_id).state,"closed_expired");
+   assert.equal(await f.store.exists(key(record)),false);
+   assert.equal((await workspace.registered.activate(record.site_id)).auth_state,"expired");
+   assert.deepEqual(f.diagnostics.findLast(event=>event.outcome==="CLOSED_EXPIRED"),
+     {kind:"session_state",site_id:record.site_id,outcome:"CLOSED_EXPIRED",reason});
+ }
+ for(const canary of [secret,origin,member,resource])assert.equal(JSON.stringify(f.diagnostics).includes(canary),false);
+});
+
+test("capacity keeps a working browser when its encrypted final snapshot fails",async t=>{
+ const f=await setup(t);
+ let failSave=false;
+ const store={...f.store,save:data=>failSave?Promise.reject(Error("synthetic write failure")):f.store.save(data)};
+ const workspace=f.build({capacity:1,siteCapacity:{limit:20,usage:0},sessionPersistence:{...f.settings,store}});
+ t.after(()=>workspace.close());
+ assert.equal(await (await begin(f,workspace,f.first,fake())).handBack(),true);
+ failSave=true;
+ assert.equal((await workspace.registered.activate(f.second.site_id)).status,"LIMIT_EXCEEDED");
+ assert.equal(workspace.authStatus(f.first.site_id).state,"ready");
+ assert.equal(f.diagnostics.some(event=>event.outcome==="CLOSED_CAPACITY"),false);
+ assert.ok(await store.exists(key(f.first)));
+ failSave=false;
+ assert.equal((await workspace.registered.activate(f.second.site_id)).auth_state,"login_required");
+ assert.equal(workspace.authStatus(f.first.site_id).state,"closed_idle");
 });

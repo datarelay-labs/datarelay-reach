@@ -19,7 +19,7 @@ import {installGracefulShutdown} from "./graceful_shutdown.mjs";
 
 const MAX_TARGET_BYTES=4096,MAX_SECRET_BYTES=257,MAX_ROSTER_BYTES=65536;
 const targetKeys=["version","origin","pin","account","captureSurfaces"];
-const noStateReasons=["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"];
+const noStateReasons=["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED","UPSTREAM_EXPIRED"];
 const restoreReasons=["expired","apply_failed","load_failed","sign_in_form","not_ready","not_authenticated","identity_mismatch","user_read_failed",
   "identity_unbound","binding_mismatch","proof_error","proof_origin","proof_page_closed","proof_response_type","proof_auth_state","proof_upstream","proof_build","proof_navigated","proof_parse","not_human_phase","handback_refused","restore_error","revoke_refused","phase_changed","not_settled",
   "identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error","handback_revoke_error","handback_identity_error",
@@ -28,7 +28,8 @@ const closeErrorReasons=["binding_failed","cancelled","binding_unsupported","han
   "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"];
 const sessionStateReasons=new Map([
   ["NO_STATE",noStateReasons],["RESTORE_FAILED",restoreReasons],["CLOSED_ERROR",closeErrorReasons],
-  ["LOGIN_REQUIRED",[...noStateReasons,...restoreReasons,...closeErrorReasons,"LOGOUT","FORCE","LOAD_FAILED","RESTORE_FAILED","CLOSED_ERROR","request_ttl"]]
+  ["CLOSED_EXPIRED",["UPSTREAM_EXPIRED","UPSTREAM_SIGNED_OUT"]],["CLOSED_CAPACITY",["EVICTED"]],
+  ["LOGIN_REQUIRED",[...noStateReasons,"UPSTREAM_SIGNED_OUT",...restoreReasons,...closeErrorReasons,"LOGOUT","FORCE","LOAD_FAILED","RESTORE_FAILED","CLOSED_ERROR","request_ttl"]]
 ]);
 function fail(code){const error=Error(code);error.code=code;return error;}
 
@@ -251,7 +252,7 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  return Object.freeze({runtime,shutdown});
 }
 
-export async function startServiceLauncher({configPath,membersPath,sourceRevision,stateDirectory=process.env.STATE_DIRECTORY||dirname(membersPath),loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=4*60*60*1000,
+export async function startServiceLauncher({configPath,membersPath,sourceRevision,stateDirectory=process.env.STATE_DIRECTORY||dirname(membersPath),loginTtlMs=10*60*1000,sessionTtlMs=null,idleTtlMs=null,
   log=line=>process.stdout.write(line+"\n"),processHandle=process,uid,preflight=playwrightDeploymentPreflight,openRuntime=openConfiguredPlaywrightRuntime}={}){
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");

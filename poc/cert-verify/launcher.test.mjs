@@ -50,6 +50,9 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    for(const outcome of ["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED","CLOSED_CAPACITY","CLOSED_IDLE","UNLISTED"])
      f.state.onDiagnostic({kind:"session_state",outcome,site_id:siteId,secret:"leak"});
    f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id:"not-an-id"});
+   for(const [outcome,reason] of [["CLOSED_EXPIRED","UPSTREAM_EXPIRED"],["CLOSED_EXPIRED","UPSTREAM_SIGNED_OUT"],["CLOSED_CAPACITY","EVICTED"]])
+     f.state.onDiagnostic({kind:"session_state",outcome,reason,site_id:siteId,
+       cookie:"leak-cookie",origin:"https://leak.example/private",member_id:"leak-member"});
    // The shape of a stored sign-in: a fixed phase and trigger, numbers only. Names, values and anything else are dropped.
    const shape={cookies:3,session_only:1,persistent:2,http_only:1,secure:2,same_site_none:1,same_site_lax:1,same_site_strict:1,earliest_expiry_s:3600,origins:1,local_storage_keys:2};
    f.state.onDiagnostic({kind:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,cookie_names:["sid"],secret:"leak",age_s:"x",
@@ -70,8 +73,10 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    assert.ok(!output.includes(secret)&&!output.includes("leak"));
    assert.deepEqual(JSON.parse(f.lines[1]),{event:"gateway",path:"/authorize",method:"GET",status:200,code:"X"});
    const states=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
-   assert.deepEqual(states.map(row=>row.outcome),["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED","CLOSED_CAPACITY","CLOSED_IDLE"]);
-   assert.ok(states.every(row=>row.site_id===siteId&&Object.keys(row).length===3));
+   assert.deepEqual(states.map(row=>row.outcome),["SAVED_HANDBACK","SAVED_IDLE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED","SAVE_FAILED","CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_EXPIRED","CLOSED_CAPACITY"]);
+   assert.ok(states.every(row=>row.site_id===siteId&&Object.keys(row).length===(row.reason?4:3)));
+   assert.deepEqual(states.slice(-3).map(({outcome,reason})=>[outcome,reason]),
+     [["CLOSED_EXPIRED","UPSTREAM_EXPIRED"],["CLOSED_EXPIRED","UPSTREAM_SIGNED_OUT"],["CLOSED_CAPACITY","EVICTED"]]);
    assert.deepEqual(f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state_shape"),[
     {event:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,session_storage_keys:2,indexeddb_databases:1,indexeddb_records:7},
     {event:"session_state_shape",phase:"loaded",site_id:siteId,age_s:75,expired_cookies_dropped:2,...Object.fromEntries(Object.entries(shape).filter(([key])=>key!=="cookies"&&key!=="origins"))}]);

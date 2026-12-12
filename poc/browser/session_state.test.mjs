@@ -185,3 +185,20 @@ test("a load reports how many stored cookies had already expired, so a lapsed si
   assert.equal(late.expiredCookiesDropped,1);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("upstream expiry replaces the default retention with a 48-hour ceiling",async t=>{
+ const directory=await temp();
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const hour=3600000,start=Date.now();
+ let now=start;
+ const store=await createSessionStateStore({directory,clock:()=>now});
+ for(const [expiry,age] of [[30,30],[60,48],[null,24]]){
+   now=start;
+   await store.save({...identity,state:{...sample(),upstreamExpiresAt:expiry===null?null:start+expiry*hour}});
+   now=start+age*hour-1;
+   assert.ok(await store.load({...identity,maxAgeMs:24*hour}));
+   now++;
+   assert.equal(await store.load({...identity,maxAgeMs:24*hour}),null);
+   assert.equal(await store.exists(identity),false);
+ }
+});

@@ -63,11 +63,11 @@ function keyForProfile(profile){
  return profile?JSON.stringify([profile.generic===true,profile.origin,profile.pin,profile.account,...(profile.site_id?[profile.site_id,profile.connectAddress,profile.source]:[])]):null;
 }
 
-export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=4*60*60*1000,captureSurfaces=[],
+export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=null,captureSurfaces=[],
   genericEnabled=false,siteConsentEnabled=false,registryDirectory=null,consoleTtlMs,memberIdleTtlMs=consoleTtlMs??24*60*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||((genericEnabled||siteConsentEnabled)&&typeof dpPolicy.validateSite!=="function")||
-    ![loginTtlMs,idleTtlMs,memberIdleTtlMs,lockoutMs].every(duration)||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
+    ![loginTtlMs,memberIdleTtlMs,lockoutMs].every(duration)||(idleTtlMs!==null&&!duration(idleTtlMs))||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
     !Number.isSafeInteger(maxSessions)||maxSessions<1||maxSessions>64||
     ![maxConsolesPerMember,maxPendingPerMember,maxFailures].every(value=>Number.isSafeInteger(value)&&value>0&&value<=64)||
     typeof clock!=="function"||!Array.isArray(captureSurfaces)||captureSurfaces.length>16||

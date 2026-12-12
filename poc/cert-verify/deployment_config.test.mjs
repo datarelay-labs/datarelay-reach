@@ -14,13 +14,15 @@ test("shared deployment configuration rejects unknown fields, invalid resource a
  const lifecycle=validateDeploymentConfig({...base,idleTtlMs:60000,maxSitesPerConnection:3,maxActiveSitesPerConnection:2});
  assert.equal(lifecycle.siteIdleTtlMs,60000);
  assert.equal(lifecycle.memberIdleTtlMs,undefined);
- const split=validateDeploymentConfig({...base,idleTtlMs:60,siteIdleTtlMs:100,memberIdleTtlMs:200,maxConnectionsPerMember:2});
+ const split=validateDeploymentConfig({...base,idleTtlMs:60,siteIdleTtlMs:100,memberIdleTtlMs:200,maxConnectionsPerMember:2,maxActiveSitesPerService:25});
  assert.equal(split.siteIdleTtlMs,100);
+ assert.equal(split.maxActiveSitesPerService,25);
+ assert.equal(c.siteIdleTtlMs,undefined);
  assert.equal(split.memberIdleTtlMs,200);
  assert.equal(split.maxConnectionsPerMember,2);
  assert.equal(lifecycle.maxSitesPerConnection,3);
  assert.equal(lifecycle.maxActiveSitesPerConnection,2);
- for(const x of [{memberIdleTtlMs:0},{siteIdleTtlMs:0},{maxConnectionsPerMember:0},{idleTtlMs:0},{idleTtlMs:2147483648},{maxSitesPerConnection:0},{maxSitesPerConnection:21},{maxActiveSitesPerConnection:0},{maxActiveSitesPerConnection:21},{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
+ for(const x of [{maxActiveSitesPerService:0},{memberIdleTtlMs:0},{siteIdleTtlMs:0},{maxConnectionsPerMember:0},{idleTtlMs:0},{idleTtlMs:2147483648},{maxSitesPerConnection:0},{maxSitesPerConnection:21},{maxActiveSitesPerConnection:0},{maxActiveSitesPerConnection:21},{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
   assert.throws(()=>validateDeploymentConfig({...base,...x}),{code:"INVALID_DEPLOYMENT_CONFIG"});
  }
 });

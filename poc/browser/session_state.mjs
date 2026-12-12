@@ -6,6 +6,7 @@ import {chmod, mkdir, open, readFile, readdir, rename, rm, stat} from "node:fs/p
 import {join, resolve} from "node:path";
 
 const VERSION=1,NONCE=12,TAG=16,KEY=32;
+const maxUpstreamRetentionMs=48*60*60*1000;
 export const maxStateBytes=8*1024*1024;
 const siteIdPattern=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const fail=code=>Object.assign(Error("Session state "+code),{code});
@@ -16,6 +17,13 @@ const associated=(member,siteId,origin)=>Buffer.from(["isoc-session-state-v"+VER
 function checkIdentity(member,siteId,origin){
  if(typeof member!=="string"||!member||member.length>512||!siteIdPattern.test(siteId??"")||
     typeof origin!=="string"||!origin||origin.length>2048)throw fail("INVALID_IDENTITY");
+}
+
+export function storedSessionExpiry(state,savedAt,now,maxAgeMs){
+ const {upstreamExpiresAt}=state;
+ if(Number.isFinite(upstreamExpiresAt)&&now>=upstreamExpiresAt)return "UPSTREAM_EXPIRED";
+ const maxAge=Number.isFinite(upstreamExpiresAt)?maxUpstreamRetentionMs:maxAgeMs;
+ return maxAge!==null&&now-savedAt>=maxAge?"EXPIRED":null;
 }
 
 // Remove cookies that already expired; keep session cookies (expires === -1) and everything else as captured.
@@ -99,8 +107,10 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
    decipher.setAuthTag(tag);
    const saved=JSON.parse(Buffer.concat([decipher.update(data),decipher.final()]).toString("utf8"));
    if(!Number.isFinite(saved?.savedAt)||!saved.state)throw fail("INVALID_FORMAT");
-   if(maxAgeMs!==null&&clock()-saved.savedAt>maxAgeMs){reason="EXPIRED";throw fail("EXPIRED");}
-   const state=pruneState(saved.state,clock());
+   const now=clock();
+   const expired=storedSessionExpiry(saved.state,saved.savedAt,now,maxAgeMs);
+   if(expired){reason=expired;throw fail(reason);}
+   const state=pruneState(saved.state,now);
    if(!state.cookies.length&&!state.origins.length){reason="EMPTY";throw fail("EMPTY");}
    // A cookie the application itself gave a lifetime and that ran out while the state was stored is the application's own expiry,
    // not a defect of the restore; the count lets a failed restore be told apart from it.
