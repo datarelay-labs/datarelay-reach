@@ -31,6 +31,23 @@ Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 brow
 | FR-25 | Public access | Connect without selecting a site; open user-requested public HTTP and HTTPS destinations and follow links to other public domains without per-site registration or additional domain approval (O-02 confirmed); private-network access follows existing service network and authorization scope; native sign-in only when required; reuse valid registered-site sessions. |
 | FR-26 | Content extraction | Page/region text, original images/attachments, structured tables, filters and pagination with completeness/limitations and source context. |
 
+## Hybrid Browser/API requirements — O-13 (approved target; not implemented)
+The standalone Web/IronRDP gate is independent of API expansion. Phase 3 H07/M-NATIVE uses reviewed typed Stellar Cyber operations. Phase 4 M-API-DISCOVERY extends this contract to automatically learned authorized read capabilities; Phase 5 M-ADAPTIVE-ACCESS optimizes selection and performance. The external AI plans and reasons; Reach validates and executes deterministic contracts.
+
+| ID | Requirement | Observable behavior |
+|---|---|---|
+| API-FR-01 | Explicit operation contract | Validate input types, required/used parameters, explicit output and dependency binding from current execution. No stale recorded entity ID defaults; reject missing/unused inputs and ambiguous selection. |
+| API-FR-02 | Semantic result | Separate transport, schema, intent/entity identity and collection coverage; no success for wrong entity or unverified completeness. |
+| API-FR-03 | Bounded pagination | Declarative cursor/offset/link/termination; current cursor, deduplication, loop and limits; return collected count, known total and explicit incomplete/truncated status. |
+| API-FR-04 | Write outcome | Persist intent before dispatch; preserve UNKNOWN across calls/restart, no automatic resend of same unresolved intent; verify target read-back or reconcile explicitly. Existing ordinary-task authorization unchanged. |
+| API-FR-05 | Identity and revision | Bound current member/site/account/session; immutable descriptor revisions with atomic publication, no credential storage in descriptors, no cross-identity leakage or race. |
+| API-FR-06 | Native auth outcome | Distinguish confirmed expired session from permission denial, nonce/CSRF failure and unknown; use existing authorized session health evidence, stop on denial, no bypass. |
+| API-FR-07 | Candidate inference | During M-NATIVE, offline development-only inference from authorized browser traffic; noise/correlation not proof; curated supported operations. During M-API-DISCOVERY, automatically discover/validate/promote eligible read capabilities with provenance and lifecycle; no manual developer review required for every ordinary read. Unverified candidates are not executable trusted operations; unknowns remain explicit or use normal UI. |
+| API-FR-08 | Adaptive execution | Initially authenticated in-page API plus normal Browser UI; screenshot/UI-only functions use native browser. No standalone direct HTTP tier initially. Future transport only with measured benefit and unchanged authorization/session/egress contract. |
+| API-FR-09 | Compatibility | One MCP, optional product plugin, no separate auth/vault/internal LLM, no competitor runtime dependency; Core remains usable with zero plugins. Existing operations, original artifact fidelity and target RBAC preserved. |
+
+Acceptance: TEST_PLAN O-13. Automatic discovery is a later capability, not blanket permission to infer or execute mutations. No product/API support claim until exact-candidate qualification.
+
 ## User journey
 Connect once; browse public pages or select registered authenticated site. Batch-register expected apps and perform individual native authentication where needed. Use existing valid sessions, open/close active contexts as resources require, preserve registration and supported native profile state. Return context, result and original evidence to AI. AI authors the report.
 

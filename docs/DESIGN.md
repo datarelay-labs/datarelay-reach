@@ -26,6 +26,33 @@ Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replac
 - Strict TLS and endpoint identity; bounded disconnect/reconnect, native expiry, revoke and process teardown; no browser storageState or password replay for RDP. Real verification of initial connect, restart/reconnect, impaired network and authenticated concurrent users required.
 - IronRDP is an independently selected component, not M-RUST gateway migration. Generic Web viewer and tools remain unchanged. No provider selector or legacy fallback.
 
+## Hybrid Browser/API target architecture — O-13 (owner approved 2026-12-12)
+Goal: reduce repetitive UI work while preserving task correctness, native authorization and evidence. The Core Web/IronRDP platform remains independent of optional APIs. Phase 3 is the curated Stellar Cyber plugin; Phase 4 is automatic browser-assisted read discovery; Phase 5 is adaptive application access. No third-party execution engine or mandatory internal AI.
+
+```text
+External AI -> Unified MCP -> capability/operation catalog
+                          |-- Web UI (Chromium/Playwright)
+                          |-- optional Native API (authenticated in-page)
+                          |     typed contract -> bind -> execute -> validate
+                          |     pagination/coverage, write-intent ledger,
+                          |     immutable descriptors, auth outcome
+                          |-- Native RDP (IronRDP only)
+Authorized browser observation -> candidate inference (offline first)
+                               -> verified read promotion (Phase 4)
+All paths reuse existing identity/session/control and artifact lifecycle.
+```
+
+- Reuse `poc/mcp/public_native_operations.mjs`, `poc/browser/read_catalog.mjs`, `bound_identity.mjs`, `site_registry.mjs`, `read_gateway.mjs`, `dp_adapter.mjs` and applicable existing adapters/tests; inspect exact source before changing. No second registry/auth stack or generalized plugin framework. Plugin-specific paths, schemas and workflows stay out of Core.
+- Operation contract: typed input/effect, explicit output, explicit source-to-destination binds, selection predicate and result identity, no silent unused input or saved example substituted for a missing current value. Distinguish schema validity, semantic validity and coverage. Report ambiguous/no matching entity honestly; never silently choose the first item. Current execution identity and authorized session must match.
+- Collector: bounded cursor/offset/link pagination, current-response reference, distinct entity keys, termination/loop detection, known total and snapshot consistency where supported. When completeness cannot be proved, report limits/partial/truncated; never silently cap or invent a total.
+- Write intent ledger (Intent WAL pattern): record before dispatch, preserve dispatched/unknown across repeated invocations and restart, bind to member/site/operation/target/intent. Reconcile by authorized read-back or explicit resolution before retrying the same unknown intent. Distinguish a deliberate new action from a retry; no exactly-once guarantee without native idempotency. Never fall back to UI mutation after ambiguous effect. Existing user authorization/confirmation only; this is execution correctness, not a new approval service.
+- Registry: immutable revision-scoped descriptors, atomic publication, run pins revision; owner/session/site scope inherited from existing infrastructure. No cookies/tokens/credential vault, no external route marketplace or sharing. Persist only contract/provenance and minimal effect state. Define versioning, retention, cleanup, migration/rollback and crash recovery before implementation; do not mutate existing state for documentation approval.
+- Auth outcome: use existing native session health/identity evidence when available to distinguish 401/403 expiry, native denial and request-specific nonce/CSRF error; stop on actual denial, do not bypass. No blind mutation retry. Existing target TLS/egress/identity and human login boundaries remain. Initial API transport is in-page; optional future Direct HTTP requires separately evidenced benefit and equivalent boundaries.
+- Candidate generation: Browserbase and mtbun/api-anything are offline reference implementations, not dependencies or executable trust. For Phase 4, authorized observed read candidates may be automatically validated and promoted under a future explicit deterministic contract with evidence and drift invalidation; unresolved candidates remain unavailable or use normal UI. No arbitrary inferred writes. No extra per-read developer approval as a permanent product requirement.
+- Public MCP contract evolution: reuse existing supported operation discovery/describe and effect annotations; introduce exact new tool/descriptor schema only in the applicable milestone, with compatibility and regression review. Browser-only use must not be gated by API catalog availability.
+
+Evidence: Issue #2 comments 7626889031, 7627218139, 7627376636, 7628066647 and 7641321489; dev-atlas audit directories referenced there. Synthetic findings: schema-valid wrong entities; cursor heuristic misses; UNKNOWN replay across invocations; shared descriptor race; /track false-positive in both analyzers. The earlier Unbrowse private-core claim is withdrawn. Source/reference decisions in DECISIONS O-13. Neither competitor L1 nor benchmark latency establishes Reach production correctness or performance. Acceptance in TEST_PLAN O-13.
+
 The following design and historical evidence apply to Web only.
 
 ## Web architecture (existing Rev20 baseline)

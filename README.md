@@ -4,7 +4,7 @@
 
 One MCP connects AI clients to Chromium web applications, native Windows RDP (IronRDP target), and later optional product APIs. Use it for document search, public browsing, authenticated application navigation, content extraction, native interaction and original evidence. AI clients own planning, reasoning and report authoring.
 
-Current product: Rev20. Hybrid semantic/visual and adaptive observations are the core. Central Linux service first, ten concurrent users. Representative first qualification: actual Stellar Cyber Docs and DP UI with user-requested reports, then ordinary and complex authorized UI operations. Broader compatibility and API discovery follow.
+Current product: Rev20. Hybrid semantic/visual and adaptive observations are the core. Central Linux service first, ten concurrent users. Representative first qualification: actual Stellar Cyber Docs and DP UI with user-requested reports, then ordinary and complex authorized UI operations. After the standalone Browser/IronRDP gate and optional Stellar Cyber Native API plugin, O-13 sequences automatic verified read API discovery and adaptive Browser/API access. See ROADMAP; these are target capabilities, not currently qualified functionality.
 
 Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replace the browser-mediated RDP architecture directly; no parallel provider, interim compatibility mode or fallback. Preserve generic Web capabilities. This is the final target, not implementation or release evidence.
 

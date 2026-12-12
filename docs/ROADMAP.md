@@ -17,6 +17,22 @@ Supersedes optional-provider evaluation and BR06 deferral. Directly replace the 
 
 Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md. Unequal timing, resolution and memory scopes, small samples and competing-client activity limit quantitative claims. No legacy-only RDP input/resize/capture enhancement; fix common Web defects only when independently reproduced. Retain historical Git evidence. No production deployment or release implied.
 
+## O-13 — Approved Hybrid Browser/API roadmap (2026-12-12)
+Current execution remains the sole main implementer's existing Rev20 Web work, then O-12 IronRDP NR0–NR4 and standalone platform acceptance NR5. Do not start API expansion before that gate, create another implementation lane or reopen engine selection. Existing Native API regression and actual exposed-surface verification continue separately. Owner-approved follow-up order: Phase 3 H07/M-NATIVE → Phase 4 M-API-DISCOVERY → Phase 5 M-ADAPTIVE-ACCESS; M-RUST remains deferred, not a dependency.
+
+| Unit | Work | Exit |
+|---|---|---|
+| API-D01 | Reuse typed operation catalog and bound identity, explicit current-run binds/output, semantic validation | API-T01 |
+| API-D02 | Bounded declarative collector and coverage | API-T02 |
+| API-D03 | Write intent WAL, UNKNOWN reconciliation and read-back | API-T03 |
+| API-D04 | Existing session binding, immutable descriptor revisions, auth classification and concurrent execution | API-T04 |
+| API-D05 | Offline API candidate generation (development tool only), evaluate 32 private candidates | API-T05 |
+| API-D06 | Qualify optional Stellar Cyber plugin; reuse and verify existing 66 operations (23 read, 43 write), prioritize supported ATH/Sensor/Receiver/Parser/Threat Hunting/System and relevant Case queries | API-T06; real DP L3, Core-only and Core-plus-plugin independent gates |
+| M-API-DISCOVERY | After M-NATIVE: automatic authorized browser-assisted read discovery, validation, promotion/reuse and drift lifecycle | API-T07; general applications, no arbitrary inferred writes; explicit incomplete/unsupported results |
+| M-ADAPTIVE-ACCESS | After discovery qualification: external AI capability selection, Browser/API optimization, multi-site coverage and latency/token measurement | API-T08; compare end-to-end quality/coverage, no unverified transport or business outcome claim |
+
+No production deployment, release, credential/permission change or third-party runtime adoption is implied. Direct HTTP is outside initial scope; assess only if measured need and unchanged existing security/session boundary. See PRODUCT_SPEC, DESIGN, TEST_PLAN and DECISIONS O-13.
+
 ## Stages
 | Stage | Work | Depends on | Exit (all required) |
 |---|---|---|---|
@@ -30,7 +46,8 @@ Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/iso
 | Universal Access Platform (standalone Core; long-term DataRelay Link — Universal AI Access Gateway) | General-purpose Universal Web Browser and Windows Native RDP via IronRDP (sole RDP engine; direct replacement); shared MCP transport, Native Login, session/identity lifecycle, human/AI control and artifacts. No product-specific routes, schemas or business logic in Core. | Existing Rev20 A→B→C and O-12 Native RDP replacement NR0–NR4 | Existing qualification and formal gates remain required; Core works with zero product plugins. |
 | H07 / M-NATIVE — Stellar Cyber Native API Plugin | Optional first product module: minimal shared plugin registration/catalog, authorized session binding, read/write execution and result verification; reuse the 66 existing Native Operations and evaluate 32 private Candidates. Prioritize ATH, Sensor, Receiver, Parser, Threat Hunting and System; validate needed Case/operational queries and DP versions in authorized labs. | Universal Access Platform completion gate | Core-only and core-plus-plugin qualification independently; supported operations verified on real DP, correct annotations/effect enforcement, identity/RBAC/MFA/isolation/control ownership maintained. |
 | M-RUST — Rust Core Evolution / Selective Infrastructure Migration | Evidence-driven selective server infrastructure migration; reuse existing Rust PoC; retain Node.js/Playwright browser worker and optional product plugins. | H07 / M-NATIVE | Deferred roadmap only; profile first, separately admit only migrations with measured net benefit and contract parity. |
-| Follow-up — Plugin Ecosystem | Other product adapters, OpenAPI import, browser-assisted API discovery, external SDK/marketplace, independent plugin deployment, real external SSO, DataRelay Link integration, personal installation and commercial launch. | H07 / M-NATIVE | Long-term roadmap only; separate decision before implementation. |
+| M-API-DISCOVERY → M-ADAPTIVE-ACCESS (O-13) | Automatic verified read discovery/reuse, then hybrid selection and measured optimization; see O-13 units. | H07 / M-NATIVE | Approved sequenced follow-up; implement at its gate; separate real qualification. |
+| Other follow-up — Plugin Ecosystem | Other product adapters, OpenAPI import, external SDK, independent plugin deployment, real external SSO, DataRelay Link integration, personal installation and commercial launch. | H07 / M-NATIVE | Long-term only; separate decision before implementation. No external learned-route sharing in O-13. |
 
 Parallelism: A1 (`playwright_semantics`, `playwright_navigation`, new extractor and tracker modules) and A2 (`browser_binding`, `member_channel`, `browser_workspace`, new `session_state`, registry) touch different files and may run in parallel; the shared files `browser_tools.mjs` and `browser_mcp_server.mjs` are changed in small schema commits ordered by the A1 view schema. A3's capture experiment is independent of A1; its implementation waits for the A1 tracker.
 

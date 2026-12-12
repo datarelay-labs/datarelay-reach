@@ -17,6 +17,22 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 
 Freeze case inputs, workload, timing scope and thresholds before tests. Measure initial connect-to-stable-frame, click-to-frame, capture, input accuracy, impaired network and sustained operation separately. L1/L2/L3 remain independent. No PoC or idle-daemon substitution for actual user gates.
 
+## Hybrid Browser/API acceptance — O-13 (future milestone; NOT RUN on Reach)
+Freeze cases, ground truth, exact candidate, workload and metric scopes before implementation tests. These are prospective owner-approved direction and engineering acceptance criteria, not competitor-test PASS or waiver of the existing Web/RDP gates.
+
+| Case | Required witness |
+|---|---|
+| API-T01 | ≥20 semantic mismatch/ambiguous/missing entity and unused/missing input cases; zero false semantic success, 100% invalid required/unused input rejection; explicit output and current-run binding. Distinguish structure, identity and coverage. |
+| API-T02 | ≥24 cursor/offset/link combinations including lowercase, numeric, base64, UUID, rotation, stale cursor returning first page or 400, duplicate and loop, page limits; zero silent wrong or false complete; total matches when known, otherwise prove termination or report limits/partial/truncated. |
+| API-T03 | Five effect fault classes × 200 runs (1000 total), including response lost/hang, post-commit 5xx, HTML and schema change; zero automatic duplicate dispatch of the same unresolved intent across calls/restart/concurrency. Verify read-back, intentional new action distinction and one-time CSRF acquisition where supported; no exactly-once claim absent native support. |
+| API-T04 | Separate identities, 48-way parallel stress across ≥1000 total invocations, no cross-identity exposure or descriptor race; revision pinning and crash recovery. Distinguish expired session, native RBAC denial and request nonce/CSRF errors, zero false login prompts in frozen nonce cases; no denial bypass; test same-user concurrency and supported session restore. |
+| API-T05 | Authorized offline corpus with noise, precision ≥0.8, record recall and false dependencies; zero unreviewed candidate promotion in M-NATIVE; no candidate-only write or credential export. |
+| API-T06 | Exact-candidate supported API inventory, actual DP native authorized read/write/read-back in run-owned lab state, cleanup, evidence for supported DP builds and actual clients; retain current exposed-surface and formal gates. Core-only and Core-plus-plugin verified independently; synthetic L1/L2 is not L3. |
+| API-T07 | Later automatic read learning on representative unfamiliar authorized applications: freeze discovery/selection corpus and thresholds; verify current intent, coverage, identity, authorization, schema drift and invalidation; zero false verified promotions in negative cases; no mandatory developer approval per ordinary read; unverified capabilities cannot be trusted; no arbitrary inferred writes. |
+| API-T08 | Compare same tasks and data using Browser-only vs verified hybrid on actual clients: semantic/coverage equality, end-to-end p50/p95, tool calls, tokens, bytes, success and resource usage; qualify concurrent workloads. Admit additional transport only on material measured benefit and equivalent existing boundary. |
+
+The independent Claude audit was synthetic L1 only; do not treat its results as Reach acceptance. Existing ten authenticated-user platform gate is unchanged. Real DP L3, token refresh, exact release/source equivalence and product-level concurrency remain separate evidence items.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.

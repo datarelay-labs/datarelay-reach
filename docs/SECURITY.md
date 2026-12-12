@@ -23,3 +23,6 @@ Return faithful normal authorized application content and original files; authen
 
 ## Native RDP boundary (O-12)
 IronRDP-only target: existing identity and Windows native RBAC, strict TLS/NLA, human-only credentials, exclusive control, per-member/target worker isolation, scoped network and artifacts, no password replay, bounded cleanup/revoke. No extra target permission engine, insecure verifier or legacy fallback.
+
+## Hybrid API execution boundary (O-13; future scope)
+Reuse the existing native authorization, authenticated in-page transport and bound identity; no independent credential vault, extra RBAC/ordinary-read approval, credential-bearing descriptor or external learned-route sharing. Separate schema correctness from identity and completeness. Persistent write intent/UNKNOWN reconciliation prevents blind duplicate dispatch without changing existing user authorization. An auth error is not proof of session expiry; use existing authorized session evidence, respect native denial and do not bypass. Automatic read discovery only promotes verified authorized capabilities in the later milestone; no arbitrary inferred writes. No standalone direct HTTP tier in the initial implementation; any later transport needs equivalent existing destination, TLS, identity and session boundaries. No change to ordinary UI/capture fidelity.
