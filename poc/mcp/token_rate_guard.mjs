@@ -7,15 +7,17 @@
 // fifty calls, and the SDK then answered every caller with HTTP 429 until the window ended.
 //
 // This guard replaces that limit rather than removing it. Requests are charged to what the gateway itself can verify:
-//   connection      a refresh token the provider issued to a live grant: charged to that one connection, so no other
-//                   connection or user can use up its allowance and it cannot use up theirs;
-//   client          anything else that names a client_id (unknown, replayed, forged or expired tokens, authorization
-//                   code exchanges): charged to that client_id, with a smaller allowance;
-//   unauthenticated every such request, in one bounded service-wide bucket, so a flood of invalid requests with
-//                   rotating client ids stays bounded and can never be charged to a connection.
-// A request that carries no live connection credential can only spend the client and unauthenticated allowances, so
-// an abuser who holds no valid token cannot lower the allowance of any connection. Rotation, replay detection and
-// grant revocation remain the provider's own checks; this guard only admits or delays requests, it never accepts one.
+//   connection      a refresh token the provider issued to a live grant: charged to that one connection only, in a
+//                   map that only a live grant can create a key in, so credential-less traffic can neither fill it
+//                   nor lower any connection's allowance;
+//   login           authorization-code exchanges: their own service-wide bucket, so dead-token refresh traffic can
+//                   never starve a user who is signing in;
+//   client          a refresh request that names a client_id but carries no live token (unknown, replayed, forged or
+//                   expired tokens): charged to that client_id with a small allowance;
+//   unauthenticated every request without a live token, except login exchanges: one bounded service-wide bucket,
+//                   checked first, so a flood of invalid requests stops allocating keys as soon as it is refused.
+// Rotation, replay detection and grant revocation remain the provider's own checks; this guard only admits or delays a
+// request, it never accepts one.
 import express from "express";
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -24,10 +26,12 @@ export const tokenLimits = Object.freeze({
   // A client may refresh before every tool call. 600 per window is about one request every 1.5 seconds per connection,
   // twelve times the SDK default for a single connection.
   connection: 600,
+  login: 120,
   client: 30,
   unauthenticated: 120,
-  // Bound on distinct keys held in memory; beyond it new keys share one overflow bucket that is itself charged.
-  maxKeys: 4096
+  // Bound on distinct client keys held in memory. The unauthenticated bucket is charged first, so at most
+  // `unauthenticated` client keys can be created per window; this is a second, independent bound.
+  maxClientKeys: 4096
 });
 
 const text = value => typeof value === "string" && value.length <= 2048 ? value : "";
@@ -36,25 +40,27 @@ const secondsUntil = (resetAt, now) => Math.max(1, Math.ceil((resetAt - now) / 1
 export function createTokenRateGuard({ connectionOf, clock = Date.now, limits = {}, onDiagnostic = () => {} } = {}) {
   if (typeof connectionOf !== "function") throw new TypeError("connectionOf is required");
   const policy = Object.freeze({ ...tokenLimits, ...limits });
-  const buckets = new Map();
+  const connections = new Map();
+  const clients = new Map();
+  const services = new Map();
   let lastSweep = 0;
 
   function sweep(now) {
-    if (now - lastSweep < 1000 && buckets.size < policy.maxKeys) return;
+    if (now - lastSweep < 1000 && clients.size < policy.maxClientKeys) return;
     lastSweep = now;
-    for (const [key, bucket] of buckets) if (bucket.resetAt <= now) buckets.delete(key);
+    for (const map of [connections, clients, services]) for (const [key, bucket] of map) if (bucket.resetAt <= now) map.delete(key);
   }
   // A bucket is a fixed window that starts at its first request, so Retry-After is the exact time until it resets.
-  function charge(key, limit, now) {
+  function charge(map, key, limit, now, { bounded = false } = {}) {
     sweep(now);
-    let bucket = buckets.get(key);
-    if (bucket === undefined && buckets.size >= policy.maxKeys) {
-      key = "overflow:" + key.split(":")[0];
-      bucket = buckets.get(key);
+    let bucket = map.get(key);
+    if ((bucket === undefined || bucket.resetAt <= now) && bounded && map.size >= policy.maxClientKeys) {
+      key = "*overflow";
+      bucket = map.get(key);
     }
     if (bucket === undefined || bucket.resetAt <= now) {
       bucket = { count: 0, resetAt: now + policy.windowMs };
-      buckets.set(key, bucket);
+      map.set(key, bucket);
     }
     bucket.count++;
     return { limit, remaining: Math.max(0, limit - bucket.count), resetAt: bucket.resetAt, exceeded: bucket.count > limit };
@@ -63,35 +69,49 @@ export function createTokenRateGuard({ connectionOf, clock = Date.now, limits = 
   const parse = express.urlencoded({ extended: false, limit: "16kb" });
   return function tokenRateGuard(req, res, next) {
     if (req.method !== "POST") return next();
-    parse(req, res, error => {
-      if (error) return next();
-      const body = req.body ?? {};
-      const clientId = text(body.client_id) || (text(req.headers.authorization).startsWith("Basic ") ? "basic:" + text(req.headers.authorization).slice(6, 70) : "");
-      const connection = body.grant_type === "refresh_token" ? connectionOf(text(body.refresh_token), clientId) : null;
-      const now = clock();
-      const verdicts = connection
-        ? [["connection", charge("connection:" + connection, policy.connection, now)]]
-        : [["client", charge("client:" + clientId, policy.client, now)], ["unauthenticated", charge("unauthenticated:*", policy.unauthenticated, now)]];
-      const refused = verdicts.find(([, verdict]) => verdict.exceeded);
-      const shown = refused?.[1] ?? verdicts[0][1];
-      res.setHeader("RateLimit-Limit", String(shown.limit));
-      res.setHeader("RateLimit-Remaining", String(shown.remaining));
-      res.setHeader("RateLimit-Reset", String(secondsUntil(shown.resetAt, now)));
-      if (!refused) return next();
-      const [scope, verdict] = refused;
-      const retryAfter = secondsUntil(verdict.resetAt, now);
-      // Only a fixed vocabulary and numbers: no token, client id or connection id appears in the answer or the journal.
-      try { onDiagnostic({ kind: "oauth_token_limit", scope, limit: verdict.limit, window_seconds: policy.windowMs / 1000, retry_after_seconds: retryAfter }); } catch { /* diagnostics never change the answer */ }
-      res.setHeader("Retry-After", String(retryAfter));
-      res.setHeader("Cache-Control", "no-store");
-      res.status(429).json({
-        error: "too_many_requests",
-        error_description: `Token request limit reached for this ${scope === "connection" ? "connection" : scope === "client" ? "client" : "service (requests without a valid refresh token)"}. Retry after ${retryAfter} seconds.`,
-        limit_scope: scope,
-        limit: verdict.limit,
-        window_seconds: policy.windowMs / 1000,
-        retry_after_seconds: retryAfter
-      });
+    parse(req, res, parseError => {
+      try {
+        const now = clock();
+        const body = parseError ? {} : req.body ?? {};
+        const clientId = text(body.client_id) || (text(req.headers.authorization).startsWith("Basic ") ? "basic:" + text(req.headers.authorization).slice(6, 70) : "");
+        const grantType = text(body.grant_type);
+        let connection = null;
+        if (!parseError && grantType === "refresh_token") {
+          try { connection = connectionOf(text(body.refresh_token), clientId) || null; } catch { connection = null; }
+        }
+        let verdicts;
+        if (connection) verdicts = [["connection", charge(connections, connection, policy.connection, now)]];
+        else if (!parseError && grantType === "authorization_code") verdicts = [["login", charge(services, "login", policy.login, now)]];
+        else {
+          const service = charge(services, "unauthenticated", policy.unauthenticated, now);
+          verdicts = [["unauthenticated", service]];
+          // A refused request never allocates a client key.
+          if (!service.exceeded && !parseError) verdicts.unshift(["client", charge(clients, clientId, policy.client, now, { bounded: true })]);
+        }
+        const refused = verdicts.find(([, verdict]) => verdict.exceeded);
+        const shown = refused?.[1] ?? verdicts[0][1];
+        res.setHeader("RateLimit-Limit", String(shown.limit));
+        res.setHeader("RateLimit-Remaining", String(shown.remaining));
+        res.setHeader("RateLimit-Reset", String(secondsUntil(shown.resetAt, now)));
+        if (!refused) return next();
+        const [scope, verdict] = refused;
+        const retryAfter = secondsUntil(verdict.resetAt, now);
+        // Only a fixed vocabulary and numbers: no token, client id or connection id appears in the answer or the journal.
+        try { onDiagnostic({ kind: "oauth_token_limit", scope, limit: verdict.limit, window_seconds: policy.windowMs / 1000, retry_after_seconds: retryAfter }); } catch { /* diagnostics never change the answer */ }
+        res.setHeader("Retry-After", String(retryAfter));
+        res.setHeader("Cache-Control", "no-store");
+        const who = { connection: "connection", login: "service (sign-in exchanges)", client: "client" }[scope] ?? "service (requests without a valid refresh token)";
+        res.status(429).json({
+          error: "too_many_requests",
+          error_description: `Token request limit reached for this ${who}. Retry after ${retryAfter} seconds.`,
+          limit_scope: scope,
+          limit: verdict.limit,
+          window_seconds: policy.windowMs / 1000,
+          retry_after_seconds: retryAfter
+        });
+      } catch (error) {
+        next(error);
+      }
     });
   };
 }

@@ -170,10 +170,59 @@ test("the allowance is per window: it returns when the window ends",{timeout:300
 });
 
 test("memory stays bounded when every request names a new client",{timeout:60000},async()=>{
- const s=await service({users:1,limits:{maxKeys:50,client:1000,unauthenticated:100000}});
+ const s=await service({users:1,limits:{maxClientKeys:50,client:1000,unauthenticated:100000}});
  try{
   for(let i=0;i<300;i++)await s.post({grant_type:"refresh_token",client_id:"c-"+i,refresh_token:randomBytes(32).toString("base64url"),resource});
   const [a]=s.connections;
   assert.equal((await s.refresh(a)).status,200);
  }finally{await s.close();}
+});
+
+test("a flood of rotating client ids cannot push live connections into a shared bucket",{timeout:120000},async()=>{
+ // The independent audit's scenario: fill the client key table with credential-less requests, then use real connections.
+ const s=await service({users:2,limits:{maxClientKeys:20,client:1000,unauthenticated:100000,connection:100}});
+ try{
+  for(let i=0;i<200;i++)await s.post({grant_type:"refresh_token",client_id:"rotating-"+i,refresh_token:randomBytes(32).toString("base64url"),resource});
+  const [a,b]=s.connections;
+  for(let i=0;i<100;i++)assert.equal((await s.refresh(a)).status,200);
+  const over=await s.refresh(a);
+  assert.equal(over.status,429);
+  assert.equal(over.body.limit_scope,"connection");
+  for(let i=0;i<100;i++)assert.equal((await s.refresh(b)).status,200,"the other connection has its own allowance");
+ }finally{await s.close();}
+});
+
+test("a refused flood stops allocating client keys, and sign-in exchanges have their own allowance",{timeout:120000},async()=>{
+ const s=await service({users:1,limits:{unauthenticated:5,client:1000,login:3}});
+ try{
+  const forged=()=>randomBytes(32).toString("base64url");
+  const statuses=[];
+  for(let i=0;i<8;i++)statuses.push((await s.post({grant_type:"refresh_token",client_id:"dead-"+i,refresh_token:forged(),resource})).status);
+  assert.deepEqual(statuses,[400,400,400,400,400,429,429,429]);
+  // Dead-token traffic has used up the unauthenticated bucket; a user signing in is not charged to it.
+  const login=[];
+  for(let i=0;i<4;i++)login.push(await s.post({grant_type:"authorization_code",client_id:SHARED,code:"not-a-code",code_verifier:"x".repeat(43),redirect_uri:callback,resource}));
+  assert.deepEqual(login.map(r=>r.status),[400,400,400,429]);
+  assert.equal(login[3].body.limit_scope,"login");
+  // And the live connection is still served.
+  assert.equal((await s.refresh(s.connections[0])).status,200);
+ }finally{await s.close();}
+});
+
+test("a failing connection lookup or a malformed body never crashes the process or opens a bypass",{timeout:30000},async()=>{
+ const diagnostics=[];
+ const app=express();
+ app.use("/token",createTokenRateGuard({connectionOf:()=>{throw new Error("boom");},limits:{unauthenticated:2,client:100},onDiagnostic:event=>diagnostics.push(event)}));
+ app.post("/token",(_req,res)=>res.status(204).end());
+ const server=createServer(app);server.listen(0,"127.0.0.1");await once(server,"listening");
+ try{
+  const base="http://127.0.0.1:"+server.address().port+"/token";
+  const send=body=>fetch(base,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body}).then(r=>r.status);
+  // A throwing lookup is treated as no live connection and charged to the unauthenticated bucket.
+  assert.equal(await send("grant_type=refresh_token&client_id=a&refresh_token=t"),204);
+  // A body the guard cannot parse is charged as well, not waved through.
+  assert.equal(await send("a=".padEnd(20000,"b")),204);
+  assert.equal(await send("grant_type=refresh_token&client_id=a&refresh_token=t"),429);
+  assert.deepEqual(diagnostics.map(({scope})=>scope),["unauthenticated"]);
+ }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
