@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation as createNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {browserOutcomeReason} from "../mcp/browser_outcome_reason.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
 
 const createBrowserNavigation=(page,origin,verify,options={})=>{
@@ -447,8 +448,10 @@ test("universal readiness waits for tracked mutations and requests after witness
  const events=new EventEmitter();
  let idle=0;
  const page=Object.assign(events,{url:()=>origin+"/",
-  evaluate:async expression=>expression.includes("new MutationObserver")?0:
-    {origin:1,count:1,idle,loading:false},
+  evaluate:async expression=>({
+    origin:1,count:1,idle,loading:false,
+    ...(expression.includes("requestAnimationFrame")?{surface:{document:true,stable:idle>0}}:{})
+  }),
   getByRole:()=>({filter:()=>({...found,and:()=>found})}),
   locator:()=>({count:async()=>0,evaluateAll:async()=>[]})});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
@@ -498,7 +501,12 @@ test("generic actions report route, document and no-op facts and verify selectio
   evaluate:async(fn,value)=>value==="tab"?selected:fn({isConnected:true,selectedOptions:[{label:"First"}]},value)
  };
  Object.assign(page,{url:()=>current,mainFrame:()=>frame,
-  evaluate:async()=>({origin:epoch,documentUrl:current,count,idle:1000,loading:false}),
+  evaluate:async code=>{
+   const frames=typeof code==="string"&&code.includes("requestAnimationFrame");
+   if(frames)await new Promise(resolve=>setImmediate(resolve));
+   return {origin:epoch,documentUrl:current,count,idle:1000,loading:false,
+    ...(frames?{surface:{document:true,stable:true}}:{})};
+  },
   locator:selector=>selector==="aria-ref=e1"?{count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null}:{count:async()=>0},
   ariaSnapshotJSON:async()=>[{role,name:"Fixture control",ref:"e1",box}]});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
@@ -545,9 +553,9 @@ test("generic actions report route, document and no-op facts and verify selectio
  const contradicted=await act("choose",{text:"Second"});
  assert.equal(contradicted.status,"OUTCOME_UNVERIFIED");
  assert.equal(contradicted.data.outcome_facts.selected_confirmed,false);
- assert.equal(page.listenerCount("request"),2);
- page.emit("close");
  assert.equal(page.listenerCount("request"),1);
+ page.emit("close");
+ assert.equal(page.listenerCount("request"),0);
 });
 
 test("unnamed semantic controls retain state and get bounded DOM hints",async()=>{
@@ -1080,7 +1088,7 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
  const origin="https://fixture.invalid",page=new EventEmitter(),frame={};
  const boxes=[{x:10,y:10,width:40,height:20},{x:150,y:10,width:40,height:20},{x:10,y:60,width:40,height:20}];
  let protectedIndex=-1,pressed=false,failMove=false,failDown=false,dragStarted=false,changed=false,dropped=false;
- let moves=[],downs=0,ups=0,fallbacks=0,keys=0;
+ let moves=[],downs=0,ups=0,fallbacks=0,keys=0,frameBeforeDrop=false;
  const slider={native:false,min:0,max:10,now:2};
  const locators=boxes.map((box,i)=>{
    const node={isConnected:true,closest:()=>i===protectedIndex?node:null,
@@ -1099,7 +1107,14 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
      dragTo:async()=>{fallbacks++;dropped=true;}};
  });
  Object.assign(page,{
-   url:()=>origin+"/",mainFrame:()=>frame,evaluate:async()=>({origin:1,count:0,idle:1000,loading:false}),
+   url:()=>origin+"/",mainFrame:()=>frame,
+   evaluate:async code=>{
+    if(code.name==="nextFrame")frameBeforeDrop=pressed&&moves.at(-1).x===170;
+    const frames=typeof code==="string"&&code.includes("requestAnimationFrame");
+    if(frames)await new Promise(resolve=>setImmediate(resolve));
+    return {origin:1,count:Number(changed),idle:1000,loading:false,
+     ...(frames?{surface:{document:true,stable:true}}:{})};
+   },
    ariaSnapshotJSON:async()=>boxes.map((box,i)=>({role:i===2?"slider":"button",
      name:"Control "+i,ref:"e"+(i+1),box})),
    locator:selector=>locators[Number(selector.slice("aria-ref=e".length))-1]??{count:async()=>0},
@@ -1161,6 +1176,7 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
  const heldMoves=moves.filter(move=>move.pressed);
  assert.ok(heldMoves.length>=7);
  assert.deepEqual(heldMoves.at(-1),{x:170,y:20,pressed:true});
+ assert.equal(frameBeforeDrop,true,"the target gets a frame before the final dragover and release");
  assert.equal(fallbacks,0);
  dragStarted=true;
  changed=true;
@@ -1657,9 +1673,8 @@ test("C22 the settle tracker sees same-document commits and filters app requests
  let url=origin+"/start",now=100;
  Object.assign(page,{
   url:()=>url,mainFrame:()=>main,
-  evaluate:async code=>code.includes("document.fonts")?
-   {document:true,layout:"stable",images:false,fonts:false,indicator:false}:
-   {origin:1,count:0,documentUrl:origin+"/start",idle:1000,loading:false}
+  evaluate:async code=>({origin:1,count:0,documentUrl:origin+"/start",idle:1000,loading:false,
+   ...(code.includes("requestAnimationFrame")?{surface:{document:true,stable:true}}:{})})
  });
  const tracker=createOutcomeTracker(page,{now:()=>now});
  const request=url=>({url:()=>url,resourceType:()=>"fetch"});
@@ -1707,4 +1722,103 @@ test("application readiness does not wait on a same-origin request open past the
  page.emit("request",{url:()=>origin+"/data",resourceType:()=>"fetch"});
  assert.equal((await tracker.readiness()).requests,true);
  tracker.dispose();
+});
+
+test("C24 readiness uses frame evidence for an already confirmed witness",async()=>{
+ const origin="https://fixture.invalid",found={count:async()=>1};
+ let url=origin+"/";
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>url,
+  goto:async destination=>{url=destination;return {ok:()=>true,status:()=>200};},
+  evaluate:async code=>code.includes("requestAnimationFrame")?
+   {origin:1,count:0,idle:1000,loading:false,surface:{document:true,stable:true}}:
+   {origin:1,count:0,idle:1000,loading:false},
+  getByRole:()=>({filter:()=>({...found,and:()=>found})}),
+  locator:()=>({count:async()=>0,evaluateAll:async()=>[]})
+ });
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+ assert.equal((await ui.navigate({surface:"page",path:"/confirmed"})).status,"OK");
+ const result=await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Ready"}],wait_ms:100});
+ assert.equal(result.data.state,"READY");
+});
+
+test("targeted popup discovery wakes when the child commits its URL",async()=>{
+ const origin="https://fixture.invalid";
+ const page=new EventEmitter(),main={};
+ let childUrl="about:blank";
+ const frame={};
+ const child=Object.assign(new EventEmitter(),{
+  url:()=>childUrl,mainFrame:()=>frame,isClosed:()=>false,
+  evaluate:async()=> "complete",title:async()=> "Child",waitForLoadState:async()=>{}
+ });
+ let committedAt;
+ const element={
+  ownerFrame:async()=>main,dispose:async()=>{},isEnabled:async()=>true,
+  click:async()=>{
+   page.emit("popup",child);
+   setTimeout(()=>{
+    childUrl=origin+"/child";
+    committedAt=performance.now();
+    child.emit("framenavigated",frame);
+   },850);
+  },
+  evaluate:async fn=>fn({matches:()=>false,closest:selector=>selector?.includes("[target]")?{getAttribute:()=>"_blank"}:null,isConnected:true})
+ };
+ Object.assign(page,{
+  url:()=>origin+"/",mainFrame:()=>main,
+  evaluate:async code=>{
+   const frames=typeof code==="string"&&code.includes("requestAnimationFrame");
+   if(frames)await new Promise(resolve=>setImmediate(resolve));
+   return {origin:1,count:0,idle:1000,loading:false,...(frames?{surface:{stable:true}}:{})};
+  }
+ });
+ page.locator=selector=>selector==="aria-ref=e1"?{
+  count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null
+ }:{count:async()=>0};
+ page.ariaSnapshotJSON=async()=>[{role:"button",name:"Open",ref:"e1",box:{x:10,y:10,width:30,height:30}}];
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+  effectGate:createEffectGate(),openedPages:()=>childUrl===origin+"/child"?[{id:"child",page:child}]:[]
+ });
+ const observed=await ui.observe({view:"compact"});
+ const result=await ui.act_ref({kind:"click",revision:observed.data.revision,
+  ref:observed.data.items.find(item=>item.name==="Open").ref});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.page_ids,["child"]);
+ assert.ok(performance.now()-committedAt<600,"the child commit woke discovery before the deadline");
+ assert.equal(child.listenerCount("framenavigated"),0);
+});
+
+test("readiness reports a closed page while waiting for a witness",async()=>{
+ const origin="https://fixture.invalid",missing={count:async()=>0,evaluateAll:async()=>[]};
+ let closed=false,waiting=false;
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>origin+"/",isClosed:()=>closed,
+  evaluate:async code=>{
+   if(code.includes("requestAnimationFrame")&&!waiting){
+    waiting=true;
+    setImmediate(()=>{closed=true;page.emit("close");});
+   }
+   return {origin:1,count:0,idle:1000,loading:false};
+  },
+  getByRole:()=>({filter:()=>({...missing,and:()=>missing})}),locator:()=>missing
+ });
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+ const result=await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Missing"}],wait_ms:1000});
+ assert.deepEqual(result,{status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});
+});
+
+test("C24 an expired authorization takes precedence over a closed page",async()=>{
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>"https://fixture.invalid/",isClosed:()=>true
+ });
+ const ui=createBrowserNavigation(page,"https://fixture.invalid",async()=>({authenticated:false}),{
+  effectGate:createEffectGate()
+ });
+ assert.deepEqual(await ui.ready({target:{surface:"page"},
+  witnesses:[{role:"heading",name:"Missing"}],wait_ms:0}),{status:"AUTH_REQUIRED"});
+});
+
+test("C24 the browser audit retains the page-close reason",()=>{
+ assert.equal(browserOutcomeReason("browser_ready","BROWSER_UNAVAILABLE","page_closed"),"page_closed");
+ assert.equal(browserOutcomeReason("browser_act_ref","OUTCOME_UNVERIFIED","page_closed"),"page_closed");
 });

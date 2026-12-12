@@ -684,3 +684,25 @@ test("every listed tool carries its reviewed annotations",async t=>{
   assert.deepEqual(tool.annotations,toolAnnotations[tool.name],tool.name+" is annotated from the reviewed table");
  }
 });
+
+test("C24 a routed action returns dispatch evidence after its popup disappears",async t=>{
+ const {primary,primaryBinding,connect}=fixture(t);
+ const api=await connect();
+ const popup={id:randomUUID(),ui:{...primaryBinding.ui}};
+ const opener={id:randomUUID(),ui:primaryBinding.ui};
+ let pages=[opener,popup];
+ primary.listPages=()=>pages;
+ const receipt={id:randomUUID(),ui:primaryBinding.ui};
+ popup.ui.act_ref=async()=>{
+   pages=[opener,receipt];
+   return {status:"OUTCOME_UNVERIFIED",data:{reason:"page_closed",effect:"unknown",
+     page_ids:[receipt.id],outcome_facts:{dispatched:true,page_closed:true,loading:null}}};
+ };
+ const result=await api.call("browser_act_ref",{page_id:popup.id,kind:"click",revision:randomUUID(),ref:randomUUID()});
+ assert.equal(result.status,"OUTCOME_UNVERIFIED");
+ assert.equal(result.site_id,primary.id);
+ assert.equal(result.page_id,popup.id);
+ assert.equal(result.data.outcome_facts.dispatched,true);
+ assert.deepEqual(result.data.page_ids,[receipt.id]);
+ assert.equal((await api.call("browser_observe",{page_id:popup.id,view:"compact"})).status,"ROUTE_UNAVAILABLE");
+});

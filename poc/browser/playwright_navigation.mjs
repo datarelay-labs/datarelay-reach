@@ -1,6 +1,6 @@
 import {measurePhase,startPhase,timedStep} from "../mcp/call_timing.mjs";
 import {baselineMainDocument,credentialFields,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
-import {createOutcomeTracker} from "./outcome_tracker.mjs";
+import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {rowLimits} from "./page_extract.mjs";
@@ -219,7 +219,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,!!transfer,
     {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
-  const tracker=typeof page.on==="function"?createOutcomeTracker(page,{mainDocumentResponse}):null;
+  const networkTracker=createOutcomeTracker(page,{mainDocumentResponse});
+  const tracker=typeof page.on==="function"?networkTracker:null;
+  const pageClosed=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});
   // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
   let expectNewPage=false;
   if(tracker)page.once?.("close",tracker.dispose);
@@ -232,6 +234,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function clearClientState(){
     clientGeneration++;
     semantics.invalidate();
+    tracker?.invalidate();
     effectGate?.drainBlocked?.();
     requestFailures();
   }
@@ -283,8 +286,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
     busy=Promise.withResolvers();expectNewPage=false;
+    let stopWatchingPopups,result,prior;
+    const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
+    const includeOpened=async(fresh)=>{
+      const opened=await confirmedPages(fresh,reservation);
+      if(opened.length)result={...result,data:{...result.data,page_ids:opened.map(entry=>entry.page_id),opened_pages:opened}};
+    };
+    const onClosed=async()=>{
+      const data=result?.data;
+      // A close while the input is being delivered may already have acted (a submit handler that posts and closes its
+      // window), so an unknown dispatch is reported as one that may have acted, never as an unavailable browser.
+      const dispatched=data?.outcome_facts?.dispatched;
+      if(dispatched!==true&&dispatched!=="unknown"&&!["DISPATCHED","VALUE_CONFIRMED","STATE_CONFIRMED",
+        "OPTION_CONFIRMED","TAB_SELECTED","SELECTED","IN_VIEW","OPENED"].includes(data?.outcome))
+        return await authorized()?pageClosed():{status:"AUTH_REQUIRED"};
+      if(prior&&!data.page_ids)await includeOpened(freshPages());
+      if(!await authorized())return {status:"AUTH_REQUIRED"};
+      return {status:"OUTCOME_UNVERIFIED",data:{...result.data,reason:"page_closed",
+        outcome:"OUTCOME_UNVERIFIED",outcome_detail:"outcome_unverified",effect:"unknown",
+        outcome_facts:{...data.outcome_facts,dispatched:dispatched==="unknown"?"unknown":true,page_closed:true,loading:null}}};
+    };
     try{
       const ready=await measurePhase("authorize",authorized);
+      // A page that was already gone before the call keeps the established answer: its handle is retired and the site
+      // has to be opened again. page_closed is reserved for a page that closes while this call is running.
+      if(page.isClosed?.())return {status:"AUTH_REQUIRED"};
       // A waiting dialog stops the page, so every command says so at once instead of hanging behind it.
       if(dialogs&&ready){
         const waiting=dialogs.current();
@@ -299,13 +325,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
       if((registeredSite&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
         const denial=await nativeSignIn();
+        if(page.isClosed?.())return await onClosed();
         if(denial)return denial;
       }
       if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
-      const prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
-      let result;
+      prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
+      if(prior)stopWatchingPopups=tracker?.watchPopupNavigations();
       if(dialogs){
         // The action stalls behind a dialog it opened; the dialog ends the wait and is returned to the caller.
         const raced=await dialogs.guard(reservation?action():measurePhase("browser_dispatch",action));
@@ -313,6 +340,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const told=dialogs.take();
         if(told.length)result={...result,data:{...result.data,dialogs:told}};
       }else result=await (reservation?action():measurePhase("browser_dispatch",action));
+      if(page.isClosed?.())return await onClosed();
       if(publicContext){
         const outcome=publicNavigation();
         if(outcome)return outcome;
@@ -322,34 +350,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       // before the action, and the next command, once the dialog is answered, runs every check.
       if(result.data?.dialog)return await authorized()?result:{status:"AUTH_REQUIRED"};
       if(mark!==undefined){
-        if(result.status!=="OK")await settleNetwork(budget(3000,reservation));
+        if(result.status!=="OK")await tracker?.settleNetwork(budget(3000,reservation));
         const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
         if(failures.length||downloads.length)result={...result,
           status:result.status==="UPLOAD_FAILED"?result.status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
             ...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
-        let fresh=openedPages().filter(entry=>!prior.has(entry.id));
-        if(!fresh.length&&expectNewPage){
+        let fresh=freshPages();
+        if(expectNewPage&&!fresh.length){
           const until=performance.now()+budget(2000,reservation);
-          while(!fresh.length&&performance.now()<until){
-            await new Promise(resolve=>setTimeout(resolve,50));
-            fresh=openedPages().filter(entry=>!prior.has(entry.id));
+          while(tracker&&!page.isClosed?.()&&!fresh.length&&performance.now()<until){
+            await tracker.waitForChange(tracker.eventRevision(),until-performance.now());
+            fresh=freshPages();
           }
         }
         expectNewPage=false;
-        const opened=await confirmedPages(fresh,reservation);
-        if(opened.length)result={...result,data:{...result.data,page_ids:opened.map(entry=>entry.page_id),opened_pages:opened}};
+        await includeOpened(fresh);
       }
+      if(page.isClosed?.())return await onClosed();
       if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
+        if(page.isClosed?.())return await onClosed();
         if(denial)return publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined?
           {...denial,data:publicResponseFacts(result.data.http_status)}:denial;
       }
-      return await authorized()?result:{status:"AUTH_REQUIRED"};
+      if(!await authorized())return {status:"AUTH_REQUIRED"};
+      return page.isClosed?.()?await onClosed():result;
     }catch{
+      if(page.isClosed?.())return await onClosed();
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
-    }finally{busy.resolve();busy=null;}
+    }finally{stopWatchingPopups?.();busy.resolve();busy=null;}
   }
   // Pages the action opened. Only what is known is reported: a page that has not started loading has no address
   // or title yet and is reported as loading, never guessed; a page that closed again is not reported. The wait for a
@@ -409,7 +440,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {...result,data:{...result.data,url_after:landed}};
     }finally{
       const left=!scope();
-      if(!success&&previous&&!previous.username&&!previous.password&&!previous.hash&&page.url()!==previous.href&&
+      if(!success&&!page.isClosed?.()&&previous&&!previous.username&&!previous.password&&!previous.hash&&page.url()!==previous.href&&
          (left||blockedDocument)&&(!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
         try{
           if((await verify()).authenticated===true&&generation===clientGeneration&&
@@ -427,22 +458,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const redaction={};
     const url_before=reportedUrl(facts.url_before,redaction),url_after=reportedUrl(facts.url_after,redaction);
     return {...facts,url_before,url_after,...redaction};
-  }
-  // In-flight browser requests, to know when an interaction has settled.
-  const inflight=new Set();
-  if(typeof page.on==="function"){
-    page.on("request",request=>{inflight.add(request);});
-    for(const event of ["requestfinished","requestfailed"])page.on(event,request=>{inflight.delete(request);});
-  }
-  async function settleNetwork(limitMs){
-    const end=performance.now()+limitMs;
-    let quiet=0;
-    while(performance.now()<end){
-      quiet=inflight.size===0?quiet+50:0;
-      if(quiet>=300)return true;
-      await new Promise(resolve=>setTimeout(resolve,50));
-    }
-    return false;
   }
   const clickable=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","switch","option","combobox","listbox","slider"]);
   const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
@@ -464,9 +479,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     requestFailures();
     const result=await operation();
     if(result.status!=="OK")return result;
-    // A result that carries tracker outcome facts was already settled on DOM and request quiet by the same wait.
+    // A result that carries tracker outcome facts was already waited for DOM and request evidence.
     if(typeof result.data?.outcome_facts?.waited_ms!=="number"&&(!reservation||performance.now()<reservation.expires))
-      await settleNetwork(budget(3000,reservation));
+      await networkTracker.settleNetwork(budget(3000,reservation));
     const documentFailure=result.data?.request_failures?.[0];
     const recent=requestFailures();
     const failures=recent.filter(item=>
@@ -771,7 +786,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             if(expired())throw Error("Drag deadline reached");
             await page.mouse.move(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8);
           }
-          await new Promise(resolve=>setTimeout(resolve,50));
+          // Let the target render its dragenter/pointerenter state before delivering dragover and mouseup.
+          if(!expired())await page.evaluate(nextFrame);
+          if(expired())throw Error("Drag deadline reached");
+          await page.mouse.move(to.x,to.y);
         }finally{await page.mouse.up();}
         dispatched=true;
         let facts={...await settleOutcome(mark,reservation),dispatched};
@@ -892,7 +910,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           facts=contextFacts??await settleOutcome(mark,reservation);
           detail={outcome_detail:"dispatched"};
         }
-        if(detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);
+        if(facts.page_closed||detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);
         if(kind==="press"&&input.modifiers?.length||kind==="dblclick")facts.dispatched=true;
         if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
         if(kind==="slide"){
@@ -1105,8 +1123,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(frame===page.mainFrame?.()&&!restatedMainDocument(page,frame))navigated=true;
       };
       page.on?.("framenavigated",documentChanged);
-      const quietMs=tracker?input.quiet_ms??400:0;
-      let quietSince=null;
 
       try{
         const mark=await tracker?.begin();
@@ -1134,36 +1150,45 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
           })),credentialFields);
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
-        let results,regions,witnessesReady,reached,rendering,appData,pending,previousLayout;
+        let results,regions,witnessesReady,reached,rendering,appData,pending;
         for(;;){
-          const signals=await tracker?.readiness();
+          if(page.isClosed?.())return pageClosed();
+          const budgetLeft=Math.max(0,until-performance.now());
+          const signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
+            maxMs:budgetLeft>0?budgetLeft:undefined});
+          if(page.isClosed?.())return pageClosed();
           const surface=signals?.surface;
-          const measured=typeof surface?.document==="boolean";
-          const documentReady=measured?surface.document:!tracker||signals?.activity?.loading===false;
+          const documentReady=!tracker||!signals.navigation&&
+            (signals.activity?.domLoaded??signals.activity?.loading===false);
           [results,regions]=await Promise.all([measure(),busyRegions()]);
           witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
-          if(signals?.requests)quietSince=null;
-          else quietSince??=performance.now();
-          const stable=(!measured||!surface.moving&&surface.layout===previousLayout)&&
-            (!tracker||signals?.activity?.idle>=quietMs||measured&&signals?.activity?.idle===-1);
-          previousLayout=surface?.layout;
-          rendering=documentReady&&stable&&!surface?.images&&!surface?.fonts;
-          appData=rendering&&!regions.length&&!surface?.indicator&&!signals?.requests&&
-            (!tracker||quietSince!==null&&performance.now()-quietSince>=quietMs);
+          // A hand-back or other untracked page has no dispatch evidence. Keep observing it
+          // for the original quiet period, including mutation bursts with gaps between frames.
+          const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
+            input.quiet_ms??(signals.confirmedEffect?0:400)):0;
+          const observationAge=signals?.settledQuiet&&input.quiet_ms===undefined?Infinity:performance.now()-started;
+          const quietLeft=Math.max(0,quietMs-Math.min(signals?.activity?.idle??0,
+            signals?.readinessQuietFor??0,observationAge));
+          const stable=!tracker||signals.stable&&quietLeft===0&&await tracker.stillCurrent(signals);
+          rendering=documentReady&&stable&&!surface?.images&&!surface?.fonts&&signals?.activity?.loading!==true;
+          appData=rendering&&!regions.length&&!surface?.indicator&&!signals?.requests&&!signals?.navigation;
           reached=appData&&witnessesReady?"task_semantic":appData?"app_data":rendering?"rendering":documentReady?"document":null;
           pending=[
-            ...(!documentReady?["document"]:[]),...(!stable?["layout"]:[]),
+            ...(!documentReady||signals?.navigation?["document"]:[]),...(!stable?["layout"]:[]),
             ...(surface?.fonts?["fonts"]:[]),...(surface?.images?["images"]:[]),
             ...(signals?.requests?["app_requests"]:[]),...(regions.length||surface?.indicator?["loading_indicators"]:[]),
-            ...(rendering&&!appData&&!signals?.requests&&!regions.length&&!surface?.indicator?["quiet_window"]:[]),
+            ...(quietLeft>0?["quiet_window"]:[]),
             ...(!witnessesReady?["semantic_witness"]:[])
           ];
           const remaining=until-performance.now();
           const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
           const needsWitness=input.level===undefined||requested==="task_semantic";
           if(navigated||met&&(!needsWitness||witnessesReady)||remaining<=0)break;
-          await new Promise(resolve=>setTimeout(resolve,Math.min(50,remaining)));
+          if(surface?.framesAvailable===false)await tracker.waitForProbe(signals.revision,remaining);
+          else if(tracker&&!surface)await tracker.waitForChange(signals.revision,remaining);
+          else if(!tracker)await new Promise(resolve=>setTimeout(resolve,remaining));
         }
+        if(page.isClosed?.())return pageClosed();
         const final=await protectedView();
         if(final.denial)return final.denial;
         const replaced=mark&&(await tracker.settle(mark,{quietMs:0,maxMs:0})).document_changed;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
 import {createServer} from "node:http";
 import test from "node:test";
 import {chromium} from "playwright";
@@ -251,5 +252,376 @@ test("a link answered with a file ends the destination wait once the download st
   assert.equal(settled.outcome,"outcome_unverified");
   assert.equal(settled.facts.url_after,origin+"/app");
   assert.ok(settled.facts.waited_ms<2500,JSON.stringify(settled.facts));
+ });
+});
+
+test("C24 frame evidence and a completed app request settle a DOM change without the quiet floor",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter();
+ let count=0,clock=1000;
+ page.url=()=>"https://fixture.invalid/";
+ page.evaluate=async code=>({origin:1,count,lastMutation:clock,idle:0,loading:false,
+  ...(code.includes("requestAnimationFrame")?{surface:{document:true,stable:true}}:{})});
+ const tracker=createOutcomeTracker(page,{now:()=>clock});
+ try{
+  const mark=await tracker.begin();
+  const request={resourceType:()=>"fetch",url:()=>page.url()};
+  page.emit("request",request);
+  page.emit("requestfinished",request);
+  clock++;
+  count++;
+  const facts=await tracker.settle(mark,{maxMs:100,requestQuiet:true});
+  assert.equal(facts.dom_changed,true);
+  assert.equal(facts.loading,false);
+ }finally{tracker.dispose();}
+});
+
+test("C24 frame evidence cannot settle an address behind a pending main-frame navigation",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter(),main={};
+ page.url=()=>"https://fixture.invalid/";
+ page.mainFrame=()=>main;
+ page.evaluate=async()=>({origin:1,count:0,idle:1000,loading:false,surface:{document:true,stable:true}});
+ const tracker=createOutcomeTracker(page);
+ try{
+  const mark=await tracker.begin();
+  const request={resourceType:()=>"document",isNavigationRequest:()=>true,frame:()=>main};
+  page.emit("request",request);
+  const result=await tracker.settleDestination(mark,{matches:()=>true,maxMs:20,dispatchMs:0,waitForReady:true});
+  assert.equal(result.facts.loading,true);
+  assert.equal(result.outcome,"destination_reached");
+ }finally{tracker.dispose();}
+});
+
+test("C24 stable frames alone cannot settle a click with an unobserved effect",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const page=new EventEmitter();
+ page.url=()=>"https://fixture.invalid/";
+ page.evaluate=async code=>{
+  const frames=code.includes("requestAnimationFrame");
+  if(frames)await new Promise(resolve=>setImmediate(resolve));
+  return {origin:1,count:0,idle:1000,loading:false,
+   ...(frames?{surface:{document:true,stable:true}}:{})};
+ };
+ const tracker=createOutcomeTracker(page);
+ try{
+  const mark=await tracker.begin();
+  const facts=await tracker.settle(mark,{maxMs:450,requestQuiet:true});
+  assert.equal(facts.dom_changed,false);
+  assert.equal(facts.loading,true);
+ }finally{tracker.dispose();}
+});
+
+test("a delayed application render survives an incidental click mutation",async()=>{
+ await withPage(async({page,tracker})=>{
+  await page.evaluate(()=>{
+   document.querySelector("#dom").onclick=event=>{
+    event.currentTarget.classList.add("pressed");
+    setTimeout(()=>document.querySelector("#out").textContent="Real result",300);
+   };
+  });
+  const facts=await act(page,tracker,"dom");
+  assert.equal(facts.loading,false);
+  assert.equal(await page.locator("#out").textContent(),"Real result");
+ });
+});
+
+test("a renderer without animation frames can settle using quiet probes",async()=>{
+ await withPage(async({page,tracker})=>{
+  await page.evaluate(()=>{window.requestAnimationFrame=()=>0;});
+  const facts=await act(page,tracker,"dom",{maxMs:1500});
+  assert.equal(facts.dom_changed,true);
+  assert.equal(facts.loading,false);
+ });
+});
+
+test("a pre-existing infinite transform animation does not hold a click open",async()=>{
+ await withPage(async({page,tracker})=>{
+  await page.locator("#noop").evaluate(async node=>{
+   await node.animate([{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],{duration:1000,iterations:Infinity}).ready;
+  });
+  const facts=await act(page,tracker,"dom",{maxMs:1500});
+  assert.equal(facts.dom_changed,true);
+  assert.equal(facts.loading,false);
+ });
+});
+
+test("a finished navigation that did not commit clears only the latest request",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const frame={},page=Object.assign(new EventEmitter(),{
+  mainFrame:()=>frame,url:()=>"https://fixture.invalid/",
+  evaluate:async()=>({origin:1,count:0,idle:1000,loading:false})
+ });
+ const tracker=createOutcomeTracker(page);
+ try{
+  const navigation=()=>({resourceType:()=>"document",isNavigationRequest:()=>true,frame:()=>frame,
+   response:async()=>({status:()=>204})});
+  const earlier=navigation(),latest=navigation();
+  page.emit("request",earlier);
+  page.emit("request",latest);
+  page.emit("requestfinished",earlier);
+  assert.equal((await tracker.readiness()).navigation,true);
+  page.emit("requestfinished",latest);
+  await Promise.resolve();
+  assert.equal((await tracker.readiness()).navigation,false);
+ }finally{tracker.dispose();}
+});
+
+test("settle reports a page closed during a wait",async()=>{
+ const {EventEmitter}=await import("node:events");
+ let closed=false;
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>"https://fixture.invalid/",isClosed:()=>closed,
+  evaluate:async()=>({origin:1,count:0,idle:1000,loading:false})
+ });
+ const tracker=createOutcomeTracker(page);
+ try{
+  const mark=await tracker.begin();
+  setImmediate(()=>{closed=true;page.emit("close");});
+  const facts=await tracker.settle(mark,{maxMs:1500});
+  assert.equal(facts.page_closed,true);
+  assert.equal(facts.loading,null);
+ }finally{tracker.dispose();}
+});
+
+test("an incidental DOM mutation does not confirm an effect within a short action budget",async()=>{
+ const {EventEmitter}=await import("node:events");
+ let count=0;
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>"https://fixture.invalid/",
+  evaluate:async code=>{
+   const frames=code.includes("requestAnimationFrame");
+   if(frames)await new Promise(resolve=>setImmediate(resolve));
+   return {origin:1,count,idle:0,loading:false,...(frames?{surface:{stable:true}}:{})};
+  }
+ });
+ const tracker=createOutcomeTracker(page);
+ try{
+  const mark=await tracker.begin();
+  count++;
+  const facts=await tracker.settle(mark,{maxMs:80});
+  assert.equal(facts.dom_changed,true);
+  assert.equal(facts.loading,true);
+  assert.equal((await tracker.readiness()).confirmedEffect,false);
+ }finally{tracker.dispose();}
+});
+
+test("explicit navigation keeps observing a newly committed document during quiet",async()=>{
+ const {EventEmitter}=await import("node:events");
+ const main={};
+ let count=0,epoch=1,now=1000,url="https://fixture.invalid/start";
+ const page=Object.assign(new EventEmitter(),{
+  mainFrame:()=>main,url:()=>url,
+  evaluate:async()=>({origin:epoch,count,idle:1000,loading:false,surface:{stable:true}})
+ });
+ const tracker=createOutcomeTracker(page,{now:()=>now});
+ try{
+  const mark=await tracker.begin();
+  url="https://fixture.invalid/destination";
+  epoch++;
+  page.emit("framenavigated",main);
+  const render=setTimeout(()=>{
+   count++;
+   now+=500;
+   page.emit("load");
+  },25);
+  try{
+   const result=await tracker.settleDestination(mark,{matches:()=>true,maxMs:500,dispatchMs:0,waitForReady:true});
+   assert.equal(result.outcome,"content_ready");
+   assert.equal(count,1);
+  }finally{clearTimeout(render);}
+ }finally{tracker.dispose();}
+});
+
+async function rendererProbe({frames,animations=[]}){
+ const {EventEmitter}=await import("node:events");
+ const {runInNewContext}=await import("node:vm");
+ const page=Object.assign(new EventEmitter(),{
+  url:()=>"https://fixture.invalid/",
+  evaluate:async code=>runInNewContext(code,{
+   window:{},performance,innerHeight:100,innerWidth:100,setTimeout,clearTimeout,
+   requestAnimationFrame:frames?callback=>setImmediate(callback):()=>0,
+   cancelAnimationFrame:clearImmediate,
+   MutationObserver:class {observe(){}},
+   document:{
+    readyState:"complete",visibilityState:"visible",images:[],querySelectorAll:()=>[],
+    getAnimations:()=>animations
+   }
+  })
+ });
+ const tracker=createOutcomeTracker(page);
+ try{return await tracker.readiness({maxMs:200});}
+ finally{tracker.dispose();}
+}
+
+test("a suspended frame produces a readable surface probe",async()=>{
+ const signals=await rendererProbe({frames:false});
+ assert.equal(signals.surface?.framesAvailable,false);
+ assert.equal(signals.activity?.loading,false);
+});
+
+test("the readiness probe counts an infinite transform on a visible element",async()=>{
+ const target={getBoundingClientRect:()=>({width:10,height:10,top:0,left:0,right:10,bottom:10}),checkVisibility:()=>true};
+ const effect={target,getComputedTiming:()=>({endTime:Infinity}),getKeyframes:()=>[{transform:"rotate(0deg)"}]};
+ const signals=await rendererProbe({frames:true,animations:[{playState:"running",effect}]});
+ assert.equal(signals.surface?.moving,true);
+ assert.equal(signals.stable,false);
+});
+
+test("C24 navigation readiness waits while an unnamed infinite loader is moving",async()=>{
+ await withPage(async({page,origin,tracker})=>{
+  await page.route("**/loading",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+   <style>@keyframes spin{to{transform:rotate(360deg)}} #loader{animation:spin 1s linear infinite}</style>
+   <p id="loader">Working</p>`}));
+  const mark=await tracker.begin();
+  await page.goto(origin+"/loading");
+  const result=await tracker.settleDestination(mark,{maxMs:900,dispatchMs:0,
+   matches:url=>url===origin+"/loading",waitForReady:true});
+  assert.equal(result.outcome,"destination_reached");
+  assert.equal(result.facts.loading,true);
+ });
+});
+
+test("C24 navigation quiet ignores repeating third-party stylesheet requests",async()=>{
+ await withPage(async({page,origin,tracker})=>{
+  let styles=0;
+  const start=Promise.withResolvers();
+  await page.route("http://styles.fixture.invalid/**",route=>{
+   assert.equal(route.request().resourceType(),"stylesheet");
+   if(++styles===1)start.resolve();
+   return route.fulfill({contentType:"text/css",body:""});
+  });
+  await page.route("**/beacons",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
+   <h1>Report</h1><style></style><script>
+   const sheet=document.querySelector("style").sheet;
+   let n=0;
+   setInterval(()=>{
+    if(sheet.cssRules.length)sheet.deleteRule(0);
+    sheet.insertRule('@import url("http://styles.fixture.invalid/s'+ ++n +'.css");',0);
+   },100);
+   </script>`}));
+  const mark=await tracker.begin();
+  await page.goto(origin+"/beacons");
+  await start.promise;
+  const result=await tracker.settleDestination(mark,{maxMs:1200,dispatchMs:0,
+   matches:url=>url===origin+"/beacons",waitForReady:true});
+  assert.ok(styles>=3,"stylesheet traffic continued during navigation settle");
+  assert.equal(result.outcome,"content_ready");
+  assert.equal(result.facts.loading,false);
+ });
+});
+
+test("C24 a small Chromium document commit abandons an XHR even when finish arrives first",async()=>{
+ await withPage(async({page,origin})=>{
+  // Deliver the real browser's events in the audited order and omit the old
+  // XHR's abort event, which is not guaranteed to reach the tracker.
+  const events=Object.assign(new EventEmitter(),{
+   url:()=>page.url(),mainFrame:()=>page.mainFrame(),evaluate:code=>page.evaluate(code)
+  });
+  const tracker=createOutcomeTracker(events);
+  try{
+   const started=page.waitForRequest(request=>request.url()===origin+"/held");
+   await page.route("**/held",()=>{});
+   await page.evaluate(()=>{const xhr=new XMLHttpRequest();xhr.open("GET","/held");xhr.send();});
+   events.emit("request",await started);
+   const mark=await tracker.begin();
+   const commit=page.waitForEvent("framenavigated",frame=>frame===page.mainFrame());
+   const finished=page.waitForEvent("requestfinished",request=>request.url()===origin+"/second");
+   const response=await page.goto(origin+"/second");
+   events.emit("request",response.request());
+   events.emit("requestfinished",await finished);
+   events.emit("framenavigated",await commit);
+   assert.equal(tracker.inFlight(),0);
+   const settled=await tracker.settleDestination(mark,{maxMs:1000,dispatchMs:0,
+    matches:url=>url===origin+"/second",waitForReady:true});
+   assert.equal(settled.outcome,"content_ready");
+  }finally{tracker.dispose();}
+ });
+});
+
+test("C24 an entrance that starts at zero opacity is moving",async()=>{
+ const target={getBoundingClientRect:()=>({width:10,height:10,top:0,left:0,right:10,bottom:10}),
+  checkVisibility:({opacityProperty})=>!opacityProperty};
+ const effect={target,getComputedTiming:()=>({endTime:1000}),getKeyframes:()=>[{opacity:0},{opacity:1}]};
+ const signals=await rendererProbe({frames:true,animations:[{playState:"running",effect}]});
+ assert.equal(signals.surface?.moving,true);
+ assert.equal(signals.stable,false);
+});
+
+test("C24 the tracker only confirms a mutation that follows the completed request",async()=>{
+ const page=new EventEmitter();
+ let clock=1000,count=0,lastMutation=clock;
+ page.url=()=>"https://fixture.invalid/";
+ page.evaluate=async code=>{
+  const frames=code.includes("requestAnimationFrame");
+  if(frames)await new Promise(resolve=>setImmediate(resolve));
+  return {origin:1,count,lastMutation,idle:clock-lastMutation,loading:false,
+   ...(frames?{surface:{stable:true}}:{})};
+ };
+ const tracker=createOutcomeTracker(page,{now:()=>clock});
+ try{
+  const mark=await tracker.begin();
+  count++;
+  lastMutation=++clock;
+  const request={resourceType:()=>"fetch",url:()=>page.url()};
+  page.emit("request",request);
+  clock++;
+  page.emit("requestfinished",request);
+  const facts=await tracker.settle(mark,{maxMs:45,requestQuiet:true});
+  assert.equal(facts.loading,true);
+  assert.equal((await tracker.readiness()).confirmedEffect,false);
+ }finally{tracker.dispose();}
+});
+
+test("C24 document finish does not clear a pending commit or spare abandoned requests",async()=>{
+ const frame={},page=Object.assign(new EventEmitter(),{
+  mainFrame:()=>frame,url:()=>"https://fixture.invalid/",
+  evaluate:async()=>({origin:1,count:0,idle:1000,loading:false})
+ });
+ const tracker=createOutcomeTracker(page);
+ try{
+  const xhr={resourceType:()=>"xhr",frame:()=>frame};
+  const document={resourceType:()=>"document",isNavigationRequest:()=>true,frame:()=>frame,
+   response:async()=>({status:()=>200})};
+  page.emit("request",xhr);
+  page.emit("request",document);
+  page.emit("requestfinished",document);
+  assert.equal((await tracker.readiness()).navigation,true);
+  page.emit("framenavigated",frame);
+  assert.equal(tracker.inFlight(),0);
+ }finally{tracker.dispose();}
+});
+
+test("C24 navigation quiet uses application requests",async()=>{
+ const frame={},page=Object.assign(new EventEmitter(),{
+  mainFrame:()=>frame,url:()=>"https://fixture.invalid/",
+  evaluate:async()=>({origin:1,count:0,idle:1000,loading:false,surface:{stable:true}})
+ });
+ let clock=1000;
+ const tracker=createOutcomeTracker(page,{now:()=>clock});
+ try{
+  const mark=await tracker.begin();
+  const beacon={resourceType:()=>"stylesheet",url:()=>"https://third-party.invalid/beacon"};
+  const traffic=setInterval(()=>{
+   clock+=100;
+   page.emit("request",beacon);
+   page.emit("requestfinished",beacon);
+  },15);
+  try{
+   const result=await tracker.settleDestination(mark,{maxMs:250,dispatchMs:0,
+    matches:()=>true,waitForReady:true});
+   assert.equal(result.outcome,"content_ready");
+  }finally{clearInterval(traffic);}
+ }finally{tracker.dispose();}
+});
+
+test("C24 action settle keeps waiting for an infinite animation started by the dispatch",async()=>{
+ await withPage(async({page,tracker})=>{
+  await page.locator("#dom").evaluate(button=>{
+   button.addEventListener("click",()=>document.querySelector("#out").animate(
+    [{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],{duration:1000,iterations:Infinity}));
+  });
+  const facts=await act(page,tracker,"dom",{maxMs:1200});
+  assert.equal(facts.loading,true);
  });
 });

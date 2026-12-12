@@ -430,12 +430,15 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       navigation.set(candidate,{ui,clearClientState:()=>{}});
       return ui;
     }
-    const verify=tabs?async()=>({authenticated:phase==="AI"&&(publicContext?!candidate.isClosed():onApprovedSite(candidate))}):verifyAI;
+    const pageId=tabs?.find(candidate)?.id;
+    // Tab closure ends page access. The binding still authorizes reporting the in-flight result.
+    const verify=tabs?async()=>({authenticated:phase==="AI"&&
+      (candidate.isClosed()||publicContext||onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
      {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,browserSettings,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),effectGate,requestFailures,siteMatcher,
      navigationRecoverable:()=>navigationRecoverable(candidate),
      downloadBrowserOriginal:spool&&context?downloadBrowserOriginal:null,
-     openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===tabs.find(candidate)?.id):null});
+     openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===pageId):null});
     const ui=Object.freeze(Object.fromEntries(Object.entries(browser)
       .map(([name,fn])=>[name,markActivity(tabAction(candidate,name,fn))])));
     navigation.set(candidate,{ui,clearClientState});
@@ -624,7 +627,8 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     stopTracking=tabs.subscribe((entry,removed)=>{
       if(!removed){observePage(entry.page);return;}
       observedPages.get(entry.page)?.();
-      navigation.get(entry.page)?.clearClientState();
+      // A closed tab cannot be reused. Let its current call return the dispatch evidence.
+      if(!entry.page.isClosed())navigation.get(entry.page)?.clearClientState();
       navigation.delete(entry.page);
       const remaining=phase==="HUMAN"||publicContext?tabs.list():tabs.app();
       if(phase!=="CLOSED"&&!remaining.length&&!tabs.list().some(({page})=>navigationRecoverable(page)))browserClosed();

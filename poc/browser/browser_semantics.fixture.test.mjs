@@ -973,21 +973,27 @@ test("T12 complex ref actions use native events and verify observable outcomes",
          events.context++;
          if(events.context===1)get("menu").hidden=false;
        });
-       let dragging=false;
+       let dragging=false,pointerTargetReady=false,nativeTargetReady=false;
+       second.addEventListener("pointerenter",()=>requestAnimationFrame(()=>{pointerTargetReady=true;}));
        first.addEventListener("pointerdown",()=>{dragging=true;events.moves=0;});
        document.addEventListener("pointermove",event=>{
          events.buttons=event.buttons;
          if(dragging&&event.buttons===1)events.moves++;
        });
        document.addEventListener("pointerup",event=>{
-         if(dragging&&events.moves>=7&&second.contains(event.target))widgets.prepend(second.parentElement);
+         if(dragging&&pointerTargetReady&&events.moves>=7&&second.contains(event.target))widgets.prepend(second.parentElement);
          dragging=false;
        });
        get("native-source").addEventListener("dragstart",event=>{
          events.starts++;
          event.dataTransfer.setData("text/plain","widget");
        });
-       get("native-target").addEventListener("dragover",event=>event.preventDefault());
+       get("native-target").addEventListener("dragenter",()=>{
+         requestAnimationFrame(()=>{nativeTargetReady=true;});
+       });
+       get("native-target").addEventListener("dragover",event=>{
+         if(nativeTargetReady)event.preventDefault();
+       });
        get("native-target").addEventListener("drop",event=>{
          event.preventDefault();
          if(event.dataTransfer.getData("text/plain")==="widget")events.drops++;
@@ -1416,5 +1422,50 @@ test("a recipient-style combobox that turns the typed text into a chip stays unv
    assert.deepEqual(result.data.outcome_facts,{value_confirmed:false,field_kind:"form_field",field_state:"emptied",dispatched:true});
    assert.equal(await page.locator(".chip").count(),1,"the page did turn it into exactly one chip: nothing was typed twice");
    assert.equal(JSON.stringify(result).includes("person@example.test"),false,"the address is not echoed in the facts");
+ }finally{await browser.close();}
+});
+
+test("C24 an incidental click mutation cannot confirm the old readiness witness",async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await browser.newPage();
+  await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`
+   <main><h1>Old results</h1><button>Search</button></main>
+   <script>
+   document.querySelector("button").onclick=event=>{
+    event.currentTarget.classList.add("pressed");
+    setTimeout(()=>document.querySelector("h1").textContent="New results",300);
+   };
+   </script>`}));
+  await page.goto(origin+"/results");
+  const ui=createPageNavigation(page,origin,async()=>({authenticated:true}));
+  const observed=await ui.observe({view:"compact"});
+  const result=await ui.act_ref({kind:"click",revision:observed.data.revision,
+   ref:observed.data.items.find(item=>item.name==="Search").ref});
+  assert.equal(result.status,"OK");
+  const readiness=await ui.ready({target:{surface:"page"},wait_ms:100,
+   witnesses:[{role:"heading",name:"Old results"}]});
+  assert.notEqual(readiness.data.state,"READY");
+  assert.equal(result.data.outcome_facts.loading,false);
+  assert.equal(await page.locator("h1").textContent(),"New results");
+ }finally{await browser.close();}
+});
+
+test("C24 explicit navigation waits for an application fetch scheduled after load",async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await browser.newPage();
+  await page.route(origin+"/**",route=>route.request().url()===origin+"/data"?
+   route.fulfill({body:"Fresh results"}):route.fulfill({contentType:"text/html",body:`
+    <main><h1>Old results</h1></main><script>
+    addEventListener("load",()=>setTimeout(async()=>{
+     document.querySelector("h1").textContent=await (await fetch("/data")).text();
+    },150));
+    </script>`}));
+  const ui=createPageNavigation(page,origin,async()=>({authenticated:true}));
+  const result=await ui.navigate({surface:"page",path:"/results"});
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome_detail,"content_ready");
+  assert.equal(await page.locator("h1").textContent(),"Fresh results");
  }finally{await browser.close();}
 });

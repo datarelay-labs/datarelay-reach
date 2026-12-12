@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {bindPlaywrightSession} from "./playwright_session.mjs";
+import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 
 // Browser Harness Optimization H02: one action has one settle layer. The outcome tracker already waits for requests
@@ -42,7 +44,7 @@ async function withPage(path,body){
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin+path);
-  await body({page,ui});
+  await body({page,ui,origin});
  }finally{await browser.close();server.close();}
 }
 const item=(observed,name)=>{
@@ -59,13 +61,12 @@ async function timed(ui,action){
 
 test("H02 an action does not stack a second settle wait on top of the outcome tracker",{timeout:60000},async()=>{
  await withPage("/quiet",async({page,ui})=>{
-  // The settle loop is the only code that polls the network every 50 ms from a function named settleNetwork. Counting
-  // those timers states the property directly (no second settle layer) and does not depend on how fast the machine is:
-  // a wall-clock bound on the time outside the tracker failed under load although nothing was stacked.
+  // Count diagnostic waits directly. A wall-clock bound on time outside the tracker also
+  // measures unrelated work, which varies under load.
   const nativeSetTimeout=globalThis.setTimeout;
   let settleTimers=0;
   globalThis.setTimeout=function(callback,delay,...rest){
-   if(delay===50&&/settleNetwork/.test(new Error().stack??""))settleTimers++;
+   if(/settleNetwork/.test(new Error().stack??""))settleTimers++;
    return nativeSetTimeout.call(this,callback,delay,...rest);
   };
   try{
@@ -239,5 +240,242 @@ test("C22 expanded controls, normalized names and unnamed native select options"
    {value:"one",label:"First",selected:true,disabled:false},
    {value:"two",label:"Second",selected:false,disabled:true}
   ]);
+ });
+});
+
+test("C24 navigation and ready wait for timer-driven content while the page signals busy",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.route("**/later",route=>route.fulfill({contentType:"text/html",body:shell(
+   '<h1>Shell</h1><main aria-busy="true">Loading</main>',
+   `setTimeout(()=>{document.querySelector("main").remove();
+     document.querySelector("h1").textContent="Complete";},500);`)}));
+  const result=await ui.navigate({surface:"page",path:"/later"});
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome_detail,"content_ready");
+  assert.equal(await page.locator("h1").textContent(),"Complete");
+
+  const observed=await ui.observe({view:"interactive"});
+  assert.equal(observed.status,"OK");
+  const ready=await ui.ready({target:{surface:"page",path:"/later"},
+   witnesses:[{role:"heading",name:"Complete"}],wait_ms:150});
+  assert.equal(ready.data.state,"READY");
+ });
+});
+
+test("C24 a click with an immediate update waits for its busy timer-driven render",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.locator("#mutate").evaluate(button=>{
+   button.onclick=()=>{
+    const heading=document.querySelector("h1");
+    heading.textContent="Working";
+    heading.setAttribute("aria-busy","true");
+    setTimeout(()=>{
+     heading.textContent="Complete";
+     heading.removeAttribute("aria-busy");
+    },350);
+   };
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const run=await timed(ui,request(observed,item(observed,"Mutate"),"click"));
+  assert.equal(run.result.status,"OK");
+  assert.equal(run.facts.loading,false);
+  assert.equal(await page.locator("h1").textContent(),"Complete");
+ });
+});
+
+test("C24 ready withholds task readiness until an unmarked timer renders its witness",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.evaluate(()=>{
+   setTimeout(()=>{document.querySelector("h1").textContent="Delayed witness";},600);
+  });
+  const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Delayed witness"}]};
+  const initial=await ui.ready({...input,wait_ms:0});
+  assert.equal(initial.data.state,"PARTIAL");
+  assert.ok(initial.data.pending.includes("semantic_witness"));
+  const result=await ui.ready({...input,wait_ms:2500});
+  assert.equal(result.data.state,"READY");
+ });
+});
+
+test("C24 a click waits for an unmarked render scheduled beyond the original quiet window",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.locator("#mutate").evaluate(button=>{
+   button.onclick=()=>setTimeout(()=>{document.querySelector("h1").textContent="Complete";},700);
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const run=await timed(ui,request(observed,item(observed,"Mutate"),"click"));
+  assert.equal(run.result.status,"OK");
+  assert.equal(run.facts.dom_changed,true);
+  assert.equal(run.facts.loading,false);
+  assert.equal(await page.locator("h1").textContent(),"Complete");
+ });
+});
+
+test("C24 an SPA link proves its route while ready waits for its deferred data",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.evaluate(()=>{
+   const link=document.createElement("a");
+   link.href="/delayed";
+   link.textContent="Open report";
+   document.body.append(link);
+   link.onclick=event=>{
+    event.preventDefault();
+    history.pushState({}, "",link.href);
+    setTimeout(()=>fetch("/slow").then(response=>response.text()).then(text=>{
+     document.querySelector("h1").textContent=text;
+    }),600);
+   };
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const run=await timed(ui,request(observed,item(observed,"Open report"),"click"));
+  assert.equal(run.result.status,"OK");
+  assert.equal(run.result.data.outcome_detail,"destination_reached");
+  assert.equal(run.facts.loading,true);
+  const input={target:{surface:"page",path:"/delayed"},witnesses:[{role:"heading",name:"slow done"}]};
+  assert.equal((await ui.ready({...input,wait_ms:0})).data.state,"PARTIAL");
+  assert.equal((await ui.ready({...input,wait_ms:3000})).data.state,"READY");
+ });
+});
+
+test("C24 a submitting popup can close after dispatch and still report its evidence",async()=>{
+ await withPage("/quiet",async({page,origin})=>{
+  const context=page.context();
+  let posts=0;
+  const receiptOpened=Promise.withResolvers();
+  await context.route("**/consent-submit",async route=>{
+   assert.equal(route.request().method(),"POST");
+   posts++;
+   await receiptOpened.promise;
+   return route.fulfill({status:204});
+  });
+  await context.route("**/consent",route=>route.fulfill({contentType:"text/html",body:shell(
+   '<h1>Consent</h1><button id="submit">Submit</button>',
+   `document.querySelector("button").onclick=async()=>{
+    window.open("/quiet","receipt");
+    alert("Submitting");
+    await fetch("/consent-submit",{method:"POST"});
+    window.close();
+   };`)}));
+  const opened=page.waitForEvent("popup");
+  await page.evaluate(()=>{window.open("/consent","consent");});
+  const popup=await opened;
+  await popup.waitForLoadState("domcontentloaded");
+  const tabs=createNativePageRegistry(context,origin);
+  popup.once("popup",receiptOpened.resolve);
+  const binding=bindPlaywrightSession({page,origin,context,tabs,generic:true,publicContext:true,
+   effectGate:createEffectGate(),revokeHuman:async()=>true,closeBrowser:async()=>{},
+   loginTtlMs:30000,sessionTtlMs:30000});
+  try{
+   const popupId=tabs.find(popup).id;
+   const {ui}=binding.listPages().find(entry=>entry.id===popupId);
+   const observed=await ui.observe({view:"interactive"});
+   const result=await ui.act_ref(request(observed,item(observed,"Submit"),"click"));
+   assert.equal(posts,1);
+   assert.equal(popup.isClosed(),true);
+   assert.equal(result.status,"OUTCOME_UNVERIFIED");
+   assert.equal(result.data.effect,"unknown");
+   assert.equal(result.data.outcome_facts.dispatched,true);
+   assert.equal(result.data.outcome_facts.page_closed,true);
+   assert.equal(result.data.outcome_facts.loading,null);
+   const receipt=tabs.list().find(entry=>entry.opener===popupId);
+   assert.ok(receipt,"the submitting popup opened a receipt tab");
+   assert.deepEqual(result.data.page_ids,[receipt.id]);
+   assert.equal(result.data.opened_pages[0].page_id,receipt.id);
+   assert.equal(result.data.dialogs[0].message,"Submitting");
+  }finally{await binding.dispose();}
+ });
+});
+
+test("C24 an unrelated completed poll cannot confirm an earlier class mutation",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.route("**/poll",route=>route.fulfill({status:204}));
+  await page.locator("#mutate").evaluate(button=>{
+   button.onclick=async()=>{
+    button.classList.add("pressed");
+    await fetch("/poll");
+    setTimeout(()=>{document.querySelector("h1").textContent="Complete";},300);
+   };
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const run=await timed(ui,request(observed,item(observed,"Mutate"),"click"));
+  const headingAtReturn=await page.locator("h1").textContent();
+  const oldWitness=await ui.ready({target:{surface:"page"},wait_ms:100,
+   witnesses:[{role:"heading",name:"Quiet"}]});
+  assert.equal(run.result.status,"OK");
+  assert.equal(run.facts.loading,false);
+  assert.equal(headingAtReturn,"Complete");
+  assert.notEqual(oldWitness.data.state,"READY");
+ });
+});
+
+test("C24 the existence of a blank popup ends discovery",async()=>{
+ await withPage("/quiet",async({page,origin})=>{
+  await page.evaluate(()=>{
+   const link=document.createElement("a");
+   link.target="_blank";
+   link.href="about:blank";
+   link.textContent="Open blank";
+   document.body.append(link);
+  });
+  let popup;
+  page.on("popup",child=>{popup=child;});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+   effectGate:createEffectGate(),openedPages:()=>popup?[{id:"blank",page:popup}]:[]
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const run=await timed(ui,request(observed,item(observed,"Open blank"),"click"));
+  assert.deepEqual(run.result.data.page_ids,["blank"]);
+  assert.equal(run.result.data.opened_pages[0].url,undefined);
+  assert.ok(run.total-run.facts.waited_ms<1500,"popup discovery should not wait for a web URL");
+ });
+});
+
+test("C24 a popup that closes while a key is delivered reports a possible write, not an unavailable browser",async()=>{
+ await withPage("/quiet",async({page,origin})=>{
+  const context=page.context();
+  await context.route("**/note-submit",route=>route.fulfill({status:204}));
+  await context.route("**/note",route=>route.fulfill({contentType:"text/html",body:shell(
+   '<h1>Note</h1><label>Note <input id="note"></label>',
+   `document.querySelector("#note").addEventListener("keydown",event=>{
+    if(event.key!=="Enter")return;
+    fetch("/note-submit",{method:"POST",keepalive:true});
+    window.close();
+   });`)}));
+  const opened=page.waitForEvent("popup");
+  await page.evaluate(()=>{window.open("/note","note");});
+  const popup=await opened;
+  await popup.waitForLoadState("domcontentloaded");
+  const tabs=createNativePageRegistry(context,origin);
+  const binding=bindPlaywrightSession({page,origin,context,tabs,generic:true,publicContext:true,
+   effectGate:createEffectGate(),revokeHuman:async()=>true,closeBrowser:async()=>{},
+   loginTtlMs:30000,sessionTtlMs:30000});
+  try{
+   const popupId=tabs.find(popup).id;
+   const {ui}=binding.listPages().find(entry=>entry.id===popupId);
+   const observed=await ui.observe({view:"interactive"});
+   const result=await ui.act_ref(request(observed,item(observed,"Note"),"press",{key:"Enter"}));
+   assert.equal(popup.isClosed(),true);
+   assert.equal(result.status,"OUTCOME_UNVERIFIED");
+   assert.equal(result.data.effect,"unknown");
+   assert.ok([true,"unknown"].includes(result.data.outcome_facts.dispatched));
+   assert.equal(result.data.outcome_facts.page_closed,true);
+  }finally{await binding.dispose();}
+ });
+});
+
+test("C24 ready reaches its quiet window while a third-party beacon keeps firing",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.context().route("https://beacon.invalid/**",route=>route.fulfill({status:204,headers:{"access-control-allow-origin":"*"}}));
+  await page.evaluate(()=>{
+   let n=0;
+   window.__beacon=setInterval(()=>{fetch("https://beacon.invalid/px?"+(n++),{mode:"no-cors"}).catch(()=>{});},100);
+  });
+  try{
+   const started=performance.now();
+   const result=await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Quiet"}],wait_ms:2500});
+   assert.equal(result.data.state,"READY");
+   assert.ok(!(result.data.pending??[]).includes("quiet_window"));
+   assert.ok(performance.now()-started<2000,"ready ended well before its budget");
+  }finally{await page.evaluate(()=>clearInterval(window.__beacon)).catch(()=>{});}
  });
 });

@@ -1,7 +1,7 @@
 import {credentialSelector} from "./page_extract.mjs";
 // Action outcome facts for one page. Reports what was observed after a native dispatch; it never decides that
 // an action "succeeded". Facts: document_changed (new document), route_changed (same document, new URL),
-// dom_changed (mutations were seen), loading (requests in flight or mutations inside the quiet period).
+// dom_changed (mutations were seen), loading (settle evidence is still pending).
 // A same-document History API change fires framenavigated but does not change performance.timeOrigin, so the
 // time origin, not the navigation event, separates a route change from a document change.
 const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
@@ -9,7 +9,8 @@ const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key
 const state={count:0,last:performance.now()};const stamp=()=>{state.count+=1;state.last=performance.now();};
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
-const read=`(()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,idle:s?performance.now()-s.last:-1,loading:document.readyState!=="complete"};})()`;
+const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
+const read=`(${readActivity})()`;
 
 // Fixed vocabulary shared by explicit navigation and reference activation.
 export function navigationOutcome({matched,changed,pending,ready,dispatched,failed}){
@@ -20,53 +21,115 @@ export function navigationOutcome({matched,changed,pending,ready,dispatched,fail
  return dispatched?"outcome_unverified":"failed";
 }
 
-const readReadiness=`(()=>{
- const visible=node=>{
+const readSurface=`(ignoreInfiniteBefore)=>{
+ const visible=(node,inViewport=false,opacity=true)=>{
   const box=node.getBoundingClientRect();
-  return box.width>0&&box.height>0&&node.checkVisibility({visibilityProperty:true,opacityProperty:true});
+  return box.width>0&&box.height>0&&node.checkVisibility({visibilityProperty:true,opacityProperty:opacity})&&
+   (!inViewport||box.right>0&&box.bottom>0&&box.top<innerHeight&&box.left<innerWidth);
  };
- const images=[...document.images].some(image=>{
-  if(image.complete||!visible(image))return false;
-  const box=image.getBoundingClientRect();
-  return box.right>0&&box.bottom>0&&box.top<innerHeight&&box.left<innerWidth;
- });
+ const images=[...document.images].some(image=>!image.complete&&visible(image,true));
  const indicator=[...document.querySelectorAll('[aria-busy="true"],[role="progressbar"],progress:not([value]),[class*="spinner" i],[class*="skeleton" i]')]
    .some(node=>!node.closest('[aria-hidden="true"],[hidden]')&&!node.closest(${JSON.stringify(credentialSelector)})&&visible(node));
  const root=document.documentElement,body=document.body;
  const bounds=body?.getBoundingClientRect();
- const moving=document.getAnimations().some(animation=>animation.playState==="running"&&
-  animation.effect?.getKeyframes?.().some(frame=>Object.keys(frame).some(key=>
-   /^(width|height|margin|padding|top|left|right|bottom|inset|transform|translate|scale|rotate|flex|grid)/u.test(key))));
+ const moving=document.getAnimations().some(animation=>{
+  const {effect,startTime}=animation;
+  if(animation.playState!=="running"||!effect?.target)return false;
+  if(ignoreInfiniteBefore!==null&&Number.isFinite(startTime)&&startTime<ignoreInfiniteBefore&&
+     !Number.isFinite(effect.getComputedTiming().endTime))return false;
+  const keys=effect.getKeyframes?.().flatMap(Object.keys)??[];
+  const opacityAnimation=keys.includes("opacity");
+  return visible(effect.target,true,!opacityAnimation)&&(opacityAnimation||keys.some(key=>
+   /^(width|height|margin|padding|top|left|right|bottom|inset|transform|translate|scale|rotate|flex|grid)/u.test(key)));
+ });
  return {moving,document:document.readyState!=="loading",images,fonts:document.fonts?.status==="loading",indicator,
   layout:[root?.scrollWidth,root?.scrollHeight,bounds?.x,bounds?.y,bounds?.width,bounds?.height].join(",")};
+}`;
+// Background or stalled renderers cannot be required to produce a frame.
+export function nextFrame(){
+ if(document.visibilityState==="hidden")return Promise.resolve(false);
+ return new Promise(resolve=>{
+  const frame=requestAnimationFrame(()=>{clearTimeout(timer);resolve(true);});
+  const timer=setTimeout(()=>{cancelAnimationFrame(frame);resolve(false);},50);
+ });
+}
+const readReadiness=mark=>`(async()=>{
+ ${observer};
+ const activity=${readActivity},surface=${readSurface},frame=${nextFrame.toString()};
+ const before=activity();
+ const ignoreInfiniteBefore=before.origin===${JSON.stringify(mark?.origin??null)}?${JSON.stringify(mark?.sampledAt??null)}:null;
+ const firstFrame=await frame();
+ const first=surface(ignoreInfiniteBefore);
+ const framesAvailable=firstFrame&&await frame();
+ const last=framesAvailable?surface(ignoreInfiniteBefore):first,end=activity();
+ return {...end,surface:{...last,framesAvailable,stable:!first.moving&&!last.moving&&first.layout===last.layout&&
+   before.count===end.count}};
 })()`;
 
 export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null}={}){
  const pending=new Map();
- // When a request the tracker counts last started or ended. An action that asks for request quiet is settled only
- // after quietMs without any, so a request an event handler or a debounce timer starts a moment after the dispatch is
- // still seen; the window is the tracker's own quiet period, not a second wait after it.
- let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity;
+ let lastAppCompletion=null;
+ // Preserve the explicit quiet override and the fallback for dispatches whose effects have yet to appear.
+ const fallbackQuietMs=400;
+ // A click or input can schedule work beyond the original quiet period. Keep sampling
+ // through the supported debounce interval within the caller's existing deadline.
+ const deferredEffectMs=700;
+ let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity,revision=0;
+ let confirmed=null,settledQuiet=null,lastReadinessRequestAt=lastRequestAt;
+ const listeners=new Set();
+ const changed=()=>{revision++;for(const listener of listeners)listener();};
+ const waitForChange=(since,limitMs)=>new Promise(resolve=>{
+  if(revision!==since||limitMs<=0){resolve();return;}
+  const done=()=>{
+   clearTimeout(timer);
+   listeners.delete(done);
+   resolve();
+  };
+  const timer=setTimeout(done,limitMs);
+  listeners.add(done);
+ });
+ // A surface without frames can still change without a browser lifecycle event.
+ const waitForProbe=(revision,remaining)=>waitForChange(revision,Math.min(50,remaining));
+ const sameProof=(proof,address,activity)=>proof!==null&&proof.url===address&&
+  proof.origin===activity?.origin&&proof.count===activity?.count;
+ const isAppRequest=request=>["xhr","fetch"].includes(request.resourceType());
+ const requestOrigin=request=>{
+  try{return typeof request.url==="function"?new URL(request.url()).origin:null;}catch{return undefined;}
+ };
+ const readinessRequest=(request,address)=>{
+  const origin=requestOrigin(request);
+  return request.resourceType()==="document"||
+   isAppRequest(request)&&(origin===null||origin===new URL(address).origin);
+ };
  const appPending=(since,address)=>{
-  const origin=new URL(address).origin;
-  // A request open longer than staleRequestMs (a long poll, an abandoned fetch) is background traffic, not data the
-  // page is still waiting for, as in the action settle.
-  const cutoff=now()-staleRequestMs;
-  for(const [request,started] of pending){
-   if(started<since||started<cutoff||!["xhr","fetch"].includes(request.resourceType()))continue;
-   try{if(typeof request.url!=="function"||new URL(request.url()).origin===origin)return true;}catch{}
-  }
+  // An open request older than the stale cutoff no longer blocks readiness.
+  const cutoff=Math.max(since,now()-staleRequestMs);
+  for(const [request,started] of pending)
+   if(started>=cutoff&&readinessRequest(request,address))return true;
   return false;
  };
  const sample=async(task,limitMs)=>{
-  let timer;
+  let timer,onClose;
   try{
-   return await Promise.race([task,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),limitMs);})]);
-  }finally{clearTimeout(timer);}
+   return await Promise.race([task,new Promise(resolve=>{
+    onClose=()=>resolve(null);
+    page.once?.("close",onClose);
+    timer=setTimeout(onClose,limitMs);
+   })]);
+  }finally{clearTimeout(timer);page.off?.("close",onClose);}
  };
- const readiness=async({since=lastActionAt??-Infinity}={})=>{
-  const [surface,activity]=await Promise.all([page.evaluate(readReadiness).catch(()=>null),probe()]);
-  return {surface,activity,requests:appPending(since,page.url())};
+ const readiness=async({since=lastActionAt??-Infinity,maxMs,frames=true,mark}={})=>{
+  const sampledRevision=revision,address=page.url();
+  const task=frames?page.evaluate(readReadiness(mark)).catch(()=>null):probe();
+  const activity=maxMs===undefined?await task:await sample(task,maxMs);
+  const surface=activity?.surface;
+  const navigation=navigating.has(page.mainFrame?.())||address!==page.url();
+  return {surface,activity,requests:appPending(since,page.url()),navigation,
+   stable:surface?.stable===true&&sampledRevision===revision&&!navigation,
+   revision:sampledRevision,quietFor:now()-lastRequestAt,
+   readinessQuietFor:now()-lastReadinessRequestAt,
+   confirmedEffect:surface?.framesAvailable!==false&&sameProof(confirmed,address,activity),
+   settledQuiet:sameProof(settledQuiet,address,activity)};
  };
  // Frames that asked for a new document and have not committed it yet. framenavigated also fires for History API and
  // hash changes, which keep the document and its requests, so only a frame in this set abandons its requests.
@@ -79,24 +142,53 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  const onRequest=request=>{
   if(ignoredTypes.has(request.resourceType()))return;
   pending.set(request,now());lastRequestAt=now();
+  if(readinessRequest(request,page.url()))lastReadinessRequestAt=lastRequestAt;
   // Order, not the clock, says which requests a navigation abandons: several can start in the same millisecond.
   order.set(request,++sequence);
   const frame=navigationFrame(request);
   if(frame!==null&&typeof frame==="object")navigating.set(frame,sequence);
+  changed();
  };
- const onDone=request=>{if(pending.delete(request))lastRequestAt=now();};
+ const finishRequest=request=>{
+  if(!pending.delete(request))return;
+  lastRequestAt=now();
+  if(readinessRequest(request,page.url()))lastReadinessRequestAt=lastRequestAt;
+  changed();
+ };
+ const clearNavigation=(request,frame)=>{
+  if(frame!==null&&navigating.get(frame)===order.get(request)){
+   navigating.delete(frame);
+   changed();
+  }
+ };
  const onFailed=request=>{
-  // A cancelled or failed navigation commits nothing, so it must not mark the frame for a later same-document change.
+  clearNavigation(request,navigationFrame(request));
+  finishRequest(request);
+ };
+ const onFinished=request=>{
+  if(pending.has(request)&&isAppRequest(request)&&readinessRequest(request,page.url())){
+   const origin=requestOrigin(request);
+   // Compare request completion and mutation in epoch milliseconds. Prefer the
+   // browser's completion time when available because events may reach Node later.
+   const timing=request.timing?.();
+   const completedAt=timing?.startTime>0&&timing.responseEnd>=0?timing.startTime+timing.responseEnd:now();
+   if(lastAppCompletion?.origin!==origin||completedAt>=lastAppCompletion.completedAt)
+    lastAppCompletion={origin,completedAt,sequence:order.get(request)};
+  }
+  finishRequest(request);
   const frame=navigationFrame(request);
-  if(frame!==null&&typeof frame==="object")navigating.delete(frame);
-  onDone(request);
+  // A successful document keeps its marker until commit, even if the body finished first.
+  if(frame!==null&&navigating.get(frame)===order.get(request))
+   return request.response?.().then(response=>{
+    if([204,205].includes(response?.status()))clearNavigation(request,frame);
+   }).catch(()=>{});
  };
  // A navigating frame abandons its own subresource requests; Chromium does not always report them as finished or
  // failed, so they would otherwise count as in flight until the stale cutoff.
  const onNavigated=frame=>{
   // Playwright emits this for committed documents and same-document pushState,
   // replaceState, history traversal and fragment changes.
-  if(frame===page.mainFrame?.())lastRoute={url:page.url(),at:now()};
+  if(frame===page.mainFrame?.()){lastRoute={url:page.url(),at:now()};changed();}
   if(!navigating.has(frame))return;
   const started=navigating.get(frame);
   navigating.delete(frame);
@@ -108,16 +200,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    if(owner===null||owner===frame)pending.delete(request);
   }
  };
- const onDownload=()=>{lastDownloadAt=now();};
- page.on("request",onRequest);page.on("requestfinished",onDone);page.on("requestfailed",onFailed);page.on("framenavigated",onNavigated);
- page.on("download",onDownload);
+ const onDownload=()=>{lastDownloadAt=now();changed();};
+ page.on?.("request",onRequest);page.on?.("requestfinished",onFinished);page.on?.("requestfailed",onFailed);page.on?.("framenavigated",onNavigated);
+ page.on?.("download",onDownload);
+ for(const event of ["load","domcontentloaded","popup","close","crash"])page.on?.(event,changed);
  const inFlight=()=>{
   const cutoff=now()-staleRequestMs;
   let count=0;
-  for(const [request,started] of pending){
-   if(started<cutoff)continue;
-   count+=1;void request;
-  }
+  for(const started of pending.values())if(started>=cutoff)count++;
   return count;
  };
  const probe=async()=>{
@@ -126,32 +216,71 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
 
  // Call immediately before the native dispatch.
  async function begin(){
-  let origin=null,count=0;
-  try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;}catch{}
-  return {url:page.url(),origin,count,startedAt:now(),responseSequence:mainDocumentResponse()?.sequence??0};
+  let origin=null,count=0,sampledAt=null;
+  try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;sampledAt=value.sampledAt;}catch{}
+  return {url:page.url(),origin,count,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
  }
 
- // Call after the dispatch. Waits for a quiet period (no request in flight, no mutation) or maxMs.
- async function settle(mark,{quietMs=400,maxMs=3000,requestQuiet=false}={}){
-  const began=now(),deadline=began+maxMs;
-  const requestsQuiet=()=>!requestQuiet||now()-Math.max(lastRequestAt,began)>=quietMs;
-  let value=null,quietSince=null;
+ const stillCurrent=async signals=>{
+  const value=await probe();
+  return value!==null&&value.origin===signals.activity?.origin&&value.count===signals.activity?.count&&
+    revision===signals.revision&&!navigating.has(page.mainFrame?.());
+ };
+ const proof=activity=>({url:page.url(),origin:activity.origin,count:activity.count});
+ const invalidate=()=>{confirmed=null;settledQuiet=null;};
+ const rendered=signals=>Boolean(signals.stable&&signals.activity?.loading===false&&
+   !signals.surface?.images&&!signals.surface?.fonts);
+ const contentReady=signals=>rendered(signals)&&!signals.surface?.indicator&&!signals.requests;
+
+ // Settle early on corroborated frame and request evidence. Keep observing ambiguous
+ // activity for a deferred dispatch, such as a debounced input or click.
+ async function settle(mark,{quietMs,maxMs=3000,requestQuiet=false}={}){
+  if(maxMs>0)invalidate();
+  const began=now(),observationStart=performance.now(),deadline=observationStart+maxMs;
+  let value=null,stillBusy=true,quietSince=null;
   for(;;){
-   value=await probe();
-   const busy=inFlight()>0||!requestsQuiet()||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
-   if(busy)quietSince=null;else{
-    quietSince??=now();
-    // With request quiet both clocks already measure a duration of quietMs, so no further confirmation is added.
-    if(requestQuiet||now()-quietSince>=Math.min(quietMs,150))break;
+   const sampleStart=performance.now();
+   const remaining=deadline-sampleStart;
+   if(page.isClosed?.()||maxMs>0&&remaining<=0)break;
+   const signals=await readiness({since:mark.startedAt,mark,frames:maxMs>0,maxMs:maxMs>0?remaining:undefined});
+   if(signals.activity)value=signals.activity;
+   const changedDocument=signals.activity&&mark.origin!==null&&value.origin!==mark.origin;
+   const changedRoute=page.url()!==mark.url;
+   const completedAppRequest=lastAppCompletion?.sequence>mark.requestSequence&&
+    signals.activity?.lastMutation>lastAppCompletion.completedAt&&
+    (lastAppCompletion.origin===null||lastAppCompletion.origin===new URL(page.url()).origin);
+   // A mutation alone may be focus, input reflection or other immediate dispatch feedback.
+   const conclusive=changedDocument||signals.activity&&value.count>mark.count&&(changedRoute||completedAppRequest);
+   const hasFrames=signals.surface?.framesAvailable!==false;
+   const fallback=hasFrames?(quietMs??(conclusive?0:fallbackQuietMs)):Math.max(quietMs??0,fallbackQuietMs);
+   const quietLeft=Math.max(0,fallback-(value?.idle??0),
+    requestQuiet||!hasFrames?fallback-(now()-Math.max(lastRequestAt,began)):0);
+   const deferredLeft=quietMs===undefined&&!conclusive?
+    Math.max(0,observationStart+deferredEffectMs-sampleStart):0;
+   const stable=signals.surface?contentReady(signals):
+    Boolean(signals.activity?.loading===false&&quietMs!==undefined);
+   stillBusy=!stable||signals.navigation||inFlight()>0||quietLeft>0||deferredLeft>0;
+   quietSince=stillBusy?null:quietSince??now();
+   const confirmLeft=!signals.surface&&!requestQuiet&&quietMs>0&&quietSince!==null?
+    Math.max(0,Math.min(quietMs,150)-(now()-quietSince)):0;
+   if(!stillBusy&&confirmLeft===0){
+    if(signals.surface&&!page.isClosed?.()){
+     if(conclusive&&hasFrames)confirmed=proof(value);
+     if(quietMs===undefined&&fallback===fallbackQuietMs&&requestQuiet)settledQuiet=proof(value);
+    }
+    break;
    }
-   if(now()>=deadline)break;
-   await new Promise(resolve=>setTimeout(resolve,50));
+   if(page.isClosed?.()||!maxMs||performance.now()>=deadline)break;
+   // A live renderer supplies the next frame pair. During a context replacement,
+   // resume at the next lifecycle event. Explicit quiet checks can also wake at expiry.
+   if(!hasFrames)await waitForProbe(signals.revision,deadline-performance.now());
+   else if(!signals.surface)await waitForChange(signals.revision,
+    Math.min(deadline-performance.now(),Math.max(quietLeft,deferredLeft,confirmLeft)||maxMs));
   }
   const url=page.url();
   const unreadable=value===null;
   const documentChanged=!unreadable&&mark.origin!==null&&value.origin!==mark.origin;
   const sameDocument=!unreadable&&mark.origin!==null&&value.origin===mark.origin;
-  const stillBusy=inFlight()>0||!requestsQuiet()||(value!==null&&(value.loading||(value.idle>=0&&value.idle<quietMs)));
   const response=mainDocumentResponse(value?.documentUrl);
   return {
    dispatched:true,
@@ -159,59 +288,60 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:sameDocument&&url!==mark.url,
    dom_changed:!documentChanged&&value!==null&&value.count>mark.count,
-   loading:stillBusy,
+   loading:page.isClosed?.()?null:stillBusy,
+   ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,
    url_after:url,
    waited_ms:now()-mark.startedAt
   };
  }
 
- async function settleDestination(mark,{matches,maxMs,dispatchMs,quietMs=400,waitForReady=false}){
+ async function settleDestination(mark,{matches,maxMs,dispatchMs,waitForReady=false}){
   const deadline=performance.now()+maxMs;
-  let url,readinessState,ready=false,urlMs=null,layout=null;
+  let url,readinessState,activity,ready=false,urlMs=null;
   const recordUrl=address=>{
    if(address!==mark.url&&urlMs===null)urlMs=Math.max(0,(lastRoute?.url===address?lastRoute.at:now())-mark.startedAt);
   };
-  const waitForChange=delay=>new Promise(resolve=>{
-   const finished=frame=>{
-    if(frame&&frame!==page.mainFrame?.())return;
-    clearTimeout(timer);
-    page.off("framenavigated",finished);
-    resolve();
-   };
-   const timer=setTimeout(finished,delay);
-   page.on("framenavigated",finished);
-  });
   do{
    url=page.url();
    recordUrl(url);
    const remaining=Math.max(0,deadline-performance.now());
-   readinessState=remaining?await sample(readiness({since:mark.startedAt}),remaining):null;
+   if(page.isClosed?.())break;
+   if(lastDownloadAt>=mark.startedAt&&url===mark.url&&!navigating.has(page.mainFrame?.()))break;
+   readinessState=remaining?await readiness({since:-Infinity,maxMs:remaining}):null;
    if(!readinessState)break;
-   const {surface,activity,requests}=readinessState;
-   const sampled=typeof surface?.document==="boolean"?
-     surface.document&&!surface.moving&&surface.layout===layout&&!surface.images&&!surface.fonts:
-     activity?.loading===false&&typeof activity?.idle==="number";
-   const quiet=activity?.idle>=quietMs||activity?.idle===-1;
-   layout=surface?.layout;
-   ready=Boolean(sampled&&!surface?.indicator&&!requests&&quiet&&
-     now()-Math.max(mark.startedAt,lastRequestAt)>=quietMs);
+   if(readinessState.activity)activity=readinessState.activity;
+   const routeAt=lastRoute?.url===url?lastRoute.at:mark.startedAt;
+   const quietLeft=Math.max(0,fallbackQuietMs-Math.min(readinessState.readinessQuietFor,
+     activity?.idle??0,now()-Math.max(mark.startedAt,routeAt)));
+   ready=!page.isClosed?.()&&page.url()===url&&contentReady(readinessState)&&quietLeft===0;
+   if(ready&&matches(url)){
+    settledQuiet=proof(activity);
+    if(readinessState.surface?.framesAvailable!==false)confirmed=settledQuiet;
+   }
    // A matched route is already conclusive. Report readiness if available without
    // holding the action behind unrelated resources or a slow application fetch.
-   if(matches(url)&&(!waitForReady||ready))break;
+   if(page.url()===url&&matches(url)&&(!waitForReady||ready))break;
    if(!matches(url)&&url!==mark.url&&ready)break;
    // A link answered with a file starts a download in place of a document: once that navigation has ended and the page
    // kept its address, nothing will arrive and waiting only runs out the budget. The destination stays unverified; the
    // file transfer reports what was received.
    if(lastDownloadAt>=mark.startedAt&&url===mark.url&&!navigating.has(page.mainFrame?.()))break;
    const left=deadline-performance.now();
-   if(left<=0)break;
-   if(page.url()===url)await waitForChange(Math.min(50,left));
+   if(page.isClosed?.()||left<=0)break;
+   // During the remaining quiet window, lifecycle and request events can invalidate the sample.
+   if(contentReady(readinessState)&&quietLeft>0&&(matches(url)||url!==mark.url))
+    await waitForChange(readinessState.revision,Math.min(left,quietLeft));
+   // While the original address is still shown, wait for a navigation event.
+   else if(page.url()===url&&(!matches(url)&&url===mark.url||!readinessState.surface))
+    await waitForChange(readinessState.revision,left);
+   else if(readinessState.surface?.framesAvailable===false)
+    await waitForProbe(readinessState.revision,left);
   }while(performance.now()<deadline);
   const lastUrl=page.url();
   recordUrl(lastUrl);
   if(lastUrl!==url)ready=false;
-  const activity=readinessState?.activity;
+  activity??=!page.isClosed?.()&&performance.now()<deadline?await sample(probe(),deadline-performance.now()):null;
   const documentChanged=activity!=null&&mark.origin!==null&&activity.origin!==mark.origin;
   const response=mainDocumentResponse(activity?.documentUrl);
   const navigationPending=navigating.has(page.mainFrame?.());
@@ -221,18 +351,20 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:activity!=null&&mark.origin!==null&&activity.origin===mark.origin&&lastUrl!==mark.url,
    dom_changed:!documentChanged&&activity!=null&&activity.count>mark.count,
-   loading:!ready,
+   loading:page.isClosed?.()?null:!ready,
+   ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,url_after:lastUrl,waited_ms:now()-mark.startedAt
   };
-  return {facts,outcome:navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
+  return {facts,outcome:facts.page_closed?"outcome_unverified":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
     pending,ready,dispatched:true,failed:facts.http_status>=400}),
    phase_ms:{dispatch:dispatchMs,url_change:urlMs,ready:ready&&matches(lastUrl)?now()-mark.startedAt:null}};
  }
 
  function dispose(){
-  page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onFailed);page.off("framenavigated",onNavigated);
+  page.off("request",onRequest);page.off("requestfinished",onFinished);page.off("requestfailed",onFailed);page.off("framenavigated",onNavigated);
   page.off("download",onDownload);
-  pending.clear();
+  for(const event of ["load","domcontentloaded","popup","close","crash"])page.off(event,changed);
+  pending.clear();changed();
  }
  // What the page is doing right now, for a reader that wants to know whether what it just read can still change:
  // the document has not finished loading, or requests it started are still in flight. It never waits and never decides.
@@ -243,6 +375,33 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   if(inFlight()>0)signals.push("requests_in_flight");
   return signals;
  }
- return Object.freeze({begin,settle,settleDestination,inFlight,loadingSignals,readiness,
-  dispatched:mark=>{if(mark)lastActionAt=mark.startedAt;},dispose});
+ async function settleNetwork(maxMs){
+  const deadline=performance.now()+maxMs;
+  const began=now();
+  for(;;){
+   // This diagnostic wait has no effect evidence. Keep its original request-quiet interval.
+   const quietLeft=300-(now()-Math.max(lastRequestAt,began));
+   const busy=inFlight()>0;
+   if(!busy&&quietLeft<=0)return true;
+   const remaining=deadline-performance.now();
+   if(page.isClosed?.()||remaining<=0)return false;
+   await waitForChange(revision,busy?remaining:Math.min(quietLeft,remaining));
+  }
+ }
+ function watchPopupNavigations(){
+  const children=new Set();
+  const onPopup=child=>{
+   children.add(child);
+   child.on("framenavigated",changed);
+  };
+  page.on("popup",onPopup);
+  return ()=>{
+   page.off("popup",onPopup);
+   for(const child of children)child.off("framenavigated",changed);
+  };
+ }
+ return Object.freeze({watchPopupNavigations,begin,settle,settleDestination,settleNetwork,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
+  eventRevision:()=>revision,
+  waitForProbe,invalidate,
+  dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;invalidate();}},dispose});
 }

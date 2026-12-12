@@ -44,22 +44,47 @@ try{
  client=new Client({name:"reach-fixture-benchmark",version:"1"});
  await server.connect(st);
  await client.connect(ct);
+ const operationSamples=new Map();
+ function record(scenario,op,total,phases){
+   const key=scenario+"/"+op;
+   if(!operationSamples.has(key))operationSamples.set(key,{total:[],phases:new Map()});
+   const group=operationSamples.get(key);
+   group.total.push(total);
+   for(const [phase,ms] of Object.entries(phases??{})){
+     if(!group.phases.has(phase))group.phases.set(phase,[]);
+     group.phases.get(phase).push(ms);
+   }
+ }
+ let scenario;
  const call=async(op,args)=>{
+   const start=performance.now();
    const response=await client.callTool({name:"browser_"+op,arguments:args});
+   const elapsed=performance.now()-start;
    const result=JSON.parse(response.content.find(item=>item.type==="text").text);
    assert.equal(result.status,"OK",JSON.stringify(result).slice(0,500));
+   record(scenario,op,elapsed,response._meta?.phase_ms);
+   for(const step of result.data?.results??[])
+     record(scenario,"step/"+step.op,step.phase_ms?.browser_dispatch??null,step.phase_ms);
    return result.data;
+ };
+ const rawOp=async(op,run)=>{
+   const start=performance.now();
+   const result=await run();
+   record("playwright",op,performance.now()-start);
+   return result;
  };
  const strategies={
    playwright:async()=>{
-     await raw.goto(origin+"/",{waitUntil:"domcontentloaded"});
+     await rawOp("navigate",()=>raw.goto(origin+"/",{waitUntil:"domcontentloaded"}));
      const button=raw.getByRole(target.role,{name:target.name,exact:true});
-     await button.waitFor();
-     const tree=await raw.locator("body").ariaSnapshot();
+     const tree=await rawOp("observe",async()=>{
+       await button.waitFor();
+       return raw.locator("body").ariaSnapshot();
+     });
      assert.match(tree,/button "Show result"/);
-     await button.click();
-     await raw.getByRole(witness.role,{name:witness.name,exact:true}).waitFor();
-     assert.ok((await raw.screenshot({type:"png",animations:"disabled"})).length);
+     await rawOp("act",()=>button.click());
+     await rawOp("ready",()=>raw.getByRole(witness.role,{name:witness.name,exact:true}).waitFor());
+     assert.ok((await rawOp("capture",()=>raw.screenshot({type:"png",animations:"disabled"}))).length);
    },
    reach_individual:async()=>{
      await call("navigate",navigate);
@@ -89,6 +114,7 @@ try{
  for(let run=0;run<runs;run++){
    for(let offset=0;offset<methods.length;offset++){
      const [name,execute]=methods[(run+offset)%methods.length];
+     scenario=name;
      const start=performance.now();
      await execute();
      samples[name].push(performance.now()-start);
@@ -100,6 +126,13 @@ try{
    const {count,p50,p95}=latencyStats(times);
    return {scenario,count,mcp_calls:calls[scenario],p50_ms:p50.toFixed(1),p95_ms:p95.toFixed(1)};
  }));
+ console.table([...operationSamples].map(([operation,{total}])=>{
+   const {count,p50,p95}=latencyStats(total.filter(ms=>ms!==null));
+   return {operation,count,p50_ms:p50?.toFixed(1),p95_ms:p95?.toFixed(1)};
+ }));
+ console.table([...operationSamples].flatMap(([operation,{phases}])=>[...phases].map(([phase,times])=>({
+   operation,phase,count:times.length,p50_ms:latencyStats(times).p50.toFixed(1)
+ }))));
 }finally{
  await client?.close();
  await server?.close();

@@ -13,6 +13,7 @@ Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTE
 | C21 | 2026-12-12 | Repair direct sign-in recovery, connection-local page routing, browser read contention and compact projection. Correct final-chunk and point diagnostics, shared state cleanup, and capture retention and limits. Qualify on the Chromium fixture and then repeat the affected ChatGPT and Claude flows. |
 | C22 | 2026-12-12 | Verify SPA and link outcomes, distinguish document/rendering/app/task readiness, expose revealed controls and select options, and merge split grid rows. Confirm Chromium fixtures in the integration tree and recheck the merged ChatGPT and Claude findings. |
 | C23 | 2026-12-12 | Correlate MCP call phases, reuse eligible observations in four-step browser batches, compare raw Playwright and Reach on a local fixture, and verify typed MCP recovery after transport interruption. Recheck the performance and session targets in integration and real-client E2E. |
+| O-15 (C24) | 2026-12-12 | Settle on corroborated action evidence, keep deferred observation for DOM-only changes, and require quiet before explicit navigation reports content readiness. Integration Chromium p50 on the static fixture went from 1,761 to 572 ms for individual Reach calls and from 1,844 to 649 ms for batch before the audit fixes. Post-audit Chromium regression, benchmark and real-client latency and navigation accuracy are pending. |
 
 ## O-12 — Direct Native RDP replacement (owner decision 2026-12-12)
 

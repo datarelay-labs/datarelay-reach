@@ -509,6 +509,15 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    return children.get(site).child;
  }
  const stillLive=route=>!closed&&workspace.live(route);
+ // A completed call may report its own page closure while the same site and grant are still live.
+ function returnedPageClosure(result,{page,...siteRoute},payload){
+   if(page===undefined||!stillLive(siteRoute))return false;
+   const body=payload??JSON.parse(result.content.find(item=>item.type==="text")?.text??"null");
+   const step=body?.data?.results?.at(-1)??body;
+   return step?.data?.reason==="page_closed"&&
+     (step.status==="BROWSER_UNAVAILABLE"||step.status==="OUTCOME_UNVERIFIED"&&
+       step.data.outcome_facts?.page_closed===true&&step.data.outcome_facts?.dispatched===true);
+ }
  async function closeSite(id,reason,implicit=false){
    const cleanup=workspace.closeSite(id,reason);
    if(!cleanup)return toolResult({status:"SITE_UNAVAILABLE"});
@@ -615,8 +624,9 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    const target=await serverFor(route.site);
    if(!target||!stillLive(route)||!target.listed.some(tool=>tool.name===name))return toolResult({status:"ROUTE_UNAVAILABLE"});
    const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
-   if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+   if(!result)return toolResult({status:"ROUTE_UNAVAILABLE"});
    const payload=JSON.parse(result.content.find(item=>item.type==="text")?.text??"null");
+   if(!stillLive(route)&&!returnedPageClosure(result,route,payload))return toolResult({status:"ROUTE_UNAVAILABLE"});
    if(payload?.registered_site_id){
      const id=payload.registered_site_id;
      if(!active()||closed)return toolResult({status:"AUTH_REQUIRED"});
@@ -782,7 +792,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    // deadline result to the active caller even though that route has closed.
    if(payload?.status==="OPERATION_TIMEOUT"&&result.isError===true&&active()&&!closed)
      return toolResult({status:"OPERATION_TIMEOUT",...(implicit?{}:{site_id:id,...(route.page===undefined?{}:{page_id:route.page})})});
-   if(!result||!stillLive(route)&&!(implicit&&result.isError===true))return unavailable();
+   if(!result||!stillLive(route)&&!(implicit&&result.isError===true)&&!returnedPageClosure(result,route,payload))return unavailable();
    return implicit?result:annotate(result,route,name);
  }
  return {
@@ -869,7 +879,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        // closed as a side effect of the MCP session ending).
        if(name==="logout"&&publicContext)await publicContext.disconnect();
        // A closure during the call may still deliver the call's own error (for example UPSTREAM_TIMEOUT), never late data.
-       if(!lifecycle&&(!result||(!stillLive(route)&&result.isError!==true)))
+       if(!lifecycle&&(!result||(!stillLive(route)&&result.isError!==true&&!returnedPageClosure(result,route))))
          return toolResult({status:"ROUTE_UNAVAILABLE"});
        return result;
      }
@@ -882,7 +892,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(!target||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      if(!target.listed.some(tool=>tool.name===name))return toolResult({status:"UNVERIFIED_OPERATION"});
      const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
-     if(!result||!stillLive(route))return toolResult({status:"ROUTE_UNAVAILABLE"});
+     if(!result||!stillLive(route)&&!returnedPageClosure(result,route))return toolResult({status:"ROUTE_UNAVAILABLE"});
      return kind?annotate(result,route,name):result;
    },
    readResource:async request=>{
