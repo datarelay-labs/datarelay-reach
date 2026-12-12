@@ -2003,9 +2003,13 @@ test("C15 observes native sign-out without sending upstream traffic while idle",
      assert.equal(app.state.requests,requests);
      assert.equal(binding.browserControlAvailable(),true);
      // These two synthetic app events originate in the existing renderer.
+     // One API call refused with 401 is not a sign-out: the site may refuse one resource while the session lives.
+     await page.evaluate(()=>fetch("/fixture-session-401").then(r=>r.status)).catch(()=>{});
+     await new Promise(resolve=>setTimeout(resolve,300));
+     assert.equal(binding.browserControlAvailable(),true);
      if(signal==="navigation")
        void page.evaluate(()=>{location.assign("/fixture-password");}).catch(()=>{});
-     else void page.evaluate(()=>fetch("/fixture-session-401")).catch(()=>{});
+     else void page.evaluate(()=>{location.assign("/fixture-session-401");}).catch(()=>{});
      assert.equal(await ended,"UPSTREAM_SIGNED_OUT");
      assert.equal(binding.browserControlAvailable(),false);
    }finally{await binding.dispose();}

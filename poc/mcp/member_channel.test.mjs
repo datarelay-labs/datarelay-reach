@@ -77,7 +77,8 @@ test("each member signs in with their own invitation; there is no shared secret"
   assert.equal(await channel.authorizeOwner(asRequest(cookieOf(ok))),"alice");
   assert.equal(channel.identify(asRequest(cookieOf(ok))),"alice");
   assert.equal(channel.identify({headers:{}}),null);
-  assert.equal(channel.idleTtlMs,4*60*60*1000);assert.equal(channel.signInPath,"/native-login/member/");
+  // Owner decision 2026-12-12: a site view lives with the site's own session; no fixed site idle by default.
+  assert.equal(channel.idleTtlMs,null);assert.equal(channel.memberIdleTtlMs,24*60*60*1000);assert.equal(channel.signInPath,"/native-login/member/");
   assert.equal(channel.identify(asRequest("__Host-isoc_member="+"x".repeat(43))),null);
  }finally{await web.close();}
 });

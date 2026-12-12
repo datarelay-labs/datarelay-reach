@@ -134,6 +134,9 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let preserve=false,loginBaseline=null,upstreamExpiresAt=restoredUpstreamExpiresAt;
   let upstreamTimer,upstreamKeys=null;
+  // While an AI call is in progress, a sign-in page or 401 it meets is answered in-band (AUTH_REQUIRED with a native
+  // sign-in in the same view). Only what happens with no AI call running closes the view as signed out.
+  let aiCalls=0;
   const observedPages=new Map(),approvedPages=new WeakSet();
   async function loginCookies(){
     const {hostname}=new URL(origin);
@@ -182,8 +185,8 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   function observePage(candidate){
     if(!registeredSite||observedPages.has(candidate))return;
     let revision=0;
-    const scan=async(waitForForm=false)=>{
-      if(phase!=="AI")return;
+    const scan=async(waitForForm=false,duringCall=aiCalls>0)=>{
+      if(phase!=="AI"||duringCall)return;
       if(siteMatcher.contains(candidate.url()))approvedPages.add(candidate);
       if(!approvedPages.has(candidate)&&tabs?.find(candidate)?.visitedApproved!==true)return;
       const current=revision,epoch=clientEpoch;
@@ -193,7 +196,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       }
       if(phase!=="AI"||current!==revision||epoch!==clientEpoch)return;
       const {loginPage}=await protectedBrowserView(candidate);
-      if(loginPage&&phase==="AI"&&current===revision&&epoch===clientEpoch&&!candidate.isClosed?.())
+      if(loginPage&&phase==="AI"&&aiCalls===0&&current===revision&&epoch===clientEpoch&&!candidate.isClosed?.())
         upstreamEnded("UPSTREAM_SIGNED_OUT");
     };
     const documentLoaded=()=>void scan();
@@ -201,7 +204,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     const response=value=>{
       // Only a document navigation refused with 401 means signed out; a single API call can return 401 for one
       // resource while the session is alive, and closing on it would force a needless human sign-in.
-      if(phase==="AI"&&value.status()===401&&siteMatcher.contains(value.url())&&
+      if(phase==="AI"&&aiCalls===0&&value.status()===401&&siteMatcher.contains(value.url())&&
          value.request?.().isNavigationRequest?.()===true)
         upstreamEnded("UPSTREAM_SIGNED_OUT");
     };
@@ -275,7 +278,9 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     deadline(Math.max(1,Math.min(idleTtlMs,remaining)),idleTtlMs<remaining?"idle":expiryReason);
   }
   const markActivity=fn=>async(...args)=>{
-    const result=await fn(...args);
+    aiCalls++;
+    let result;
+    try{result=await fn(...args);}finally{aiCalls--;}
     if(result?.status==="OK"||result?.authenticated===true)touch();
     return result;
   };
