@@ -17,6 +17,30 @@ not a reproducibility claim.
 
 Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).
 
+## Input, resize and capture wire messages (C3)
+
+| Message | Direction | Fields besides `type` | Limits |
+| --- | --- | --- | --- |
+| `input_pointer` | Supervisor → worker | `action`, `x`, `y`; conditional `button` or `delta` | Integer coordinates 0–8191. `move` has neither extra field. `down`, `up`, `click`, `double_click` require `button` (`left`, `right`, `middle`). `wheel` requires a nonzero integer `delta` of −256 to 255 RDP wheel units. |
+| `input_key` | Supervisor → worker | `action`, `key`, `modifiers` | `press`, `down`, `up`. Keys use a fixed subset of `KeyboardEvent.code`: `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `F1`–`F12`, arrows, `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, and left/right `Alt`, `Control`, `Meta`, `Shift`. Modifiers are a required array of 0–4 unique names (`Alt`, `Control`, `Meta`, `Shift`) in alphabetical order. |
+| `input_text` | Supervisor → worker | `text` | 1–512 Unicode code points. Rejects control characters and unpaired surrogates. Preserves the original scalar sequence without NFC normalization. Secret entry belongs to Owner-only Native Login. |
+| `resize` | Supervisor → worker | `width`, `height` | Even integer width 640–3840 and integer height 480–2160. IronRDP Display Control requires even width and accepts odd height. |
+| `capture` | Supervisor → worker | `format` | `png` only. The supervisor can encode the returned raw pixels as PNG. |
+| `frame` | Worker → supervisor | `width`, `height`, `format`, `capturedAt`, `bytes` | 1–3840 × 1–2160, `rgba` or `bgra`, UTC ISO 8601 with milliseconds, and `bytes = width × height × 4`. Exactly one binary frame follows immediately with packed, top-down pixels. |
+| `input_result` | Worker → supervisor | `code`, conditional `reason` | `DELIVERED`, `REJECTED`, `UNKNOWN`. Only `REJECTED` requires a reason (`NOT_READY`, `NOT_CONTROLLER`, `OUT_OF_BOUNDS`, `UNSUPPORTED`). `UNKNOWN` means delivery is uncertain and the caller must not replay the input. |
+
+The supervisor checks coordinates against the current session dimensions and
+enforces control ownership. C3 defines the wire messages. Dispatch and RDP I/O
+belong to the worker and supervisor integration.
+
+All controls keep the 4,096-byte JSON cap. The 16 MiB frame length cap includes
+the kind byte and still applies to standalone binary frames. A validated
+`frame` control permits the immediately following binary frame to carry exactly
+the declared size, up to 33,177,600 payload bytes plus one kind byte. Use
+`encodeFrame(metadata, pixels)` to build the pair. The decoder validates the
+binary header before allocating the body and emits the control and binary
+callbacks only after receiving the complete pair.
+
 ## Framebuffer evidence (NR3-A)
 
 `rdp_frame_evidence.mjs` accepts packed, top-down 8-bit pixels as a Buffer or

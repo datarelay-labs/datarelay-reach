@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createDecoder, encodeBinary, encodeControl, MAX_CONTROL_BYTES, MAX_FRAME_BYTES} from "./rdp_worker_protocol.mjs";
+import {createDecoder, encodeBinary, encodeControl, encodeFrame, MAX_CONTROL_BYTES, MAX_FRAME_BYTES} from "./rdp_worker_protocol.mjs";
 
 const connect = {type: "connect", host: "rdp.example.test", port: 3389, certificateSha256: "a".repeat(64)};
 function frame(kind, payload) {
+  const bytes = Buffer.from(payload);
   const header = Buffer.alloc(5);
-  header.writeUInt32BE(payload.length + 1);
+  header.writeUInt32BE(bytes.length + 1);
   header[4] = kind;
-  return Buffer.concat([header, Buffer.from(payload)]);
+  return Buffer.concat([header, bytes]);
 }
 function decode(...chunks) {
   const frames = [];
@@ -73,4 +74,131 @@ test("unknown controls, invalid ranges and noncanonical fields are rejected", ()
     {...connect, port: 0}, {...connect, port: 65536}, {...connect, port: "3389"},
     {...connect, host: "https://rdp.example.test"}, {...connect, certificateSha256: "A".repeat(64)}
   ]) assert.throws(() => decode(frame(1, JSON.stringify(message))), fails("BAD_CONTROL"));
+});
+
+const pointer = {type: "input_pointer", action: "click", x: 0, y: 8191, button: "left"};
+const key = {type: "input_key", action: "press", key: "KeyA", modifiers: ["Control", "Shift"]};
+const typed = {type: "input_text", text: "한글 English 가 😀"};
+const resize = {type: "resize", width: 640, height: 481};
+const capture = {type: "capture", format: "png"};
+const metadata = {type: "frame", width: 2, height: 3, format: "bgra",
+  capturedAt: "2026-12-12T00:00:00.000Z", bytes: 24};
+const rejected = {type: "input_result", code: "REJECTED", reason: "OUT_OF_BOUNDS"};
+const delivered = {type: "input_result", code: "DELIVERED"};
+const unknown = {type: "input_result", code: "UNKNOWN"};
+
+function rejectsControl(message) {
+  assert.throws(() => encodeControl(message), fails("BAD_CONTROL"));
+  assert.throws(() => decode(frame(1, JSON.stringify(message))), fails("BAD_CONTROL"));
+}
+
+test("input, resize, capture and input results round trip across split and joined frames", () => {
+  const controls = [
+    pointer, {...pointer, action: "down", button: "right"}, {...pointer, action: "up", button: "middle"},
+    {...pointer, action: "double_click"}, {type: "input_pointer", action: "move", x: 8191, y: 0},
+    ...[-256, 255].map(delta => ({type: "input_pointer", action: "wheel", x: 0, y: 0, delta})),
+    key, {...key, action: "down", key: "ControlLeft", modifiers: []},
+    {...key, action: "up", key: "MetaRight", modifiers: []},
+    ...["KeyZ", "Digit0", "Digit9", "Enter", "Tab", "Escape", "Backspace", "Delete",
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "F1", "F12"].map(code => ({...key, key: code})),
+    ...["한글", "English", typed.text, "😀".repeat(512)].map(text => ({...typed, text})),
+    resize, {...resize, height: 480}, {...resize, width: 3840, height: 2160},
+    capture, delivered, rejected, unknown
+  ];
+  const stream = Buffer.concat(controls.map(encodeControl));
+  assert.deepEqual(decode(...Array.from(stream.subarray(0, 100), byte => Buffer.from([byte])),
+    stream.subarray(100)), controls.map(value => ({kind: "control", value})));
+});
+
+test("all new controls reject unknown and credential fields, missing fields and invalid types", () => {
+  for (const control of [pointer, key, typed, resize, capture, metadata, rejected, delivered, unknown]) {
+    for (const name of ["extra", "password", "username", "otp", "credentials",
+      "credential", "secret", "token", "__proto__"]) {
+      rejectsControl({...control, [name]: "synthetic"});
+    }
+    for (const field of Object.keys(control)) {
+      const missing = {...control};
+      delete missing[field];
+      rejectsControl(missing);
+      rejectsControl({...control, [field]: null});
+    }
+  }
+  rejectsControl({...key, modifiers: [{password: "synthetic"}]});
+  assert.throws(() => encodeControl({...key, modifiers: Object.assign(["Alt"], {secret: "synthetic"})}),
+    fails("BAD_CONTROL"));
+  assert.throws(() => encodeControl({...key, modifiers: Array(1)}), fails("BAD_CONTROL"));
+});
+
+test("pointer actions enforce their field sets and integer bounds", () => {
+  for (const field of ["x", "y"]) {
+    for (const value of [-1, 8192, 0.5, "0"]) rejectsControl({...pointer, [field]: value});
+  }
+  const wheel = {type: "input_pointer", action: "wheel", x: 0, y: 0, delta: 1};
+  for (const delta of [-257, 256, 0.5, "1", 0]) rejectsControl({...wheel, delta});
+  const {delta, ...withoutDelta} = wheel;
+  for (const invalid of [withoutDelta, {...wheel, button: "left"}, {...pointer, action: "move"},
+    {...pointer, action: "drag"}, {...pointer, button: "back"}, {...pointer, delta: 1}]) rejectsControl(invalid);
+});
+
+test("keys, modifiers and Unicode text enforce their canonical wire forms", () => {
+  for (const invalid of [
+    {...key, action: "type"}, ...["A", "Keya", "Digit10", "F0", "F13", "Control", "KeyA\n"].map(
+      code => ({...key, key: code})),
+    ...["Alt", ["Shift", "Control"], ["Alt", "Alt"], ["AltGraph"]].map(
+      modifiers => ({...key, modifiers})),
+    ...["", "😀".repeat(513), "\u0000", "\n", "\u007f", "\u0085", "\ud800", "\udfff"].map(
+      text => ({...typed, text}))
+  ]) rejectsControl(invalid);
+});
+
+test("resize, capture metadata and input results reject invalid values", () => {
+  for (const invalid of [
+    ...[639, 641, 3842, 640.5, "640"].map(width => ({...resize, width})),
+    ...[479, 2161, 480.5, "480"].map(height => ({...resize, height})),
+    {...capture, format: "rgba"}, {...metadata, format: "png"}, {...metadata, bytes: 23},
+    {...metadata, bytes: "24"}, {...metadata, width: 0, bytes: 0},
+    {...metadata, width: 3841, bytes: 3841 * 3 * 4}, {...metadata, height: 2161, bytes: 2 * 2161 * 4},
+    {...metadata, height: 2.5, bytes: 20}, {...metadata, capturedAt: "2026-02-30T00:00:00.000Z"},
+    {...metadata, capturedAt: "2026-12-12"}, {...rejected, reason: "other"},
+    {...unknown, reason: "OUT_OF_BOUNDS"}, {...delivered, reason: "OUT_OF_BOUNDS"},
+    {...unknown, code: "MAYBE"}
+  ]) rejectsControl(invalid);
+});
+
+test("capture metadata and pixels round trip together, including 4K above the generic binary cap", () => {
+  const pixels = Buffer.alloc(metadata.bytes, 42);
+  const record = encodeFrame(metadata, pixels);
+  assert.deepEqual(decode(encodeControl(capture), record.subarray(0, 3), record.subarray(3, -5),
+    Buffer.concat([record.subarray(-5), encodeControl(unknown)])), [
+    {kind: "control", value: capture}, {kind: "control", value: metadata},
+    {kind: "binary", value: pixels}, {kind: "control", value: unknown}
+  ]);
+  for (const [width, height] of [[1, 1], [2560, 1440], [3840, 2160]]) {
+    const info = {...metadata, width, height, format: "rgba", bytes: width * height * 4};
+    const pixels = Buffer.alloc(info.bytes, 0xa5);
+    assert.deepEqual(decode(encodeFrame(info, pixels)), [
+      {kind: "control", value: info}, {kind: "binary", value: pixels}
+    ]);
+  }
+});
+
+test("capture requires one matching binary frame before delivering any part of the response", () => {
+  const control = encodeControl(metadata);
+  const binary = encodeBinary(Buffer.alloc(metadata.bytes));
+  for (const tail of [Buffer.alloc(0), binary.subarray(0, 4), binary.subarray(0, -1)]) {
+    assert.throws(() => decode(control, tail), fails("TRUNCATED_FRAME"));
+  }
+  for (const tail of [frame(1, Buffer.alloc(metadata.bytes)).subarray(0, 5), encodeControl(delivered),
+    encodeBinary(Buffer.alloc(23)).subarray(0, 5),
+    encodeBinary(Buffer.alloc(25)).subarray(0, 5)]) {
+    const frames = [];
+    const decoder = createDecoder(value => frames.push(value));
+    decoder.push(control);
+    assert.throws(() => decoder.push(tail), fails("BAD_FRAME"));
+    assert.deepEqual(frames, []);
+    assert.throws(() => decoder.push(binary), fails("DECODER_CLOSED"));
+  }
+  assert.throws(() => encodeFrame(metadata, Buffer.alloc(23)), fails("BAD_FRAME"));
+  assert.throws(() => encodeFrame(metadata, new Uint8Array(24)), fails("BAD_FRAME"));
+  assert.throws(() => encodeFrame(capture, Buffer.alloc(24)), fails("BAD_CONTROL"));
 });
