@@ -392,3 +392,45 @@ test("site_login never hands the person a raw viewer address when a person must 
  assert.equal(result.login_url,h.link,"the stable link reaches the current viewer after the member sign-in");
  assert.doesNotMatch(result.login_url,/\/native-login\/[0-9a-f-]{36}\/$/u);
 });
+
+// A saved session that cannot be restored opens a viewer lease, and that lease address (/native-login/<uuid>/) dies with
+// the viewer. Every AUTH_REQUIRED answer, whatever tool raised it, carries the one stable link instead.
+for(const [name,args] of [
+ ["browser_navigate",id=>({site_id:id,surface:"page",url:"https://docs.example/"})],
+ ["browser_observe",id=>({site_id:id,view:"overview"})],
+ ["browser_capture",id=>({site_id:id,kind:"viewport"})],
+ ["site_login",id=>({site_id:id})],
+ ["auth_status",id=>({site_id:id})],
+ ["site_list",()=>({})]
+]){
+ test("a failed session restore never hands the person a raw viewer address ("+name+")",async t=>{
+  const h=await mcp(t,{activate:()=>async()=>({status:"AUTH_REQUIRED",auth_state:"expired",session_state:"open",control:"human",login_url:viewer(5)})});
+  const added=await h.call("site_add",{origin:"https://restored.example"});
+  const id=added.site_id,stable=h.workspace.registered.loginLink(id);
+  const result=await h.call(name,args(id));
+  const links=name==="site_list"?result.sites.map(site=>site.login_url).filter(Boolean):[result.login_url];
+  assert.ok(links.length>0,JSON.stringify(result));
+  for(const link of links){
+   assert.doesNotMatch(link,/\/native-login\/[0-9a-f-]{36}\/$/u,"no lease address in "+name);
+   assert.match(link,/^https:\/\/service\.example\/native-login\/site-add\?site_id=[0-9a-f-]{36}$/u);
+  }
+  assert.ok(links.includes(stable)||name==="site_list","the link names the site's own sign-in: "+JSON.stringify(result));
+ });
+}
+
+test("the stable sign-in link keeps working after the viewer it first opened has gone: it opens a fresh one",async t=>{
+ const h=await harness(t);
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const link=new URL(h.link);
+ const first=await h.get(link.pathname+link.search,cookie);
+ assert.equal(first.status,303,first.text);
+ assert.equal(first.headers.location,viewer(1));
+ // The viewer ends (closed, expired or restart): its own address is dead, the stable link is not.
+ assert.equal(await h.workspace.registered.close(h.site.site_id),true);
+ const second=await h.get(link.pathname+link.search,cookie);
+ assert.equal(second.status,303,second.text);
+ assert.equal(second.headers.location,viewer(2),"a new viewer for the same site");
+ assert.deepEqual(h.prepared,["https://docs.example","https://docs.example"]);
+ // Another member never reaches it, with or without a session.
+ assert.equal((await h.get(link.pathname+link.search,h.cookieOf(await h.signIn("bob",bobCode)))).status,404);
+});

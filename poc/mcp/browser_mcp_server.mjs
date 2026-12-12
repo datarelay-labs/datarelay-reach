@@ -598,7 +598,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(site.status!=="OK")return toolResult(site);
      return toolResult(site.auth_state==="ready"?
        {status:"ROUTE_UNAVAILABLE",site_id:id,reason:"use_registered_context",page_ids:site.page_ids}:
-       {status:"AUTH_REQUIRED",site_id:id,login_url:site.login_url??registered.loginLink(id)});
+       {status:"AUTH_REQUIRED",site_id:id,login_url:registered.loginLink(id)});
    }
    return annotate(result,route,name);
  }
@@ -700,7 +700,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const result=await registered.activate(id,input.signed_out===true?"expired":forced?"redo":undefined);
      if(implicit&&workspace.canRestore){
        const {site_id:_siteId,...output}=result;
-       if(output.status==="OK"&&output.auth_state!=="ready")output.login_url??=registered.loginLink(id);
+       if(output.login_url||output.status==="OK"&&output.auth_state!=="ready")output.login_url=registered.loginLink(id);
        return toolResult(output);
      }
      if(name==="site_login"&&result.status==="OK")return toolResult(signInState(id,result));
@@ -711,7 +711,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    }
    async function requiresLogin(expired=false){
      const result=await registered.activate(id,expired?"expired":undefined);
-     return toolResult(["OK","AUTH_REQUIRED"].includes(result.status)?{status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:result.login_url??registered.loginLink(id)}:result);
+     return toolResult(["OK","AUTH_REQUIRED"].includes(result.status)?{status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:registered.loginLink(id)}:result);
    }
    const unavailable=()=>toolResult(implicit?{status:"ROUTE_UNAVAILABLE"}:{status:"ROUTE_UNAVAILABLE",site_id:id});
    if(current.control==="human"&&(kind==="page"||name==="file_put"))
@@ -723,7 +723,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const activated=await registered.activate(id);
      if(activated.status!=="OK"||activated.auth_state!=="ready")
        return toolResult(activated.status==="OK"||activated.status==="AUTH_REQUIRED"?
-         {status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:activated.login_url??registered.loginLink(id)}:activated);
+         {status:"AUTH_REQUIRED",...(implicit?{}:{site_id:id}),login_url:registered.loginLink(id)}:activated);
    }
    const route=workspace.resolve(id,page_id,kind==="page",true);
    if(!route)return unavailable();

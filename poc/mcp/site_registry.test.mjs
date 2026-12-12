@@ -137,7 +137,9 @@ test("MCP reuses ready sessions, evicts only the least recently used idle bindin
    const pending=await call("browser_snapshot",{site_id:site.alias});
    assert.equal(pending.status,"AUTH_REQUIRED");
    assert.equal(pending.site_id,site.site_id);
-   const binding=fake(site.alias),request=new URL(pending.login_url).searchParams.get("request");
+   // The answer carries the one stable link; following it (what the sign-in page does) activates the site and yields the request.
+   assert.equal(pending.login_url,workspace.registered.loginLink(site.site_id));
+   const binding=fake(site.alias),request=new URL((await workspace.registered.activate(site.site_id)).login_url).searchParams.get("request");
    const prepare=()=>{signIns++;return binding;};
    assert.equal(workspace.beginSite({connection:"grant",member:"bob",request,profile:{...site,generic:true},prepare}),null);
    const attempt=workspace.beginSite({connection:"grant",member:"alice",request,profile:{...site,generic:true},prepare});

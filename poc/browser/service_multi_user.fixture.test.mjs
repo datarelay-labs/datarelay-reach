@@ -385,7 +385,9 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    const login=new URL(handoff.login_url);
    assert.equal(login.origin,origin);
    assert.equal(login.pathname,"/native-login/site-add");
-   assert.match(login.searchParams.get("request")??"",/^[0-9a-f-]{36}$/u);
+   // The one stable link of the site, not a lease address or a single-use ticket; opening it prepares the viewer.
+   assert.equal(login.searchParams.get("site_id"),site.site_id);
+   assert.equal(login.searchParams.has("request"),false);
    return login.href;
   };
   const openViewer=async(state,siteOrigin,loginUrl)=>{

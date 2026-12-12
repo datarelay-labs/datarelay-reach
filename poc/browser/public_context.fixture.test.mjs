@@ -146,7 +146,8 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
    bindings.add(registered);
    assert.equal(await viewer.returnControl(),true);
    // Complete the registered workspace ticket through its ordinary binding hand-back contract.
-   const ticket=new URL(handoff.login_url).searchParams.get("request");
+   assert.equal(handoff.login_url,alice.registered.loginLink(site_id),"the answer carries the stable link");
+   const ticket=new URL((await alice.registered.activate(site_id)).login_url).searchParams.get("request");
    const opened=alice.beginSite({connection:"grant-a",member:"a",request:ticket,profile:record,prepare:async()=>registered});
    assert.equal(await opened.verify(),true);
    const registeredNavigation=await call(0,"browser_navigate",{site_id,url:registeredOrigin});

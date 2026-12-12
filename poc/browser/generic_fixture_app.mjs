@@ -80,7 +80,7 @@ $("panel").textContent="Overview of the application";load();`;
    ';margin:16px}input{position:absolute;left:16px;top:80px;width:180px}form button{position:absolute;left:16px;top:120px}</style><h1>'+title+
    '</h1><form method="post"><input name="answer" '+attributes+' required><button>Continue</button></form>';
   app.use((req,res,next)=>{
-   if(req.path==="/fixture-password"||req.path==="/fixture-mfa"||hasCookie(req,sessionName,session))return next();
+   if(req.path==="/fixture-password"||req.path==="/fixture-mfa"||!state.rejectSessions&&hasCookie(req,sessionName,session))return next();
    if(req.path==="/")state.signedOutStarts=(state.signedOutStarts??0)+1;
    res.redirect("/fixture-password");
   });

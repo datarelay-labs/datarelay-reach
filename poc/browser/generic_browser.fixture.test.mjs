@@ -1770,3 +1770,95 @@ test("UB16 a signed-in Chromium session goes to the person and back three times 
  }
  assert.equal(app.state.completedSignIns,1,"nothing was signed in again");
 });
+
+test("UB14 an expired saved login answers with the stable sign-in link that reaches a live viewer, also after a restart",{timeout:120000},async t=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-expired-fixture-"));
+ const app=await startApp("a",undefined,{signIn:true});
+ const member="fixture",resource="https://service.test/mcp",owner="fixture-connection";
+ const validateSite=async origin=>({origin,pin:app.pin,connectAddress:"127.0.0.1",source:"ca"});
+ const registry=createSiteRegistry({directory:join(directory,"registry"),dpPolicy:{validateSite},identity:()=>member});
+ const {sites:[record]}=await registry.add(member,[{kind:"generic",origin:app.origin}]);
+ const stateDirectory=join(directory,"state");
+ let workspace,viewer,client,server,primary;
+ t.after(async()=>{
+  await client?.close();await server?.close();await workspace?.close();await app.close();
+  await rm(directory,{recursive:true,force:true});
+ });
+ const prepare=async({profile,signal,onEnded,beforeIdleClose,restoreState,onRestoreResult,onViewer})=>openBinding({
+  origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,generic:true,registeredSite:true,signal,
+  loginTtlMs:20000,sessionTtlMs:null,idleTtlMs:4000,onClosed:onEnded,beforeIdleClose,restoreState,onRestoreResult,
+  attachHuman:async lease=>{
+   viewer=lease;
+   onViewer?.(new URL("/native-login/"+randomUUID()+"/",resource).href);
+   return {revoke:async()=>true,close:async()=>{}};
+  }});
+ async function freshWorkspace(){
+  const sessionPersistence=await openSessionPersistence({directory:stateDirectory,registry,memberIds:()=>[member],periodicMs:30000,maxAgeMs:60000});
+  workspace=createBrowserWorkspace({owner,member,resource,registry,sessionPersistence,prepareRegistered:prepare,siteLifecycle:true});
+ }
+ async function reconnect(){
+  await client?.close();await server?.close();
+  const binding=await primary.binding;
+  ({server}=await createReadMcpServer(binding.proof,{workspace,primarySite:primary,browserUi:binding.ui,
+   browserControlAvailable:binding.browserControlAvailable}));
+  const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  client=new Client({name:"ub14-expired-login",version:"1"});
+  await server.connect(serverTransport);await client.connect(clientTransport);
+ }
+ const call=async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+ const stable=()=>workspace.registered.loginLink(record.site_id);
+ const assertStable=result=>{
+  assert.ok(["AUTH_REQUIRED","HUMAN_CONTROL"].includes(result.status),JSON.stringify(result));
+  const given=result.login_url??result.control_url;
+  assert.equal(given,stable(),JSON.stringify(result));
+  assert.doesNotMatch(given,/\/native-login\/[0-9a-f-]{36}\/$/u,"never the address of a viewer that may already be gone");
+  const link=new URL(given);
+  assert.equal(link.pathname,"/native-login/site-add");
+  assert.equal(link.searchParams.get("site_id"),record.site_id);
+ };
+ const signIn=async()=>{
+  await viewer.page.locator('input[name="answer"]').fill("fixture-password");
+  await viewer.page.getByRole("button",{name:"Continue"}).click();
+  await viewer.page.getByRole("heading",{name:"Verification code"}).waitFor();
+  await viewer.page.locator('input[name="answer"]').fill("314159");
+  await viewer.page.getByRole("button",{name:"Continue"}).click();
+  await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
+ };
+
+ await freshWorkspace();
+ const activation=await workspace.registered.activate(record.site_id);
+ const opened=workspace.beginSite({connection:owner,member,request:new URL(activation.login_url).searchParams.get("request"),
+  profile:await registry.prepare(record),prepare});
+ assert.ok(await opened.binding);
+ await signIn();
+ assert.equal(await opened.verify(()=>viewer.returnControl()),true);
+ primary=workspace.resolve(record.site_id,undefined,false).site;
+ await reconnect();
+ const firstPage=viewer.page;
+ const end=Date.now()+10000;
+ while(!firstPage.isClosed()&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,50));
+ assert.equal(firstPage.isClosed(),true,"the idle session was closed and its login saved");
+
+ // The application stops accepting the saved login: restoring it shows the sign-in form (RESTORE_FAILED sign_in_form).
+ app.state.rejectSessions=true;
+ await reconnect();
+ const expired=await call("browser_navigate",{site_id:record.site_id,surface:"page",path:"/inventory"});
+ assertStable(expired);
+ assertStable(await call("browser_observe",{site_id:record.site_id,view:"overview"}));
+ // Following that one link reaches the single live viewer, which shows the application's sign-in screen.
+ const reached=await workspace.registered.activate(record.site_id);
+ assert.match(reached.login_url,/\/native-login\/[0-9a-f-]{36}\/$/u);
+ await viewer.page.locator('input[name="answer"]').waitFor();
+ assert.equal((await call("site_login",{site_id:record.site_id})).login_url,stable());
+
+ // The service restarts with the login still expired: the site is not signed in, its one link is unchanged and a viewer is open.
+ await client.close();await server.close();await workspace.close();
+ client=server=undefined;
+ await freshWorkspace();
+ const afterRestart=await workspace.registered.activate(record.site_id);
+ assert.notEqual(afterRestart.auth_state,"ready");
+ assert.match(afterRestart.login_url,/\/native-login\/|request=/u,"a sign-in is open for the person");
+ assert.equal(workspace.registered.loginLink(record.site_id),stable());
+ assert.notEqual(workspace.registered.status(record.site_id).auth_state,"ready");
+});
+
