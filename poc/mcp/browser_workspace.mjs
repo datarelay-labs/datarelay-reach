@@ -96,7 +96,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      }
      if(result?.state){
        note(site,"LOADED");
-       noteShape(site,"loaded",result.state,{age_s:Math.max(0,Math.round((now()-result.savedAt)/1000))});
+       noteShape(site,"loaded",result.state,{age_s:Math.max(0,Math.round((now()-result.savedAt)/1000)),
+         ...(Number.isSafeInteger(result.expiredCookiesDropped)?{expired_cookies_dropped:result.expiredCookiesDropped}:{})});
      }else note(site,"NO_STATE",reason??"ABSENT");
      return result?.state??null;
    }catch{note(site,"LOAD_FAILED");return null;}

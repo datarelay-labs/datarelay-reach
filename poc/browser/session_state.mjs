@@ -102,7 +102,10 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
    if(maxAgeMs!==null&&clock()-saved.savedAt>maxAgeMs){reason="EXPIRED";throw fail("EXPIRED");}
    const state=pruneState(saved.state,clock());
    if(!state.cookies.length&&!state.origins.length){reason="EMPTY";throw fail("EMPTY");}
-   return {state,savedAt:saved.savedAt};
+   // A cookie the application itself gave a lifetime and that ran out while the state was stored is the application's own expiry,
+   // not a defect of the restore; the count lets a failed restore be told apart from it.
+   const stored=Array.isArray(saved.state.cookies)?saved.state.cookies.length:0;
+   return {state,savedAt:saved.savedAt,expiredCookiesDropped:Math.max(0,stored-state.cookies.length)};
   }catch{
    await rm(target,{force:true});
    why(reason);

@@ -166,3 +166,22 @@ test("load reports why there was nothing to restore",async()=>{
   await assert.doesNotReject(store.load({...identity,report:()=>{throw Error("reporter failed");}}),"a failing reporter never breaks loading");
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("a load reports how many stored cookies had already expired, so a lapsed sign-in is told apart from a failed restore", async()=>{
+ const dir=await temp();
+ try{
+  let now=1_700_000_000_000;
+  const store=await createSessionStateStore({directory:join(dir,"s"),clock:()=>now});
+  const seconds=()=>Math.floor(now/1000);
+  await store.save({...identity,state:{cookies:[
+   {name:"short",value:"x",domain:"d",path:"/",expires:seconds()+3480},
+   {name:"long",value:"y",domain:"d",path:"/",expires:seconds()+31_000_000},
+   {name:"session",value:"z",domain:"d",path:"/",expires:-1}],origins:[]}});
+  const early=await store.load(identity);
+  assert.equal(early.expiredCookiesDropped,0);
+  now+=5_867_000;
+  const late=await store.load(identity);
+  assert.deepEqual(late.state.cookies.map(cookie=>cookie.name),["long","session"]);
+  assert.equal(late.expiredCookiesDropped,1);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
