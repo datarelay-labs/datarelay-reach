@@ -202,3 +202,16 @@ test("capture requires one matching binary frame before delivering any part of t
   assert.throws(() => encodeFrame(metadata, new Uint8Array(24)), fails("BAD_FRAME"));
   assert.throws(() => encodeFrame(capture, Buffer.alloc(24)), fails("BAD_CONTROL"));
 });
+
+test("pre-authentication results are fixed words that never echo the target", () => {
+  for (const code of ["ADDRESS_REQUIRED", "CONNECT_FAILED", "CONNECT_TIMEOUT", "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]) {
+    const value = {type: "error", code};
+    assert.deepEqual(decode(encodeControl(value)), [{kind: "control", value}]);
+  }
+  const ready = {type: "status", state: "auth_required"};
+  assert.deepEqual(decode(encodeControl(ready)), [{kind: "control", value: ready}]);
+  for (const value of [{type: "status", state: "connected"}, {type: "error", code: "CERTIFICATE_MISMATCH:10.0.0.1"},
+    {type: "error", code: "connect_failed"}]) {
+    assert.throws(() => encodeControl(value), fails("BAD_CONTROL"));
+  }
+});

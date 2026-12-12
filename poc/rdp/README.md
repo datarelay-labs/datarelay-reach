@@ -1,7 +1,8 @@
 # Native RDP worker (NR1-A)
 
 IronRDP is the only RDP engine (O-12). This directory holds the Node side that supervises one worker process per member and target, the
-control protocol, and the Rust worker skeleton. No RDP connection is made yet: `connect` answers `NOT_IMPLEMENTED`.
+control protocol, and the Rust worker. `connect` performs only the steps that need no credential (TCP, X.224 negotiation of
+TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`; NLA and credentials are not built yet.
 
 - `rdp_worker_protocol.mjs`: length-prefixed frames on a unix socket, strict control vocabulary, no credential field.
 - `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup. The worker gets a socket path in argv and
@@ -11,11 +12,14 @@ control protocol, and the Rust worker skeleton. No RDP connection is made yet: `
   only, toolchain `1.94.1` from `rust-toolchain.toml`, dependencies fixed by `Cargo.lock`.
 
 Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
-Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the C3 input/resize/capture messages): sha256
-`f75e8f37864090f0355efcae153faa7c189afe0c0391a3d90a83f9a5042a5972`. The worker mirrors the Node wire validation for those messages; without an RDP
-session it answers valid input with `input_result` `REJECTED`/`NOT_READY` and `resize`/`capture` with `NOT_IMPLEMENTED`. Checked against the real binary
-over a unix socket with the Node codec (`cargo test --locked` 3/3 plus the socket exchange).
-A second build from a clean copy in a different directory (same toolchain, host and `Cargo.lock`) gave the same digest. That shows reproducibility on this host only, not across hosts or toolchains.
+Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the pre-authentication `connect`): sha256
+`9e9fea252d785d92c43f3a9564b5db8b823ab85a38d2b02b44fe33e196865b86`. `connect` accepts only an IP literal (`ADDRESS_REQUIRED` for a name, so no
+DNS happens in the worker), asks for TLS-based security only, refuses any other answer with `PROTOCOL_REJECTED`, and accepts the TLS server only when
+the SHA-256 of its leaf certificate equals `certificateSha256` (checked in the validation callback and again after the handshake), otherwise
+`CERTIFICATE_MISMATCH`; `CONNECT_FAILED` and `CONNECT_TIMEOUT` (10 s per step) cover the rest. No address, name or certificate is echoed. Checked
+against the real binary over a unix socket with the Node codec (name, closed port, non-RDP server, status), and `cargo test --locked` 9/9. The
+C3 input/resize/capture behaviour without a session is unchanged.
+For the earlier C3 build, a second build from a clean copy in a different directory (same toolchain, host and `Cargo.lock`) gave the same digest (reproducibility on this host only); not yet repeated for this build.
 
 Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).
 

@@ -1,0 +1,222 @@
+//! The part of `connect` that needs no credential: TCP, X.224 security negotiation and a TLS handshake whose
+//! leaf certificate must match the pinned SHA-256. It stops before NLA, so nothing secret is ever involved here.
+
+use ironrdp::core::{decode, encode_vec};
+use ironrdp::pdu::nego::{ConnectionConfirm, ConnectionRequest, RequestFlags, SecurityProtocol};
+use ironrdp::pdu::x224::X224;
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
+use x509_cert::der::Encode;
+
+/// Every network step of the pre-authentication phase shares this bound.
+pub const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A Connection Confirm is 19 bytes; anything far larger is not an RDP server.
+const MAX_CONFIRM_BYTES: usize = 64;
+
+/// Why the pre-authentication phase stopped, as one fixed wire code. No address, name or certificate is ever echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The supervisor must resolve and validate the target and pass one IP address (no DNS here, so no rebinding).
+    AddressRequired,
+    ConnectFailed,
+    ConnectTimeout,
+    /// The server refused TLS-based security, answered a negotiation failure, or did not speak X.224.
+    ProtocolRejected,
+    /// The TLS handshake failed or the leaf certificate did not match the pin.
+    CertificateMismatch,
+}
+
+impl Failure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Failure::AddressRequired => "ADDRESS_REQUIRED",
+            Failure::ConnectFailed => "CONNECT_FAILED",
+            Failure::ConnectTimeout => "CONNECT_TIMEOUT",
+            Failure::ProtocolRejected => "PROTOCOL_REJECTED",
+            Failure::CertificateMismatch => "CERTIFICATE_MISMATCH",
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Constant-time comparison of two lowercase hex digests of equal length.
+fn digest_equal(left: &str, right: &str) -> bool {
+    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+/// Ask for TLS-based security only. Standard RDP security (no TLS) is never requested, so it cannot be negotiated.
+pub fn connection_request() -> Vec<u8> {
+    encode_vec(&X224(ConnectionRequest {
+        nego_data: None,
+        flags: RequestFlags::empty(),
+        protocol: SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX,
+        correlation_info: None,
+    }))
+    .expect("a fixed connection request always encodes")
+}
+
+/// Accept only a confirm that selected a TLS-based protocol.
+pub fn accept_confirm(bytes: &[u8]) -> Result<SecurityProtocol, Failure> {
+    match decode::<X224<ConnectionConfirm>>(bytes) {
+        Ok(X224(ConnectionConfirm::Response { protocol, .. }))
+            if protocol.intersects(SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX) =>
+        {
+            Ok(protocol)
+        }
+        _ => Err(Failure::ProtocolRejected),
+    }
+}
+
+async fn read_confirm(stream: &mut TcpStream) -> Result<Vec<u8>, Failure> {
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header).await.map_err(|_| Failure::ProtocolRejected)?;
+    // TPKT: version 3, reserved, big-endian total length including the header.
+    let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    if header[0] != 3 || !(11..=MAX_CONFIRM_BYTES).contains(&length) {
+        return Err(Failure::ProtocolRejected);
+    }
+    let mut packet = header.to_vec();
+    packet.resize(length, 0);
+    stream.read_exact(&mut packet[4..]).await.map_err(|_| Failure::ProtocolRejected)?;
+    Ok(packet)
+}
+
+/// Connect, negotiate and verify the pinned certificate. The TLS stream is dropped afterwards: with no credential
+/// channel yet, the caller can only learn that the endpoint is the pinned one.
+pub async fn verify_endpoint(host: &str, port: u16, certificate_sha256: &str) -> Result<(), Failure> {
+    let address: IpAddr = host.parse().map_err(|_| Failure::AddressRequired)?;
+    let mut stream = match timeout(STEP_TIMEOUT, TcpStream::connect(SocketAddr::new(address, port))).await {
+        Err(_) => return Err(Failure::ConnectTimeout),
+        Ok(Err(_)) => return Err(Failure::ConnectFailed),
+        Ok(Ok(stream)) => stream,
+    };
+    let negotiation = async {
+        stream.write_all(&connection_request()).await.map_err(|_| Failure::ProtocolRejected)?;
+        accept_confirm(&read_confirm(&mut stream).await?)
+    };
+    timeout(STEP_TIMEOUT, negotiation).await.map_err(|_| Failure::ConnectTimeout)??;
+
+    // Strict validation runs first. The callback is only reached when the platform trust store rejects the chain
+    // (the usual self-signed RDP certificate) and accepts nothing but the pinned leaf. The pin is checked again
+    // after the handshake, because a chain that the trust store accepts never reaches the callback.
+    let pin = certificate_sha256.to_owned();
+    let callback: ironrdp_tls::CertificateValidationCallback =
+        Arc::new(move |leaf: &[u8], _: &str, _: &str| digest_equal(&sha256_hex(leaf), &pin));
+    let server_name = address.to_string();
+    let handshake = ironrdp_tls::upgrade_with_certificate_validation_callback(stream, &server_name, callback);
+    let (_tls, certificate) = match timeout(STEP_TIMEOUT, handshake).await {
+        Err(_) => return Err(Failure::ConnectTimeout),
+        Ok(Err(_)) => return Err(Failure::CertificateMismatch),
+        Ok(Ok(result)) => result,
+    };
+    let leaf = certificate.to_der().map_err(|_| Failure::CertificateMismatch)?;
+    if !digest_equal(&sha256_hex(&leaf), certificate_sha256) {
+        return Err(Failure::CertificateMismatch);
+    }
+    Ok(())
+}
+
+/// Run one pre-authentication attempt on a private single-thread runtime, so the blocking control loop stays simple.
+pub fn verify_endpoint_blocking(host: &str, port: u16, certificate_sha256: &str) -> Result<(), Failure> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_: io::Error| Failure::ConnectFailed)?;
+    runtime.block_on(verify_endpoint(host, port, certificate_sha256))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_request_asks_for_tls_based_security_only() {
+        let request = connection_request();
+        let decoded = decode::<X224<ConnectionRequest>>(&request).expect("decodes");
+        assert_eq!(
+            decoded.0.protocol,
+            SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
+        );
+        assert!(decoded.0.nego_data.is_none(), "no cookie, so no user name leaves the worker");
+    }
+
+    fn confirm(protocol: SecurityProtocol) -> Vec<u8> {
+        encode_vec(&X224(ConnectionConfirm::Response {
+            flags: ironrdp::pdu::nego::ResponseFlags::empty(),
+            protocol,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_confirm_must_select_tls() {
+        assert_eq!(accept_confirm(&confirm(SecurityProtocol::HYBRID)), Ok(SecurityProtocol::HYBRID));
+        assert_eq!(accept_confirm(&confirm(SecurityProtocol::SSL)), Ok(SecurityProtocol::SSL));
+        // Standard RDP security (protocol 0) has no TLS and must be refused.
+        assert_eq!(accept_confirm(&confirm(SecurityProtocol::empty())), Err(Failure::ProtocolRejected));
+        let failure = encode_vec(&X224(ConnectionConfirm::Failure {
+            code: ironrdp::pdu::nego::FailureCode::HYBRID_REQUIRED_BY_SERVER,
+        }))
+        .unwrap();
+        assert_eq!(accept_confirm(&failure), Err(Failure::ProtocolRejected));
+        assert_eq!(accept_confirm(b"\x03\x00\x00\x0bgarbage"), Err(Failure::ProtocolRejected));
+    }
+
+    #[test]
+    fn digests_compare_exactly() {
+        let a = "a".repeat(64);
+        assert!(digest_equal(&a, &a));
+        assert!(!digest_equal(&a, &"b".repeat(64)));
+        assert!(!digest_equal(&a, &a[..63]));
+    }
+
+    #[test]
+    fn a_name_is_refused_before_any_lookup() {
+        assert_eq!(
+            verify_endpoint_blocking("rdp.example.test", 3389, &"a".repeat(64)),
+            Err(Failure::AddressRequired)
+        );
+    }
+
+    #[test]
+    fn a_closed_port_is_a_connect_failure() {
+        // Bind and drop to get a local port that is very likely closed.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(
+            verify_endpoint_blocking("127.0.0.1", port, &"a".repeat(64)),
+            Err(Failure::ConnectFailed)
+        );
+    }
+
+    #[test]
+    fn a_server_that_is_not_rdp_is_rejected_without_tls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 64];
+            let _ = socket.read(&mut buffer);
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        });
+        assert_eq!(
+            verify_endpoint_blocking("127.0.0.1", port, &"a".repeat(64)),
+            Err(Failure::ProtocolRejected)
+        );
+        server.join().unwrap();
+    }
+}

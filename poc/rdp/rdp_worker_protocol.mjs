@@ -5,7 +5,11 @@ export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_CONTROL_BYTES = 4096;
 const CONTROL = 1;
 const BINARY = 2;
-const ERROR_CODES = new Set(["BAD_FRAME", "BAD_CONTROL", "NOT_IMPLEMENTED"]);
+// Pre-authentication failures are fixed words; the worker never echoes an address, name or certificate.
+const ERROR_CODES = new Set(["BAD_FRAME", "BAD_CONTROL", "NOT_IMPLEMENTED", "ADDRESS_REQUIRED", "CONNECT_FAILED",
+  "CONNECT_TIMEOUT", "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]);
+// auth_required: the pinned endpoint answered TLS; nothing secret has been sent and no session exists yet.
+const STATES = new Set(["idle", "auth_required"]);
 const BUTTON_ACTIONS = new Set(["down", "up", "click", "double_click"]);
 const BUTTONS = new Set(["left", "right", "middle"]);
 const KEY_ACTIONS = new Set(["press", "down", "up"]);
@@ -73,7 +77,7 @@ function validate(value) {
         Number.isInteger(value.port) && value.port >= 1 && value.port <= 65535 && isSha256(value.certificateSha256);
       break;
     case "status":
-      valid = exact() || (exact("state") && value.state === "idle");
+      valid = exact() || (exact("state") && STATES.has(value.state));
       break;
     case "disconnect":
     case "shutdown":

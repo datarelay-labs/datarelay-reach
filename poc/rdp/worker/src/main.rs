@@ -1,3 +1,5 @@
+mod connect;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -224,14 +226,20 @@ fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
         let reply = match command {
             Ok(Command::Shutdown {}) => return Ok(()),
             Ok(Command::Status {}) => Reply::Status { state: "idle" },
-            // A future transport must verify the endpoint and its pin before NLA.
+            // The endpoint and its pinned certificate are verified before anything secret exists; the session
+            // then waits for credentials, which no transport carries yet.
             Ok(Command::Connect {
                 host,
                 port,
                 certificate_sha256,
             }) if valid_host(&host) && port != 0 && valid_digest(&certificate_sha256) => {
-                Reply::Error {
-                    code: "NOT_IMPLEMENTED",
+                match connect::verify_endpoint_blocking(&host, port, &certificate_sha256) {
+                    Ok(()) => Reply::Status {
+                        state: "auth_required",
+                    },
+                    Err(failure) => Reply::Error {
+                        code: failure.code(),
+                    },
                 }
             }
             Ok(Command::Disconnect {}) => Reply::Error {
