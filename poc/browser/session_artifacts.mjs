@@ -115,6 +115,21 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
   function store(png,surface,expected,render,tile,source){
     return storeCaptures([{bytes:png,expected,tile}],surface,render,source);
   }
+  function storeRdpEvidence(png,surface,{width,height,sha256,captured_at}){
+    if(closed)return {status:"AUTH_REQUIRED"};
+    if(typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
+    const scope=Object.freeze({origin,surface});
+    const evidence={mime_type:"image/png",width,height,captured_at,source:"rdp"};
+    if(png.length<=maxBytes){
+      const fields=captureFields({bytes:png,expected:evidence},scope);
+      if(!fields)return {status:"INVALID_CAPTURE"};
+      if(!reserveMemory(1,png.length))return {status:"ARTIFACT_LIMIT"};
+      return saveMemory(png,"capture",{...fields,...evidence});
+    }
+    if(png.length>Math.min(limits.file,64*1024*1024))return {status:"ARTIFACT_LIMIT"};
+    if(!spool)return {status:"INVALID_DOWNLOAD"};
+    return storeOriginalFile([png],"rdp-frame.png",png.length,sha256,{...evidence,complete:true},scope);
+  }
   function storeDownload(bytes,contract,surface,{original=false}={}){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(original)return storeOriginalDownload(bytes,contract,surface);
@@ -131,6 +146,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     let name=leaf;
     try{name=decodeURIComponent(leaf);}catch{}
     name=safeLeaf(name);
+    return storeOriginalFile(chunks,name,bytes,sha256,{mime_type,mime_source:"response",source,source_kind:kind,complete:true},
+      Object.freeze({origin,surface}));
+  }
+  function storeOriginalFile(chunks,name,bytes,sha256,fields,scope){
     let entry;
     try{
       const created=createEntry(randomUUID(),name);
@@ -146,8 +165,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       if(entry.size!==bytes)return {status:"DOWNLOAD_FAILED"};
       const digest=entry.hash.digest("hex");
       if(digest!==sha256)return {status:"FILE_HASH_MISMATCH"};
-      return commit(entry,"download",name,{mime_type,mime_source:"response",source,source_kind:kind,complete:true},
-        digest,Object.freeze({origin,surface}));
+      return commit(entry,"download",name,fields,digest,scope);
     }catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
     finally{if(entry&&!entry.metadata)remove(entry.id);}
   }
@@ -177,7 +195,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     const data=Buffer.from(bytes);
     const entry={id,kind,data,created:capturedAt,delivered:false,ranges:[],
       metadata:{id,uri:"isoc-artifact://"+kind+"/"+id,...fields,bytes:data.length,
-        sha256:createHash("sha256").update(data).digest("hex"),captured_at:new Date(capturedAt).toISOString()}};
+        sha256:createHash("sha256").update(data).digest("hex"),captured_at:fields.captured_at??new Date(capturedAt).toISOString()}};
     refresh(entry,capturedAt);
     entries.set(id,entry);
     total+=data.length;
@@ -305,7 +323,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     entry.kind=kind;
     entry.metadata=Object.freeze({id:entry.id,uri:"isoc-artifact://"+kind+"/"+entry.id,kind,name,
       ...(entry.leaf!==name?{name_adjusted:true}:{}),...mime,bytes:entry.size,sha256,
-      scope,captured_at:new Date(entry.created).toISOString(),
+      scope,captured_at:mime.captured_at??new Date(entry.created).toISOString(),
       expires_at:new Date(entry.expiresAt).toISOString()});
     return {status:"OK",data:entry.metadata};
   }
@@ -463,5 +481,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeCaptures,storeDownload,read,list,put,ingest,attachments,clear,close,fileUsage});
+  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,list,put,ingest,attachments,clear,close,fileUsage});
 }

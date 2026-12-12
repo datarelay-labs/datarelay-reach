@@ -76,8 +76,19 @@ up to 3840 pixels per axis and 3840 × 2160 total pixels.
 (ISO 8601) and adds `source: "rdp"`. The binding-scoped Artifact store owns
 session association when the PNG is registered.
 
-Run the socket-free evidence tests with `node --test rdp_frame_evidence.test.mjs`
-from this directory.
+NR3 registration is implemented in `rdp_evidence_registry.mjs` with socket-free tests against the existing Artifact store.
+Call `registerRdpFrame({artifacts, frame, pixels, capturedAt, surface})` with the session's
+Artifact store and frame metadata. The store retains the PNG bytes, SHA-256,
+dimensions, capture time, RDP source and binding scope in both storage paths.
+
+| Encoded PNG size | Storage and delivery |
+| --- | --- |
+| Up to 8 MiB | In-memory capture with original-byte fetch and image view within the MCP preview limit (3 MiB) |
+| Over 8 MiB up to the configured file limit, capped at 64 MiB | File spool with original-byte fetch in chunks up to 512 KiB |
+| Over the applicable file limit | `ARTIFACT_LIMIT` |
+
+Run the socket-free evidence tests with
+`node --test rdp_frame_evidence.test.mjs rdp_evidence_registry.test.mjs` from this directory.
 
 `rdp_session.mjs` links the input gate to an injected worker channel with socket-free unit tests. Supervisor integration is pending.
 The wire has no input ID, so the session correlates `input_result` by send order (FIFO). A result for an input already settled as `UNKNOWN`
