@@ -54,7 +54,8 @@ test("persistent binding captures and restores cookies and localStorage before g
  const {open,origin,pin,requests}=await fixture(t);
  const launch=chromium.launchPersistentContext.bind(chromium);
  const calls=t.mock.method(chromium,"launchPersistentContext",launch);
- const first=await open();
+ const browserSettings={timezoneId:"Asia/Seoul",locale:"ko-KR"};
+ const first=await open(browserSettings);
  assert.equal(first.binding.browserControlAvailable(),false);
  assert.equal(await first.binding.captureState(),null);
  assert.deepEqual(first.outcomes,[]);
@@ -66,10 +67,12 @@ test("persistent binding captures and restores cookies and localStorage before g
   [{name:"private",expires:-1,httpOnly:true},{name:"sid",expires:-1,httpOnly:false}]);
  assert.deepEqual(restoreState.origins,[{origin,localStorage:[{name:"token",value:"fixture"}]}]);
  await first.binding.dispose();
- const restored=await open({restoreState});
+ const restored=await open({restoreState,...browserSettings});
  assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
  assert.equal(restored.revocations,1);
  assert.equal(restored.binding.browserControlAvailable(),true);
+ assert.deepEqual(first.binding.browserSettings,{timezone_id:"Asia/Seoul",locale:"ko-KR"});
+ assert.deepEqual(restored.binding.browserSettings,first.binding.browserSettings);
  assert.equal(await restored.page.evaluate(()=>window.initialToken),"fixture");
  assert.equal(await restored.page.evaluate(()=>localStorage.getItem("token")),"fixture");
  assert.equal(await restored.page.evaluate(()=>document.cookie.includes("private=")),false);
@@ -88,7 +91,7 @@ test("persistent binding captures and restores cookies and localStorage before g
   handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,args:[
    "--proxy-bypass-list=<-loopback>","--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
    "--ignore-certificate-errors-spki-list="+pin,acceptCHFrameSwitch],
-  serviceWorkers:"block",acceptDownloads:true,downloadsPath:"dynamic",timeout:15000});
+  serviceWorkers:"block",acceptDownloads:true,downloadsPath:"dynamic",timeout:15000,...browserSettings});
  assert.deepEqual(launches[1],launches[0]);
 });
 

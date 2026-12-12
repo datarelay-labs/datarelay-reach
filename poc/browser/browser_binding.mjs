@@ -21,7 +21,7 @@ import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
-  restoreState,onRestoreResult,beforeIdleClose,loginRetryDelays=[1000,2500,5000]}){
+  restoreState,onRestoreResult,beforeIdleClose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
  const target=publicContext?{origin:null}:settings(origin,pin);
  if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||
@@ -144,7 +144,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    const launchOptions={headless,chromiumSandbox:true,proxy:browserProxy,
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
      args:[...proxy.args],timeout:15000};
-   const contextOptions={serviceWorkers:"block",acceptDownloads:universal};
+   const contextOptions={serviceWorkers:"block",acceptDownloads:universal,timezoneId,...(locale===undefined?{}:{locale})};
    if(spool)launchOptions.downloadsPath=spool.downloads;
    if(publicContext){
      // The public process uses a fresh, nonpersistent Chromium context.
@@ -170,6 +170,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
+   const browserSettings=Object.freeze({timezone_id:timezoneId,locale:locale??await page.evaluate(()=>navigator.language)});
    loginPage=page;
    if(universal){
      await observeNativeDownloadHeaders(context,page,nativeEvents);
@@ -229,7 +230,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      context.on("page",candidate=>void installPublicAdmission(candidate).catch(()=>{}));
      await installPublicAdmission(page);
    }
-   binding=bindPlaywrightSession({page,publicContext,registeredOrigin,
+   binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},

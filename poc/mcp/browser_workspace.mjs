@@ -182,6 +182,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    if(phase!=="pending")site.pages.set(randomUUID(),null);
    sites.set(site.id,site);
    if(binding)Promise.resolve(binding).then(value=>{
+     site.browserSettings=value?.browserSettings;
      site.listPages=value?.listPages;
      site.recoverablePages=value?.recoverablePages;
      if(site.phase==="ai")void markReady(site);
@@ -190,6 +191,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
  }
  const status=site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
    state:site.phase==="ai"?"ready":site.reason??site.phase,
+   ...site.browserSettings,
    page_ids:site.phase==="ai"&&!suspended?[...pages(site).keys()]:[]});
  function sweep(){for(const [id,entry] of retired)if(entry.expires<=now())retired.delete(id);}
  // Why a working session ended, as a fixed vocabulary: the end of a session was otherwise invisible in the journal.
@@ -307,7 +309,10 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      return prepare({profile:site.profile,signal:site.controller.signal,onEnded:reason=>void nativeEnded(site,reason),
        ...bindingOptions(site,saved),verify:handBack=>result.verify(handBack)});
    });
-   site.restoration=site.binding.then(()=>site.restored?result.verify():undefined,()=>{});
+   site.restoration=site.binding.then(binding=>{
+     site.browserSettings=binding?.browserSettings;
+     return site.restored?result.verify():undefined;
+   },()=>{});
 
    site.binding.catch(()=>void closeSite(site,undefined,"binding_failed"));
    const result=Object.freeze({site_id:site.id,binding:site.binding,restoration:site.restoration,cancel:()=>closeSite(site,undefined,"cancelled"),verify:async(handBack=null)=>{
@@ -358,7 +363,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    // accepting the session, so say which of the two the AI is relying on.
    const evidence=auth_state!=="ready"||!site?{}:site.restored===true?{auth_evidence:"restored_unverified",auth_note:restoredAuthNote}:
      {auth_evidence:"signed_in_by_user"};
-   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,...evidence,page_ids:detail?.page_ids??[],
+   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,...evidence,...site?.browserSettings,page_ids:detail?.page_ids??[],
      ...(detail?.login_url?{login_url:detail.login_url}:{})};
  }
  function registeredList(){return registry.list(member).map(registeredStatus);}
@@ -476,11 +481,12 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    const site=publicSite=insert(null,"opening",null,null);
    site.publicContext=true;
    site.secondary=secondary;
-   site.binding=Promise.resolve().then(()=>preparePublic({signal:site.controller.signal,registeredOrigin,
+   site.binding=Promise.resolve().then(()=>preparePublic({member,signal:site.controller.signal,registeredOrigin,
      onEnded:reason=>void nativeEnded(site,reason)}));
    try{
      const binding=await site.binding;
      if(closed||suspended||site.phase!=="opening")return {status:"ROUTE_UNAVAILABLE"};
+     site.browserSettings=binding.browserSettings;
      site.listPages=binding.listPages;
      site.recoverablePages=binding.recoverablePages;
      await markReady(site);
@@ -657,7 +663,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      },
      registeredOrigin,
      disconnect:()=>publicSite?waitCleanup(closeSite(publicSite,"disconnected")):true,
-     status:()=>publicSite?{context_id:publicSite.id,state:status(publicSite).state,page_ids:status(publicSite).page_ids}:{state:"idle",page_ids:[]}
+     status:()=>publicSite?{context_id:publicSite.id,...publicSite.browserSettings,state:status(publicSite).state,page_ids:status(publicSite).page_ids}:{state:"idle",page_ids:[]}
    })}:{}),
    discardBindingState:site=>store&&site.profile?.site_id?discard(site):Promise.resolve(true),
    primaryOptions:async site=>{

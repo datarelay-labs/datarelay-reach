@@ -150,7 +150,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
@@ -1161,8 +1161,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {surface}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
-      ({...capture,expected:expected(capture.expected)})),surface,output.render,output.source);
-    return artifacts.store(output.bytes,surface,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source);
+      ({...capture,expected:expected(capture.expected)})),surface,output.render,output.source,browserSettings);
+    return artifacts.store(output.bytes,surface,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source,browserSettings);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
@@ -1175,7 +1175,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"OK",image,size};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
-    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
+    return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,...browserSettings}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
   }
   // Whether what an observation returned can still change because the page is still loading. This is separate from
   // pagination: `complete` says every part of the content was returned, `render.state` says the page had settled when it

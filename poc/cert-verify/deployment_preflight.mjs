@@ -7,7 +7,7 @@ try{
    await readDeploymentConfig(args[playwright?1:0]));
  console.log(JSON.stringify(result));
  process.exitCode=result.prerequisites_ready?0:1;
-}catch{
- console.log(JSON.stringify({error:"INVALID_DEPLOYMENT_CONFIG"}));
+}catch(error){
+ console.log(JSON.stringify({error:"INVALID_DEPLOYMENT_CONFIG",...(error?.configKey?{key:error.configKey}:{})}));
  process.exitCode=2;
 }

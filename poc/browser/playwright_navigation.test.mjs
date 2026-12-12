@@ -1467,7 +1467,8 @@ test("D6 capture records the sanitized source url and a clean bounded title from
  const page={url:()=>address,title:async()=>{if(heading instanceof Error)throw heading;return heading;},
    viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),getByRole:()=>locator,
    locator:()=>locator,mainFrame:()=>main,frames:()=>[main],on(){},off(){},screenshot:async()=>png};
- const artifacts={store:(...args)=>{stored.push(args.at(-1));return {status:"OK",data:{id:"opaque"}};}};
+ // store(png,surface,expected,render,tile,source,browserSettings): the source is the sixth argument.
+ const artifacts={store:(...args)=>{stored.push(args[5]);return {status:"OK",data:{id:"opaque"}};}};
  const options={captureAllowed:()=>true,artifacts,effectGate:createEffectGate()};
  const registered=createBrowserNavigation(page,origin,async()=>({authenticated:true}),options);
  assert.equal((await registered.capture({kind:"viewport"})).status,"OK");

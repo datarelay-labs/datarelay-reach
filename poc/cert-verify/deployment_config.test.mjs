@@ -5,7 +5,7 @@ import {randomBytes,createHash} from "node:crypto";
 import {mkdtemp,writeFile,symlink,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
+import {resolveMemberBrowserSettings,validateDeploymentConfig,readDeploymentConfig,deploymentPreflight,openConfiguredNativeRuntime,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 const base={version:1,mode:"personal",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18546,maxSessions:1};
 test("shared deployment configuration rejects unknown fields, invalid resource and capacity",()=>{
  const c=validateDeploymentConfig(base);
@@ -24,6 +24,32 @@ test("shared deployment configuration rejects unknown fields, invalid resource a
  assert.equal(lifecycle.maxActiveSitesPerConnection,2);
  for(const x of [{maxActiveSitesPerService:0},{memberIdleTtlMs:0},{siteIdleTtlMs:0},{maxConnectionsPerMember:0},{idleTtlMs:0},{idleTtlMs:2147483648},{maxSitesPerConnection:0},{maxSitesPerConnection:21},{maxActiveSitesPerConnection:0},{maxActiveSitesPerConnection:21},{password:"fixture"},{rustProfile:"../release"},{rustProfile:null},{mode:"other"},{version:2},{maxSessions:2},{port:0},{resource:"http://gateway.example.invalid/mcp"},{resource:"https://gateway.example.invalid/mcp?"},{redirects:["http://external.example.invalid/callback"]},{maxSessions:0}]){
   assert.throws(()=>validateDeploymentConfig({...base,...x}),{code:"INVALID_DEPLOYMENT_CONFIG"});
+ }
+});
+test("browser settings resolve each member field independently and preserve Chromium's default locale",()=>{
+ const defaults=validateDeploymentConfig(base);
+ assert.deepEqual(resolveMemberBrowserSettings(defaults,"alice"),{timezoneId:"Asia/Seoul"});
+ const config=validateDeploymentConfig({...base,browserTimezoneId:"Europe/London",browserLocale:"en-gb",
+   memberBrowserSettings:{alice:{timezoneId:"Asia/Seoul"},bob:{locale:"fr-CA"}}});
+ assert.deepEqual(resolveMemberBrowserSettings(config,"alice"),{timezoneId:"Asia/Seoul",locale:"en-GB"});
+ assert.deepEqual(resolveMemberBrowserSettings(config,"bob"),{timezoneId:"Europe/London",locale:"fr-CA"});
+ assert.deepEqual(resolveMemberBrowserSettings(config,"constructor"),{timezoneId:"Europe/London",locale:"en-GB"});
+});
+test("invalid browser configuration names the rejected key without including member data",async t=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-browser-config-"));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const path=join(directory,"deployment.json");
+ for(const [fields,key] of [
+   [{browserTimezoneId:"Invalid/Zone"},"browserTimezoneId"],
+   [{browserTimezoneId:"+09:00"},"browserTimezoneId"],
+   [{browserLocale:"en_US"},"browserLocale"],
+   [{memberBrowserSettings:{alice:{timezoneId:"Invalid/Zone",locale:"ko-KR"}}},"memberBrowserSettings.timezoneId"],
+   [{memberBrowserSettings:{alice:{timezoneId:"Asia/Seoul",locale:"en_US"}}},"memberBrowserSettings.locale"],
+   [{memberBrowserSettings:{alice:null}},"memberBrowserSettings"]
+ ]){
+   await writeFile(path,JSON.stringify({...base,...fields}));
+   await assert.rejects(readDeploymentConfig(path),{code:"INVALID_DEPLOYMENT_CONFIG",configKey:key,
+     message:"Invalid deployment configuration: "+key});
  }
 });
 test("configuration loader rejects nonregular, oversized and malformed files",async()=>{

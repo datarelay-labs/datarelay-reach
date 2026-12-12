@@ -115,10 +115,13 @@ test("tile artifacts commit together and project only bounded render and tile fi
    assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",render),
      {status:"INVALID_CAPTURE"});
    assert.deepEqual((await store.list()).data.artifacts,[]);
-   const result=store.storeCaptures(captures,"page",render);
+   const browserSettings={timezone_id:"Asia/Seoul",locale:"ko-KR"};
+   const result=store.storeCaptures(captures,"page",render,undefined,browserSettings);
    assert.equal(result.status,"OK");
    const {tiles}=result.data;
    assert.equal(tiles.length,2);
+   for(const {timezone_id,locale} of [result.data,...tiles])
+     assert.deepEqual({timezone_id,locale},browserSettings);
    assert.deepEqual(tiles.map(item=>item.tile.index),[0,1]);
    assert.ok(tiles.every(item=>!Object.hasOwn(item,"masked")&&!Object.hasOwn(item,"masked_regions")));
    assert.match(tiles[0].uri,/^isoc-artifact:\/\/capture\//);

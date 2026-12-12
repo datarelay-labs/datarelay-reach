@@ -501,11 +501,14 @@ test("PC1 member workspace connects with zero registrations and allocates public
      save(){stateCalls++;},load(){stateCalls++;},remove(){stateCalls++;}
    }},
    reserve:()=>{reserve++;return false;},
-   preparePublic:async({signal,onEnded,...rest})=>{
+   preparePublic:async({member,signal,onEnded,...rest})=>{
      assert.ok(!("restoreState" in rest));
      assert.ok(!("beforeIdleClose" in rest));
      assert.equal(signal.aborted,false);
      const binding=fakeBinding("public");
+     assert.ok(["alice","bob"].includes(member));
+     binding.browserSettings=member==="alice"?
+       {timezone_id:"Asia/Seoul",locale:"ko-KR"}:{timezone_id:"Europe/London",locale:"en-GB"};
      binding.captureState=()=>{stateCalls++;};
      binding.ui.navigate=({url})=>({status:"OK",data:{http_status:200,origin:new URL(url).origin}});
      const id=randomUUID();
@@ -553,6 +556,10 @@ test("PC1 member workspace connects with zero registrations and allocates public
  assert.equal((await b.call("browser_snapshot",{page_id:first.page_id})).status,"ROUTE_UNAVAILABLE");
  const other=await b.call("browser_navigate",{url:"http://one.test"});
  assert.notEqual(other.page_id,first.page_id);
+ for(const [client,zone,language] of [[a,"Asia/Seoul","ko-KR"],[b,"Europe/London","en-GB"]]){
+   const {public_context:{timezone_id,locale}}=await client.call("site_list");
+   assert.deepEqual([timezone_id,locale],[zone,language]);
+ }
  assert.equal(a.workspace.list().length,1);
  assert.equal(reserve,0);
  allocations[0].onEnded("idle");

@@ -21,6 +21,21 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Optional API | Existing supported Stellar operations for speed and exact readback; separate regression and exposed-surface verification (O-05); no initial expansion, never a substitute for a failed browser step. | existing | IMPLEMENTED |
 | Dynamic API discovery, other applications, DataRelay Link | Later milestone. | follow-up | NOT STARTED |
 
+## Browser time zone and locale
+
+New browser contexts use the deployment's `browserTimezoneId` (default `Asia/Seoul`).
+Set `browserLocale` to override Chromium's default language. In `memberBrowserSettings`,
+use the member ID as the key and set `timezoneId` and/or `locale` to override either
+default. Time zones use IANA identifiers and locales use BCP 47 tags.
+
+After editing these settings on a running central Gateway, reload it with SIGHUP.
+New contexts, including reopened views that restore a saved sign-in, use the updated
+settings. Open views keep the settings used at creation.
+
+Browser captures and their `artifact_list` entries include `timezone_id` and `locale`
+for the context that rendered them. Document tiles each carry both fields. Browser
+session status includes both fields when the context is available.
+
 ## Saved site sign-ins
 
 | Event | Saved sign-in |

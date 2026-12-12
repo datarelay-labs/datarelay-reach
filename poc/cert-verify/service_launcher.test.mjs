@@ -28,8 +28,8 @@ function fakes(){
  const state={opened:0,closed:0};
  return {lines,proc,exits,state,log:line=>lines.push(line),
   preflight:async()=>({prerequisites_ready:true}),
-  openRuntime:async(raw,{ownerChannel,onDiagnostic})=>{
-   state.opened++;state.raw=raw;state.channel=ownerChannel;state.onDiagnostic=onDiagnostic;
+  openRuntime:async(raw,{ownerChannel,onDiagnostic,browserSettingsForMember})=>{
+   state.opened++;state.raw=raw;state.channel=ownerChannel;state.onDiagnostic=onDiagnostic;state.browserSettingsForMember=browserSettingsForMember;
    return {url:"https://gateway.example.invalid/mcp",close:async()=>{state.closed++;}};
   }};
 }
@@ -183,6 +183,32 @@ test("SIGHUP reloads the member roster in place; a bad file keeps the current ro
   assert.equal(f.proc.listenerCount("SIGHUP"),0);
   started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("SIGHUP applies browser settings to future allocations without restarting the runtime",async t=>{
+ const paths=await workspace(),f=fakes();
+ t.after(()=>rm(paths.dir,{recursive:true,force:true}));
+ const started=await startServiceLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+ t.after(()=>started.shutdown.dispose());
+ const resolve=f.state.browserSettingsForMember;
+ const existing=resolve("alice");
+ assert.deepEqual(existing,{timezoneId:"Asia/Seoul"});
+ const valid={...config,memberBrowserSettings:{alice:{timezoneId:"America/New_York",locale:"en-US"}}};
+ async function reload(value,event){
+   await writeFile(paths.configPath,JSON.stringify(value));
+   f.proc.emit("SIGHUP");
+   for(let attempt=0;attempt<100&&!f.lines.some(line=>line.includes(event));attempt++)
+     await new Promise(resolve=>setTimeout(resolve,20));
+   assert.ok(f.lines.some(line=>line.includes(event)),f.lines.join("\n"));
+ }
+ await reload(valid,"roster_reloaded");
+ assert.deepEqual(resolve("alice"),{timezoneId:"America/New_York",locale:"en-US"});
+ assert.deepEqual(resolve("bob"),{timezoneId:"Asia/Seoul"});
+ assert.deepEqual(existing,{timezoneId:"Asia/Seoul"});
+ await reload({...valid,browserLocale:"invalid_locale"},'"key":"browserLocale"');
+ assert.deepEqual(resolve("alice"),{timezoneId:"America/New_York",locale:"en-US"});
+ assert.equal(f.state.opened,1);
+ assert.equal(f.state.closed,0);
 });
 
 test("no SIGHUP handler is left behind when startup fails",async()=>{

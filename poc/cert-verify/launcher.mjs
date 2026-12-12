@@ -11,7 +11,7 @@ import {execFileSync} from "node:child_process";
 import {open,constants} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
-import {readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
+import {resolveMemberBrowserSettings,readDeploymentConfig,playwrightDeploymentPreflight,openConfiguredPlaywrightRuntime} from "./deployment_config.mjs";
 import {createOwnerChannel} from "../mcp/owner_channel.mjs";
 import {createMemberChannel} from "../mcp/member_channel.mjs";
 import {createDpTargetPolicy,parseGenericTargets} from "../mcp/dp_target.mjs";
@@ -244,7 +244,8 @@ export async function startLauncher({configPath,targetPath,ownerSecretPath,login
  try{ownerChannel=createOwnerChannel({origin:new URL(config.resource).origin,secret,target,loginTtlMs,sessionTtlMs});}
  catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
- try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
+ try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log),
+   browserSettingsForMember:member=>resolveMemberBrowserSettings(config,member)});}
  catch(error){ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  const shutdown=installGracefulShutdown(runtime,{process:processHandle,
    onResult:result=>log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code}))});
@@ -267,16 +268,17 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.siteIdleTtlMs??idleTtlMs,memberIdleTtlMs:config.memberIdleTtlMs,
    maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:true,siteConsentEnabled:true,registryDirectory:join(stateDirectory,"registered-sites")});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
- let runtime;
- try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
+ let runtime,browserConfig=config;
+ try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log),
+   browserSettingsForMember:member=>resolveMemberBrowserSettings(browserConfig,member)});}
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
- // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
+ // SIGHUP re-reads browser settings and the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
  // The new roster is applied at once. Revocations of removed or re-keyed members run concurrently, each bounded by
  // its own cleanup limit, and never hold up another member or a later reload; a signal that arrives while a
  // reload is still reading the file is coalesced into one follow-up reload, never dropped.
  let reloading=false,reloadAgain=false,signalsStopped=false;
- const reloadFailed=error=>log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED"}));
+ const reloadFailed=error=>log(JSON.stringify({event:"roster_reload_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"ROSTER_RELOAD_FAILED",...(error?.configKey?{key:error.configKey}:{})}));
  const onReload=async()=>{
   if(reloading){reloadAgain=true;return;}
   reloading=true;
@@ -284,9 +286,13 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
    do{
     reloadAgain=false;
     try{
-     const fresh=await readRoster(membersPath,{uid});
+     // Browser settings reload on their own: a bad deployment file keeps the current settings and never blocks the roster.
+     const [fresh,freshConfig]=await Promise.all([readRoster(membersPath,{uid}),
+       readDeploymentConfig(configPath).catch(error=>{if(!signalsStopped)log(JSON.stringify({event:"browser_settings_reload_failed",
+         code:typeof error?.code==="string"?error.code.slice(0,64):"INVALID_DEPLOYMENT_CONFIG",...(error?.configKey?{key:error.configKey}:{})}));return null;})]);
      if(signalsStopped)return;
      const {ended,...result}=ownerChannel.reload(fresh.members);
+     if(freshConfig)browserConfig=freshConfig;
      const members=ownerChannel.memberIds().length;
      void Promise.all(ended.map(id=>Promise.resolve().then(()=>runtime.revokeMember?.(id)).then(count=>count??0)))
       .then(counts=>log(JSON.stringify({event:"roster_reloaded",members,...result,revoked:counts.reduce((sum,count)=>sum+count,0)})),reloadFailed);
@@ -355,7 +361,7 @@ function parseArguments(argv){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{const values=parseArguments(process.argv.slice(2));await (values.membersPath?startServiceLauncher({...values,sourceRevision:checkoutRevision()}):startLauncher(values));}
  catch(error){
-   process.stderr.write(JSON.stringify({event:"startup_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"STARTUP_FAILED"})+"\n");
+   process.stderr.write(JSON.stringify({event:"startup_failed",code:typeof error?.code==="string"?error.code.slice(0,64):"STARTUP_FAILED",...(error?.configKey?{key:error.configKey}:{})})+"\n");
    process.exit(1);
  }
 }

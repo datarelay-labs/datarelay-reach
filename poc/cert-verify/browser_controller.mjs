@@ -7,7 +7,7 @@ import {memberConnectionProfile} from "../mcp/browser_workspace.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,browserSettingsForMember=()=>({})}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -54,7 +54,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    // The Universal Browser is the only Web profile. A registry record that carries an account (kind dp) signs in through it
    // like any web application: the account stays in the registry for the product API and never reaches the browser.
    const generic=true;
-   return openWithRestore({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
+   return openWithRestore({...browserSettingsForMember(owner),origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
      resolveDestination,nativeCertificateException:profile.source!=="ca",registeredSite:!!profile.site_id,generic,signal,loginTtlMs,sessionTtlMs,
      idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,generic,profile.origin),
      attachHuman:async({page,tabs,signal,ready,loadIssue,cancelSignIn,returnControl})=>{
@@ -74,9 +74,9 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
    },
    ...(typeof siteConsent==="function"?{
      registry,attachWorkingSites,prepareRegistered,revokeSessionState,
-     ...(registry?{preparePublic:({signal,registeredOrigin,onEnded})=>{
+     ...(registry?{preparePublic:({member,signal,registeredOrigin,onEnded})=>{
        if(closed||signal.aborted)throw Error("Native browser admission unavailable");
-       return openBinding({publicContext:true,generic:true,signal,registeredOrigin,
+       return openBinding({...browserSettingsForMember(member),publicContext:true,generic:true,signal,registeredOrigin,
          resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??(sessionTtlMs===null?4*60*60*1000:null),onDiagnostic,onClosed:onEnded});
      }}:{}),
      siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered,...(typeof onDiagnostic==="function"?{diagnose:onDiagnostic}:{})})
@@ -121,7 +121,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
        browserControlAvailable:()=>false,dispose:async()=>target.release()
      });
      try{
-     const binding=await openWithRestore({onDiagnostic,registeredSite:target.registeredSite,...(target.generic?{generic:true}:{}),
+     const binding=await openWithRestore({...browserSettingsForMember(target.owner),onDiagnostic,registeredSite:target.registeredSite,...(target.generic?{generic:true}:{}),
        resolveDestination,nativeCertificateException:target.nativeCertificateException,origin:target.origin,pin:target.pin,connectAddress:target.connectAddress,account:target.account,
        onClosed:async(...args)=>onClosed?.(...args),idleTtlMs:idleTtlMs??null,
        ...(identify?{attachReauthentication:attachReauthentication(target.owner,target.generic,target.origin)}:{}),

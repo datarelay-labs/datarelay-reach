@@ -16,9 +16,42 @@ const run=promisify(execFile);
 const browserRequire=createRequire(new URL("../browser/package.json",import.meta.url));
 const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
-function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
+function invalid(configKey){
+ const e=Error(configKey?"Invalid deployment configuration: "+configKey:"Invalid deployment configuration");
+ e.code="INVALID_DEPLOYMENT_CONFIG";
+ if(configKey)e.configKey=configKey;
+ return e;
+}
+function browserSetting(value,key,field){
+ try{
+   if(typeof value!=="string"||!value)throw invalid(key);
+   if(field==="locale")return Intl.getCanonicalLocales(value)[0];
+   if(/^[+-]/u.test(value))throw invalid(key);
+   new Intl.DateTimeFormat(undefined,{timeZone:value});
+   return value;
+ }catch{throw invalid(key);}
+}
+function parseBrowserSettings(raw){
+ const browserTimezoneId=Object.hasOwn(raw,"browserTimezoneId")?
+   browserSetting(raw.browserTimezoneId,"browserTimezoneId","timezoneId"):"Asia/Seoul";
+ const locale=Object.hasOwn(raw,"browserLocale")?{browserLocale:browserSetting(raw.browserLocale,"browserLocale","locale")}:{};
+ const members=Object.hasOwn(raw,"memberBrowserSettings")?raw.memberBrowserSettings:{};
+ if(!members||Object.getPrototypeOf(members)!==Object.prototype)throw invalid("memberBrowserSettings");
+ const memberBrowserSettings=Object.freeze(Object.fromEntries(Object.entries(members).map(([member,settings])=>{
+   if(!settings||Object.getPrototypeOf(settings)!==Object.prototype||
+      Object.keys(settings).some(key=>!["timezoneId","locale"].includes(key)))throw invalid("memberBrowserSettings");
+   return [member,Object.freeze(Object.fromEntries(Object.entries(settings).map(([key,value])=>
+     [key,browserSetting(value,"memberBrowserSettings."+key,key)])))];
+ })));
+ return {browserTimezoneId,...locale,memberBrowserSettings};
+}
+export function resolveMemberBrowserSettings(config,member){
+ const override=typeof member==="string"&&Object.hasOwn(config.memberBrowserSettings,member)?config.memberBrowserSettings[member]:{};
+ const locale=override.locale??config.browserLocale;
+ return {timezoneId:override.timezoneId??config.browserTimezoneId,...(locale===undefined?{}:{locale})};
+}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if(["idleTtlMs","memberIdleTtlMs","siteIdleTtlMs"].some(key=>Object.hasOwn(raw,key)&&
     (!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>2147483647))||
     (Object.hasOwn(raw,"maxConnectionsPerMember")&&(!Number.isSafeInteger(raw.maxConnectionsPerMember)||raw.maxConnectionsPerMember<1||raw.maxConnectionsPerMember>20))||
@@ -49,7 +82,7 @@ export function validateDeploymentConfig(raw){
  const siteIdleTtlMs=raw.siteIdleTtlMs??raw.idleTtlMs;
  const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
  const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"memberIdleTtlMs")?{memberIdleTtlMs:raw.memberIdleTtlMs}:{}),
    ...(siteIdleTtlMs===undefined?{}:{siteIdleTtlMs}),
    ...(Object.hasOwn(raw,"maxConnectionsPerMember")?{maxConnectionsPerMember:raw.maxConnectionsPerMember}:{}),
@@ -66,7 +99,7 @@ export async function readDeploymentConfig(path){
    while(size<buf.length){const {bytesRead}=await file.read(buf,size,buf.length-size,null);if(!bytesRead)break;size+=bytesRead;}
    if(size>MAX_BYTES)throw invalid();
    return validateDeploymentConfig(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,size))));
- }catch{throw invalid();}finally{await file?.close();}
+ }catch(error){throw error?.code==="INVALID_DEPLOYMENT_CONFIG"?error:invalid();}finally{await file?.close();}
 }
 async function checkPort(port){
  const server=createServer(socket=>socket.destroy());
@@ -107,7 +140,7 @@ export async function playwrightDeploymentPreflight(raw){
    prerequisites_ready:base.prerequisites_ready&&browser&&tmpfs&&openssl});
 }
 
-export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs}={}){
+export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs,browserSettingsForMember}={}){
  const c=validateDeploymentConfig(raw);
  const parent=process.env.STATE_DIRECTORY||ownerChannel?.registryDirectory;
  const persistence=c.sessionState.enabled?await openSessionPersistence({
@@ -127,7 +160,8 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
  return openPlaywrightRuntime({sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
-     idleTtlMs:c.siteIdleTtlMs??ownerChannel?.idleTtlMs},
+     idleTtlMs:c.siteIdleTtlMs??ownerChannel?.idleTtlMs,
+     browserSettingsForMember:browserSettingsForMember??(member=>resolveMemberBrowserSettings(c,member))},
    maxConnectionsPerMember:c.maxConnectionsPerMember,maxSitesPerConnection:c.maxSitesPerConnection,maxActiveSitesPerConnection:c.maxActiveSitesPerConnection,maxActiveSitesPerService:c.maxActiveSitesPerService,
    onDiagnostic,browserOperationTimeoutMs,rustProfile:c.rustProfile,browserConsent:true,
    // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.

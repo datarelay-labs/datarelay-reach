@@ -17,7 +17,7 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
  const browser=await chromium.launch({headless:true});
  try{
    const viewport={width:800,height:500};
-   const context=await browser.newContext({viewport,deviceScaleFactor:2});
+   const context=await browser.newContext({viewport,deviceScaleFactor:2,timezoneId:"Asia/Seoul",locale:"ko-KR"});
    const page=await context.newPage();
    // Playwright serves the fixture document. Wide-view red and other
    // renders green distinguish fresh responsive rendering from resampling.
@@ -37,11 +37,19 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await page.evaluate(()=>window.scrollTo(0,50));
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
-   const ui=createPageNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
+   const browserSettings=await page.evaluate(()=>({
+     timezone_id:Intl.DateTimeFormat().resolvedOptions().timeZone,locale:navigator.language
+   }));
+   assert.deepEqual(browserSettings,{timezone_id:"Asia/Seoul",locale:"ko-KR"});
+   const ui=createPageNavigation(page,origin,verify,{artifacts,browserSettings,deviceScaleFactor:2,transfer:{},captureAllowed:()=>true});
+   function assertBrowserSettings({timezone_id,locale}){
+     assert.deepEqual({timezone_id,locale},browserSettings);
+   }
    async function capture(input,width,height){
      const result=await ui.capture(input);
      assert.equal(result.status,"OK",JSON.stringify(result));
      const {data}=result;
+     assertBrowserSettings(data);
      assert.equal(data.render.method,input.resolution?"C0":input.kind==="tile"?"scroll_clip":"native");
      assert.equal(data.render.layout_changed,!!input.resolution);
      assert.deepEqual([data.width,data.height],[width,height]);
@@ -82,11 +90,17 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    assert.equal(full.data.render.method,"scroll_clip");
    assert.deepEqual(full.data.tiles.map(({width,height,tile})=>[width,height,tile.y,tile.overlap_y]),
      [[1600,1000,0,0],[1600,428,436,64]]);
+   assertBrowserSettings(full.data);
    for(const item of full.data.tiles){
+     assertBrowserSettings(item);
      const {data}=await artifacts.read(item.id);
      assert.deepEqual(await pixel(data.bytes,700,100),[0,255,0,255]);
    }
    await capture({kind:"tile",rect:{x:0,y:550,width:300,height:100}},600,200);
+   const listed=await ui.artifact_list({});
+   assert.equal(listed.status,"OK");
+   assert.equal(listed.data.artifacts.length,8);
+   listed.data.artifacts.forEach(assertBrowserSettings);
    assert.deepEqual(await ui.capture({kind:"region",rect:{x:790,y:0,width:11,height:10}}),{status:"CAPTURE_LIMIT"});
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"arbitrary"}),{status:"INVALID_INPUT"});
    await page.locator("main").evaluate(node=>{node.style.height="6100px";});

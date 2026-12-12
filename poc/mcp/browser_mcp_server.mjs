@@ -401,7 +401,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          }
        }catch{}
        body=transportClosed||logoutResult?{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"}:
-         {status:"OK",browser_control_available:available,action:available?"NONE":recoverable?"NAVIGATE_TO_APPROVED_SITE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
+         {status:"OK",...primarySite?.browserSettings,browser_control_available:available,action:available?"NONE":recoverable?"NAVIGATE_TO_APPROVED_SITE":"RETURN_CONTROL_VIA_TRUSTED_VIEWER"};
      }
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
        operation:null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
@@ -693,6 +693,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(name==="auth_status"){
        // The short form of the primary site's status says no more than the full one: a restored sign-in stays unconfirmed.
        if(implicit&&workspace.canRestore)return toolResult({status:"OK",authenticated:current.auth_state==="ready",
+         ...(current.timezone_id?{timezone_id:current.timezone_id,locale:current.locale}:{}),
          ...(current.auth_evidence?{auth_evidence:current.auth_evidence}:{}),...(current.auth_note?{auth_note:current.auth_note}:{})});
        // The person gets one stable link for one sign-in, never the internal request ticket or a viewer address.
        return toolResult({status:"OK",...current,...(current.login_url?{login_url:registered.loginLink(id)}:{}),authenticated:current.auth_state==="ready"});

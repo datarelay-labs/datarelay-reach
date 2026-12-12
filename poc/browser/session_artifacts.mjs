@@ -96,7 +96,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     }
     return fields;
   }
-  function storeCaptures(captures,surface,render,source){
+  function storeCaptures(captures,surface,render,source,browserSettings){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(captures.length>maxItems)return {status:"ARTIFACT_LIMIT"};
     if(!captures.length||typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
@@ -105,15 +105,15 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     const safeSource=projectSource(source);
     if(!safeSource)return {status:"INVALID_CAPTURE"};
     const scope=Object.freeze({origin,surface});
-    const fields=captures.map(capture=>captureFields(capture,scope,safeRender,safeSource));
+    const fields=captures.map(capture=>captureFields(capture,scope,safeRender,{...safeSource,...browserSettings}));
     if(fields.some(value=>!value))return {status:"INVALID_CAPTURE"};
     const bytes=captures.reduce((sum,capture)=>sum+capture.bytes.length,0);
     if(!reserveMemory(captures.length,bytes))return {status:"ARTIFACT_LIMIT"};
     const stored=captures.map((capture,index)=>saveMemory(capture.bytes,"capture",fields[index]).data);
-    return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,tiles:stored}};
+    return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,...browserSettings,tiles:stored}};
   }
-  function store(png,surface,expected,render,tile,source){
-    return storeCaptures([{bytes:png,expected,tile}],surface,render,source);
+  function store(png,surface,expected,render,tile,source,browserSettings){
+    return storeCaptures([{bytes:png,expected,tile}],surface,render,source,browserSettings);
   }
   function storeRdpEvidence(png,surface,{width,height,sha256,captured_at}){
     if(closed)return {status:"AUTH_REQUIRED"};

@@ -109,6 +109,16 @@ State transitions (target design):
 | active | native expiry detected | auth_required | login link; state replaced after the next hand-back |
 | any | service restart | inactive | registry survives; snapshots restore on demand |
 
+### Browser context configuration
+
+`deployment.json` accepts optional `browserTimezoneId` (default `Asia/Seoul`),
+`browserLocale` (unset uses the Chromium locale), and `memberBrowserSettings`
+(a member-ID map of optional `timezoneId` and `locale` overrides). Startup validates
+IANA zones and BCP 47 locales. Each new isolated member context receives the resolved
+Playwright options before navigation or session restoration. In central mode,
+SIGHUP reloads these settings for subsequent allocations. Browser emulation leaves
+saved sign-in data and upstream account preferences intact.
+
 ## Implementation baseline (VERIFIED)
 | Area | Current behavior | Source |
 |---|---|---|
