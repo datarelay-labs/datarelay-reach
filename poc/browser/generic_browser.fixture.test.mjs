@@ -17,6 +17,7 @@ import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
+import {createPlaywrightController} from "../cert-verify/playwright_controller.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
@@ -1860,4 +1861,81 @@ test("UB14 an expired saved login answers with the stable sign-in link that reac
  assert.match(afterRestart.login_url,/\/native-login\/|request=/u,"a sign-in is open for the person");
  assert.equal(workspace.registered.loginLink(record.site_id),stable());
  assert.notEqual(workspace.registered.status(record.site_id).auth_state,"ready");
+});
+
+test("UB15 a site registered with an account opens the Universal Browser sign-in through the production controller",{timeout:90000},async t=>{
+ // Regression for the Native Login URL that answered "Site could not be opened": a registry record with kind dp reached the
+ // allocator as a non-generic request, which the single Universal Browser profile refuses before any browser starts.
+ const directory=await mkdtemp(join(tmpdir(),"isoc-dp-kind-fixture-"));
+ const app=await startApp("a",undefined,{signIn:true});
+ const member="fixture",resource="https://service.test/mcp";
+ // The fixture application has a self-signed certificate, so its pin is the operator-approved one.
+ const target=async origin=>({origin,pin:app.pin,connectAddress:"127.0.0.1",source:"operator"});
+ const registry=createSiteRegistry({directory:join(directory,"registry"),dpPolicy:{validate:target,validateSite:target},identity:()=>member});
+ const {sites:[record]}=await registry.add(member,[{kind:"dp",origin:app.origin,account:"fixture-account"}]);
+ let requested,signInPage;
+ // The real allocator, observed only to see what the controller asked it for and which page it handed to the person.
+ const observedBinding=async options=>{
+   requested=options;
+   return openBinding({...options,attachHuman:async lease=>{signInPage=lease.page;return options.attachHuman(lease);}});
+ };
+ const controller=createPlaywrightController({resource,loginTtlMs:20000,sessionTtlMs:null,idleTtlMs:4000,
+   authorizeOwner:async()=>member,publishLogin:async()=>true,ownerChannelReady:async()=>true,admit:async()=>null,
+   siteConsent:()=>()=>{},registry,openBinding:observedBinding});
+ let binding;
+ t.after(async()=>{
+   await binding?.dispose();
+   await controller.close();
+   await app.close();
+   await rm(directory,{recursive:true,force:true});
+ });
+ const profile=await registry.prepare(record);
+ assert.equal(record.kind,"dp");
+ assert.equal(profile.generic,false,"the registry still describes the record as an account site");
+ let viewerUrl;
+ binding=await controller.prepareRegistered({profile,owner:member,signal:new AbortController().signal,onEnded:()=>{},
+   onViewer:url=>{viewerUrl=url;},verify:async()=>true});
+ assert.ok(binding,"a sign-in browser is opened for the account site");
+ assert.match(viewerUrl,/^https:\/\/service\.test\/native-login\/[0-9a-f-]{36}\/$/u);
+ assert.equal(requested.generic,true,"the browser is always the Universal Browser");
+ assert.equal(requested.account,undefined,"the account is not handed to the browser");
+ assert.equal(requested.origin,app.origin);
+ assert.equal(new URL(signInPage.url()).origin,app.origin,"the person is shown the application itself");
+});
+
+test("UB16 an account site signs in and hands control back through the production controller",{timeout:90000},async t=>{
+ // The same hand-back as UB14, for a record of kind dp, opened by the controller the service uses.
+ const directory=await mkdtemp(join(tmpdir(),"isoc-dp-kind-handback-"));
+ const app=await startApp("a",undefined,{signIn:true});
+ const member="fixture",resource="https://service.test/mcp",owner="fixture-connection";
+ const target=async origin=>({origin,pin:app.pin,connectAddress:"127.0.0.1",source:"operator"});
+ const registry=createSiteRegistry({directory:join(directory,"registry"),dpPolicy:{validate:target,validateSite:target},identity:()=>member});
+ const {sites:[record]}=await registry.add(member,[{kind:"dp",origin:app.origin,account:"fixture-account"}]);
+ let viewer,workspace;
+ const controller=createPlaywrightController({resource,loginTtlMs:20000,sessionTtlMs:null,idleTtlMs:4000,
+   authorizeOwner:async()=>member,publishLogin:async()=>true,ownerChannelReady:async()=>true,admit:async()=>null,
+   siteConsent:()=>()=>{},registry,
+   openBinding:async options=>openBinding({...options,attachHuman:async lease=>{viewer=lease;return options.attachHuman(lease);}})});
+ t.after(async()=>{
+   await workspace?.close();
+   await controller.close();
+   await app.close();
+   await rm(directory,{recursive:true,force:true});
+ });
+ workspace=createBrowserWorkspace({owner,member,resource,registry,siteLifecycle:true,
+   prepareRegistered:options=>controller.prepareRegistered({...options,owner:member,onViewer:()=>{}})});
+ assert.equal(record.kind,"dp");
+ const activation=await workspace.registered.activate(record.site_id);
+ const opened=workspace.beginSite({connection:owner,member,request:new URL(activation.login_url).searchParams.get("request"),
+   profile:await registry.prepare(record),prepare:options=>controller.prepareRegistered({...options,owner:member,onViewer:()=>{}})});
+ assert.ok(await opened.binding);
+ await viewer.page.locator('input[name="answer"]').fill("fixture-password");
+ await viewer.page.getByRole("button",{name:"Continue"}).click();
+ await viewer.page.getByRole("heading",{name:"Verification code"}).waitFor();
+ await viewer.page.locator('input[name="answer"]').fill("314159");
+ await viewer.page.getByRole("button",{name:"Continue"}).click();
+ await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
+ assert.equal(await opened.verify(()=>viewer.returnControl()),true);
+ assert.equal(workspace.registered.status(record.site_id).auth_state,"ready");
+ assert.equal(app.state.completedSignIns,1);
 });

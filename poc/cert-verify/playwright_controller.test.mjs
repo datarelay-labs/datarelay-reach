@@ -180,6 +180,33 @@ test("UB12 trusted site allocation forwards the destination policy and opens an 
  assert.equal(await binding.dispose(),true);
 });
 
+test("a registry record with an account signs in through the Universal Browser and the browser never receives the account",async t=>{
+ const resource="https://fixture.invalid/mcp",owner="fixture";
+ const profile={origin:"https://app.example",pin:"sha256//"+Buffer.alloc(32).toString("base64"),
+   connectAddress:"93.184.216.34",source:"ca",site_id:"fixture",generic:false,account:"fixture-account"};
+ const opened=[],leases=[];
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
+   authorizeOwner:async()=>owner,ownerChannelReady:async()=>true,admit:async()=>null,publishLogin:async()=>true,
+   siteConsent:()=>()=>{},
+   openBinding:async options=>{
+     opened.push(options);
+     const lease=await options.attachHuman({page:{},signal:options.signal,ready:async()=>true,cancelSignIn:()=>{},returnControl:async()=>true});
+     leases.push(lease);
+     return {dispose:async()=>{}};
+   }});
+ t.after(()=>controller.close());
+ let viewerUrl;
+ const binding=await controller.prepareRegistered({profile,owner,signal:new AbortController().signal,onEnded:()=>{},
+   onViewer:url=>{viewerUrl=url;},verify:async()=>true});
+ assert.ok(binding);
+ assert.equal(opened.length,1);
+ assert.equal(opened[0].generic,true);
+ assert.equal(opened[0].account,undefined);
+ assert.equal(opened[0].origin,profile.origin);
+ assert.equal(opened[0].registeredSite,true);
+ assert.match(viewerUrl,/^https:\/\/fixture\.invalid\/native-login\/[0-9a-f-]{36}\/$/u);
+});
+
 test("failed session restoration disposes the attempted browser and reopens a fresh trusted login",async t=>{
  const resource="https://fixture.invalid/mcp",owner="fixture";
  const profile={origin:"https://app.example",pin:"sha256//"+Buffer.alloc(32).toString("base64"),

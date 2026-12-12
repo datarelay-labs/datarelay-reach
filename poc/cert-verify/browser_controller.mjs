@@ -51,9 +51,11 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
  }
  const prepareRegistered=async({profile,signal,owner,onEnded,onViewer,verify,...restore})=>{
    if(closed||signal.aborted)throw Error("Native login admission unavailable");
-   const generic=profile.generic!==false;
+   // The Universal Browser is the only Web profile. A registry record that carries an account (kind dp) signs in through it
+   // like any web application: the account stays in the registry for the product API and never reaches the browser.
+   const generic=true;
    return openWithRestore({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
-     resolveDestination,nativeCertificateException:profile.source!=="ca",registeredSite:!!profile.site_id,generic,account:profile.account,signal,loginTtlMs,sessionTtlMs,
+     resolveDestination,nativeCertificateException:profile.source!=="ca",registeredSite:!!profile.site_id,generic,signal,loginTtlMs,sessionTtlMs,
      idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded,attachReauthentication:attachReauthentication(owner,generic,profile.origin),
      attachHuman:async({page,tabs,signal,ready,loadIssue,cancelSignIn,returnControl})=>{
        if(closed||signal.aborted)throw Error("Native login admission unavailable");
