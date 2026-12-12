@@ -15,8 +15,7 @@ Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the C3 input/resize
 `f75e8f37864090f0355efcae153faa7c189afe0c0391a3d90a83f9a5042a5972`. The worker mirrors the Node wire validation for those messages; without an RDP
 session it answers valid input with `input_result` `REJECTED`/`NOT_READY` and `resize`/`capture` with `NOT_IMPLEMENTED`. Checked against the real binary
 over a unix socket with the Node codec (`cargo test --locked` 3/3 plus the socket exchange).
-Whether two builds in different directories give the same digest has not been checked yet; until it has, the digest is a record of one build,
-not a reproducibility claim.
+A second build from a clean copy in a different directory (same toolchain, host and `Cargo.lock`) gave the same digest. That shows reproducibility on this host only, not across hosts or toolchains.
 
 Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).
 
@@ -83,3 +82,28 @@ from this directory.
 `rdp_session.mjs` links the input gate to an injected worker channel with socket-free unit tests. Supervisor integration is pending.
 The wire has no input ID, so the session correlates `input_result` by send order (FIFO). A result for an input already settled as `UNKNOWN`
 is consumed in order and never reaches a newer input; a result with nothing in flight, or a malformed one, closes the session (`BAD_RESULT`).
+
+## RDP target validation (C6)
+
+`rdp_target.mjs` validates pinned targets against the supplied address policy using a caller-provided resolver for DNS names. Connection-time revalidation is pending.
+
+| Code | Condition |
+| --- | --- |
+| `BAD_RECORD` | Expected a record with data properties. |
+| `FORBIDDEN_FIELD` | Credential-related key, matched case-insensitively. |
+| `UNKNOWN_FIELD` | Key outside the four allowed fields. |
+| `BAD_ALIAS` | Expected 1–64 characters after trimming, with no control characters. |
+| `BAD_HOST` | Expected a bare IP address or DNS name. |
+| `BAD_PORT` | Expected an integer from 1 to 65535. An omitted port defaults to 3389. |
+| `PIN_REQUIRED` | The certificate pin is absent or undefined. |
+| `BAD_PIN` | The supplied pin is anything other than 64 lowercase hexadecimal characters. |
+| `HOST_NOT_ALLOWED` | The normalized DNS name is absent from the configured host list. |
+| `ADDRESS_UNRESOLVED` | The supplied resolver failed or returned no address array. |
+| `ADDRESS_NOT_ALLOWED` | The CIDR policy is empty or invalid, an address is invalid, prohibited or outside the policy, or resolution returned more than 16 addresses. |
+
+## Worker link (NR2-A)
+
+The supervisor handle now offers `subscribe(listener)` and `send(message)`. One subscriber receives every decoded frame after `hello`; frames the
+worker sends before anyone subscribes wait in a backlog of at most 8 frames and 16 MiB, and a worker that exceeds it is closed (`BAD_FRAME`). `send`
+accepts only the closed control vocabulary. `rdp_session_link.mjs` joins one handle to one session: results and frame sizes go into the gate, raw
+pixels go to `onFrame`, and the worker's closure closes the session. The Rust worker answers input without an RDP session by refusing it.

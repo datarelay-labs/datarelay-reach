@@ -4,7 +4,9 @@ import {createReadStream} from "node:fs";
 import {chmod, mkdtemp, rmdir} from "node:fs/promises";
 import {createServer} from "node:net";
 import {isAbsolute, join} from "node:path";
-import {createDecoder, isSha256} from "./rdp_worker_protocol.mjs";
+import {createDecoder, encodeControl, isSha256, MAX_FRAME_BYTES} from "./rdp_worker_protocol.mjs";
+
+const BACKLOG_FRAMES = 8;
 
 const systemTimers = {setTimeout, clearTimeout};
 /** Digest of a file's bytes, streamed so a large binary is never held in memory. */
@@ -90,6 +92,24 @@ export function createRdpWorkerSupervisor({
     worker.socket = socket;
     const decoder = createDecoder(({kind, value}) => {
       if (worker.reason) return;
+      if (worker.ready) {
+        if (worker.listener) {
+          try {
+            worker.listener({kind, value});
+          } catch {
+            retire(worker, "LISTENER_ERROR");
+          }
+          return;
+        }
+        // The worker may speak right after hello, before the caller has subscribed: hold a small bounded backlog.
+        worker.backlogBytes += kind === "binary" ? value.length : 0;
+        if (worker.backlog.length >= BACKLOG_FRAMES || worker.backlogBytes > MAX_FRAME_BYTES) {
+          retire(worker, "BAD_FRAME");
+          return;
+        }
+        worker.backlog.push({kind, value});
+        return;
+      }
       if (worker.ready || kind !== "control" || value.type !== "hello" || value.buildSha256 !== buildSha256) {
         retire(worker, worker.ready ? "BAD_FRAME" : "BAD_HELLO");
         return;
@@ -98,7 +118,21 @@ export function createRdpWorkerSupervisor({
       worker.ready = true;
       touch(worker);
       worker.resolve(Object.freeze({
-        socketPath: worker.socketPath, touch: () => touch(worker), closed: worker.closed
+        socketPath: worker.socketPath, touch: () => touch(worker), closed: worker.closed,
+        // One subscriber receives every decoded frame after hello; without one, anything after hello is a protocol violation.
+        subscribe(listener) {
+          if (typeof listener !== "function" || worker.listener) throw fault("BAD_SUBSCRIBER");
+          worker.listener = listener;
+          for (const frame of worker.backlog.splice(0)) listener(frame);
+          worker.backlogBytes = 0;
+        },
+        // Throws if the worker is closing or the message is not in the closed control vocabulary.
+        send(message) {
+          if (worker.reason || !worker.socket || worker.socket.destroyed) throw fault("WORKER_CLOSED");
+          const bytes = encodeControl(message);
+          touch(worker);
+          worker.socket.write(bytes);
+        }
       }));
     });
     socket.on("data", chunk => {
@@ -169,7 +203,7 @@ export function createRdpWorkerSupervisor({
     if ([...workers.values()].filter(worker => worker.member === member).length >= memberCapacity) {
       return Promise.reject(fault("MEMBER_CAPACITY"));
     }
-    const worker = {key, member};
+    const worker = {key, member, backlog: [], backlogBytes: 0};
     worker.started = new Promise((resolve, reject) => Object.assign(worker, {resolve, reject}));
     worker.closed = new Promise(finish => { worker.finish = finish; });
     workers.set(key, worker);
