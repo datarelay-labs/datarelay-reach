@@ -126,3 +126,18 @@ pixels go to `onFrame`, and the worker's closure closes the session. The Rust wo
 Pass the normalized `validatedTarget` from `validateRdpTarget` with the current `policy` and injected `resolve` to start pre-authentication
 when opening the session. The returned `connection` promise and `session.snapshot().connectionState` report `AUTH_REQUIRED` or a fixed
 failure code without the target name, address, or pin. At `AUTH_REQUIRED` the worker has verified the endpoint and dropped the TLS stream.
+
+
+## Member and target isolation (NR1-B)
+
+The trusted caller authorizes the member and registered target before opening a session and supplies that binding's
+Artifact store and target address policy. Handles are private capabilities for a particular worker.
+
+| Boundary | Enforcement | Regression coverage |
+| --- | --- | --- |
+| Worker reuse and capacity | The supervisor keys reservations by the exact `[member, target]` pair. It counts reservations globally and per member and closes only the selected worker on stop. | `rdp_worker_supervisor.test.mjs` covers same-pair coalescing and both caps. `rdp_session_link.test.mjs` exercises same-target peers, same-member targets and survival after capacity denial and stop. |
+| Socket path and permissions | The supervisor creates a per-worker directory using a hashed member prefix with mode `0700`, and sets `w.sock` to `0600` before spawn. | `rdp_worker_supervisor.test.mjs` checks modes and member opacity. `rdp_session_link.test.mjs` checks distinct paths and omission of both members and target names. |
+| Input and frame routing | Handle `send` closes over its worker socket and validates the wire message. `subscribe` takes one listener. The session link feeds only that worker's frames, FIFO results and closure into the session. | `rdp_session_link.test.mjs` covers isolated input results, capture delivery and fixed handle errors. `rdp_session.test.mjs` covers FIFO and late results. |
+| Control ownership | Each session creates its own default control gate. Admission requires the current actor and epoch, and a transfer settles pending input as `UNKNOWN`. | `rdp_control_gate.test.mjs` and `rdp_session.test.mjs` cover stale epochs and transfers. `rdp_session_link.test.mjs` checks that a takeover leaves peer input live. |
+| Evidence ownership | The frame encoder emits PNG bytes and fixed metadata. Registration writes to the supplied binding's Artifact store. Lookups and cleanup use the store's own entries, including when stores share the file spool. | `rdp_frame_evidence.test.mjs` covers the PNG and metadata. `rdp_evidence_registry.test.mjs` checks foreign IDs and binding-local cleanup for memory and spool storage. |
+| Target address policy | Target validation and session connect each check the supplied host and CIDR policy. The session sends only the checked address, port and pin over its worker channel. | `rdp_target.test.mjs` covers address denial and fixed errors without record content or console output. `rdp_session.test.mjs` covers changed DNS answers at connect time. |

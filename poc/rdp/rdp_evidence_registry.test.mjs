@@ -39,7 +39,14 @@ test("registers the exact PNG in binding-scoped viewable capture storage", async
   assert.deepEqual(saved.data.bytes, png);
   assert.match(saved.data.metadata.uri, /^isoc-artifact:\/\/capture\//);
   verifyEvidence(result, saved.data.metadata, png, smallFrame, "capture");
-  assert.deepEqual(await store(t).read(result.artifact_id), {status: "NOT_OBSERVED"});
+  const peer = store(t);
+  const peerResult = registerRdpFrame({artifacts: peer, frame: smallFrame, capturedAt, surface});
+  assert.deepEqual(await peer.read(result.artifact_id), {status: "NOT_OBSERVED"});
+  assert.deepEqual(await peer.attachments([result.artifact_id]), {status: "NOT_OBSERVED"});
+  assert.deepEqual((await peer.list()).data.artifacts.map(({id}) => id), [peerResult.artifact_id]);
+  peer.clear();
+  assert.deepEqual(await peer.read(peerResult.artifact_id), {status: "NOT_OBSERVED"});
+  assert.deepEqual((await artifacts.read(result.artifact_id)).data.bytes, png);
 });
 
 test("rejects invalid frame input before storing evidence", async t => {
@@ -90,6 +97,7 @@ test("spools a PNG above the capture limit, preserving its metadata and every ch
         assert.deepEqual(saved.data.bytes, png.subarray(offset, offset + fileChunk));
       }
       assert.deepEqual(await limited.read(result.artifact_id), {status: "NOT_OBSERVED"});
+      limited.clear();
       assert.deepEqual(registerRdpFrame({artifacts: limited, frame, pixels}), {status: "ARTIFACT_LIMIT"});
       // The encoder's 4K pixel limit keeps valid frames below 64 MiB. Exercise the
       // default hard ceiling directly at the store boundary with an oversized buffer.

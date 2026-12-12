@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createRdpWorkerSupervisor} from "./rdp_worker_supervisor.mjs";
 import {openRdpSession} from "./rdp_session_link.mjs";
@@ -14,11 +14,12 @@ const buildSha256 = "a".repeat(64);
 const text = value => ({type: "input_text", text: value});
 const idle = {setTimeout: () => Symbol(), clearTimeout() {}};
 
-async function setup(t, mode = "echo") {
+async function setup(t, mode = "echo", options = {}) {
   const directory = await mkdtemp(join(tmpdir(), "nr2l-"));
   const supervisor = createRdpWorkerSupervisor({
     directory, executable: process.execPath, buildSha256, timers: idle, hashFile: async () => buildSha256, killMs: 50,
-    spawnChild: (executable, args, config) => spawn(executable, [fixture, mode, ...args], config)
+    spawnChild: (executable, args, config) => spawn(executable, [fixture, mode, ...args], config),
+    ...options
   });
   t.after(async () => {
     await supervisor.shutdown();
@@ -83,6 +84,61 @@ test("stopping the worker closes the session with the supervisor's reason and re
   assert.equal(session.snapshot().closedReason, "STOPPED");
   assert.deepEqual(await session.submit({actor: "ai", epoch: 0, message: text("x")}),
     {ok: false, code: "REJECTED", reason: "NOT_READY"});
+});
+
+test("worker input, frames, control, capacity and closure stay within the member and target", async t => {
+  const logs = ["log", "info", "warn", "error", "debug"].map(method =>
+    t.mock.method(console, method, () => {}));
+  const supervisor = await setup(t, "echo", {capacity: 3, memberCapacity: 2});
+  const first = {member: "member-alpha-private", target: "desk-shared-private"};
+  const second = {member: "member-beta-private", target: first.target};
+  const third = {...first, target: "desk-alpha-private"};
+  const endpoints = await Promise.all([first, second, third].map(async identity => {
+    const seen = frames();
+    const opened = await openRdpSession({supervisor, ...identity, onFrame: seen.onFrame});
+    await seen.next(1);
+    return {...opened, seen};
+  }));
+  const [a, b, other] = endpoints;
+  assert.equal(new Set(endpoints.map(({handle}) => handle)).size, 3);
+  const paths = endpoints.map(({handle}) => handle.socketPath);
+  assert.equal(new Set(paths.map(dirname)).size, 3);
+  for (const path of paths) {
+    for (const marker of [first.member, second.member, first.target, third.target]) {
+      assert.equal(path.includes(marker), false);
+    }
+  }
+
+  a.session.requestHuman();
+  assert.deepEqual(await a.session.submit({actor: "ai", epoch: 0, message: text("stale input")}),
+    {ok: false, code: "REJECTED", reason: "NOT_CONTROLLER"});
+  assert.throws(() => a.handle.subscribe(b.seen.onFrame),
+    {message: "BAD_SUBSCRIBER", code: "BAD_SUBSCRIBER"});
+  assert.throws(() => a.handle.send({...text("misrouted input"), ...second, host: "192.0.2.19"}),
+    {message: "BAD_CONTROL", code: "BAD_CONTROL"});
+
+  // Only A requests a second frame. B's own input must still settle on its worker.
+  const inputA = a.session.submit({actor: "human", epoch: 1, message: text("FAIL")});
+  const inputB = b.session.submit({actor: "ai", epoch: 0, message: text("deliver")});
+  a.handle.send({type: "capture", format: "png"});
+  await a.seen.next(2);
+  assert.deepEqual(await inputA, {id: 1, code: "UNKNOWN"});
+  assert.deepEqual(await inputB, {id: 1, code: "DELIVERED"});
+  assert.deepEqual(endpoints.map(({seen}) => seen.received.length), [2, 1, 1]);
+  assert.equal(other.session.snapshot().closedReason, null);
+
+  await assert.rejects(supervisor.start(first.member, "over-capacity-private"),
+    {message: "CAPACITY", code: "CAPACITY"});
+  await supervisor.stop(first.member, first.target);
+  assert.equal(await a.handle.closed, "STOPPED");
+  assert.equal(a.session.snapshot().closedReason, "STOPPED");
+  assert.throws(() => a.handle.send(text(second.member)), {message: "WORKER_CLOSED", code: "WORKER_CLOSED"});
+  await assert.rejects(supervisor.start(second.member, ""), {message: "BAD_IDENTITY", code: "BAD_IDENTITY"});
+  for (const {session} of [b, other]) {
+    assert.equal(session.snapshot().closedReason, null);
+    assert.equal((await session.submit({actor: "ai", epoch: 0, message: text("still open")})).code, "DELIVERED");
+  }
+  assert.deepEqual(logs.map(log => log.mock.callCount()), [0, 0, 0, 0, 0]);
 });
 
 test("frames sent right after hello wait for the subscriber and are delivered in order", async t => {

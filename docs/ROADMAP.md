@@ -9,7 +9,7 @@ Supersedes optional-provider evaluation and BR06 deferral. Directly replace the 
 | Unit | Work and exit |
 |---|---|
 | NR0 | Inventory legacy RDP-specific source/config/dependencies/tests/docs, separate shared Web code; freeze PoC evidence and exact-candidate test contract. |
-| NR1 | Remove the old dedicated RDP path and implement IronRDP-only native target, pinned build, strict TLS/NLA, isolated worker/session lifecycle and authorized transport. No compatibility provider. The pre-authentication path revalidates the dial address and verifies the pinned leaf over TLS before reporting `AUTH_REQUIRED`. |
+| NR1 | Remove the old dedicated RDP path and implement IronRDP-only native target, pinned build, strict TLS/NLA, isolated worker/session lifecycle and authorized transport. No compatibility provider. The pre-authentication path revalidates the dial address and verifies the pinned leaf over TLS before reporting `AUTH_REQUIRED`. NR1-B has regression coverage for member- and target-scoped workers, session I/O and control, and binding-scoped evidence. |
 | NR2 | Human-only NLA login, native framebuffer viewer, exclusive hand-back/takeover, stop/revoke, mouse/keyboard/Unicode and actual dynamic resolution. |
 | NR3 | Shared artifacts, native capture/hash/chunk delivery, frame-sequence observation, bounded resources, reconnect and cleanup; preserve Web and existing Native API regression. |
 | NR4 | Exact-candidate L1/L2, actual ChatGPT/Claude L3, ten authenticated concurrent users, mixed Web/RDP isolation, formal gates and removal audit. No legacy RDP-specific runtime/config/dependency/fallback. |

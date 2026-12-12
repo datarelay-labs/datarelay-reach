@@ -74,7 +74,7 @@ test("rejects extra keys without reading or returning their values", async () =>
       get() { reads++; return "SECRET-MARKER"; },
     });
     const error = await validateRdpTarget(input, {policy});
-    assert.deepEqual(error, {ok: false, code: field === "extra" ? "UNKNOWN_FIELD" : "FORBIDDEN_FIELD", field});
+    assert.deepEqual(error, field === "extra" ? {ok: false, code: "UNKNOWN_FIELD"} : {ok: false, code: "FORBIDDEN_FIELD", field});
     assert.equal(reads, 0);
     assert.equal(JSON.stringify(error).includes("SECRET-MARKER"), false);
   }
@@ -134,4 +134,24 @@ test("handles failed, empty and over-limit DNS resolution", async () => {
     if (count === 16) assert.equal(result.ok, true);
     else assert.equal(result.code, "ADDRESS_NOT_ALLOWED");
   }
+});
+
+test("target denials never return or log private record content", async t => {
+  const logs = ["log", "info", "warn", "error", "debug"].map(method =>
+    t.mock.method(console, method, () => {}));
+  const foreign = {
+    alias: "Foreign desk label",
+    host: "foreign-desk.example",
+    certificateSha256,
+  };
+  const foreignMember = "foreign-member-marker";
+  assert.deepEqual(await validateRdpTarget({...foreign, [foreignMember]: "192.0.3.19"}, {policy}),
+    {ok: false, code: "UNKNOWN_FIELD"});
+  assert.deepEqual(await validateRdpTarget(foreign, {policy, resolve: () => ["192.0.3.19"]}),
+    {ok: false, code: "ADDRESS_NOT_ALLOWED", field: "host"});
+  assert.deepEqual(await validateRdpTarget(foreign, {
+    policy,
+    resolve() { throw new Error(`${foreignMember} ${foreign.alias} ${foreign.host} 192.0.3.19`); },
+  }), {ok: false, code: "ADDRESS_UNRESOLVED", field: "host"});
+  assert.deepEqual(logs.map(log => log.mock.callCount()), [0, 0, 0, 0, 0]);
 });

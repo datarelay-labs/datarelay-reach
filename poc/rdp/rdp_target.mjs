@@ -66,7 +66,7 @@ async function checkTarget(record, {resolve, policy} = {}) {
   const forbiddenKey = keys.find(key => typeof key === "string" && forbiddenFields.has(key.toLowerCase()));
   if (forbiddenKey !== undefined) return invalid("FORBIDDEN_FIELD", forbiddenKey);
   for (const key of keys) {
-    if (!fields.has(key)) return invalid("UNKNOWN_FIELD", String(key));
+    if (!fields.has(key)) return invalid("UNKNOWN_FIELD");
     if (!Object.hasOwn(Object.getOwnPropertyDescriptor(record, key), "value")) {
       return invalid("BAD_RECORD", key);
     }
