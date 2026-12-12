@@ -11,7 +11,10 @@ control protocol, and the Rust worker skeleton. No RDP connection is made yet: `
   only, toolchain `1.94.1` from `rust-toolchain.toml`, dependencies fixed by `Cargo.lock`.
 
 Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
-Build record (2026-12-12, dev-atlas, toolchain 1.94.1): sha256 `da41f35229e58a930d82c0f8deea9b2f35d57536a72bc3332d00243262f7dd84`.
+Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the C3 input/resize/capture messages): sha256
+`f75e8f37864090f0355efcae153faa7c189afe0c0391a3d90a83f9a5042a5972`. The worker mirrors the Node wire validation for those messages; without an RDP
+session it answers valid input with `input_result` `REJECTED`/`NOT_READY` and `resize`/`capture` with `NOT_IMPLEMENTED`. Checked against the real binary
+over a unix socket with the Node codec (`cargo test --locked` 3/3 plus the socket exchange).
 Whether two builds in different directories give the same digest has not been checked yet; until it has, the digest is a record of one build,
 not a reproducibility claim.
 
