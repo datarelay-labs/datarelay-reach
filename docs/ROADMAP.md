@@ -33,6 +33,19 @@ Current execution remains the sole main implementer's existing Rev20 Web work, t
 
 No production deployment, release, credential/permission change or third-party runtime adoption is implied. Direct HTTP is outside initial scope; assess only if measured need and unchanged existing security/session boundary. See PRODUCT_SPEC, DESIGN, TEST_PLAN and DECISIONS O-13.
 
+## O-14 — Required Web legacy removal (owner direction 2026-12-12)
+Immediately after the active Web navigation/redirect fix is safely committed, execute the following within the same ACTIVE Issue #2 / PR #92 and sole main implementation lane, before final Web acceptance. No new workstream. Preserve the current dirty work and existing sessions. This is required cleanup, not a separate future API expansion milestone.
+
+| Unit | Work and acceptance |
+|---|---|
+| WB-C01 | Freeze exact native operation inventory, input/result/effect contracts (66 IDs: 23 read/43 write; retain private candidates and API-backed helper behavior). Trace production and test call sites and classify each mixed legacy symbol as Web-only, native API, or shared. No removal on naming alone. |
+| WB-C02 | Decouple existing Native API discovery/dispatch, identity and effect enforcement from reviewed Browser profile and schemas. Preserve API-backed inspect_object/search_events/count_events/preview_query/post_install_audit as native capability, not special browser behavior. Keep existing supported API regression and truthful availability; no new business operations or broad auth changes. |
+| WB-C03 | Remove DP-specific UI route/locator table, named control shortcuts and duplicate Web schemas; remove reviewed Web profile and its production selector, review UI and obsolete Web-only request/transfer/config paths. Split mixed modules; retain necessary Native API proof/permits and shared TLS/session/artifact infrastructure. Remove unused dependencies and active legacy docs/tests; keep Git history. |
+| WB-C04 | Verify Core with all product modules absent (extend UB09 to real production composition, DP and non-DP Web fixtures; single schema including DP-registered case where applicable); static source/config/package/import and tools/list audit shows no remaining DP-specific Browser path or selectable fallback. Existing valid registration/session ownership and ordinary page/capture fidelity unchanged; no auth or network boundary weakening. |
+| WB-C05 | Exact-candidate affected tests, existing Native API regression with catalog ID/schema/effect parity (or explicitly justified compatible migration); preserve supported operations and private candidate inventory, native denial, uncertain-write behavior. Actual generic Browser E2E for DP, Docs and public Web as required; no native API substitution for Browser success. Record test evidence and CI; only then final Browser acceptance. |
+
+O-12/O-13 remain in force: Web completion including WB-C01–05 → IronRDP NR0–NR5 → M-NATIVE API-D01–06 → M-API-DISCOVERY → M-ADAPTIVE-ACCESS. M-RUST deferred. No extra dependency on optional API or new release approval; no deployment or credential/permission change authorized by this record.
+
 ## Stages
 | Stage | Work | Depends on | Exit (all required) |
 |---|---|---|---|

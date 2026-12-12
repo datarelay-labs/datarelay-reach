@@ -55,6 +55,16 @@ Evidence: Issue #2 comments 7626889031, 7627218139, 7627376636, 7628066647 and 7
 
 The following design and historical evidence apply to Web only.
 
+## O-14 — Single universal Web execution (approved target; removal pending)
+Use only the universal Browser UI contract for every authorized Web target; product-specific Native API capability is orthogonal to Browser selection. No reviewed DP-specific Browser profile, named route/locator catalog or legacy UI fallback. At audit baseline c8edfc3, createBrowserMcpServer selects universal vs reviewed schemas and gates promoted Native operations on !universal; native_read_batch loads dp_mcp_tools; dp_adapter returns product/readVisibleObject/ui alongside executeNativeOperation; reviewed_binding combines DP UI and native policy. The universal registered DP path already has distinct account proof, so kind=dp is not synonymous with reviewed policy.
+
+- REMOVE Web-only parts: fixed DP browser surfaces and controls, special browser tool schemas and shortcuts, reviewed Browser-only composition/controller/review UI and duplicate upload/download/capture/read scope machinery. Replace affected tests with equivalent universal behavior checks; remove obsolete config and active docs. Keep historical evidence in Git.
+- SPLIT mixed modules (dp_adapter, dp_browser_tools, dp_mcp_tools, playwright_policy, reviewed_binding and shared session/navigation/server): preserve all existing Native API functions including API-backed object reads, event search/count, query previews and post-install audit. Move product-specific API dispatch, typed contracts and native proof into the optional product boundary. Do not silently delete native tools or weaken API effect/identity/permission checks. Do not introduce new business operations or a generalized plugin framework in this cleanup. Preserve native API qualification independently of the Browser runtime.
+- KEEP common Web session/control, TLS/egress, target-native authentication, registered identities, artifact ownership, generic UI navigation and current security guarantees. DP identity proof, API-specific routes/permits and diagnostic labeling may remain within the native API boundary. File names alone are not deletion evidence. Do not remove a registration or migrate its account/identity silently. Maintain compatible persistence or explicitly design and verify migration/rollback; no state mutation or deployment from the docs change.
+- Invariant: Browser with zero product modules works for DP as an ordinary Web application and unfamiliar sites with the same schema; API-enabled mode exposes the same Browser schema plus separately authorized Native API. No extra ordinary UI approvals, fixed product route catalog or site-specific browser branch. No code changes to the active implementation until its current coherent dirty unit is preserved and reconciled.
+
+Baseline catalog read directly from source: 66 distinct operation IDs (23 read/43 write); serialized catalog SHA-256 800294d946feb8a9112b663e9a8c1d2d3496a4eb8fba17d9354a98c20cfa52dd. This is a preservation baseline, not real DP support or L3 evidence. See ROADMAP O-14 for removal and acceptance.
+
 ## Web architecture (existing Rev20 baseline)
 ```text
 AI client (planning / reasoning / report authoring)
