@@ -97,8 +97,17 @@ async fn read_confirm(stream: &mut TcpStream) -> Result<Vec<u8>, Failure> {
 /// Connect, negotiate and verify the pinned certificate. The TLS stream is dropped afterwards: with no credential
 /// channel yet, the caller can only learn that the endpoint is the pinned one.
 pub async fn verify_endpoint(host: &str, port: u16, certificate_sha256: &str) -> Result<(), Failure> {
+    verify_endpoint_with_timeout(host, port, certificate_sha256, STEP_TIMEOUT).await
+}
+
+async fn verify_endpoint_with_timeout(
+    host: &str,
+    port: u16,
+    certificate_sha256: &str,
+    step_timeout: Duration,
+) -> Result<(), Failure> {
     let address: IpAddr = host.parse().map_err(|_| Failure::AddressRequired)?;
-    let mut stream = match timeout(STEP_TIMEOUT, TcpStream::connect(SocketAddr::new(address, port))).await {
+    let mut stream = match timeout(step_timeout, TcpStream::connect(SocketAddr::new(address, port))).await {
         Err(_) => return Err(Failure::ConnectTimeout),
         Ok(Err(_)) => return Err(Failure::ConnectFailed),
         Ok(Ok(stream)) => stream,
@@ -107,7 +116,7 @@ pub async fn verify_endpoint(host: &str, port: u16, certificate_sha256: &str) ->
         stream.write_all(&connection_request()).await.map_err(|_| Failure::ProtocolRejected)?;
         accept_confirm(&read_confirm(&mut stream).await?)
     };
-    timeout(STEP_TIMEOUT, negotiation).await.map_err(|_| Failure::ConnectTimeout)??;
+    timeout(step_timeout, negotiation).await.map_err(|_| Failure::ConnectTimeout)??;
 
     // Strict validation runs first. The callback is only reached when the platform trust store rejects the chain
     // (the usual self-signed RDP certificate) and accepts nothing but the pinned leaf. The pin is checked again
@@ -117,7 +126,7 @@ pub async fn verify_endpoint(host: &str, port: u16, certificate_sha256: &str) ->
         Arc::new(move |leaf: &[u8], _: &str, _: &str| digest_equal(&sha256_hex(leaf), &pin));
     let server_name = address.to_string();
     let handshake = ironrdp_tls::upgrade_with_certificate_validation_callback(stream, &server_name, callback);
-    let (_tls, certificate) = match timeout(STEP_TIMEOUT, handshake).await {
+    let (_tls, certificate) = match timeout(step_timeout, handshake).await {
         Err(_) => return Err(Failure::ConnectTimeout),
         Ok(Err(_)) => return Err(Failure::CertificateMismatch),
         Ok(Ok(result)) => result,
@@ -142,6 +151,125 @@ pub fn verify_endpoint_blocking(host: &str, port: u16, certificate_sha256: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::PathBuf, process::Command};
+    use tokio::net::TcpListener;
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            ServerConfig,
+            pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        },
+    };
+
+    struct TestDirectory(PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tls_fixture() -> (TlsAcceptor, String) {
+        let directory = Command::new("mktemp")
+            .args(["-d", "-t", "rdp-tls.XXXXXXXXXX"])
+            .output()
+            .expect("run mktemp");
+        assert!(directory.status.success());
+        let directory = TestDirectory(PathBuf::from(String::from_utf8(directory.stdout).unwrap().trim()));
+        let generated = Command::new("openssl")
+            .current_dir(&directory.0)
+            .args([
+                "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-nodes", "-days", "1", "-subj", "/CN=rdp-fixture",
+                "-addext", "subjectAltName=IP:127.0.0.1",
+                "-keyout", "key.pem", "-out", "cert.pem",
+            ])
+            .output()
+            .expect("run openssl");
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let leaf = CertificateDer::from_pem_file(directory.0.join("cert.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(directory.0.join("key.pem")).unwrap();
+        let pin = sha256_hex(leaf.as_ref());
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf], key).unwrap();
+        (TlsAcceptor::from(Arc::new(config)), pin)
+    }
+
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    async fn accept_request(listener: TcpListener) -> TcpStream {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = connection_request();
+        let mut received = vec![0; request.len()];
+        stream.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, request);
+        stream
+    }
+
+    fn check_tls_pin(matches: bool) {
+        test_runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (acceptor, actual_pin) = tls_fixture();
+            let server = tokio::spawn(async move {
+                let mut stream = accept_request(listener).await;
+                stream.write_all(&confirm(SecurityProtocol::HYBRID)).await.unwrap();
+                acceptor.accept(stream).await.is_ok()
+            });
+            let pin = if matches { actual_pin } else { "0".repeat(64) };
+            let expected = if matches { Ok(()) } else { Err(Failure::CertificateMismatch) };
+            assert_eq!(verify_endpoint("127.0.0.1", port, &pin).await, expected);
+            assert_eq!(timeout(STEP_TIMEOUT, server).await.unwrap().unwrap(), matches);
+        });
+    }
+
+    #[test]
+    fn tls_leaf_matching_the_pin_is_accepted() {
+        check_tls_pin(true);
+    }
+
+    #[test]
+    fn tls_leaf_mismatching_the_pin_is_rejected() {
+        check_tls_pin(false);
+    }
+
+    #[test]
+    fn standard_rdp_confirm_is_rejected_before_tls() {
+        test_runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut stream = accept_request(listener).await;
+                stream.write_all(&confirm(SecurityProtocol::empty())).await.unwrap();
+                assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            });
+            assert_eq!(
+                verify_endpoint("127.0.0.1", port, &"0".repeat(64)).await,
+                Err(Failure::ProtocolRejected)
+            );
+            timeout(STEP_TIMEOUT, server).await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn silent_server_times_out_during_negotiation() {
+        test_runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut stream = accept_request(listener).await;
+                assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            });
+            assert_eq!(
+                verify_endpoint_with_timeout("127.0.0.1", port, &"0".repeat(64), Duration::from_millis(100)).await,
+                Err(Failure::ConnectTimeout)
+            );
+            timeout(STEP_TIMEOUT, server).await.unwrap().unwrap();
+        });
+    }
 
     #[test]
     fn the_request_asks_for_tls_based_security_only() {

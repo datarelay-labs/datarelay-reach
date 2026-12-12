@@ -7,6 +7,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createRdpWorkerSupervisor} from "./rdp_worker_supervisor.mjs";
 import {openRdpSession} from "./rdp_session_link.mjs";
+import {validateRdpTarget} from "./rdp_target.mjs";
 
 const fixture = fileURLToPath(new URL("./fake_worker.mjs", import.meta.url));
 const buildSha256 = "a".repeat(64);
@@ -109,3 +110,22 @@ test("the handle refuses a second subscriber, an invalid message and a send afte
   await supervisor.stop("m", "t");
   assert.throws(() => handle.send(text("late")), {code: "WORKER_CLOSED"});
 });
+
+for (const code of ["auth_required", "ADDRESS_REQUIRED", "CONNECT_FAILED", "CONNECT_TIMEOUT",
+  "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]) {
+  test(`pre-authentication worker reply ${code} reaches the session over the supervisor socket`, {timeout: 5000}, async t => {
+    const supervisor = await setup(t, `connect:${code}`);
+    const policy = {allowHosts: null, allowCidrs: ["192.0.2.0/24"]};
+    const resolve = () => ["192.0.2.9"];
+    const {target: validatedTarget} = await validateRdpTarget({
+      alias: "Desk", host: "desk.example", certificateSha256: "b".repeat(64)
+    }, {resolve, policy});
+    const {session, connection} = await openRdpSession({
+      supervisor, member: "m", target: "t", validatedTarget, resolve, policy
+    });
+    const expected = code === "auth_required" ? "AUTH_REQUIRED" : code;
+    assert.equal(await connection, expected);
+    assert.equal(session.snapshot().connectionState, expected);
+    assert.equal(session.snapshot().ready, false);
+  });
+}

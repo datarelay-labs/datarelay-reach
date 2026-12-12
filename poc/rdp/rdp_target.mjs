@@ -59,7 +59,7 @@ function isHost(value) {
       label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)));
 }
 
-export async function validateRdpTarget(record, {resolve, policy} = {}) {
+async function checkTarget(record, {resolve, policy} = {}) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return invalid("BAD_RECORD");
 
   const keys = Reflect.ownKeys(record);
@@ -103,9 +103,24 @@ export async function validateRdpTarget(record, {resolve, policy} = {}) {
     if (!Array.isArray(addresses) || addresses.length === 0) return invalid("ADDRESS_UNRESOLVED", "host");
     if (addresses.length > maxAddresses) return invalid("ADDRESS_NOT_ALLOWED", "host");
   }
+  let firstAddress;
   for (const address of addresses) {
     if (!addressAllowed(address, allowed)) return invalid("ADDRESS_NOT_ALLOWED", "host");
+    firstAddress ??= address;
   }
 
-  return {ok: true, target: {alias: alias.trim(), host, port, certificateSha256}};
+  return {ok: true, target: {alias: alias.trim(), host, port, certificateSha256}, address: firstAddress};
+}
+
+export async function validateRdpTarget(record, options) {
+  const result = await checkTarget(record, options);
+  return result.ok ? {ok: true, target: result.target} : result;
+}
+
+// Repeat the same checks at dial time and keep the selected address on the private worker channel.
+export async function prepareRdpConnect(target, options) {
+  const result = await checkTarget(target, options);
+  if (!result.ok) return {ok: false, code: result.code};
+  const {port, certificateSha256} = result.target;
+  return {ok: true, message: {type: "connect", host: result.address, port, certificateSha256}};
 }

@@ -15,6 +15,17 @@ const socket = createConnection(path, () => {
       socket.write(encodeControl({type: "status", state: "idle"}));
     }
   }
+  if (mode.startsWith("connect:")) {
+    const code = mode.slice("connect:".length);
+    const decoder = createDecoder(({kind, value}) => {
+      if (kind === "control" && value.type === "connect") {
+        socket.write(encodeControl(code === "auth_required"
+          ? {type: "status", state: code}
+          : {type: "error", code}));
+      }
+    });
+    socket.on("data", chunk => decoder.push(chunk));
+  }
   if (mode === "echo") {
     // A connected worker: announce a 4x2 framebuffer, then answer inputs in order. Text "FAIL" is answered UNKNOWN.
     const capturedAt = "2026-12-12T00:00:00.000Z";

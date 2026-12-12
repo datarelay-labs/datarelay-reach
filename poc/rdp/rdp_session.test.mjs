@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {createControlGate} from "./rdp_control_gate.mjs";
 import {createRdpSession} from "./rdp_session.mjs";
+import {validateRdpTarget} from "./rdp_target.mjs";
 
 const text = {type: "input_text", text: "SECRET-MARKER"};
 const key = {type: "input_key", action: "press", key: "KeyQ", modifiers: []};
@@ -182,4 +183,69 @@ test("snapshots and errors omit input text, key values and unknown close reasons
   assert.deepEqual(await first, {id: 1, code: "UNKNOWN", reason: "OTHER"});
   clean(await second);
   clean(session.snapshot());
+});
+
+const certificateSha256 = "a1".repeat(32);
+const targetRecord = {alias: "Desk", host: "desk.example", certificateSha256};
+const policy = {allowHosts: ["desk.example"], allowCidrs: ["192.0.2.0/24"]};
+
+test("resolves the validated name once at connection time and dials the first checked address", async () => {
+  const {session} = fixture({ready: false, send(message) {
+    assert.deepEqual(message, {type: "connect", host: "192.0.2.10", port: 3389, certificateSha256});
+    session.onWorkerMessage({type: "status", state: "auth_required"});
+  }});
+  const {target} = await validateRdpTarget(targetRecord, {policy, resolve: () => ["192.0.2.9"]});
+  let calls = 0;
+  const connection = session.connect(target, {policy, resolve(host) {
+    assert.equal(host, "desk.example");
+    calls++;
+    return ["192.0.2.10", "192.0.2.11"];
+  }});
+  assert.equal(await session.connect(target, {policy}), "CONNECT_FAILED");
+  assert.equal(await connection, "AUTH_REQUIRED");
+  assert.equal(calls, 1);
+  assert.equal(session.snapshot().connectionState, "AUTH_REQUIRED");
+  assert.doesNotMatch(JSON.stringify(session.snapshot()), /desk\.example|192\.0\.2|a1a1/);
+  assert.equal(session.snapshot().ready, false);
+});
+
+test("denies changed DNS answers even when an allowed address appears first", async () => {
+  const {target} = await validateRdpTarget(targetRecord, {policy, resolve: () => ["192.0.2.9"]});
+  const {session, sent} = fixture({ready: false});
+  assert.equal(await session.connect(target, {policy, resolve: () => ["192.0.2.9", "::ffff:127.0.0.1"]}),
+    "ADDRESS_NOT_ALLOWED");
+  assert.deepEqual(sent, []);
+  assert.equal(session.snapshot().connectionState, "ADDRESS_NOT_ALLOWED");
+});
+
+test("projects only fixed worker failure codes during pre-authentication", async () => {
+  for (const code of ["ADDRESS_REQUIRED", "CONNECT_FAILED", "CONNECT_TIMEOUT",
+    "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]) {
+    const {session} = fixture({ready: false, send() {
+      session.onWorkerMessage({type: "error", code: "SECRET-MARKER"});
+      session.onWorkerMessage({type: "error", code});
+      session.onWorkerMessage({type: "status", state: "auth_required"});
+    }});
+    assert.equal(await session.connect(targetRecord, {policy, resolve: () => ["192.0.2.9"]}), code);
+    assert.equal(session.snapshot().connectionState, code);
+  }
+});
+
+test("connection-time literals skip DNS and closure during DNS prevents a late worker send", async () => {
+  const {session, sent} = fixture({ready: false});
+  const literal = {...targetRecord, host: "192.0.2.9", port: 3390};
+  const connection = session.connect(literal, {policy, resolve: assert.fail});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [{type: "connect", host: literal.host, port: literal.port, certificateSha256}]);
+  session.onWorkerClosed("WORKER_EXITED");
+  assert.equal(await connection, "CONNECT_FAILED");
+
+  const closing = fixture({ready: false});
+  let respond;
+  const pending = closing.session.connect(targetRecord, {policy, resolve: () => new Promise(resolve => { respond = resolve; })});
+  closing.session.onWorkerClosed("STOPPED");
+  assert.equal(await pending, "CONNECT_FAILED");
+  respond(["192.0.2.9"]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(closing.sent, []);
 });

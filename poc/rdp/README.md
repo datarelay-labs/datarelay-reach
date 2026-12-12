@@ -13,15 +13,14 @@ TLS-based security, TLS with the pinned leaf certificate) and answers `status` `
 
 Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
 Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the pre-authentication `connect`): sha256
-`9e9fea252d785d92c43f3a9564b5db8b823ab85a38d2b02b44fe33e196865b86`. `connect` accepts only an IP literal (`ADDRESS_REQUIRED` for a name, so no
-DNS happens in the worker), asks for TLS-based security only, refuses any other answer with `PROTOCOL_REJECTED`, and accepts the TLS server only when
-the SHA-256 of its leaf certificate equals `certificateSha256` (checked in the validation callback and again after the handshake), otherwise
-`CERTIFICATE_MISMATCH`; `CONNECT_FAILED` and `CONNECT_TIMEOUT` (10 s per step) cover the rest. No address, name or certificate is echoed. Checked
-against the real binary over a unix socket with the Node codec (name, closed port, non-RDP server, status), and `cargo test --locked` 9/9. The
-C3 input/resize/capture behaviour without a session is unchanged.
-For the earlier C3 build, a second build from a clean copy in a different directory (same toolchain, host and `Cargo.lock`) gave the same digest (reproducibility on this host only); not yet repeated for this build.
+`914085ea37c486b7f6798b5626258443131d91bccd812fdf05baffbc4fe79589`. Checked against the real binary over a unix socket with the Node codec
+(name, closed port, non-RDP server, status). The earlier reproducible-build check (same digest from a clean copy) has not been repeated for this build.
+The worker requires an IP literal (`ADDRESS_REQUIRED`), rejects a non-TLS negotiation (`PROTOCOL_REJECTED`), and requires the configured
+leaf certificate SHA-256 (`CERTIFICATE_MISMATCH` on TLS or pin failure). TCP failures report `CONNECT_FAILED`, and each network step
+has a 10-second timeout (`CONNECT_TIMEOUT`). The Rust loopback tests use OpenSSL to generate a disposable certificate and exercise
+X.224 and TLS with matching and mismatching pins, a standard RDP confirm, and a silent peer.
 
-Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).
+Node tests: `npm test` in this directory. Worker fixtures listen on Unix sockets under a temporary directory.
 
 ## Input, resize and capture wire messages (C3)
 
@@ -94,13 +93,15 @@ dimensions, capture time, RDP source and binding scope in both storage paths.
 Run the socket-free evidence tests with
 `node --test rdp_frame_evidence.test.mjs rdp_evidence_registry.test.mjs` from this directory.
 
-`rdp_session.mjs` links the input gate to an injected worker channel with socket-free unit tests. Supervisor integration is pending.
+`rdp_session.mjs` links the input gate to an injected worker channel with socket-free unit tests.
 The wire has no input ID, so the session correlates `input_result` by send order (FIFO). A result for an input already settled as `UNKNOWN`
 is consumed in order and never reaches a newer input; a result with nothing in flight, or a malformed one, closes the session (`BAD_RESULT`).
 
 ## RDP target validation (C6)
 
-`rdp_target.mjs` validates pinned targets against the supplied address policy using a caller-provided resolver for DNS names. Connection-time revalidation is pending.
+`rdp_target.mjs` validates pinned targets against the supplied address policy using a caller-provided resolver for DNS names.
+At connect time it resolves a name once again and checks every answer against the same policy. The session sends the first checked address,
+port, and leaf pin over the private worker channel. A literal address is checked without a DNS lookup.
 
 | Code | Condition |
 | --- | --- |
@@ -122,3 +123,6 @@ The supervisor handle now offers `subscribe(listener)` and `send(message)`. One 
 worker sends before anyone subscribes wait in a backlog of at most 8 frames and 16 MiB, and a worker that exceeds it is closed (`BAD_FRAME`). `send`
 accepts only the closed control vocabulary. `rdp_session_link.mjs` joins one handle to one session: results and frame sizes go into the gate, raw
 pixels go to `onFrame`, and the worker's closure closes the session. The Rust worker answers input without an RDP session by refusing it.
+Pass the normalized `validatedTarget` from `validateRdpTarget` with the current `policy` and injected `resolve` to start pre-authentication
+when opening the session. The returned `connection` promise and `session.snapshot().connectionState` report `AUTH_REQUIRED` or a fixed
+failure code without the target name, address, or pin. At `AUTH_REQUIRED` the worker has verified the endpoint and dropped the TLS stream.
