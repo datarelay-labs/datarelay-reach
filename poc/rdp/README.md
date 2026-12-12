@@ -16,3 +16,19 @@ Whether two builds in different directories give the same digest has not been ch
 not a reproducibility claim.
 
 Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).
+
+## Framebuffer evidence (NR3-A)
+
+`rdp_frame_evidence.mjs` accepts packed, top-down 8-bit pixels as a Buffer or
+Uint8Array. The current worker has no framebuffer output to establish a channel
+order, so callers pass the order from the IronRDP frame producer explicitly as
+`rgba` or `bgra`. PNG stores RGBA. For BGRA input, encoding swaps red and blue
+into PNG channel order and copies green and alpha unchanged. The encoder allows
+up to 3840 pixels per axis and 3840 × 2160 total pixels.
+
+`describeFrame` uses the browser capture fields `mime_type` and `captured_at`
+(ISO 8601) and adds `source: "rdp"`. The binding-scoped Artifact store owns
+session association when the PNG is registered.
+
+Run the socket-free evidence tests with `node --test rdp_frame_evidence.test.mjs`
+from this directory.
