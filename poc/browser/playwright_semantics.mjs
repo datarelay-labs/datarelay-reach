@@ -219,11 +219,21 @@ function viewportControlSelectors(_root,{selector,credentials,scanLimit,targetLi
    }
    return indices.get(node);
  }
+ // A clickable element without a role (a div with a pointer cursor that a script wired) is a candidate as well, but only the
+ // outermost one on the screen: the cursor is inherited, so its text and children would otherwise each become a target.
+ function pointerTarget(node){
+   const box=node.getBoundingClientRect();
+   if(box.width<=0||box.height<=0||box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0)return false;
+   if(getComputedStyle(node).cursor!=="pointer")return false;
+   const parent=node.parentElement;
+   return !parent||getComputedStyle(parent).cursor!=="pointer";
+ }
  const selectors=[];
  for(let i=0;i<scanLimit&&selectors.length<targetLimit&&performance.now()<until;i++){
    const node=walker.nextNode();
    if(!node)break;
-   if(!node.matches(selector)||node.closest(credentials))continue;
+   if(!node.matches(selector)&&!pointerTarget(node))continue;
+   if(node.closest(credentials))continue;
    const box=node.getBoundingClientRect();
    if(box.width<=0||box.height<=0||box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0)continue;
    if(!node.checkVisibility({visibilityProperty:true}))continue;

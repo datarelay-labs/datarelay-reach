@@ -560,6 +560,32 @@ test("a restore whose hand-back is refused names the hand-back step",async()=>{
  }
 });
 
+test("a restore of a registered generic site names the generic hand-back step, and a throw closes the binding",async()=>{
+ // A generic site has no identity proof, so its hand-back reports one fixed word for every throw after the revocation.
+ // The words for the DP steps (identity, recovery, recheck) must never appear here.
+ const cases=[
+  [{revokeHuman:async()=>false},"revoke_refused"],
+  [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
+  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_error"]
+ ];
+ for(const [override,reason] of cases){
+  const page=new EventEmitter();
+  page.url=()=>origin;
+  page.evaluate=async()=>true;
+  page.locator=()=>({count:async()=>0,evaluateAll:async()=>0});
+  page.waitForLoadState=async()=>{};
+  let closed=0;
+  const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,policyProfile:"universal",effectGate:createEffectGate(),
+   revokeHuman:async()=>true,closeBrowser:async()=>{closed++;},loginTtlMs:30000,sessionTtlMs:30000,...override});
+  try{
+   assert.equal(await binding.restoreSession(),false,reason);
+   assert.equal(binding.restoreFailure(),reason);
+   assert.equal(binding.browserControlAvailable(),false,"a failed restore leaves no usable browser");
+   assert.ok(closed>=1,"a failed restore closes the browser");
+  }finally{await binding.dispose();}
+ }
+});
+
 test("restored DP session keeps human control when the initial identity proof fails",async()=>{
  let revocations=0,proofs=0,ready=false;
  const identity={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
