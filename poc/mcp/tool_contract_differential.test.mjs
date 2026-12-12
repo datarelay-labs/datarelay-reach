@@ -8,11 +8,9 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {AjvJsonSchemaValidator} from "@modelcontextprotocol/sdk/validation/ajv";
 import {createBrowserNavigation} from "../browser/playwright_navigation.mjs";
-import {dpBrowserSurfaces} from "../browser/dp_browser_surfaces.mjs";
 import {createEffectGate} from "../browser/effect_gate.mjs";
 import {createSessionArtifacts} from "../browser/session_artifacts.mjs";
 import {browserTools} from "./browser_tools.mjs";
-import {browserTools as reviewedTools} from "./dp_browser_tools.mjs";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
 
@@ -267,20 +265,18 @@ function witness(input) {
 // D5_MEASUREMENT prints the input witnesses and verdicts for review.
 const known = Object.freeze({});
 
-// These destinations depend on the fixture's approved origin or reviewed route
-// set. They remain subject to the runtime policy and are outside the schema corpus.
+// This destination depends on the fixture's approved origin. It remains subject to the
+// runtime policy and is outside the schema corpus.
 const navigationPolicyProbes = [
-  {profiles: ["universal"], target: {surface: "page", url: "https://foreign.invalid/"}},
-  {profiles: ["reviewed"], target: {surface: "page", path: "/".padEnd(512, "a")}},
-  {profiles: ["reviewed"], target: {surface: "page", path: "/".padEnd(513, "a")}}
+  {target: {surface: "page", url: "https://foreign.invalid/"}}
 ];
-function isNavigationPolicyProbe(profile, operation, input) {
+function isNavigationPolicyProbe(operation, input) {
   const addresses = (op, args) => op === "navigate" ? [args] : op === "ready" ? [args?.target] : [];
   const targets = operation === "batch" && Array.isArray(input?.steps)
     ? input.steps.flatMap(step => [...addresses(step?.op, step?.args), step?.expect])
     : addresses(operation, input);
   return targets.some(target => navigationPolicyProbes.some(probe =>
-    probe.profiles.includes(profile) && JSON.stringify(witness(target)) === JSON.stringify(witness(probe.target))));
+    JSON.stringify(witness(target)) === JSON.stringify(witness(probe.target))));
 }
 
 test("browser input schema and navigation validator match the measured differential", async t => {
@@ -293,21 +289,15 @@ test("browser input schema and navigation validator match the measured different
   const ajv = new AjvJsonSchemaValidator();
   const mismatches = {};
   const counts = {};
-  const shared = new Set(browserTools.map(tool => tool.name));
-  for (const [profile, tools] of [
-    ["universal", browserTools],
-    ["reviewed", reviewedTools.filter(tool => shared.has(tool.name))]
-  ]) {
+  // One Browser schema serves every site: the same tools and validators apply to any registered or public web service.
+  const profile = "browser";
+  {
     // Stop at the authorization boundary, after synchronous input checks and
     // before rendering, navigation, wait timers, or semantic reference lookup.
     let pageTouches = 0;
     const ui = createBrowserNavigation({url() { pageTouches++; return origin + "/"; }}, origin,
-      async () => ({authenticated: false}), {
-        policyProfile: profile, effectGate: createEffectGate(),
-        approvedPage: path => profile === "universal" || path === "/",
-        ...(profile === "reviewed" ? {product: dpBrowserSurfaces, readVisibleObject: assert.fail} : {artifacts, transfer: {}})
-      });
-    for (const {name, operation, inputSchema} of tools) {
+      async () => ({authenticated: false}), {effectGate: createEffectGate(), artifacts, transfer: {}});
+    for (const {name, operation, inputSchema} of browserTools) {
       const key = profile + "/" + name;
       const validate = ajv.getValidator(inputSchema);
       const cases = [...new Map(examples(operation, inputSchema).map(input =>
@@ -317,7 +307,7 @@ test("browser input schema and navigation validator match the measured different
         // MCP dispatch maps an empty argument object to snapshot(). Raw null
         // is a direct-UI default, so it is outside this wire-level corpus.
         if (operation === "snapshot" && input === null) continue;
-        if (isNavigationPolicyProbe(profile, operation, input)) continue;
+        if (isNavigationPolicyProbe(operation, input)) continue;
         const schemaValid = validate(input).valid;
         counts[key][schemaValid ? "valid" : "invalid"]++;
         const result = operation === "snapshot" && object(input) && !Object.keys(input).length
@@ -347,19 +337,9 @@ const baseNames = [
 ];
 const siteNames = ["site_list", "site_add", "site_update", "site_remove", "site_login", "site_close", "site_request_control"];
 const artifactNames = ["logout", "artifact_fetch", "artifact_view"];
-const reviewedPrimaryNames = [
-  "auth_status", "authenticate", "logout", "artifact_fetch", "artifact_view",
-  "browser_snapshot", "browser_observe", "browser_inspect_ref", "browser_act_ref",
-  "browser_navigate", "browser_ready", "browser_inspect_object", "browser_search_events",
-  "browser_count_events", "browser_preview_query", "browser_preview", "browser_post_install_audit",
-  "browser_click", "browser_select", "browser_hover", "browser_wait", "browser_fill", "browser_search",
-  "browser_keypress", "browser_scroll", "browser_capture", "browser_batch", "browser_act_point", "browser_dialog",
-  "artifact_list", "file_put", ...siteNames
-];
-
 function stubBinding(tools) {
   return {
-    policyProfile: "universal", browserControlAvailable: () => true,
+    browserControlAvailable: () => true,
     ui: Object.fromEntries(tools.map(({operation}) => [operation, () => ({status: "OK"})])),
     readArtifact: () => ({status: "ARTIFACT_UNAVAILABLE"}), dispose() {}
   };
@@ -382,8 +362,8 @@ const callBody = async (client, name, args = {}) =>
 
 test("tools/list advertises the measured contracts across six workspace states", async t => {
   const generic = {site_id: id, alias: "generic", kind: "generic", origin};
-  const dp = {site_id: "00000000-0000-4000-8000-000000000002", alias: "reviewed",
-    kind: "dp", generic: false, origin: "https://reviewed.invalid"};
+  const dp = {site_id: "00000000-0000-4000-8000-000000000002", alias: "registered",
+    kind: "dp", generic: false, origin: "https://registered.invalid"};
   const records = [];
   const workspace = createBrowserWorkspace({
     owner: "owner", member: "member", resource: "https://service.invalid/mcp",
@@ -411,7 +391,7 @@ test("tools/list advertises the measured contracts across six workspace states",
     states[label] = {tools, digest: event.digest, toolDigests: event.tools};
   }
 
-  const options = {workspace, policyProfile: "universal", browserControlAvailable: () => false};
+  const options = {workspace, browserControlAvailable: () => false};
   const initial = await connect(t, options);
   assert.equal(workspace.publicContext.status().state, "idle");
   await measure("1. New connection", initial);
@@ -451,36 +431,30 @@ test("tools/list advertises the measured contracts across six workspace states",
   assert.deepEqual(afterDpSignIn, midSession);
   assert.equal(await workspace.registered.close(dp.site_id), true);
 
-  // The reviewed primary is selected at server construction, as in the PC3 fixture.
-  const reviewed = stubBinding(reviewedTools);
-  const primarySite = workspace.addPrimary(dp, Promise.resolve(reviewed), null, "ai");
-  const adapter = {
-    tools: [{name: "auth_status", description: "Read native authentication state",
-      inputSchema: {type: "object", properties: {}, additionalProperties: false}}],
-    reviewedBrowserTools: reviewedTools,
-    createReadGateway: () => ({close() {}, state: () => "ACTIVE"})
-  };
-  const reviewedOptions = {workspace, primarySite, policyProfile: "reviewed", browserUi: reviewed.ui,
-    readArtifact: reviewed.readArtifact, initiallyAuthenticated: true, logoutCurrent() {}};
+  // A registered primary site is served by the same Browser schema as any other site.
+  const primary = stubBinding(browserTools);
+  const primarySite = workspace.addPrimary(dp, Promise.resolve(primary), null, "ai");
+  const primaryOptions = {workspace, primarySite, browserControlAvailable: () => true, browserUi: primary.ui,
+    readArtifact: primary.readArtifact, initiallyAuthenticated: true, logoutCurrent() {}};
   await initial.stop();
-  const beforeReconnect = await connect(t, reviewedOptions, adapter);
+  const beforeReconnect = await connect(t, primaryOptions);
   assert.equal(workspace.registered.status(dp.site_id).auth_state, "ready");
   assert.equal(workspace.publicContext.status().state, "ready");
-  await measure("5. Reviewed DP primary plus public", beforeReconnect);
+  await measure("5. Registered primary plus public", beforeReconnect);
 
   await beforeReconnect.stop();
-  const replacement = await connect(t, reviewedOptions, adapter);
+  const replacement = await connect(t, primaryOptions);
   await measure("6. Same-owner in-memory reconnect", replacement);
   if (process.env.D5_MEASUREMENT) t.diagnostic(JSON.stringify({states,
     midSession: {afterSiteAdd: midSession.length, afterSignIn: afterDpSignIn.length}}));
-  assert.deepEqual(Object.values(states).map(state => state.tools.map(tool => tool.name)), [
+  assert.deepEqual(Object.values(states).map((state, index) => index < 4 ? state.tools.map(tool => tool.name) : state.tools.map(tool => tool.name).sort()), [
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames],
-    reviewedPrimaryNames,
-    reviewedPrimaryNames
-  ]);
+    [...baseNames, ...artifactNames, ...siteNames],
+    [...baseNames, ...artifactNames, ...siteNames]
+  ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
   const stable = Object.values(states);
   for (const state of stable.slice(1, 4)) assert.deepEqual(state, stable[0]);
   assert.deepEqual(stable[5], stable[4]);
@@ -499,10 +473,10 @@ test("artifact_fetch and browser_preview expose the measured response shapes", a
     }
   };
   const ui = createBrowserNavigation(page, origin, async () => ({authenticated: true}), {
-    policyProfile: "universal", effectGate: createEffectGate(), captureAllowed: () => true, artifacts: {}
+    effectGate: createEffectGate(), captureAllowed: () => true, artifacts: {}
   });
   let size = 16;
-  const {client} = await connect(t, {browserUi: ui, policyProfile: "universal", browserControlAvailable: () => true,
+  const {client} = await connect(t, {browserUi: ui, browserControlAvailable: () => true,
     readArtifact: async () => {
       const bytes = Buffer.alloc(size, 42);
       return {status: "OK", data: {bytes, metadata: {id, bytes: size, mime_type: "image/png", sha256: hash(bytes)}}};
@@ -536,12 +510,12 @@ test("a concurrent artifact_fetch that finds the store reading says it is busy, 
     screenshot: async () => Buffer.from(pixels)
   };
   const ui = createBrowserNavigation(page, origin, async () => ({authenticated: true}), {
-    policyProfile: "universal", effectGate: createEffectGate(), captureAllowed: () => true, artifacts: {}
+    effectGate: createEffectGate(), captureAllowed: () => true, artifacts: {}
   });
   // The artifact store answers one read at a time per binding; a read that arrives meanwhile gets BROWSER_BUSY.
   let reading = false, release;
   const gate = new Promise(resolve => { release = resolve; });
-  const {client} = await connect(t, {browserUi: ui, policyProfile: "universal", browserControlAvailable: () => true,
+  const {client} = await connect(t, {browserUi: ui, browserControlAvailable: () => true,
     readArtifact: async () => {
       if (reading) return {status: "BROWSER_BUSY"};
       reading = true;

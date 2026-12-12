@@ -7,8 +7,7 @@ import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {createHash,X509Certificate} from "node:crypto";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
-import {reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
-import {allowPlaywrightRequest,reviewedInitializationRead} from "./playwright_policy.mjs";
+import {allowPlaywrightRequest} from "./playwright_policy.mjs";
 
 test("direct Playwright opens one pinned private page for the trusted login channel",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
@@ -40,7 +39,7 @@ test("direct Playwright opens one pinned private page for the trusted login chan
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:5000,sessionTtlMs:5000,
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",native:true,loginTtlMs:5000,sessionTtlMs:5000,
      allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/login","/login-ready.js"].includes(url.pathname),
      onDiagnostic:event=>diagnostics.push(event),
      attachHuman:async input=>{
@@ -78,11 +77,10 @@ test("direct Playwright opens one pinned private page for the trusted login chan
  }
 });
 
-test("G04 real Chromium binding recovers a denied initialization once before AI hand-back",{timeout:30000},async()=>{
+test("G04 real Chromium Native API carrier refuses requests outside its API contract before and after AI hand-back",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const build="synthetic-init-recovery-build",digest=createHash("sha256").update(build).digest("hex");
- let loggedIn=false,identityAvailable=false,logins=0,documents=0,reads=0,mutations=0,revoked=false;
- const generic={scripts:0,reads:0,posts:0,unexpected:0};
+ const build="synthetic-carrier-build",digest=createHash("sha256").update(build).digest("hex");
+ let loggedIn=false,identityAvailable=false,logins=0,mutations=0,pages=0,revoked=false;
  const server=https.createServer({key,cert},(req,res)=>{
    const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
    if(req.url==="/")return res.writeHead(302,{location:"/login"}).end();
@@ -95,17 +93,8 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
      return json({data:{name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"}});
    }
    if(req.url==="/api/auth/logout"&&req.method==="POST"){loggedIn=false;return json({});}
-   if(req.url==="/home"&&loggedIn){
-     documents++;
-     return res.writeHead(200,{"content-type":"text/html"}).end(`<main><h1 id="chart">Loading</h1></main>
-      <script>window.loadChart=async()=>{const r=await fetch("/api/dashboard/chart-data",{method:"POST",headers:{"Content-Type":"application/json"},body:'{"chart":"fixture"}'});if(r.ok)document.querySelector("#chart").textContent="Chart "+(await r.json()).value;return r.status;};${documents>1?'window.loadChart();':''}</script>`);
-   }
-   if(req.url==="/api/dashboard/chart-data"&&req.method==="POST"&&loggedIn){reads++;return json({value:42});}
    if(req.url==="/api/unreviewed-effect"){mutations++;return json({});}
-   if(req.url==="/dynamic/module-r2.bin"){generic.scripts++;return res.writeHead(200,{"content-type":"application/javascript"}).end("window.genericLoaded=true;");}
-   if(req.url==="/generic/data?cust_id=tenant-fixture"){generic.reads++;return json({value:7});}
-   if(req.url==="/generic/query"&&req.method==="POST"){generic.posts++;return json({value:8});}
-   if(req.url?.startsWith("/generic/")){generic.unexpected++;return json({});}
+   if(req.url==="/home"&&loggedIn){pages++;return res.writeHead(200,{"content-type":"text/html"}).end("<main>Home</main>");}
    return res.writeHead(403).end("{}");
  });
  let binding,page,human;
@@ -113,15 +102,8 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   const hash=value=>createHash("sha256").update(value).digest("hex");
-   const contracts=reviewedBrowserReads([{id:"ordinary-fixture",origin,pin:"sha256//"+pin,build_sha256:buildDigest,activation:"ordinary",
-     reads:[{method:"GET",path:"/home",destination:"document"},
-       {method:"GET",path:"/dynamic/module-r2.bin",destination:"script"},
-       {method:"GET",path:"/generic/data",destination:"empty",query:"native_cust_id"},
-       {method:"POST",path:"/generic/query",destination:"empty",content_type:"application/json",
-        body_sha256:hash('{"query":"fixture"}'),tenant_sha256:hash("tenant-fixture")}]}]);
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"fixture",loginTtlMs:15000,sessionTtlMs:15000,reviewedReads:contracts,
-     allowRequest:allowPlaywrightRequest,initializationRead:reviewedInitializationRead,onDiagnostic:e=>events.push(e),
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"fixture",native:true,loginTtlMs:15000,sessionTtlMs:15000,
+     allowRequest:allowPlaywrightRequest,onDiagnostic:e=>events.push(e),
      attachHuman:async info=>{
        human=info;page=info.page;
        // Test-only synthetic build substitution, as in the service fixture.
@@ -131,52 +113,20 @@ test("G04 real Chromium binding recovers a denied initialization once before AI 
      }});
    assert.equal(await page.evaluate(()=>fetch("/local/login/callback",{method:"POST"}).then(r=>r.status)),204);
    assert.equal(await human.ready(),false);
-   await page.goto(origin+"/home");
-   assert.equal(await page.evaluate(()=>window.loadChart()),403);
-   assert.equal(await page.locator("#chart").textContent(),"Loading");
    assert.equal(await page.evaluate(()=>fetch("/api/unreviewed-effect",{method:"POST"}).then(r=>r.status)),403);
    identityAvailable=true;
    assert.equal(await human.ready(),true);
-   const genericReads=()=>page.evaluate(async()=>{
-     const data=await fetch("/generic/data?cust_id=tenant-fixture");
-     const foreign=await fetch("/generic/data?cust_id=foreign");
-     const post=body=>fetch("/generic/query",{method:"POST",headers:{"Content-Type":"application/json"},body});
-     const query=await post('{"query":"fixture"}');
-     const other=await post('{"query":"foreign"}');
-     const script=await new Promise(resolve=>{
-       const element=document.createElement("script");element.src="/dynamic/module-r2.bin";
-       element.onload=()=>resolve(window.genericLoaded===true);element.onerror=()=>resolve(false);
-       document.head.append(element);
-     });
-     return [data.status,foreign.status,query.status,other.status,script];
-   });
-   assert.deepEqual(await genericReads(),[200,403,200,403,true]);
-   assert.deepEqual(generic,{scripts:1,reads:1,posts:1,unexpected:0});
+   assert.equal(await page.evaluate(()=>fetch("/api/unreviewed-effect",{method:"POST"}).then(r=>r.status)),403);
    assert.equal(await human.returnControl(),true);
    assert.equal(revoked,true);
-   await page.getByRole("heading",{name:"Chart 42"}).waitFor({timeout:5000});
-   const ready=await binding.ui.ready({target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Chart 42"}],wait_ms:1000});
-   assert.equal(ready.data.state,"READY");
-   assert.equal(ready.data.initialization_recovery,"REFRESHED");
-   assert.deepEqual(await genericReads(),[200,403,200,403,true]);
-   assert.deepEqual(generic,{scripts:2,reads:2,posts:2,unexpected:0});
-   // Reading readiness drains recent failures. A repeated denial must still
-   // be visible even though the journal intentionally deduplicates it.
-   const pending={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Missing fixture witness"}],wait_ms:0};
-   await binding.ui.ready(pending);
+   // The carrier has no Browser UI: after hand-back the AI side can only use the admitted API reads.
+   assert.equal(Object.hasOwn(binding.ui,"navigate"),false);
+   assert.equal(Object.hasOwn(binding.ui,"snapshot"),false);
    for(let i=0;i<2;i++){
      assert.equal(await page.evaluate(()=>fetch("/api/unreviewed-effect",{method:"POST"}).then(r=>r.status)),403);
-     const incomplete=await binding.ui.ready(pending);
-     assert.notEqual(incomplete.data.state,"READY");
-     assert.ok(incomplete.data.request_failures?.some(e=>e.mode==="AI"&&e.source==="policy"&&e.status===403));
-     const denied=incomplete.data.blocked.find(e=>e.method==="POST");
-     assert.ok(denied);
-     assert.ok(events.some(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.path===denied.path));
    }
-   assert.equal(events.filter(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.category==="effect"&&e.status===403&&e.path.startsWith("route:")).length,2);
-   assert.equal(await human.returnControl(),true);
-   assert.deepEqual([documents,logins,reads,mutations],[2,1,1,0]);
-   assert.ok(events.some(e=>e.kind==="browser_request"&&e.source==="policy"&&e.mode==="HUMAN_AUTHENTICATED"&&e.status===403));
+   assert.ok(events.some(e=>e.kind==="browser_request"&&e.mode==="AI"&&e.source==="policy"&&e.status===403));
+   assert.deepEqual([logins,mutations,pages],[1,0,0]);
  }finally{
    await binding?.dispose();
    server.closeAllConnections();
@@ -198,7 +148,7 @@ test("G01 real Chromium reports same-origin login script HTTP 522 separately fro
  try{
    await new Promise(r=>server.listen(0,"127.0.0.1",r));
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:8000,sessionTtlMs:8000,
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",native:true,loginTtlMs:8000,sessionTtlMs:8000,
      allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/fixture-boot.js"].includes(url.pathname),
      loginRetryDelays:[100,100,100],
      onDiagnostic:e=>events.push(e),attachHuman:async info=>{human=info;return {revoke:async()=>{returns++;return false;},close:async()=>{}};}});
@@ -234,7 +184,7 @@ test("G01 login page recovers from a transient script HTTP 522 by reloading, wit
  try{
    await new Promise(r=>server.listen(0,"127.0.0.1",r));
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:15000,
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",native:true,loginTtlMs:15000,sessionTtlMs:15000,
      loginRetryDelays:[100,100,100],
      allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&["/","/fixture-boot.js"].includes(url.pathname),
      attachHuman:async info=>{human=info;return {revoke:async()=>false,close:async()=>{}};}});
@@ -247,9 +197,9 @@ test("G01 login page recovers from a transient script HTTP 522 by reloading, wit
  }
 });
 
-// Rev18 Universal Browser Core: with the universal profile the relay adds no path/method rule and the target's own
-// response (here a 403 with its own body) reaches the page unchanged. The reviewed profile is the contrast.
-async function relayProfile(policyProfile){
+// Rev18 Universal Browser Core: the relay adds no path/method rule and the target's own response (here a 403 with its own
+// body) reaches the page unchanged. The Native API carrier is the contrast: it refuses requests outside its API contract.
+async function relayBinding(options){
  const {key,cert,pin}=await createRelayCertificate();
  const seen=[];
  const server=https.createServer({key,cert},(req,res)=>{
@@ -265,9 +215,9 @@ async function relayProfile(policyProfile){
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:5000,sessionTtlMs:5000,policyProfile,
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",loginTtlMs:5000,sessionTtlMs:5000,
      allowRequest:({url,method,mode})=>mode==="HUMAN"&&method==="GET"&&url.pathname==="/",
-     attachHuman:async input=>{page=input.page;return {revoke:async()=>false,close:async()=>{}};}});
+     attachHuman:async input=>{page=input.page;return {revoke:async()=>false,close:async()=>{}};},...options});
    await page.waitForLoadState("domcontentloaded");
    const results=await page.evaluate(async()=>{
      const out=[];
@@ -284,23 +234,23 @@ async function relayProfile(policyProfile){
  }
 }
 
-test("universal profile passes unregistered requests and returns the target's denial unchanged",{timeout:30000},async()=>{
- const {results,seen}=await relayProfile("universal");
+test("the Universal Browser passes unregistered requests and returns the target's denial unchanged",{timeout:30000},async()=>{
+ const {results,seen}=await relayBinding({generic:true});
  assert.deepEqual(results,[[200,'{"ok":true}'],[200,"saved"],[403,'{"error":"native denial"}']]);
  assert.deepEqual(seen,["GET /api/unlisted/data","POST /api/unlisted/save","GET /api/forbidden"]);
 });
 
-test("reviewed profile (adapter regression) still refuses unregistered requests before they reach the target",{timeout:30000},async()=>{
- const {results,seen}=await relayProfile("reviewed");
+test("the Native API carrier (adapter regression) still refuses unregistered requests before they reach the target",{timeout:30000},async()=>{
+ const {results,seen}=await relayBinding({account:"synthetic",native:true});
  assert.deepEqual(results.map(item=>item[0]),[403,403,403]);
  assert.deepEqual(results.map(item=>item[1]),["","",""]);
  assert.deepEqual(seen,[]);
 });
 
-test("an unknown policy profile is refused",async()=>{
+test("a binding that is neither the Universal Browser nor a Native API carrier is refused",async()=>{
  const {pin}=await createRelayCertificate();
  await assert.rejects(()=>openPlaywrightBinding({origin:"https://127.0.0.1:1",pin:"sha256//"+pin,account:"a",loginTtlMs:1000,sessionTtlMs:1000,
-   policyProfile:"allow-all",allowRequest:()=>false,attachHuman:async()=>({})}),/configuration required/);
+   allowRequest:()=>false,attachHuman:async()=>({})}),/configuration required/);
 });
 
 test("D2 universal binding disposal after Chromium SIGKILL is clean and idempotent",{timeout:30000},async()=>{
@@ -310,7 +260,7 @@ test("D2 universal binding disposal after Chromium SIGKILL is clean and idempote
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    binding=await openPlaywrightBinding({origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,
-     connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",allowRequest:()=>false,
+     connectAddress:"127.0.0.1",generic:true,allowRequest:()=>false,
      loginTtlMs:15000,sessionTtlMs:15000,attachHuman:async()=>({revoke:async()=>false,close:async()=>{}})});
    const profiles=await readdir("/dev/shm");
    const processes=await Promise.all((await readdir("/proc")).filter(name=>/^\d+$/u.test(name)).map(async pid=>{

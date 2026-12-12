@@ -14,7 +14,7 @@ const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
 // can cause is judged by the request boundary (effect gate / adapter policy), never by the control's label.
-const genericRefActions=new Set([...universalRefActions,"request_upload","upload","request_effect","execute_effect"]);
+const genericRefActions=new Set([...universalRefActions,"upload"]);
 function validPress({key,modifiers=[]}){
   if(!Array.isArray(modifiers)||modifiers.length>3||new Set(modifiers).size!==modifiers.length||
      !Array.from(modifiers).every(modifier=>refPressModifiers.includes(modifier)))return false;
@@ -104,12 +104,10 @@ const validPointAction=input=>universalPointActions.includes(input?.kind)&&
   exact(input,["kind","revision","x","y",...(input.kind==="drag"?["to"]:[])])&&
   opaque(input.revision)&&pointCoordinates(input)&&
   (input.kind!=="drag"||exact(input.to,["x","y"])&&pointCoordinates(input.to));
-// An approved document addressed without a product-specific surface name. An explicit path must be reviewed.
+// A page of the approved site, addressed by an absolute-path or the current document.
 const pagePath=/^\/[^\s#\\]{0,512}$/u;
 const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&input.surface==="page"&&
   (exact(input,["surface"])||(exact(input,["surface","path"])&&typeof input.path==="string"&&pagePath.test(input.path)&&!input.path.startsWith("//")));
-const validObserve=input=>exact(input,["view",...(Object.hasOwn(input??{},"since")?["since"]:[])])&&
-  ["compact","interactive"].includes(input.view)&&(!Object.hasOwn(input,"since")||opaque(input.since));
 const index=value=>Number.isSafeInteger(value)&&value>=0;
 const observeFields={
   compact:{since:opaque,cursor:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
@@ -152,46 +150,31 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,readVisibleObject=null,effectGate=null,requestFailures=()=>[],initializationRecovery=()=>"SKIPPED",product=null,approvedPage=()=>false,approvedFrame=null,approvedFrameCapture=null,downloadBrowserLink=null,downloadBrowserOriginal=null,requestBrowserUpload=null,executeBrowserUpload=null,reviewedEffects=null,requestBrowserEffect=null,executeBrowserEffect=null,openedPages=null,policyProfile="reviewed",siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
-  const universal=policyProfile==="universal";
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
-  const reviewedProduct=!universal&&!!product;
-  const unsupportedAction=()=>({status:universal?"INVALID_INPUT":"EFFECT_NOT_REVIEWED"});
-  if(!product&&!effectGate)throw Error("Generic browser effect gate required");
-  const controls=product?.controls??{};
-  // The generic interface may also address a canonical, already reviewed
-  // product route. Resolve the adapter's existing contract instead of requiring
-  // the client to translate a discovered URL into a product-specific tool target.
-  function genericPathAllowed(path){
-    if(!product||approvedPage(path))return true;
-    try{
-      const url=new URL(path,origin);
-      if(!siteMatcher.contains(url)||url.hash||url.pathname+url.search!==path)return false;
-      const reviewed=product.reviewedLink?.(path,url.href,origin,origin);
-      return !!reviewed&&product.navigationTarget(reviewed)===path;
-    }catch{return false;}
-  }
-  const genericPath=input=>pageTarget(input)&&typeof input.path==="string"&&genericPathAllowed(input.path)?input.path:null;
+  const unsupportedAction=()=>({status:"INVALID_INPUT"});
+  if(!effectGate)throw Error("Generic browser effect gate required");
+  const genericPath=input=>pageTarget(input)&&typeof input.path==="string"?input.path:null;
   function absoluteTarget(input){
     if(publicContext)return exact(input,["surface","url"])&&input.surface==="page"&&input.url?.length<=2048?publicWebUrl(input.url)?.href:null;
-    if(!universal||!exact(input,["surface","url"])||input.surface!=="page"||typeof input.url!=="string"||
+    if(!exact(input,["surface","url"])||input.surface!=="page"||typeof input.url!=="string"||
        input.url.length>2048||/[\s#\\]/u.test(input.url))return null;
     try{
       const url=new URL(input.url);
       return url.protocol==="https:"&&siteMatcher.contains(url)?url.href:null;
     }catch{return null;}
   }
-  const navigationTarget=input=>publicContext?absoluteTarget(input):product?.navigationTarget(input)??genericPath(input)??absoluteTarget(input);
-  const isTarget=input=>!!navigationTarget(input)||pageTarget(input)&&(!product||input.path===undefined);
+  const navigationTarget=input=>publicContext?absoluteTarget(input):genericPath(input)??absoluteTarget(input);
+  const isTarget=input=>!!navigationTarget(input)||pageTarget(input);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
-    (Object.hasOwn(input,"control")?Object.hasOwn(controls,input.control):opaque(input.revision)&&opaque(input.ref)));
-  const validProfileAction=input=>universal&&input?.kind==="upload"?
+    (!Object.hasOwn(input,"control")&&opaque(input.revision)&&opaque(input.ref)));
+  const validProfileAction=input=>input?.kind==="upload"?
     exact(input,["kind","revision","ref","file_ids",...(Object.hasOwn(input,"drop")?["drop"]:[])])&&
       (!Object.hasOwn(input,"drop")||input.drop===true)&&opaque(input.revision)&&opaque(input.ref)&&
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
-    validAction(input)&&(universal?universalRefActions.includes(input.kind):!complexRefActions.has(input.kind));
-  const validateObserve=universal?validUniversalObserve:validObserve;
+    validAction(input)&&universalRefActions.includes(input.kind);
+  const validateObserve=validUniversalObserve;
   const validBoundAction=input=>{
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"target")||!validBoundTarget(input.target))return false;
     const {target,...rest}=input;
@@ -200,7 +183,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       validAction({...rest,revision:boundPlaceholder,ref:boundPlaceholder});
   };
   const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPointAction,act_target:validBoundAction,
-    observe:validateObserve,capture:validBrowserCapture,inspect_object:product?.validObject};
+    observe:validateObserve,capture:validBrowserCapture};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
     throw Error("Invalid loginDominanceK");
@@ -214,7 +197,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function mainDocumentResponse(url){
     return url===undefined?{sequence:responseSequence}:documentResponses.get(documentAddress(url));
   }
-  if(universal)page.on?.("response",response=>{
+  page.on?.("response",response=>{
     try{
       const request=response.request();
       if(request.isNavigationRequest()&&request.resourceType()==="document"&&request.frame()===page.mainFrame()){
@@ -229,13 +212,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{/* Playwright may not have a frame for an early navigation request. */}
   });
   const mainStatus=()=>mainDocumentStatus;
-  const semantics=createSemanticObserver(page,approvedFrame,universal,!!transfer,
+  const semantics=createSemanticObserver(page,!!transfer,
     {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
   const tracker=typeof page.on==="function"?createOutcomeTracker(page,{mainDocumentResponse}):null;
+  // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
+  let expectNewPage=false;
   if(tracker)page.once?.("close",tracker.dispose);
-  const protectedView=()=>protectedBrowserView(page,{approvedFrame,universal});
+  const protectedView=()=>protectedBrowserView(page);
   async function nativeSignIn(){
-    const {loginPage,denial}=await protectedBrowserView(page,{approvedFrame,universal,loginDominanceK,mainStatus,
+    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,
       overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
     return denial??(loginPage?publicContext?{status:"AUTH_REQUIRED",reason:"site_registration_required"}:{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
@@ -245,13 +230,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     effectGate?.drainBlocked?.();
     requestFailures();
   }
-  // The generic core observes in-scope pages. A product may require a reviewed surface before exposing data.
+  // The Browser observes every page of the approved site.
   function scope(){
     const url=new URL(page.url());
     if(!siteMatcher.contains(url)||publicContext&&registeredOrigin(url.origin))return null;
-    const described=product?.describeSurface(url);
-    if(described)return described;
-    return !product||approvedPage(url.pathname+url.search)?{surface:"page"}:null;
+    return {surface:"page"};
   }
   const location=()=>scope()?.surface??null;
   // Two addresses name the same document when only the order of the query parameters differs.
@@ -266,15 +249,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const shown=scope();
     if(!shown)return false;
     if(target.surface==="page"){
-      // An unspecified generic page means the currently authorized document.
-      // An explicit path still requires the exact reviewed address.
+      // An unspecified page means the currently authorized document.
       if(Object.hasOwn(target,"url"))return absoluteTarget(target)===page.url();
       if(target.path===undefined)return true;
       const current=new URL(page.url());
-      return current.origin===origin&&current.pathname+current.search===target.path&&genericPathAllowed(target.path);
+      return current.origin===origin&&current.pathname+current.search===target.path;
     }
-    if(shown.surface!==target.surface)return false;
-    return product?.matchesTarget(shown,target)===true;
+    return false;
   }
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
@@ -283,7 +264,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(busy||batchReservation!==reservation)return {status:"BROWSER_BUSY"};
     const generation=reservation?.generation??clientGeneration;
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=true;
+    busy=true;expectNewPage=false;
     try{
       const ready=await authorized();
       // A waiting dialog stops the page, so every command says so at once instead of hanging behind it.
@@ -298,7 +279,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         publicNavigation();
       }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
-      if((registeredSite&&universal&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
+      if((registeredSite&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
         const denial=await nativeSignIn();
         if(denial)return denial;
       }
@@ -330,10 +311,19 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             ...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
-        const opened=await confirmedPages(openedPages().filter(entry=>!prior.has(entry.id)),reservation);
+        let fresh=openedPages().filter(entry=>!prior.has(entry.id));
+        if(!fresh.length&&expectNewPage){
+          const until=performance.now()+budget(2000,reservation);
+          while(!fresh.length&&performance.now()<until){
+            await new Promise(resolve=>setTimeout(resolve,50));
+            fresh=openedPages().filter(entry=>!prior.has(entry.id));
+          }
+        }
+        expectNewPage=false;
+        const opened=await confirmedPages(fresh,reservation);
         if(opened.length)result={...result,data:{...result.data,page_ids:opened.map(entry=>entry.page_id),opened_pages:opened}};
       }
-      if(registeredSite&&universal&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
+      if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
         if(denial)return publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined?
           {...denial,data:publicResponseFacts(result.data.http_status)}:denial;
@@ -383,8 +373,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   // A refused or failed navigation never reloads a page that is still inside the permitted destination set (client
   // state is kept). The previously authorized document is revisited only when the page left that set (for example a
-  // blocked document request), and the reviewed product profile keeps its original recovery contract.
-  async function navigationResult(perform,reservation,{unapprovedOnly=false,document=false}={}){
+  // blocked document request).
+  async function navigationResult(perform,reservation,{document=false}={}){
     if(publicContext)return perform();
     const previous=scope()?new URL(page.url()):null,generation=clientGeneration;
     let success=false;
@@ -392,7 +382,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const result=await perform();
       success=result.status==="OK";
-      if(success||reviewedProduct)return result;
+      if(success)return result;
       blockedDocument=document&&result.status==="EFFECT_BLOCKED"&&Array.isArray(result.data?.blocked)&&
         result.data.blocked.some(request=>request.class==="navigation");
       landed=reportedUrl(page.url());
@@ -402,7 +392,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{
       const left=!scope();
       if(!success&&previous&&!previous.username&&!previous.password&&!previous.hash&&page.url()!==previous.href&&
-         (reviewedProduct?(!unapprovedOnly||left):(left||blockedDocument))&&(!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
+         (left||blockedDocument)&&(!reservation||performance.now()<reservation.expires)&&generation===clientGeneration){
         try{
           if((await verify()).authenticated===true&&generation===clientGeneration&&
              (!reservation||performance.now()<reservation.expires))
@@ -413,27 +403,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function settleOutcome(mark,reservation){
     if(!tracker)return {};
-    const {dispatched,...facts}=await tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:universal});
+    const {dispatched,...facts}=await tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:true});
     const redaction={};
     const url_before=reportedUrl(facts.url_before,redaction),url_after=reportedUrl(facts.url_after,redaction);
     return {...facts,url_before,url_after,...redaction};
-  }
-  function action(parameters,fields,validate,perform){
-    if(!exact(parameters,["control",...fields])||typeof parameters.control!=="string"||
-       !Object.hasOwn(controls,parameters.control)||!validate(parameters))return Promise.resolve({status:"INVALID_INPUT"});
-    const input={...parameters},control=controls[input.control];
-    return run(async()=>{
-      const surface=location();
-      if(!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
-      const locator=control.locator(page);
-      if(await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
-      const dispatch=async()=>{
-        await perform(locator,input);
-        const updated=location();
-        return updated?{status:"OK",data:{surface:updated,control:input.control}}:{status:"SURFACE_NOT_OBSERVED"};
-      };
-      return effectGate?leased(dispatch,{surface,control:input.control}):dispatch();
-    });
   }
   // In-flight browser requests, to know when an interaction has settled.
   const inflight=new Set();
@@ -468,40 +441,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       .map(({id,method,path,class:kind,destination})=>({id,method,path,class:kind,destination}));
   }
   async function leased(operation,describe,reservation=null,keepNavigation=false){
-    if(universal){
-      requestFailures();
-      const result=await operation();
-      if(result.status!=="OK")return result;
-      // A result that carries tracker outcome facts was already settled on DOM and request quiet by the same wait.
-      if(typeof result.data?.outcome_facts?.waited_ms!=="number"&&(!reservation||performance.now()<reservation.expires))
-        await settleNetwork(budget(3000,reservation));
-      const documentFailure=result.data?.request_failures?.[0];
-      const recent=requestFailures();
-      const failures=recent.filter(item=>
-        !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
-      if(documentFailure)failures.push(documentFailure);
-      return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"this_request"}}:result;
-    }
-    if(!effectGate)return operation();
-    effectGate.drainBlocked();
-    const release=effectGate.arm();
-    let outcome,failure;
-    try{
-      outcome=await operation();
-      if(!reservation||performance.now()<reservation.expires)
-        await settleNetwork(budget(3000,reservation));
-    }catch(error){failure=error;}
-    finally{release();}
-    const blocked=blockedRequests(true);
-    // A permitted document may render while a separate data/resource request is
-    // denied. Keep the verified document available for observation/readiness.
-    if(blocked.length){
-      if(keepNavigation&&outcome?.status==="OK")
-        return {...outcome,data:{...outcome.data,diagnostic_status:"EFFECT_BLOCKED",denial:denialSummary(blocked),blocked}};
-      return {status:"EFFECT_BLOCKED",data:{...describe,denial:denialSummary(blocked),blocked}};
-    }
-    if(failure)throw failure;
-    return outcome;
+    requestFailures();
+    const result=await operation();
+    if(result.status!=="OK")return result;
+    // A result that carries tracker outcome facts was already settled on DOM and request quiet by the same wait.
+    if(typeof result.data?.outcome_facts?.waited_ms!=="number"&&(!reservation||performance.now()<reservation.expires))
+      await settleNetwork(budget(3000,reservation));
+    const documentFailure=result.data?.request_failures?.[0];
+    const recent=requestFailures();
+    const failures=recent.filter(item=>
+      !(documentFailure&&item.category==="navigation"&&item.status===documentFailure.status)).slice(documentFailure?-7:-8);
+    if(documentFailure)failures.push(documentFailure);
+    return failures.length?{...result,data:{...result.data,request_failures:failures,diagnostic_scope:"this_request"}}:result;
   }
   // An explicit Select All chord permits replacement only on its same observed target.
   let selectAllTarget=null;
@@ -588,7 +539,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function actPoint(input,reservation=null){
     if(!validPointAction(input))return invalid();
-    if(!universal&&!effectGate)return unsupportedAction();
     const {x,y,kind,to}=input;
     return run(()=>semantics.resolvePoint(input,scope,async({hits,inspect,stalePoint})=>{
       const [source,destination]=hits;
@@ -915,7 +865,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             chosen.length===1&&await element.evaluate((node,label)=>node.isConnected&&node.selectedOptions.length===1&&
               node.selectedOptions[0].label===label,input.text).catch(()=>false);
           facts.selected_confirmed=confirmed;
-          if(!confirmed)return {status:"OUTCOME_UNVERIFIED",...(!reviewedProduct?{data:{outcome_facts:facts}}:{})};
+          if(!confirmed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:facts}};
         }
         if(kind==="scroll"&&(!await stillCurrent()||!await element.evaluate(node=>{
           const box=node.getBoundingClientRect();
@@ -936,7 +886,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
           },input.text).catch(()=>null);
           if(!filled?.match||!await stillCurrent())return {status:"OUTCOME_UNVERIFIED",
-            ...(filled&&!reviewedProduct?{data:{outcome_facts:{value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}}}:{})};
+            ...(filled?{data:{outcome_facts:{value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}}}:{})};
         }
         if(kind==="check"&&await element.isChecked()!==input.checked)return {status:"OUTCOME_UNVERIFIED"};
         const outcome=(["click","dblclick","contextclick","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
@@ -948,7 +898,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!changed&&kind==="press"&&input.key==="a"&&input.modifiers?.length===1&&
            ["Control","Meta"].includes(input.modifiers[0]))
           selectAllTarget={revision:input.revision,ref:input.ref};
-        return {status:"OK",data:{...shown,...(universal&&changed?shownAfter:{}),
+        return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
           outcome,
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
       }catch{
@@ -974,7 +924,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       input={...input,revision:bound.revision,ref:bound.ref};
     }
     return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink})=>{
-      if(universal&&input.kind==="download"){
+      if(input.kind==="download"){
         if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
            !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
         const readSource=()=>element.evaluate((node,role)=>{
@@ -1003,10 +953,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         selectAllTarget=null;
         const source={data,element,locator,frame,stillCurrent};
         return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
-          navigationResult(()=>dragRef(source,target,actionTimeout,reservation),reservation,{unapprovedOnly:true}));
+          navigationResult(()=>dragRef(source,target,actionTimeout,reservation),reservation));
       }
       if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
-      if(input.kind==="upload"&&universal){
+      if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
         return leased(()=>transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null),data,reservation);
@@ -1016,47 +966,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
         return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:{status:"STALE_REFERENCE"};
       }
-      if(["request_effect","execute_effect"].includes(input.kind)){
-        if(!requestBrowserEffect||!executeBrowserEffect||frame!==page.mainFrame()||data.role!=="button"||
-           !data.enabled||!await element.isEnabled()||!await stillCurrent())return unsupportedAction();
-        const target={document:page.url(),effect_id:input.effect_id,control:data.name,revision:input.revision,ref:input.ref};
-        if(input.kind==="request_effect")return requestBrowserEffect(target,stillCurrent);
-        return executeBrowserEffect(target,element,stillCurrent,actionTimeout());
-      }
-      if(["request_upload","upload"].includes(input.kind)){
-        if(!requestBrowserUpload||!executeBrowserUpload||frame!==page.mainFrame()||!data.enabled||!await element.isEnabled())
-          return {status:"FILE_TRANSFER_UNAVAILABLE"};
-        const form=await element.evaluate(node=>{
-          if(!(node instanceof HTMLInputElement)||node.type!=="file"||node.multiple||!node.name||!node.form)return null;
-          const f=node.form;
-          if(f.method!=="post"||f.enctype!=="multipart/form-data"||!["","_self"].includes(f.target)||
-             [...f.elements].some(control=>control!==node&&!(["submit","button"].includes(control.type)&&!control.name)))
-            return null;
-          return {document:location.href,action:f.action,field:node.name};
-        });
-        if(!form||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
-        const target={...form,revision:input.revision,ref:input.ref};
-        if(input.kind==="request_upload")return requestBrowserUpload(target,stillCurrent);
-        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-        return executeBrowserUpload(target,element,stillCurrent,actionTimeout());
-      }
-      if(input.kind==="download"){
-        if(!downloadBrowserLink||data.role!=="link"||!data.enabled||!await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
-        const link=await element.evaluate(node=>node instanceof HTMLAnchorElement&&node.hasAttribute("download")?
-          {href:node.getAttribute("href"),resolved:node.href}:null);
-        if(!link||!matchesLink(link.href))return {status:"STALE_REFERENCE"};
-        let destination;
-        try{destination=new URL(link.resolved);}catch{return {status:"FILE_TRANSFER_UNAVAILABLE"};}
-        if(destination.origin!==origin||destination.username||destination.password||destination.search||destination.hash)
-          return {status:"FILE_TRANSFER_UNAVAILABLE"};
-        if(!await stillCurrent())return {status:"STALE_REFERENCE"};
-        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-        return downloadBrowserLink(destination.href,frame,stillCurrent,data,actionTimeout());
-      }
-      if(!universal&&["click","fill","type","open","press","select"].includes(input.kind)&&await element.evaluate(node=>
-        node.matches('input[type="file"], a[download], area[download]')))
-        return {status:"FILE_TRANSFER_UNAVAILABLE"};
-      if(universal&&input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))
+      if(input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))
         return navigationResult(()=>genericAct({...input,kind:"click"},data,element,stillCurrent,actionTimeout,reservation),reservation);
       if(input.kind==="open"){
         if(data.role!=="link"||frame!==page.mainFrame())return unsupportedAction();
@@ -1080,7 +990,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
                   const facts=await settleOutcome(mark,reservation);
                   if(response!==null)return {status:"OUTCOME_UNVERIFIED"};
-                  return {status:"OK",...(reviewedProduct?{}:{data:{outcome_facts:facts}})};
+                  return {status:"OK",data:{outcome_facts:facts}};
                 }catch{return {status:"OUTCOME_UNVERIFIED"};}
               // Same-document anchors can run hashchange handlers. An effect
               // blocked by that interaction must still fail the action.
@@ -1094,37 +1004,33 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             },reservation);
           }
         }
-        const target=link&&product?.reviewedLink(link.href,link.resolved,page.url(),origin);
-        if(!target&&link){
-          // Generic page: follow the observed in-scope link target as an explicit navigation inside an effect lease.
+        if(link){
+          // Follow the observed in-scope link target as an explicit navigation inside an effect lease.
           let destination;
           try{destination=new URL(link.resolved);}catch{return unsupportedAction();}
-          if(!siteMatcher.contains(destination)||(!publicContext&&destination.hash)||
-             !genericPathAllowed(destination.pathname+destination.search))return unsupportedAction();
+          if(!siteMatcher.contains(destination)||(!publicContext&&destination.hash))return unsupportedAction();
           if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
           if(!await stillCurrent())return {status:"STALE_REFERENCE"};
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-          const path=destination.pathname+destination.search;
-          const linkTarget=universal?{surface:"page",url:destination.href}:{surface:"page",path};
+          const linkTarget={surface:"page",url:destination.href};
           return navigationResult(()=>leased(async()=>{
-            const result=await followTarget(linkTarget,universal?destination.href:path,reservation,!publicContext);
+            const result=await followTarget(linkTarget,destination.href,reservation,!publicContext);
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
           },{surface:data.surface},reservation,true),reservation,{document:true});
         }
-        if(!target)return unsupportedAction();
-        if(!matchesLink(link.href))return {status:"STALE_REFERENCE"};
-        if(!await stillCurrent())return {status:"STALE_REFERENCE"};
-        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-        // Navigate the reviewed GET target directly. A page's click handler
-        // may run unrelated effects even when the href is otherwise allowed.
-        const path=navigationTarget(target);
-        return navigationResult(()=>leased(()=>followTarget(target,path,reservation,true),
-          {surface:data.surface},reservation,true),reservation,{document:true});
+        return unsupportedAction();
       }
-      if(!universal&&!effectGate)return unsupportedAction();
-      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame),reservation,{unapprovedOnly:true});
+      // HTML itself says when an activation leads to another browsing context: a link or form whose target is not the page
+      // itself. Such an action may open a tab that is not reported until its first document commits, so the call waits a
+      // bounded time for it. Nothing else waits.
+      if(["click","dblclick"].includes(input.kind))
+        expectNewPage=await element.evaluate(node=>{
+          const target=node.closest("a[target],area[target],form[target]")?.getAttribute("target")?.trim().toLowerCase();
+          return !!target&&!["_self","_parent","_top"].includes(target);
+        }).catch(()=>false);
+      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame),reservation);
     });
-    },reservation,!universal||!["download","drag","slide"].includes(input.kind));
+    },reservation,!["download","drag","slide"].includes(input.kind));
   }
   function actTarget(input,reservation=null,observations={results:[],complete:new WeakSet()}){
     if(!validBoundAction(input))return invalid();
@@ -1139,14 +1045,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const documentChanged=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
       for(const event of frameEvents)page.on?.(event,documentChanged);
-      const quietMs=universal&&tracker?input.quiet_ms??400:0;
+      const quietMs=tracker?input.quiet_ms??400:0;
       let quietSince=null;
       const onRequest=()=>{if(tracker.inFlight())quietSince=null;};
       if(quietMs>0)page.on("request",onRequest);
       try{
         const initial=await protectedView();
         if(initial.denial)return initial.denial;
-        const documents=approvedFrame?[page,...page.mainFrame().childFrames()]:[page];
+        const documents=[page];
         const candidates=input.witnesses.map(({role,name,selected})=>documents.map(document=>{
           const idle=document.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
           const visible=document.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
@@ -1158,13 +1064,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const ready=counts.reduce((total,[,confirmed])=>total+confirmed,0);
           return {available:count===1,ready:count===1&&ready===1};
         }));
-        const busyRegions=()=>universal?page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
+        const busyRegions=()=>page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
           nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
-          })),credentialFields):[];
+          })),credentialFields);
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
-        const mark=universal?await tracker?.begin():null;
+        const mark=await tracker?.begin();
         let results,regions,witnessesReady,quiet;
         for(;;){
           results=await measure();
@@ -1186,18 +1092,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(navigated||!targetIsCurrent(input.target))return {status:"SURFACE_NOT_OBSERVED"};
         const confirmed=results.filter(result=>result.ready).length;
         const state=witnessesReady?(quiet?"READY":"STILL_LOADING"):
-          !universal&&results.some(result=>result.available&&!result.ready)?"LOADING":"PARTIAL";
-        const recovery=initializationRecovery();
+          "PARTIAL";
         const data={...scope(),state,witnesses_confirmed:confirmed,witnesses_required:results.length,
-          ...(universal?{busy_regions:regions,elapsed_ms:Math.ceil(performance.now()-started),
-            witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)}:{}),
-          ...(["REFRESHED","FAILED","DOCUMENT_CHANGED"].includes(recovery)?{initialization_recovery:recovery}:{})};
-        // Keep reviewed readiness diagnostics compatible with background requests between calls.
+          busy_regions:regions,elapsed_ms:Math.ceil(performance.now()-started),
+          witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)};
         if(state!=="READY"){
           const blocked=blockedRequests();
           const failures=requestFailures();
           // Readiness keeps failures from background requests that finished after the previous operation.
-          const diagnostic_scope=universal?"since_previous_operation":"recent_session";
+          const diagnostic_scope="since_previous_operation";
           const diagnostic=failures.length?{request_failures:failures.slice(-8),diagnostic_scope}:{};
           if(blocked.length)return {status:"EFFECT_BLOCKED",data:{...data,...diagnostic,diagnostic_scope,denial:denialSummary(blocked),blocked}};
           if(failures.length)return {status:"OK",data:{...data,...diagnostic}};
@@ -1221,10 +1124,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{}finally{clearTimeout(timer);}
     return {url,...(redaction.url_redacted?{url_redacted:true}:{}),title};
   }
-  function captureSurface(control,reservation,render){
+  function captureSurface(reservation,render){
     return run(async()=>{
       const shown=scope(),surface=shown?.surface;
-      if(!surface||control&&!control.surfaces.includes(surface))return {status:"SURFACE_NOT_OBSERVED"};
+      if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
       if(!artifacts||captureAllowed(surface)!==true)return {status:"FORBIDDEN"};
       let navigated=false;
       const navigation=()=>{navigated=true;};
@@ -1234,71 +1137,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         if(!await stillCurrent())return {status:"FORBIDDEN"};
         const source=await pageSource();
-        const output=await render({locator:control?.locator(page),dpr:deviceScaleFactor,
+        const output=await render({locator:undefined,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent});
         return await stillCurrent()?{...output,shown,source}:{status:"FORBIDDEN"};
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation);
   }
-  // Targeted frame element capture still requires the exact frame capture contract.
-  async function captureFrameElement(frame,element,options,stillCurrent){
-    const url=frame.url();
-    if(!approvedFrameCapture?.(url)||frame.parentFrame()!==page.mainFrame()||!await stillCurrent())
-      return {status:"FORBIDDEN"};
-    const owner=await frame.frameElement();
-    try{
-      const selector=await owner.evaluate(node=>{
-        const src=node.getAttribute("src");
-        return node instanceof HTMLIFrameElement&&src&&!node.hasAttribute("srcdoc")?
-          "iframe[src="+CSS.escape(src)+"]":null;
-      });
-      if(!selector)return {status:"FORBIDDEN"};
-      const locator=page.locator(selector);
-      const viewport=page.viewportSize(),bounds=await element.boundingBox(),outer=await owner.boundingBox();
-      if(!viewport||!bounds||!outer)return {status:"CAPTURE_LIMIT"};
-      const rect={x:Math.ceil(bounds.x),y:Math.ceil(bounds.y),
-        width:Math.floor(bounds.x+bounds.width)-Math.ceil(bounds.x),
-        height:Math.floor(bounds.y+bounds.height)-Math.ceil(bounds.y)};
-      const inside=(box,area)=>box.x>=area.x&&box.y>=area.y&&
-        box.x+box.width<=area.x+area.width&&box.y+box.height<=area.y+area.height;
-      if(rect.width<1||rect.height<1||!inside(bounds,{x:0,y:0,...viewport})||!inside(bounds,outer))
-        return {status:"CAPTURE_LIMIT"};
-      const sameBox=async(handle,box)=>JSON.stringify(await handle.boundingBox())===JSON.stringify(box);
-      const sameFrame=async()=>await stillCurrent()&&frame.url()===url&&approvedFrameCapture(url)&&
-        frame.parentFrame()===page.mainFrame()&&await locator.count()===1&&
-        await locator.evaluate((node,expected)=>node===expected,owner)&&
-        await sameBox(owner,outer)&&await sameBox(element,bounds)&&await stillCurrent();
-      if(!await sameFrame())return {status:"FORBIDDEN"};
-      const result=await renderOriginalPng(page,{kind:"region",rect},{...options,stillCurrent:sameFrame});
-      return await sameFrame()?result:{status:"FORBIDDEN"};
-    }finally{await owner.dispose();}
-  }
   async function capture(input,reservation=null){
     if(!validBrowserCapture(input))return invalid();
-    const control=input.kind==="element"?controls[input.control]:null;
     const generation=clientGeneration;
-    const output=await captureSurface(control,reservation,options=>{
+    const output=await captureSurface(reservation,options=>{
       if(!Object.hasOwn(input,"ref"))return renderOriginalPng(page,input,options);
       return semantics.resolve(input,scope,async({data,element,frame,stillCurrent})=>{
         if(data.clickable)return unsupportedAction();
         const sameTarget=async()=>await options.stillCurrent()&&await stillCurrent();
-        if(frame!==page.mainFrame())return captureFrameElement(frame,element,options,sameTarget);
+        if(frame!==page.mainFrame())return {status:"FORBIDDEN"};
         const captured=await renderOriginalPng(page,input,{...options,element,stillCurrent:sameTarget});
         return await sameTarget()?captured:{status:"STALE_REFERENCE"};
       });
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     if(output.status!=="OK")return {status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
-    const {surface,object}=output.shown;
+    const {surface}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
     if(output.captures)return artifacts.storeCaptures(output.captures.map(capture=>
-      ({...capture,expected:expected(capture.expected)})),surface,object,output.render,output.source);
-    return artifacts.store(output.bytes,surface,object,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source);
+      ({...capture,expected:expected(capture.expected)})),surface,output.render,output.source);
+    return artifacts.store(output.bytes,surface,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source);
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
     const generation=clientGeneration;
-    const output=await captureSurface(null,null,async({timeout:limit})=>{
+    const output=await captureSurface(null,async({timeout:limit})=>{
       const size=page.viewportSize();
       if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
       const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",timeout:limit});
@@ -1308,43 +1177,28 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
   }
-  function inspectObject(input,reservation=null){
-    if(!product?.validObject(input))return invalid();
-    return run(async()=>{
-      const shown=scope(),object=shown?.object;
-      if(object?.kind!==input.kind)return {status:"SURFACE_NOT_OBSERVED"};
-      let navigated=false;
-      const onNavigate=frame=>{if(page.mainFrame()===frame)navigated=true;};
-      page.on("framenavigated",onNavigate);
-      try{
-        const initial=await protectedView();
-        if(initial.denial)return initial.denial;
-        if(navigated)return {status:"SURFACE_NOT_OBSERVED"};
-        const result=await readVisibleObject(object,input);
-        const final=await protectedView();
-        if(final.denial)return final.denial;
-        if(navigated||JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
-        if(result.status==="OK"&&!product.matchesReadback(object,result.data))
-          return {status:"SURFACE_NOT_OBSERVED"};
-        return result;
-      }finally{page.off("framenavigated",onNavigate);}
-    },reservation);
+  // Whether what an observation returned can still change because the page is still loading. This is separate from
+  // pagination: `complete` says every part of the content was returned, `render.state` says the page had settled when it
+  // was read. A page that finished loading with nothing to show is READY and empty; the same read of a page that is still
+  // loading is LOADING, so an empty result is never mistaken for the final content.
+  async function renderState(){
+    const signals=tracker?await tracker.loadingSignals():[];
+    try{if(await page.locator('[aria-busy="true"]:visible').count()>0)signals.push("busy_region");}catch{}
+    return {state:signals.length?"LOADING":"READY",...(signals.length?{signals}:{})};
   }
   function observe(input,reservation=null){
     if(!validateObserve(input))return invalid();
     return run(async()=>{
       if(!location())return {status:"SURFACE_NOT_OBSERVED"};
-      const result=await (universal?semantics.observe(input,scope,tracker?.begin):semantics.snapshot(input,scope));
-      if(result.status!=="OK")return result;
-      const effects=reviewedEffects?.(page.url())??[];
-      return effects.length?{...result,data:{...result.data,reviewed_effects:effects}}:result;
+      const result=await semantics.observe(input,scope,tracker?.begin);
+      return result.status==="OK"&&result.data&&typeof result.data==="object"?{...result,data:{...result.data,render:await renderState()}}:result;
     },reservation,false,false,input.view==="overview");
   }
   function navigate(parameters,reservation=null){
     const path=navigationTarget(parameters);
     if(!path)return invalid();
     return run(()=>navigationResult(()=>leased(()=>followTarget(parameters,path,reservation),
-      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||universal&&reservation===null);
+      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false){
     try{
@@ -1352,7 +1206,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
       const registered=publicContext&&registeredOrigin(destination.origin);
       if(registered)return {status:"AUTH_REQUIRED",registered_site_id:registered,registered_url:destination.href};
-      const mark=reviewedProduct?null:await tracker?.begin();
+      const mark=await tracker?.begin();
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){
@@ -1366,8 +1220,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!landed||response&&response.url().split("#")[0]!==landed.href.split("#")[0])
           return {status:"SURFACE_NOT_OBSERVED",...failureFacts};
       }
-      const outcomeFacts=tracker&&!reviewedProduct?{outcome_facts:await settleOutcome(mark,reservation)}:{};
-      if(universal&&response&&!response.ok()&&scope()&&response.url()===page.url()){
+      const outcomeFacts=tracker?{outcome_facts:await settleOutcome(mark,reservation)}:{};
+      if(response&&!response.ok()&&scope()&&response.url()===page.url()){
         const shown=scope(),failure={source:"upstream",status:response.status(),category:"navigation"};
         try{
           const observed=await semantics.snapshot({view:"compact"},scope);
@@ -1396,8 +1250,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"UPSTREAM_ERROR"};
     }
   }
-  const objectTool=product&&typeof readVisibleObject==="function"?{inspect_object:inspectObject}:{};
-  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,...(universal?{act_point:actPoint,act_target:actTarget}:{}),observe,capture,...objectTool});
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,act_point:actPoint,act_target:actTarget,observe,capture});
   async function batch(input){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
@@ -1413,21 +1266,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         reservation.expect=step.expect??null;
         const result=await batchOperations[step.op](step.args,reservation,step.op==="act_target"?{results,complete}:undefined);
         if(result.status==="AUTH_REQUIRED"){
-          if(!universal||!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown"))return result;
+          if(!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown"))return result;
           // Earlier steps already acted; report them so the caller does not replay the batch after signing in again.
           results.push({op:step.op,...result,executed:true,...(dispatchingOps.has(step.op)?{dispatched:"unknown"}:{})});
           return {...result,data:{complete:false,stopped_at:results.length-1,stop_reason:"AUTH_REQUIRED",
             not_executed:input.steps.length-results.length,
             recovery:"Earlier steps of this batch were already dispatched. Sign in again, observe the page, and do not replay the batch blindly.",results}};
         }
-        // The execution markers belong to the universal profile; the reviewed profile keeps its earlier result shape.
-        const marker=universal?dispatchMarker(step.op,result):{};
-        const entry=universal?{op:step.op,...result,executed:true,...marker}:{op:step.op,...result};
+        const marker=dispatchMarker(step.op,result);
+        const entry={op:step.op,...result,executed:true,...marker};
         results.push(entry);
         if(step.op==="observe"&&!Object.hasOwn(step.args,"cursor")&&step.args.view!=="target")complete.add(entry);
         const reason=result.status!=="OK"?result.status:result.data?.dialog?"DIALOG_PENDING":step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
         if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
-          ...(universal?{not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched)}:{}),results}};
+          not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched),results}};
       }
       return {status:"OK",data:{complete:true,results}};
     }finally{batchReservation=null;}
@@ -1444,36 +1296,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return dialogs.respond(request.action,request.dialog_id,request.text);
   }
   return Object.freeze({
-    ...(universal?{dialog:dialogTool}:{}),
-    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,...objectTool,
+    dialog:dialogTool,
+    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"});
     },
-    snapshot:(parameters=null)=>parameters!==null?invalid():universal?observe({view:"compact"}):run(async()=>{
-      const shown=scope(),surface=shown?.surface;
-      // The reviewed control catalog describes reviewed surfaces only; generic pages are observed through observe.
-      if(!surface||surface==="page")return {status:"SURFACE_NOT_OBSERVED"};
-      const available=[];
-      for(const [id,control] of Object.entries(controls)){
-        if(!control.surfaces.includes(surface))continue;
-        const locator=control.locator(page);
-        if(await locator.count()===1&&await locator.isVisible())available.push(id);
-      }
-      if(JSON.stringify(scope())!==JSON.stringify(shown))return {status:"SURFACE_NOT_OBSERVED"};
-      return {status:"OK",data:{...shown,controls:available}};
-    }),
-    ...(!universal?{click:input=>action(input,[],({control})=>!controls[control].editable,locator=>locator.click({timeout})),
-    select:input=>action(input,[],({control})=>controls[control].selectable,locator=>locator.click({timeout})),
-    hover:input=>action(input,[],()=>true,locator=>locator.hover({timeout})),
-    wait:input=>action(input,[],()=>true,locator=>locator.waitFor({state:"visible",timeout})),
-    fill:input=>action(input,["text"],({control,text:value})=>controls[control].editable===true&&text(value),
-      (locator,input)=>locator.fill(input.text,{timeout})),
-    search:input=>action(input,["text"],({control,text:value})=>controls[control].searchable&&text(value)&&!!value.trim(),
-      async(locator,input)=>{await locator.fill(input.text,{timeout});await locator.press("Enter",{timeout});}),
-    keypress:input=>action(input,["key"],({control,key})=>key==="Escape"||(controls[control].searchable&&key==="Enter"),
-      (locator,input)=>locator.press(input.key,{timeout}))}:{}),
+    snapshot:(parameters=null)=>parameters!==null?invalid():observe({view:"compact"}),
     scroll:input=>{
       if(!exact(input,["pixels"])||!Number.isSafeInteger(input.pixels)||input.pixels===0||Math.abs(input.pixels)>2000)
         return Promise.resolve({status:"INVALID_INPUT"});

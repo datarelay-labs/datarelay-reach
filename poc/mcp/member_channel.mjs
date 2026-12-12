@@ -169,7 +169,6 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    '<label>DP account <input name="account" required></label> <button>'+(registry?"Add DP":"Save")+'</button></form>'+
    (genericEnabled?'<form method="post" action="'+PREFIX+'/target">'+returnField(resume)+
     '<label>Web application HTTPS origin <input name="genericOrigin" type="url" required></label> <button>'+(registry?"Add web application":"Save web application")+'</button></form>':"")+
-   (typeof res.locals.browserReviewPath==="string"?'<p><a href="'+res.locals.browserReviewPath+'">Review browser reads</a></p>':"")+
    (!registry&&siteConsentEnabled&&res.locals.siteConsentEnabled?'<form method="post" action="/native-login/site-add"><button name="action" value="start">Add a site</button></form>':"")+
    '<h2>Pending trusted logins</h2><div id="pending-logins">'+pendingLinks(current.member)+'</div>'+
    '<script defer src="'+PREFIX+'/pending.js"></script>'+

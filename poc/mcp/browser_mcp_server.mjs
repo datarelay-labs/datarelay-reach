@@ -7,7 +7,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
 import {annotateTools} from "./tool_annotations.mjs";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
-import {browserRoute,browserTools,routedBrowserTool,unionBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
+import {browserRoute,browserTools,routedBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
 import {publicWebUrl} from "../browser/same_site.mjs";
 import {siteAliasLimit} from "./site_registry.mjs";
 import {bindingReadiness} from "./native_login_ready.mjs";
@@ -56,7 +56,7 @@ export async function openSessionPersistence({directory,registry,memberIds,maxAg
      {code:"INVALID_SESSION_STATE_CONFIG"});
  }
 }
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,policyProfile="reviewed",browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -65,24 +65,22 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  // A transport reconnect must not close the owner-bound Rust runtime.
  // Only the trusted enrollment owner can dispose that runtime.
  let transportClosed=false;
- const universal=policyProfile==="universal";
  const generic=browserControlAvailable!==null;
- const {tools=[authTool],reviewedBrowserTools,createReadGateway,publicNativeOperations,ids=[],executableCatalog=[],
+ const {tools=[authTool],nativeHelperTools=[],createReadGateway,publicNativeOperations=[],ids=[],executableCatalog=[],
    searchOperations,searchSchema,validDownloadSpec,validDownloadBytes}=adapter??{};
  const gateway=generic||executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
- if(generic&&(!universal||typeof browserControlAvailable!=="function"))throw Error("Trusted browser control check required");
+ if(generic&&typeof browserControlAvailable!=="function")throw Error("Trusted browser control check required");
  if(logoutBrowser!==null&&(!generic||typeof logoutBrowser!=="function"))throw Error("Trusted browser cleanup required");
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
  // Each tool call is one client round trip whose cost the gateway cannot lower, so a sequence that is already known is one call.
  const batchAdvice="When the next steps are already known (navigate, ready, observe; fill, press Enter, observe) send them as one browser_batch of up to four steps. A batch stops at the first failed step and never replays a step, and each step it saves is a client round trip.";
  const instructions=browserFirst?[
-   universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
+   "Start with browser_observe on the current page.",
    "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
-   ...(universal&&typeof browserUi.batch==="function"?[batchAdvice]:[]),
-   ...(universal&&typeof browserUi.act_point==="function"?[
+   ...(typeof browserUi.batch==="function"?[batchAdvice]:[]),
+   ...(typeof browserUi.act_point==="function"?[
      "For visual targets without a ref, use browser_act_point with CSS viewport coordinates from a capture or preview of the same observation revision."
    ]:[]),
-   ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
  ].join(" "):workspace?.publicContext?
    "Use browser_navigate with an absolute HTTP or HTTPS URL to open a public page. Use site_list for registered sites and page handles."+
@@ -108,13 +106,13 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    }catch{return {status:write?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
    finally{clearTimeout(timer);promotedBusy=false;}
  }
- const availableBrowserTools=new Map((universal?browserTools:reviewedBrowserTools).filter(tool=>typeof browserUi?.[tool.operation]==="function")
-   .map(tool=>[tool.name,tool]));
- const promoted=!universal&&executeNativeOperation?publicNativeOperations:[];
+ // The Browser tools and the Native API helper tools are independent: each is listed only when the binding supplies it.
+ const availableBrowserTools=new Map([...(generic?browserTools:[]),...(executeNativeOperation?nativeHelperTools:[])]
+   .filter(tool=>typeof browserUi?.[tool.operation]==="function").map(tool=>[tool.name,tool]));
+ const promoted=executeNativeOperation?publicNativeOperations:[];
  const promotedById=new Map(promoted.map(description=>[description.operation.operation_id,description]));
  const runtimeCatalog=[...executableCatalog,...promoted.map(description=>description.operation)];
- const runtimeTools=generic?[{...tools[0],description:"Check whether control of the web application browser is available"}]:
- universal?[tools[0]]:promoted.length?tools.map(tool=>{
+ const nativeSurface=tool=>{
    if(tool.name==="search_operations")return {...tool,description:"Search executable Native operations",
      inputSchema:{...searchSchema,properties:{...searchSchema.properties,area:{type:"string",
        enum:[...new Set([...searchSchema.properties.area.enum,...runtimeCatalog.map(operation=>operation.area)])]}}}};
@@ -126,7 +124,10 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          parameters:promotedById.get(operation.operation_id)?.parameters??empty}
      }))}};
    return tool;
- }):tools;
+ };
+ const runtimeTools=generic?[{...tools[0],description:"Check whether control of the web application browser is available"},
+   ...(promoted.length?tools.slice(1).map(nativeSurface):[])]:
+ promoted.length?tools.map(nativeSurface):tools;
  const listed=generic?[...runtimeTools,
   {name:"authenticate",description:"Check browser control. Sign in to the web application through the trusted viewer",inputSchema:empty},
   ...(logoutBrowser?[genericLogoutTool]:[])]:
@@ -189,7 +190,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const artifactScheme="isoc-artifact://capture/",downloadScheme="isoc-artifact://download/",uploadScheme="isoc-artifact://upload/";
  function artifactDescriptor(item){
    if(typeof item?.id!=="string"||!artifactId.test(item.id)||!Number.isSafeInteger(item.bytes)||item.bytes<0)return null;
-   if(universal&&["upload","download"].includes(item.kind)&&item.uri==="isoc-artifact://"+item.kind+"/"+item.id&&
+   if(generic&&["upload","download"].includes(item.kind)&&item.uri==="isoc-artifact://"+item.kind+"/"+item.id&&
       typeof item.name==="string"&&mimeValue(item.mime_type)&&/^[a-f0-9]{64}$/u.test(item.sha256))
      return {uri:item.uri,name:item.name,mimeType:item.mime_type,spooled:true};
    if(item.bytes>0&&item.mime_type==="image/png"&&item.bytes<=8*1024*1024&&
@@ -224,7 +225,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    const readSize=previewLimit??chunkSize;
    let result;
    try{
-     result=universal?await readArtifact(id,{deferDelivery:true,
+     result=generic?await readArtifact(id,{deferDelivery:true,
        ...(typeof browserUi?.file_put==="function"?{offset:whole?undefined:offset??0,limit:readSize}:{})}):await readArtifact(id);
    }catch{return {status:"ARTIFACT_UNAVAILABLE"};}
    if(result?.status==="ARTIFACT_EXPIRED"&&canReadArtifact()&&
@@ -268,14 +269,14 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  async function artifactResource(uri,scheme){
    const [id,query,...rest]=uri.slice(scheme.length).split("?");
    if(rest.length)return null;
-   const range=universal&&scheme!==artifactScheme&&typeof query==="string"&&/^offset=(?:0|[1-9][0-9]{0,15})$/u.test(query);
+   const range=generic&&scheme!==artifactScheme&&typeof query==="string"&&/^offset=(?:0|[1-9][0-9]{0,15})$/u.test(query);
    if(query!==undefined&&!range)return null;
    const read=await artifactRead(id,range?{offset:Number(query.slice(7)),uri:scheme+id}:{whole:true,uri});
    if(["ARTIFACT_READ_BUSY","ARTIFACT_EXPIRED"].includes(read.status))return read;
    return read.status==="OK"&&read.resource.uri===uri?read.resource:null;
  }
  async function readResource({params}){
-   const scheme=[artifactScheme,downloadScheme,...(universal?[uploadScheme]:[])].find(s=>params.uri.startsWith(s));
+   const scheme=[artifactScheme,downloadScheme,...(generic?[uploadScheme]:[])].find(s=>params.uri.startsWith(s));
    const resource=scheme?await artifactResource(params.uri,scheme):null;
    if(resource?.status==="ARTIFACT_READ_BUSY")throw new McpError(ErrorCode.InternalError,"Artifact read busy; fetch large artifacts in chunks with artifact_fetch",{status:"ARTIFACT_READ_BUSY",use:"artifact_fetch"});
    if(resource?.status==="ARTIFACT_EXPIRED")throw new McpError(ErrorCode.InvalidParams,resource.message,resource);
@@ -369,7 +370,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      }
      return {isError:result.status!=="OK",content};
    }
-   if(universal&&!listed.some(tool=>tool.name===params.name))
+   if(generic&&!listed.some(tool=>tool.name===params.name))
      return {isError:true,content:[{type:"text",text:JSON.stringify({status:"UNVERIFIED_OPERATION"})}]};
    let body;
    const promotedOperation=typeof args.operation_id==="string"?promotedById.get(args.operation_id):null;
@@ -421,18 +422,15 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  const local={listed,callTool,readResource,close:()=>gateway.close()};
  const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,
    createSiteServer(binding,site){
-     const universalSite=binding.policyProfile==="universal";
-     // Registered DP bindings retain account proof and exact-origin navigation.
-     const controlAvailable=universalSite?
-       binding.browserControlAvailable??(async()=>await bindingReadiness(binding)===true):
-       binding.browserControlAvailable;
+     const controlAvailable=binding.browserControlAvailable??(async()=>await bindingReadiness(binding)===true);
      return createBrowserMcpServer(binding.proof,{
-       browserUi:binding.ui,readArtifact:binding.readArtifact??null,policyProfile:binding.policyProfile,
+       browserUi:binding.ui,readArtifact:binding.readArtifact??null,
+       executeNativeOperation:binding.executeNativeOperation??null,
        browserControlAvailable:controlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
-       ...(universalSite?{logoutBrowser:()=>workspace.closeBinding(site,"closed_logout")}:{}),
+       logoutBrowser:()=>workspace.closeBinding(site,"closed_logout"),
        initiallyAuthenticated:true,
        onInvalidated:()=>void workspace.closeBinding(site),onAudit:event=>onAudit({...event,site_id:site.id})
-     },universalSite?null:adapter).handlers;
+     },binding.executeNativeOperation?adapter:null).handlers;
    }}):local;
  if(readArtifact||workspace){
    server.setRequestHandler(ListResourcesRequestSchema,async()=>({resources:[]}));
@@ -758,12 +756,10 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      const tools=new Map(primary.map(tool=>[tool.name,routedBrowserTool(tool,!!registered,!!publicContext)]));
      if(publicContext){
        for(const {operation,...tool} of browserTools){
-         const routed=routedBrowserTool(tool,true,true),existing=tools.get(tool.name);
-         tools.set(tool.name,existing?unionBrowserTool(routed,existing):routed);
+         tools.set(tool.name,routedBrowserTool(tool,true,true));
        }
      }
      if(publicContext){
-       // Public browsing and registered secondary bindings use the universal profile.
        // Advertise their lifecycle and artifact operations before a binding opens.
        for(const tool of [genericLogoutTool,...artifactTools])
          if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,true,true));

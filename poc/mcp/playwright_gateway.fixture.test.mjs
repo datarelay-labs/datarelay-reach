@@ -10,7 +10,7 @@ import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
 import {createReadMcpServer} from "./native_read_batch.mjs";
 
-test("synthetic Chromium login hands back one session for browser tools, PNG delivery and logout",{timeout:300000},async()=>{
+test("synthetic Chromium login hands back one Native API session for the API helper tools and logout",{timeout:300000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode,unknownRequests=0;
@@ -157,8 +157,8 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
-   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",loginTtlMs:15000,sessionTtlMs:600000,
-     allowRequest:allowPlaywrightRequest,captureAllowed:surface=>["dashboard","case_detail","dashboard_detail"].includes(surface),
+   const allocate=()=>openPlaywrightBinding({origin,pin:"sha256//"+pin,account:"synthetic",native:true,loginTtlMs:15000,sessionTtlMs:600000,
+     allowRequest:allowPlaywrightRequest,
      attachHuman:async({page})=>{
        fixturePage=page;
        // Supply only this fixture's build fingerprint. The production adapter
@@ -172,29 +172,27 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    binding=await allocate();
    assert.equal(await fixturePage.evaluate(()=>fetch("/unreviewed",{method:"POST"}).then(response=>response.status)),403);
    assert.equal(unknownRequests,0,"the pre-proof human phase blocked an unreviewed submission with a native cookie");
-   const mcp=await createReadMcpServer(binding.proof,{browserUi:binding.ui,readArtifact:binding.readArtifact,logoutCurrent:binding.logoutCurrent});
+   const mcp=await createReadMcpServer(binding.proof,{browserUi:binding.ui,executeNativeOperation:binding.executeNativeOperation,
+     readArtifact:binding.readArtifact,logoutCurrent:binding.logoutCurrent});
    serverMcp=mcp.server;
    const [ct,st]=InMemoryTransport.createLinkedPair();
    client=new Client({name:"playwright-fixture",version:"0.0.1"});
    await serverMcp.connect(st);
    await client.connect(ct);
    const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
-   assert.deepEqual(await call("browser_snapshot"),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("browser_search_events",searchWindow),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("browser_count_events",countWindow),{status:"AUTH_REQUIRED"});
+   // The carrier lists the Native API tools and helpers only: it has no Browser UI.
+   const listed=(await client.listTools()).tools.map(tool=>tool.name);
+   assert.equal(listed.some(name=>name.startsWith("browser_")),false);
+   for(const name of ["native_search_events","native_count_events","native_inspect_object","native_preview_query","native_post_install_audit","execute_operation"])
+     assert.ok(listed.includes(name),name);
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"AUTH_REQUIRED"});
    assert.equal(aggregations,0);
-   assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("browser_post_install_audit"),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"case",id:"case-1"}),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_post_install_audit"),{status:"AUTH_REQUIRED"});
    assert.equal(await binding.returnControl(),true);
    assert.equal(revoked,true);
    assert.equal(tokens,1);
-   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/home"}),{status:"OK",data:{surface:"dashboard"}});
-   const ready=await call("browser_ready",{target:{surface:"page",path:"/home"},
-     witnesses:[{role:"button",name:"Search"}],wait_ms:1000});
-   assert.equal(ready.data.state,"READY");
-   assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
-   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/unreviewed"}),{status:"INVALID_INPUT"});
    const blockedResource=fixturePage.waitForResponse(response=>new URL(response.url()).pathname==="/unreviewed");
    await fixturePage.evaluate(()=>{
      const image=document.createElement("img");
@@ -204,143 +202,87 @@ test("synthetic Chromium login hands back one session for browser tools, PNG del
    });
    assert.equal((await blockedResource).status(),403);
    assert.equal(unknownRequests,0);
-   assert.deepEqual(await call("browser_observe",{view:"interactive"}),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_preview"),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_navigate",{surface:"dashboard"}),{status:"OK",data:{surface:"dashboard"}});
-   assert.deepEqual(await binding.inspectVisibleCase(),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_navigate",{surface:"page",path:"/cases/case-detail/case-1"}),
-     {status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
-   assert.deepEqual(await call("browser_inspect_object",{kind:"case"}),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
+   assert.deepEqual(await call("native_inspect_object",{kind:"case",id:"case-1"}),{status:"OK",data:{id:"case-1",cust_id:"fixture-tenant",
      status:"New",severity:"Low",alert_count:2}});
-   const related={kind:"case",alert:{id:alertId,index:alertIndex}};
-   assert.deepEqual((await call("browser_inspect_object",related)).data.related_alert,related.alert);
-   assert.deepEqual(await call("browser_inspect_object",{kind:"case",alert:{...related.alert,id:"unrelated"}}),{status:"NOT_OBSERVED"});
+   const related={kind:"case",id:"case-1",alert:{id:alertId,index:alertIndex}};
+   assert.deepEqual((await call("native_inspect_object",related)).data.related_alert,related.alert);
+   assert.deepEqual(await call("native_inspect_object",{...related,alert:{...related.alert,id:"unrelated"}}),{status:"NOT_OBSERVED"});
    relatedMode="duplicate";
-   assert.deepEqual(await call("browser_inspect_object",related),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"UPSTREAM_ERROR"});
    relatedMode="denied";
-   assert.deepEqual(await call("browser_inspect_object",related),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN"});
    relatedMode=null;
    alertMode="foreign";
-   assert.deepEqual(await call("browser_inspect_object",related),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN"});
    alertMode=null;
-   assert.equal((await call("browser_select",{control:"timeline"})).status,"OK");
-   assert.equal(await fixturePage.locator("#tab").textContent(),"case timeline");
-   const timeline=await call("browser_capture",{kind:"element",control:"timeline"});
-   assert.equal(timeline.status,"OK");
-   assert.deepEqual(timeline.data.scope.object,{kind:"case",id:"case-1"});
-   assert.equal((await call("browser_navigate",{surface:"alerts"})).status,"OK");
-   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT"});
    assert.equal(searches,0);
-   assert.deepEqual(await call("browser_count_events",{...countWindow,aggs:{}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_count_events",{...countWindow,aggs:{}}),{status:"INVALID_INPUT"});
    assert.equal(aggregations,0);
    const countResult={window_start:countWindow.start,window_end:countWindow.end,completeness:"unverified"};
-   assert.deepEqual(await call("browser_count_events",countWindow),
+   assert.deepEqual(await call("native_count_events",countWindow),
      {status:"OK",data:{items:[{minute_start:timestamp,event_count:1}],...countResult}});
    aggregationMode="empty";
-   assert.deepEqual(await call("browser_count_events",countWindow),{status:"OK",data:{items:[],...countResult}});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"OK",data:{items:[],...countResult}});
    aggregationMode="denied";
-   assert.deepEqual(await call("browser_count_events",countWindow),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"FORBIDDEN"});
    aggregationMode="partial";
-   assert.deepEqual(await call("browser_count_events",countWindow),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"UPSTREAM_ERROR"});
    assert.equal(aggregations,4);
-   const checked=await call("browser_search_events",searchWindow);
+   const checked=await call("native_search_events",searchWindow);
    assert.equal(checked.status,"OK");
    assert.deepEqual(checked.data.items,[{timestamp,score:80,alert:{id:alertId,index:alertIndex}}]);
    assert.equal(checked.data.pagination,"unstable_snapshot");
-   assert.deepEqual(await call("browser_navigate",{surface:"alert_detail",...checked.data.items[0].alert}),
-     {status:"OK",data:{surface:"alert_detail",object:{kind:"alert",id:alertId,index:alertIndex}}});
-   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
+   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
    alertMode="foreign";
-   assert.deepEqual(await call("browser_search_events",searchWindow),{status:"FORBIDDEN"});
-   assert.deepEqual(await call("browser_inspect_object",{kind:"alert"}),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"FORBIDDEN"});
    alertMode="missing";
-   assert.deepEqual(await binding.inspectVisibleAlert(),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"NOT_OBSERVED"});
    alertMode="current";
-   const audit=await call("browser_post_install_audit",{inventory:false,
+   const audit=await call("native_post_install_audit",{inventory:false,
      alert:{id:alertId,index:alertIndex,start:timestamp-1000,end:timestamp+1000}});
    assert.equal(audit.status,"OK");
    assert.equal(audit.data.verification.detection,"ALERT_OBSERVED");
    assert.equal(audit.data.verification.configuration_readback,"NOT_RUN");
    assert.equal(audit.data.verification.notification_delivery,"NOT_RUN");
    assert.deepEqual(audit.data.observations.detection,{status:"ALERT_OBSERVED",window_start:timestamp-1000,window_end:timestamp+1000,timestamp});
-   const sensorAudit=await call("browser_post_install_audit",{inventory:false,
+   const sensorAudit=await call("native_post_install_audit",{inventory:false,
      sensor_ids:{sensor_id:"sensor-1",profile_id:"profile-1"},private_ip:{cidr:"198.51.100.0/24"},custom_geo:{ip:"192.0.2.7"}});
    assert.deepEqual(sensorAudit.data.observations.sensor_ids,{status:"SAVED_AND_ASSIGNED",sensor_id:"sensor-1",profile_id:"profile-1",
      networks:{home:{mode:"specific",cidrs:["192.0.2.0/24"]},external:{mode:"any",cidrs:[]}},propagation:"NOT_VERIFIED"});
    assert.deepEqual(sensorAudit.data.observations.private_ip,{status:"RANGE_SAVED",cidr:"198.51.100.0/24",event_effect:"NOT_VERIFIED"});
    assert.deepEqual(sensorAudit.data.observations.custom_geo,{status:"OVERRIDE_SAVED",ip:"192.0.2.7",event_effect:"NOT_VERIFIED",
      override:{latitude:10,longitude:-20,city:"Lab",countryName:"",countryCode:"",region:""}});
-   const missingEnrichment=await call("browser_post_install_audit",{inventory:false,private_ip:{cidr:"192.0.2.0/24"}});
+   const missingEnrichment=await call("native_post_install_audit",{inventory:false,private_ip:{cidr:"192.0.2.0/24"}});
    assert.deepEqual(missingEnrichment.data.observations.private_ip,{status:"RANGE_NOT_SAVED",cidr:"192.0.2.0/24",event_effect:"NOT_VERIFIED"});
-   const notifications=await call("browser_post_install_audit",{inventory:false,notification_settings:true,receiver:{id:"receiver-1"}});
+   const notifications=await call("native_post_install_audit",{inventory:false,notification_settings:true,receiver:{id:"receiver-1"}});
    assert.deepEqual(notifications.data.observations.notifications,{status:"OBSERVED",system_recipients_enabled:true,
      triggers:{license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
    assert.equal(notifications.data.verification.notification_delivery,"NOT_RUN");
    assert.doesNotMatch(JSON.stringify(notifications),/private-fixture/u);
    assert.deepEqual(notifications.data.observations.receiver,{status:"OBSERVED",id:"receiver-1",name:"Fixture receiver",
      type:"json",connection_status:"connected",telemetry:"NOT_VERIFIED"});
-   const deniedReceiver=await call("browser_post_install_audit",{inventory:false,receiver:{id:"denied"}});
+   const deniedReceiver=await call("native_post_install_audit",{inventory:false,receiver:{id:"denied"}});
    assert.deepEqual(deniedReceiver.data.observations.receiver,{status:"FORBIDDEN"});
    const time={start:timestamp-1000,end:timestamp+1000};
    const evidence={window_start:time.start,window_end:time.end,reported_total:2,match_observed:true,completeness:"unverified"};
-   assert.deepEqual(await call("browser_preview_query",{kind:"saved_query",id:"query-1",...time}),
+   assert.deepEqual(await call("native_preview_query",{kind:"saved_query",id:"query-1",...time}),
      {status:"OK",data:{id:"query-1",...evidence}});
-   assert.deepEqual(await call("browser_preview_query",{kind:"ath",id:"ath-1",...time}),
+   assert.deepEqual(await call("native_preview_query",{kind:"ath",id:"ath-1",...time}),
      {status:"OK",data:{id:"ath-1",...evidence,minimum_hits:3,threshold_met:false}});
-   assert.deepEqual(await call("browser_preview_query",{kind:"ath",id:"ath-1",...time,actions:true}),{status:"INVALID_INPUT"});
-   assert.equal((await call("browser_navigate",{surface:"sensors"})).status,"FORBIDDEN");
-   assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
-   assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"SURFACE_NOT_OBSERVED"});
+   assert.deepEqual(await call("native_preview_query",{kind:"ath",id:"ath-1",...time,actions:true}),{status:"INVALID_INPUT"});
    const counter={chart_id:"chart-1",start:timestamp-1000,end:timestamp,density:12};
-   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter}),{status:"SURFACE_NOT_OBSERVED"});
-   for(const view of ["classic","hub"]){
-     const object={kind:"dashboard",id:"dash-1",view};
-     assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1",view}),
-       {status:"OK",data:{surface:"dashboard_detail",object}});
-     assert.deepEqual(await binding.inspectVisibleDashboard(),{status:"OK",data:{
-       id:"dash-1",name:"Fixture custom dashboard",chart_count:1,layout:"v2"}});
-     const readback=await call("browser_inspect_object",{kind:"dashboard",counter});
-     assert.deepEqual(readback,{status:"OK",data:{id:"dash-1",counter:{dashboard_id:"dash-1",chart_id:"chart-1",
-       value:17,window_start:counter.start,window_end:counter.end}}});
-     await fixturePage.getByText("Counter: "+readback.data.counter.value,{exact:true}).waitFor({state:"visible"});
-     const png=await call("browser_capture",{kind:"viewport"});
-     assert.equal(png.status,"OK");
-     assert.deepEqual(png.data.scope.object,object);
-   }
-   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_inspect_object",{kind:"dashboard",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT"});
-   assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-other",view:"hub"}),
-     {status:"SURFACE_NOT_OBSERVED"});
-   assert.deepEqual(await call("browser_navigate",{surface:"dashboard_detail",id:"dash-1"}),{status:"INVALID_INPUT"});
-   assert.equal((await call("browser_navigate",{surface:"dashboard"})).status,"OK");
-   const capture=await call("browser_capture",{kind:"element",control:"search"});
-   assert.equal(capture.status,"OK");
-   const retrieved=(await client.readResource({uri:capture.data.uri})).contents[0];
-   const bytes=Buffer.from(retrieved.blob,"base64");
-   assert.equal(createHash("sha256").update(bytes).digest("hex"),capture.data.sha256);
-   const preview=await client.callTool({name:"browser_preview",arguments:{}});
-   assert.equal(preview.isError,false);
-   assert.equal(preview.content[0].type,"image");
-   assert.equal(preview.content[0].mimeType,"image/jpeg");
-   assert.equal(Buffer.from(preview.content[0].data,"base64").readUInt16BE(0),0xffd8);
-   const previewInfo=JSON.parse(preview.content[1].text).data;
-   assert.deepEqual(previewInfo,{surface:"dashboard",width:1280,height:720});
-   assert.notEqual(preview.content[0].data,retrieved.blob);
-   // A model can inspect the same capture visually; the image content is the unmodified original (no re-encoding).
-   const viewed=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
-   assert.equal(viewed.isError,false);
-   assert.equal(viewed.content[0].type,"image");
-   assert.equal(viewed.content[0].mimeType,"image/png");
-   assert.equal(createHash("sha256").update(Buffer.from(viewed.content[0].data,"base64")).digest("hex"),capture.data.sha256);
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1"}),{status:"OK",data:{
+     id:"dash-1",name:"Fixture custom dashboard",chart_count:1,layout:"v2"}});
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter}),{status:"OK",data:{id:"dash-1",
+     counter:{dashboard_id:"dash-1",chart_id:"chart-1",value:17,window_start:counter.start,window_end:counter.end}}});
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT"});
    assert.equal((await call("logout")).status,"OK");
    assert.equal(logouts,1);
    assert.equal(fixturePage.isClosed(),true);
-   assert.deepEqual(await call("browser_preview"),{status:"AUTH_REQUIRED"});
-   await assert.rejects(client.readResource({uri:capture.data.uri}),/Artifact unavailable/);
-   const afterLogout=await client.callTool({name:"artifact_view",arguments:{id:capture.data.id}});
-   assert.equal(afterLogout.isError,true);
-   assert.ok(afterLogout.content.every(item=>item.type==="text"));
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED"});
 
    // Native readiness was observed, but the second human cancels before
    // hand-back. The pinned relay must permit only that session's logout.

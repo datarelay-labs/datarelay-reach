@@ -38,7 +38,7 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/totp/verify","POST","AI"),false);
  assert.equal(allow("/auth/reset_password","POST","HUMAN_VERIFIED"),false);
  assert.equal(allow("/auth/build_hash"),true);
- assert.equal(allow("/cases"),true);
+ assert.equal(allow("/cases"),false,"no Browser UI route is admitted by the Native API request policy");
  assert.equal(allow("/api/cases/fixture/alerts"),true);
  assert.equal(allow("/api/cases/fixture","PUT","AI",{}),false);
  for(const path of ["/api/devices/sensor-1","/api/sifter_policies/profile-1?cust_id=fixture"]){
@@ -57,8 +57,8 @@ test("Playwright permits native login, read POSTs, and exact current-session cle
  assert.equal(allow("/api/receivers/receiver-1?cust_id=fixture&extra=true"),false);
  assert.equal(allow("/api/receivers/receiver-1/details"),false);
  assert.equal(allow("/api/unknown","GET","AI"),false);
- assert.equal(allow("/dashboards/visualize/dash-1"),true);
- assert.equal(allow("/visualize/creation/dashboards/custom?dashboard=dash-1"),true);
+ assert.equal(allow("/dashboards/visualize/dash-1"),false);
+ assert.equal(allow("/visualize/creation/dashboards/custom?dashboard=dash-1"),false);
  assert.equal(allow("/visualize/creation/dashboards/custom?dashboard=dash-1&edit=true"),false);
  assert.equal(allow("/visualize/creation/dashboards/custom"),false);
  assert.equal(allow("/api/custom_objects/dashboard/dash-1?cust_id=fixture"),true);

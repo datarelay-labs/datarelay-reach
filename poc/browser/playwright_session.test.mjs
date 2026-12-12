@@ -6,7 +6,6 @@ import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {createDpSessionAuth} from "./dp_session_auth.mjs";
 import {createDpAdapter} from "./dp_adapter.mjs";
 import {browserRead,buildDigest} from "./read_catalog.mjs";
-import {createReviewedBrowserScope,reviewedBrowserReads} from "./reviewed_browser_reads.mjs";
 import {browserLogout} from "./native_logout.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 
@@ -38,7 +37,7 @@ test("Playwright proof stays dark until one human revocation is acknowledged",as
  assert.equal(binding.evaluate,undefined);
  assert.equal(binding.proof.evaluate,undefined);
  assert.equal(binding.ui.evaluate,undefined);
- assert.deepEqual(await binding.ui.snapshot(),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await binding.ui.search_events({start:0,end:1,limit:1,offset:0}),{status:"AUTH_REQUIRED"});
  const first=binding.returnControl(),second=binding.returnControl();
  assert.equal(first,second);
  await Promise.resolve();
@@ -53,34 +52,6 @@ test("Playwright proof stays dark until one human revocation is acknowledged",as
  assert.equal(state.evaluations.filter(item=>item==="logout").length,1);
  await binding.dispose();
  assert.equal(state.closed,1);
-});
-
-test("native teardown revokes both reviewed browser scopes before asynchronous cleanup",async()=>{
- const pin="sha256//"+Buffer.alloc(32).toString("base64");
- const contract=(id,path)=>({id,origin,pin,build_sha256:buildDigest,reads:[{method:"GET",path,destination:"document"}]});
- const scopes=reviewedBrowserReads([{...contract("ordinary","/equipment"),activation:"ordinary"},contract("manual","/manual")]);
- for(const end of ["dispose","identity_mismatch"]){
-  const reviewedScope=createReviewedBrowserScope(scopes,origin,pin);
-  const {binding,state}=fixture({reviewedScope});
-  assert.equal(reviewedScope.document("/equipment"),false);
-  assert.equal(binding.reviewAvailable(),false);
-  assert.equal(await binding.returnControl(),true);
-  assert.equal(binding.reviewAvailable(),true);
-  assert.equal(reviewedScope.document("/equipment"),true);
-  assert.equal(reviewedScope.activate("manual"),true);
-  let teardown;
-  if(end==="identity_mismatch"){
-   state.identity=false;
-   assert.equal((await binding.proof.status()).authenticated,false);
-  }else teardown=binding.dispose();
-  assert.equal(reviewedScope.document("/equipment"),false);
-  assert.equal(reviewedScope.document("/manual"),false);
-  assert.equal(binding.reviewAvailable(),false);
-  reviewedScope.enableOrdinary();
-  assert.equal(reviewedScope.activate("manual"),false);
-  assert.equal(reviewedScope.document("/equipment"),false);
-  await (teardown??binding.dispose());
- }
 });
 
 test("identity mismatch, failed hand-back and unexpected page origin deny or revoke authority",async()=>{
@@ -165,7 +136,7 @@ test("idle expiry: background status polling never extends a session, real tool 
   const started=Date.now(),cleanup=once(polled.state.notifications,"cleanup");
   const poll=setInterval(()=>{
    void polled.binding.proof.status();
-   void polled.binding.ui.navigate({surface:"unsupported"});
+   void polled.binding.ui.inspect_object({kind:"unsupported"});
    void polled.binding.readArtifact("00112233-4455-6677-8899-aabbccddeeff");
   },30);
   await cleanup;clearInterval(poll);
@@ -214,26 +185,6 @@ test("native authenticated flag alone cannot activate verified phase or AI contr
  }finally{await binding.dispose();}
 });
 
-test("hand-back recovery occurs before AI authority; identity is independently rechecked",async()=>{
- for(const changed of [false,true]){
-   let calls=0,activated=0,fixtureBinding;
-   const {binding,state}=fixture({recoverInitialization:async()=>{
-     calls++;
-     assert.deepEqual(await fixtureBinding.proof.status(),{authenticated:false});
-     if(changed)state.binding="b".repeat(64);
-     return "REFRESHED";
-   },onControlVerified:()=>{activated++;}});
-   fixtureBinding=binding;
-   try{
-     assert.equal(await binding.humanReady(),true);
-     assert.equal(await binding.returnControl(),!changed);
-     assert.equal(await binding.returnControl(),!changed);
-     assert.equal(calls,1);
-     assert.equal(activated,changed?0:1);
-   }finally{await binding.dispose();}
- }
-});
-
 test("a failed native proof revokes the prior verified initialization state",async()=>{
  const states=[];
  const {binding,page}=fixture({onHumanAuthentication:(auth,verified,tenant)=>states.push([auth,verified,tenant])});
@@ -248,16 +199,13 @@ test("a failed native proof revokes the prior verified initialization state",asy
  }finally{await binding.dispose();}
 });
 
-test("universal session exposes authentication proof without composing DP-native operations",async()=>{
- const {binding}=fixture({policyProfile:"universal",createAdapter:()=>assert.fail("unexpected adapter composition"),effectGate:{clearGrants(){}}});
+test("a Universal Browser session exposes authentication proof and no Native API operation or product tool",async()=>{
+ const {binding}=fixture({generic:true,account:undefined,createSessionAuth:undefined,createAdapter:null,effectGate:{clearGrants(){}}});
  try{
-  assert.equal(await binding.returnControl(),true);
-  assert.deepEqual(await binding.proof.status(),{authenticated:true,current_user_read:true});
-  assert.deepEqual(Object.keys(binding.proof),["status","compareVisibleIdentifier"]);
   assert.equal(binding.executeNativeOperation,undefined);
-  assert.equal(binding.ui.inspect_object,undefined);
-  assert.equal(binding.ui.search_events,undefined);
-  assert.equal(binding.ui.click,undefined);
+  assert.equal(binding.surface,"browser");
+  for(const name of ["inspect_object","search_events","count_events","preview_query","post_install_audit","click","select","fill","search","keypress"])
+   assert.equal(binding.ui[name],undefined,name);
  }finally{await binding.dispose();}
 });
 
@@ -268,7 +216,7 @@ test("generic browser control waits for a loaded approved page and exclusive vie
    let visibleOrigin="about:blank",loaded=false;
    page.url=()=>visibleOrigin;
    page.evaluate=async(_check,expectedOrigin)=>loaded&&new URL(visibleOrigin).origin===expectedOrigin;
-   const binding=bindPlaywrightSession({page,origin,generic:true,policyProfile:"universal",effectGate:createEffectGate(),
+   const binding=bindPlaywrightSession({page,origin,generic:true,effectGate:createEffectGate(),
      revokeHuman:()=>new Promise(resolve=>{release=resolve;}),closeBrowser:async()=>{},
      loginTtlMs:30000,sessionTtlMs:30000});
    try{
@@ -356,7 +304,7 @@ test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the
  assert.equal(tabs.find(chosen).id,id);
  assert.equal(tabs.find(chosen).origin,origin);
  let closed=0;
- const binding=bindPlaywrightSession({page:initial,origin,context,tabs,generic:true,policyProfile:"universal",
+ const binding=bindPlaywrightSession({page:initial,origin,context,tabs,generic:true,
    effectGate:createEffectGate(),revokeHuman:async()=>true,closeBrowser:async()=>{},onClosed:()=>{closed++;},
    loginTtlMs:30000,sessionTtlMs:30000});
  t.after(()=>binding.dispose());
@@ -400,7 +348,7 @@ test("UB14 a native session requires a fresh viewer revocation for reauthenticat
  page.url=()=>origin;
  page.evaluate=async()=>true;
  let viewerRevocations=0,release;
- const binding=bindPlaywrightSession({page,origin,generic:true,policyProfile:"universal",effectGate:createEffectGate(),
+ const binding=bindPlaywrightSession({page,origin,generic:true,effectGate:createEffectGate(),
    revokeHuman:()=>++viewerRevocations===1?true:new Promise(resolve=>{release=resolve;}),
    closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000});
  try{
@@ -424,7 +372,7 @@ test("registered generic site detects a dominant credential form before browser 
  page.url=()=>origin;
  page.evaluate=async()=>true;
  page.locator=()=>({count:async()=>1,evaluateAll:async()=>0});
- const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,policyProfile:"universal",effectGate:createEffectGate(),
+ const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,effectGate:createEffectGate(),
    revokeHuman:async()=>true,closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000});
  try{
    assert.equal(await binding.returnControl(),true);
@@ -542,15 +490,11 @@ test("a restore whose hand-back is refused names the hand-back step",async()=>{
   // single word handback_error, with no way to tell a navigation during the second proof from anything else).
   [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
   [{identity:async()=>{throw new Error("secret token abc");}},"handback_identity_error"],
-  [{recover:async()=>{throw new Error("secret token abc");}},"handback_recovery_error"],
-  [{recover:async()=>"REFRESHED",identity:(()=>{let calls=0;return async()=>{if(++calls>1)throw new Error("Execution context was destroyed");return good;};})()},
-   "handback_recheck_error"],
   [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_error"]
  ];
  for(const [override,reason] of cases){
   const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
    ...(override.revokeHuman?{revokeHuman:override.revokeHuman}:{}),
-   ...(override.recover?{recoverInitialization:override.recover}:{}),
    ...(override.onControlVerified?{onControlVerified:override.onControlVerified}:{}),
    createSessionAuth:()=>({humanIdentity:async()=>good,identity:override.identity??(async()=>good),logout:async()=>({})})});
   try{
@@ -562,7 +506,7 @@ test("a restore whose hand-back is refused names the hand-back step",async()=>{
 
 test("a restore of a registered generic site names the generic hand-back step, and a throw closes the binding",async()=>{
  // A generic site has no identity proof, so its hand-back reports one fixed word for every throw after the revocation.
- // The words for the DP steps (identity, recovery, recheck) must never appear here.
+ // The words for the native steps (identity) must never appear here.
  const cases=[
   [{revokeHuman:async()=>false},"revoke_refused"],
   [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
@@ -575,7 +519,7 @@ test("a restore of a registered generic site names the generic hand-back step, a
   page.locator=()=>({count:async()=>0,evaluateAll:async()=>0});
   page.waitForLoadState=async()=>{};
   let closed=0;
-  const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,policyProfile:"universal",effectGate:createEffectGate(),
+  const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,effectGate:createEffectGate(),
    revokeHuman:async()=>true,closeBrowser:async()=>{closed++;},loginTtlMs:30000,sessionTtlMs:30000,...override});
   try{
    assert.equal(await binding.restoreSession(),false,reason);

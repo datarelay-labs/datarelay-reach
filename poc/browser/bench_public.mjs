@@ -14,13 +14,12 @@ const policy=createDpTargetPolicy({});
 const registry={list:()=>[],select:()=>({status:"SITE_UNAVAILABLE"}),changing:()=>false};
 const bindings=new Set();
 const preparePublic=async args=>{
-  const binding=await openPlaywrightBinding({publicContext:true,generic:true,policyProfile:"universal",
-    resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:600000,
+  const binding=await openPlaywrightBinding({publicContext:true,generic:true,resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:600000,
     signal:args.signal,onClosed:args.onEnded,registeredOrigin:args.registeredOrigin});
   bindings.add(binding);return binding;
 };
 const workspace=createBrowserWorkspace({owner:"grant-bench",member:"bench",resource:"https://gateway.test/mcp",registry,preparePublic});
-const server=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>false});
+const server=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false});
 const clock=()=>performance.now();
 const timed=async(name,args)=>{
   const t=clock();

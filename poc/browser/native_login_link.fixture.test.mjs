@@ -47,7 +47,7 @@ async function fixture(t){
  const router=express.Router();
  router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
   input.onViewer(origin+"/native-login/"+viewerId+"/");
-  return {policyProfile:"universal",browserControlAvailable:()=>true,dispose:async()=>{}};
+  return {browserControlAvailable:()=>true,dispose:async()=>{}};
  }}));
  router.get("/"+viewerId+"/",(_req,res)=>res.type("html").send("<!doctype html><h1 id=\"viewer\">target viewer</h1>"));
  router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);

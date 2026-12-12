@@ -75,8 +75,7 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
  const registry={list:()=>[record],select:(_member,id)=>id===site_id?{status:"OK",site:record}:{status:"SITE_UNAVAILABLE"},changing:()=>false};
  let idle;
  const preparePublic=async(args)=>{
-   const binding=await openPlaywrightBinding({publicContext:true,generic:true,policyProfile:"universal",
-     resolveDestination:fixturePolicy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:idle??30000,
+   const binding=await openPlaywrightBinding({publicContext:true,generic:true,resolveDestination:fixturePolicy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:idle??30000,
      signal:args.signal,onClosed:args.onEnded,registeredOrigin:args.registeredOrigin});
    assert.equal(binding.captureState,undefined);
    assert.equal(binding.restoreSession,undefined);
@@ -86,7 +85,7 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
  const alice=createBrowserWorkspace({owner:"grant-a",member:"a",resource:"https://gateway.test/mcp",registry,preparePublic});
  const bob=createBrowserWorkspace({owner:"grant-b",member:"b",resource:"https://gateway.test/mcp",registry,preparePublic});
  const servers=[alice,bob].map(workspace=>createBrowserMcpServer(null,{
-   workspace,policyProfile:"universal",browserControlAvailable:()=>false
+   workspace,browserControlAvailable:()=>false
  }));
  const call=async(server,name,args={})=>JSON.parse((await servers[server].handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
  const navigate=url=>call(0,"browser_navigate",{url});
@@ -139,7 +138,7 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
    assert.equal(handoff.site_id,site_id);
    let viewer,registered;
    registered=await openPlaywrightBinding({origin:registeredOrigin,pin:"sha256//"+cert.pin,generic:true,registeredSite:true,
-     nativeCertificateException:false,policyProfile:"universal",connectAddress:"127.0.0.1",resolveDestination:fixturePolicy.resolveDestination,
+     nativeCertificateException:false,connectAddress:"127.0.0.1",resolveDestination:fixturePolicy.resolveDestination,
      loginTtlMs:30000,sessionTtlMs:30000,attachHuman:async input=>{
        viewer=input;await input.page.waitForLoadState("domcontentloaded");
        return {revoke:async()=>true,close:async()=>{}};

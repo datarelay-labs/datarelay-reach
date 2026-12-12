@@ -5,14 +5,13 @@ import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {renderOriginalPng} from "./playwright_capture.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
-import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
 
 const origin="https://fixture.invalid";
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 
-const createDpNavigation=(page,origin,verify,options)=>
- createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
+const createPageNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{effectGate:createEffectGate(),...options});
 
 test("Chromium captures original device pixels, rerenders responsive layouts and restores the viewport",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true});
@@ -38,7 +37,7 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    await page.evaluate(()=>window.scrollTo(0,50));
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
-   const ui=createDpNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
+   const ui=createPageNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
    async function capture(input,width,height){
      const result=await ui.capture(input);
      assert.equal(result.status,"OK",JSON.stringify(result));
@@ -72,7 +71,11 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    assert.deepEqual(await pixel(uhd,150,150),[255,0,0,255]);
 
    await capture({kind:"region",rect:{x:120,y:80,width:120,height:70}},240,140);
-   await capture({kind:"element",control:"search"},240,64);
+   // Converted from the product control catalogue: an element is captured through the reference its own observation gave.
+   const seen=await ui.observe({view:"compact"});
+   const search=seen.data.items.find(item=>item.name==="Search");
+   assert.ok(search?.ref,JSON.stringify(seen));
+   await capture({kind:"element",revision:seen.data.revision,ref:search.ref},240,64);
    assert.equal(await page.evaluate(()=>scrollY),50);
    const full=await ui.capture({kind:"full_page"});
    assert.equal(full.status,"OK");
@@ -111,7 +114,7 @@ test("compact browser observation provides capture-only references for visible c
    const verify=async()=>({authenticated:true});
    artifacts=createSessionArtifacts({origin,verify});
    const gate=createEffectGate();
-   const ui=createDpNavigation(page,origin,verify,{artifacts,effectGate:gate,captureAllowed:()=>true});
+   const ui=createPageNavigation(page,origin,verify,{artifacts,effectGate:gate,captureAllowed:()=>true});
    const observed=await ui.observe({view:"compact"});
    assert.equal(observed.status,"OK");
    const items=observed.data.items;
@@ -120,7 +123,8 @@ test("compact browser observation provides capture-only references for visible c
      assert.ok(item?.ref&&item.capture_only,JSON.stringify(items));
      const target={revision:observed.data.revision,ref:item.ref};
      assert.equal((await ui.inspect_ref(target)).data.capture_only,true);
-     assert.deepEqual(await ui.act_ref({...target,kind:"click"}),{status:"EFFECT_NOT_REVIEWED"});
+     // A capture-only reference is evidence, not a control: acting on it is refused before anything is dispatched.
+     assert.deepEqual(await ui.act_ref({...target,kind:"click"}),{status:"INVALID_INPUT"});
      const captured=await ui.capture({kind:"element",...target});
      assert.equal(captured.status,"OK",JSON.stringify(captured));
      const retrieved=await artifacts.read(captured.data.id);
@@ -135,7 +139,7 @@ test("compact browser observation provides capture-only references for visible c
  }finally{artifacts?.close();await browser.close();}
 });
 
-test("reviewed frame element and viewport capture preserve native pixels",{timeout:30000},async()=>{
+test("a frame element capture is refused, and the viewport capture preserves the rendered frame pixels",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  let artifacts;
  try{
@@ -152,35 +156,22 @@ test("reviewed frame element and viewport capture preserve native pixels",{timeo
    await page.goto(origin+"/home");
    const verify=async()=>({authenticated:true}),gate=createEffectGate();
    artifacts=createSessionArtifacts({origin,verify});
-   let frameCapture=false;
-   const ui=createDpNavigation(page,origin,verify,{artifacts,effectGate:gate,captureAllowed:()=>true,
-     approvedFrame:url=>url===origin+"/pane",approvedFrameCapture:url=>frameCapture&&url===origin+"/pane"});
+   const ui=createPageNavigation(page,origin,verify,{artifacts,effectGate:gate,captureAllowed:()=>true});
    const observed=await ui.observe({view:"compact"});
    const chart=observed.data.items.find(item=>item.name==="Embedded chart");
    assert.ok(chart?.ref&&chart.capture_only,JSON.stringify(observed));
    const target={kind:"element",revision:observed.data.revision,ref:chart.ref};
-   assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"});
-   frameCapture=true;
-   const result=await ui.capture(target);
-   assert.equal(result.status,"OK",JSON.stringify(result));
-   assert.deepEqual([result.data.width,result.data.height],[180,120]);
-   const saved=(await artifacts.read(result.data.id)).data.bytes;
-   assert.equal(hash(saved),result.data.sha256);
+   assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"},"a Universal Browser reads no pixels through a frame element reference");
    const pixel=(bytes,x,y)=>page.evaluate(async({encoded,x,y})=>{
      const img=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),byte=>byte.charCodeAt(0))],{type:"image/png"}));
      const canvas=new OffscreenCanvas(1,1),ctx=canvas.getContext("2d");
      ctx.drawImage(img,x,y,1,1,0,0,1,1);img.close();return [...ctx.getImageData(0,0,1,1).data];
    },{encoded:bytes.toString("base64"),x,y});
-   const native=await page.screenshot({type:"png",scale:"device",animations:"disabled",clip:{x:40,y:120,width:180,height:120}});
-   assert.ok(saved.equals(native),"frame element and its filter match the native render");
-   assert.deepEqual(await pixel(saved,150,100),[0,255,0,255],"reviewed chart pixels are original");
    const whole=await ui.capture({kind:"viewport"});
    const wholeBytes=(await artifacts.read(whole.data.id)).data.bytes;
    const nativeViewport=await page.screenshot({type:"png",scale:"device",animations:"disabled"});
    assert.ok(wholeBytes.equals(nativeViewport),"normal viewport preserves the rendered frame");
-   frameCapture=false;
-   assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"});
-   frameCapture=true;
+   assert.deepEqual(await pixel(wholeBytes,150,200),[0,255,0,255],"the rendered frame pixels are original");
    await page.frameLocator("iframe").locator("figure").evaluate(node=>node.insertAdjacentHTML("beforeend",'<input type="password">'));
    assert.deepEqual(await ui.capture(target),{status:"FORBIDDEN"});
  }finally{artifacts?.close();await browser.close();}
@@ -210,7 +201,7 @@ test("T07 renders main, iframe and open-shadow password fields as Chromium paint
    const verify=async()=>({authenticated:true});
    artifacts=createSessionArtifacts({origin,verify});
    const ui=createBrowserNavigation(page,origin,verify,
-     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+     {effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
    const observed=await ui.observe({view:"compact"});
    assert.equal(observed.status,"OK");
    assert.equal(observed.data.credential_fields,3);
@@ -284,7 +275,7 @@ test("T06/T07 ordered scroll clips keep refs and publish no tiles after navigati
    await page.goto(origin+"/chart");
    await page.evaluate(()=>scrollTo(0,37));
    const ui=createBrowserNavigation(page,origin,verify,
-     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+     {effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
    const observed=await ui.observe({view:"compact"});
    assert.equal(observed.status,"OK");
    const {items,revision}=observed.data;
@@ -342,7 +333,7 @@ test("T07 C0 marks a change of width separately from a height-only resize",{time
    const page=await browser.newPage({viewport:{width:960,height:480},deviceScaleFactor:2});
    await page.route(origin+"/home",route=>route.fulfill({contentType:"text/html",body:"<!doctype html><main>Chart</main>"}));
    await page.goto(origin+"/home");
-   const ui=createDpNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
+   const ui=createPageNavigation(page,origin,verify,{artifacts,deviceScaleFactor:2,captureAllowed:()=>true});
    const heightOnly=await ui.capture({kind:"viewport",resolution:"fhd"});
    assert.equal(heightOnly.status,"OK");
    assert.deepEqual(heightOnly.data.render,{css_viewport:{width:960,height:540},dpr:2,scale:2,
@@ -416,7 +407,7 @@ test("T06/T07 C2 preset captures preserve the layout and refs and render credent
    await page.goto(origin+"/chart");
    await page.evaluate(()=>scrollTo(0,19));
    const ui=createBrowserNavigation(page,origin,verify,
-     {policyProfile:"universal",effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
+     {effectGate:createEffectGate(),artifacts,captureAllowed:()=>true});
    const observed=await ui.observe({view:"compact"});
    assert.equal(observed.status,"OK");
    assert.equal(observed.data.credential_fields,3);

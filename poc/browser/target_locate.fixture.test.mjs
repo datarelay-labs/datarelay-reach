@@ -36,7 +36,7 @@ async function withPage(body,{source=html}={}){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin+"/");
   await body({page,ui});
  }finally{await browser.close();server.close();}

@@ -4,8 +4,9 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 
 export async function createReadMcpServer(proof,options={}){
- const generic=options.policyProfile==="universal"&&typeof options.browserControlAvailable==="function";
- const adapter=generic?null:(await import("./dp_mcp_tools.mjs")).dpMcpTools;
+ const generic=typeof options.browserControlAvailable==="function";
+ // The Native API carrier is composed whenever a trusted dispatcher is supplied; a Browser binding alone carries no product module.
+ const adapter=!generic||typeof options.executeNativeOperation==="function"?(await import("./dp_mcp_tools.mjs")).dpMcpTools:null;
  return createBrowserMcpServer(proof,options,adapter);
 }
 export async function withNativeReadClient(proof,run){

@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import https from "node:https";
 import {createServer} from "node:http";
+import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
@@ -8,7 +10,6 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
-import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {assertStale} from "./stale_assert.mjs";
 
 const origin="https://fixture.invalid";
@@ -21,8 +22,8 @@ const document=`<main><h1>Event overview</h1>
 <input aria-label="Current open cases" value="open cases">
 <a href="https://elsewhere.invalid/?token=fixture">Related details</a></main>`;
 
-const createDpNavigation=(page,origin,verify,options)=>
- createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
+const createPageNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{effectGate:createEffectGate(),...options});
 
 test("pinned Chromium provides scoped semantic observations and exact ephemeral references",{timeout:30000},async t=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
@@ -32,7 +33,7 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    const page=await context.newPage(),foreign=await context.newPage();
    let authenticated=true,proofs=0;
    const verify=async()=>{proofs++;return {authenticated};};
-   const ui=createDpNavigation(page,origin,verify),other=createDpNavigation(foreign,origin,verify);
+   const ui=createPageNavigation(page,origin,verify),other=createPageNavigation(foreign,origin,verify);
    await Promise.all([page.goto(origin+"/home"),foreign.goto(origin+"/home")]);
    const started=performance.now();
    const legacy=await ui.snapshot();
@@ -78,11 +79,16 @@ test("pinned Chromium provides scoped semantic observations and exact ephemeral 
    assert.equal(next.status,"OK");
    assert.ok(next.data.items[0]?.ref,"main document references are rebuilt after reload");
    await page.locator("main").evaluate(element=>element.insertAdjacentHTML("beforeend",'<iframe srcdoc="<h1>Foreign frame</h1>"></iframe>'));
-   assert.deepEqual(await ui.inspect_ref({revision:next.data.revision,ref:next.data.items[0].ref}),{status:"FORBIDDEN"});
+   // Converted from the reviewed-frame boundary: a frame in the page does not take the main document's references away.
+   assert.equal((await ui.inspect_ref({revision:next.data.revision,ref:next.data.items[0].ref})).status,"OK");
    await page.locator("iframe").evaluate(element=>element.remove());
    await page.locator("main").evaluate(element=>element.insertAdjacentHTML("beforeend",'<input type="password" value="reviewed secret">'));
-   assert.deepEqual(await ui.inspect_ref({revision:next.data.revision,ref:next.data.items[0].ref}),{status:"FORBIDDEN"});
-   assert.deepEqual(await ui.observe({view:"compact"}),{status:"FORBIDDEN"});
+   assert.equal((await ui.inspect_ref({revision:next.data.revision,ref:next.data.items[0].ref})).status,"OK");
+   // Converted: a password field is counted and never read, instead of the whole observation being refused.
+   const withSecret=await ui.observe({view:"compact"});
+   assert.equal(withSecret.status,"OK");
+   assert.equal(withSecret.data.credential_fields,1);
+   assert.doesNotMatch(JSON.stringify(withSecret),/reviewed secret/u);
    authenticated=false;
    assert.deepEqual(await ui.observe({view:"compact"}),{status:"AUTH_REQUIRED"});
    t.diagnostic(JSON.stringify({legacy_ms:legacyMs,observe_ms:observeMs,resolve_ms:resolveMs,
@@ -97,8 +103,9 @@ test("reference actions use the exact observed element and verify a native UI ou
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
-   const gate=createEffectGate();
+   const gate=createEffectGate({adapter:()=>true});
    let effects=0;
+   const settled=async count=>{for(let i=0;i<50&&effects<count;i++)await new Promise(resolve=>setTimeout(resolve,20));};
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:`<!doctype html>
      <main><div role="tablist">
        <button role="tab" aria-selected="true">Analysis</button>
@@ -131,7 +138,7 @@ test("reference actions use the exact observed element and verify a native UI ou
    });
    await page.goto(origin+"/cases");
    const verify=async()=>({authenticated:true});
-   const ui=createDpNavigation(page,origin,verify,{effectGate:gate});
+   const ui=createPageNavigation(page,origin,verify,{effectGate:gate});
    let observed=await ui.observe({view:"interactive"});
    const get=(name,kind="select")=>({kind,revision:observed.data.revision,
      ref:observed.data.items.find(item=>item.name===name)?.ref});
@@ -140,22 +147,22 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal((await ui.act_ref({...unknown,kind:"wait"})).data.outcome,"VISIBLE_STABLE");
    assert.equal((await ui.act_ref(unknown)).data.outcome,"TAB_SELECTED");
    assert.equal(await page.getByRole("tab",{name:"Unknown"}).getAttribute("aria-selected"),"true");
-   const blocked=await ui.act_ref(get("Update cases","click"));
-   assert.equal(blocked.status,"EFFECT_BLOCKED");
-   assert.equal(blocked.data.blocked.length,1);
-   assert.equal(blocked.data.blocked[0].method,"POST");
-   assert.match(blocked.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
-   assert.equal(effects,0);
+   // Converted from the effect boundary: the Universal Browser dispatches the click and the application receives its request.
+   const sent=await ui.act_ref(get("Update cases","click"));
+   assert.equal(sent.status,"OK");
+   assert.equal(sent.data.outcome,"DISPATCHED");
+   await settled(1);
+   assert.equal(effects,1);
    const button=page.getByRole("tab",{name:"Timeline",exact:true});
    await button.evaluate(element=>{element.disabled=true;});
-   assert.deepEqual(await ui.act_ref(timeline),{status:"CONTROL_NOT_READY"});
+   assert.equal((await ui.act_ref(timeline)).status,"CONTROL_NOT_READY");
    await button.evaluate(element=>{element.disabled=false;element.after(element.cloneNode(true));});
    assert.equal((await ui.act_ref(timeline)).data.outcome,"TAB_SELECTED");
    assert.equal(await page.getByRole("tab",{name:"Timeline",exact:true}).last().getAttribute("aria-selected"),"false");
    await page.getByRole("tab",{name:"Timeline",exact:true}).last().evaluate(element=>element.remove());
    assert.equal(await button.getAttribute("aria-selected"),"true");
    assert.equal((await ui.act_ref(timeline)).data.outcome,"ALREADY_SELECTED");
-   assert.deepEqual(await ui.act_ref(get("Analysis")),{status:"OUTCOME_UNVERIFIED"});
+   assert.equal((await ui.act_ref(get("Analysis"))).status,"OUTCOME_UNVERIFIED");
    await button.evaluate(element=>element.replaceWith(element.cloneNode(true)));
    assertStale(await ui.act_ref(timeline),"element_gone");
 
@@ -185,14 +192,16 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal((await ui.act_ref(get("Far action","scroll"))).data.outcome,"IN_VIEW");
    assert.ok((await page.getByRole("button",{name:"Far action"}).boundingBox()).y<720);
    await page.goto(origin+"/home");
-   const shortcut=await ui.click({control:"search"});
-   assert.equal(shortcut.status,"EFFECT_BLOCKED");
-   assert.deepEqual(shortcut.data.blocked.map(({method,path})=>({method,path})),[{method:"POST",path:blocked.data.blocked[0].path}]);
-   assert.equal(effects,0);
+   // Converted from the product control shortcut: the same button is reached through its own observed reference.
+   observed=await ui.observe({view:"interactive"});
+   const shortcut=await ui.act_ref(get("Search","click"));
+   assert.equal(shortcut.status,"OK");
+   await settled(2);
+   assert.equal(effects,2);
  }finally{await browser.close();}
 });
 
-test("render readiness requires exact visible evidence on the same approved object",{timeout:30000},async()=>{
+test("render readiness requires exact visible evidence on the same page",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
@@ -202,13 +211,15 @@ test("render readiness requires exact visible evidence on the same approved obje
      <section id="results"></section></main>`}));
    await page.goto(origin+"/cases/case-detail/case-1");
    let allowed=true;
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:allowed}));
-   const target={surface:"case_detail",id:"case-1"};
+   const ui=createPageNavigation(page,origin,async()=>({authenticated:allowed}));
+   const target={surface:"page"};
    const heading={role:"heading",name:"Case overview"};
    const timeline={role:"tab",name:"Timeline",selected:true};
    const check=(witnesses,wait_ms=0)=>ui.ready({target,witnesses,wait_ms});
-   assert.equal((await check([heading])).data.state,"LOADING");
-   assert.deepEqual(await ui.ready({target:{...target,id:"case-2"},witnesses:[heading],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
+   const busy=await check([heading]);
+   assert.equal(busy.data.state,"PARTIAL","a busy region keeps the page from being ready");
+   assert.equal(busy.data.busy_regions.length,1);
+   assert.deepEqual(await ui.ready({target:{surface:"page",path:"/cases/case-detail/case-2"},witnesses:[heading],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
    await page.locator("main").evaluate(node=>{
      setTimeout(()=>{
        node.querySelector("[role=tab]").setAttribute("aria-selected","true");
@@ -216,46 +227,43 @@ test("render readiness requires exact visible evidence on the same approved obje
      },60);
    });
    const state=await check([heading,timeline],1500);
-   assert.deepEqual(state,{status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"},state:"READY",
-     witnesses_confirmed:2,witnesses_required:2}});
+   assert.equal(state.status,"OK");
+   assert.deepEqual([state.data.surface,state.data.state,state.data.witnesses_confirmed,state.data.witnesses_required],
+     ["page","READY",2,2]);
    assert.equal((await check([{role:"heading",name:"Unobserved case"}])).data.state,"PARTIAL");
    await page.locator("h1").evaluate(node=>node.after(node.cloneNode(true)));
    assert.equal((await check([heading])).data.state,"PARTIAL");
    await page.locator("main").evaluate(node=>node.insertAdjacentHTML("beforeend",'<input type="password">'));
-   assert.deepEqual(await check([heading]),{status:"FORBIDDEN"});
+   // Converted: a password field is a credential field the page reports, not a reason to refuse the read.
+   assert.equal((await check([heading])).status,"OK");
    allowed=false;
    assert.deepEqual(await check([heading]),{status:"AUTH_REQUIRED"});
  }finally{await browser.close();}
 });
 
-test("readiness waits for a unique witness inside a reviewed direct frame",{timeout:30000},async()=>{
+test("readiness counts a witness only in the main document, never inside a frame",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
    await page.route(origin+"/**",route=>{
      const path=new URL(route.request().url()).pathname;
      const body=path==="/fixture-frame"?'<section aria-busy="true"><h2>Equipment loaded</h2></section>':
-       path==="/fixture-unreviewed"?'<h2>Equipment loaded</h2>':
        '<main><h1>Dashboard</h1><iframe src="/fixture-frame"></iframe></main>';
      return route.fulfill({contentType:"text/html",body});
    });
    await page.goto(origin+"/home");
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{
-     approvedFrame:url=>url===origin+"/fixture-frame"});
-   const input={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Equipment loaded"}],wait_ms:0};
-   assert.equal((await ui.ready(input)).data.state,"LOADING");
-   const inside=page.frameLocator("iframe").locator("section");
-   await inside.evaluate(node=>setTimeout(()=>node.removeAttribute("aria-busy"),100));
-   assert.equal((await ui.ready({...input,wait_ms:1500})).data.state,"READY");
+   const ui=createPageNavigation(page,origin,async()=>({authenticated:true}));
+   const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Equipment loaded"}],wait_ms:0};
+   const inFrame=await ui.ready(input);
+   assert.equal(inFrame.status,"OK");
+   assert.equal(inFrame.data.state,"PARTIAL","a witness that exists only in a frame is not confirmed");
+   assert.equal(inFrame.data.witnesses_confirmed,0);
    await page.locator("main").evaluate(node=>{
      const heading=document.createElement("h2");
      heading.textContent="Equipment loaded";
      node.append(heading);
    });
-   assert.equal((await ui.ready(input)).data.state,"PARTIAL");
-   await page.locator("iframe").evaluate(node=>node.src="/fixture-unreviewed");
-   await page.frameLocator("iframe").getByRole("heading").waitFor();
-   assert.deepEqual(await ui.ready(input),{status:"FORBIDDEN"});
+   assert.equal((await ui.ready({...input,wait_ms:1500})).data.state,"READY","the main document witness is confirmed whatever a frame holds");
  }finally{await browser.close();}
 });
 
@@ -265,7 +273,7 @@ test("semantic deltas are smaller and valid only for the preceding scoped revisi
    const page=await browser.newPage();
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:document}));
    await page.goto(origin+"/home");
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
+   const ui=createPageNavigation(page,origin,async()=>({authenticated:true}));
    const {data:before}=await ui.observe({view:"compact"});
    const originalRef=before.items.find(item=>item.name==="Duplicate").ref;
    const heading=page.getByRole("heading",{name:"Event overview"});
@@ -299,10 +307,10 @@ test("typed browser batches preflight all steps, keep one browser reservation an
    await page.goto(origin+"/home");
    let checks=0,authorized=true;
    const verify=async()=>{checks++;return {authenticated:authorized};};
-   const ui=createDpNavigation(page,origin,verify);
-   const target={surface:"case_detail",id:"case-1"};
+   const ui=createPageNavigation(page,origin,verify);
+   const target={surface:"page",path:"/cases/case-detail/case-1"};
    const navigate={op:"navigate",args:target};
-   const ready={op:"ready",args:{target,wait_ms:0,witnesses:[{role:"heading",name:"Event overview"}]},expect:target};
+   const ready={op:"ready",args:{target,wait_ms:1500,witnesses:[{role:"heading",name:"Event overview"}]},expect:target};
    const observe={op:"observe",args:{view:"compact"}};
    const invalid=await ui.batch({steps:[navigate,{op:"evaluate",args:{script:"throw true"}}]});
    assert.deepEqual(invalid,{status:"INVALID_INPUT"});
@@ -313,7 +321,7 @@ test("typed browser batches preflight all steps, keep one browser reservation an
    const complete=await ui.batch({steps:[navigate,ready,observe]});
    const batchMs=performance.now()-start;
    assert.equal(complete.status,"OK");
-   assert.equal(complete.data.complete,true);
+   assert.equal(complete.data.complete,true,JSON.stringify(complete));
    assert.equal(complete.data.results[1].data.state,"READY");
    assert.ok(complete.data.results[2].data.items.length);
    assert.equal(checks,6);
@@ -323,11 +331,11 @@ test("typed browser batches preflight all steps, keep one browser reservation an
    await ui.observe(observe.args);
    t.diagnostic(JSON.stringify({batch_calls:1,single_calls:3,batch_ms:batchMs,single_ms:performance.now()-standalone}));
 
-   const precondition=await ui.batch({steps:[{...observe,expect:{...target,id:"other"}},{op:"navigate",args:{surface:"dashboard"}}]});
+   const precondition=await ui.batch({steps:[{...observe,expect:{...target,path:"/cases/case-detail/other"}},{op:"navigate",args:{surface:"page",path:"/dashboards"}}]});
    assert.deepEqual([precondition.data.complete,precondition.data.stopped_at,precondition.data.stop_reason],[false,0,"PRECONDITION_FAILED"]);
    assert.ok(page.url().endsWith("/case-1"));
    const waiting=ui.batch({steps:[{...ready,args:{...ready.args,wait_ms:200,witnesses:[{role:"heading",name:"Missing"}]}},
-     {op:"navigate",args:{surface:"dashboard"}}]});
+     {op:"navigate",args:{surface:"page",path:"/dashboards"}}]});
    assert.deepEqual(await ui.snapshot(),{status:"BROWSER_BUSY"});
    const partial=await waiting;
    assert.deepEqual([partial.data.complete,partial.data.stopped_at,partial.data.stop_reason],[false,0,"PARTIAL"]);
@@ -337,7 +345,7 @@ test("typed browser batches preflight all steps, keep one browser reservation an
  }finally{await browser.close();}
 });
 
-test("dynamic link refs reach only the originally observed, reviewed DP GET destination",{timeout:30000},async()=>{
+test("dynamic link refs reach only the originally observed destination inside the approved origin",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  const requests=[];
  const source=`<!doctype html><main>
@@ -348,7 +356,8 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    <a href="/alerts?unreviewed=value">Alter Filter</a>
    <a href="/api/cases">API Link</a>
    </main>`;
- const server=createServer((req,res)=>{
+ const {key,cert}=await createRelayCertificate();
+ const server=https.createServer({key,cert},(req,res)=>{
    if(req.url==="/favicon.ico")return res.writeHead(404).end();
    requests.push([req.method,req.url]);
    if(req.url==="/cases/case-detail/redirected")return res.writeHead(302,{location:"/cases/case-detail/different"}).end();
@@ -357,14 +366,15 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
  }).listen(0,"127.0.0.1");
  try{
    await once(server,"listening");
-   const origin="http://127.0.0.1:"+server.address().port;
-   const page=await browser.newPage();
+   const origin="https://127.0.0.1:"+server.address().port;
+   const context=await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:"block"});
+   const page=await context.newPage();
    await page.goto(origin+"/home");
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
+   const ui=createPageNavigation(page,origin,async()=>({authenticated:true}));
    let observed=(await ui.observe({view:"interactive"})).data;
    const open=name=>ui.act_ref({kind:"open",revision:observed.revision,ref:observed.items.find(item=>item.name===name).ref});
-   for(const name of ["Foreign Cases","Alter Filter","API Link"])
-     assert.deepEqual(await open(name),{status:"EFFECT_NOT_REVIEWED"});
+   // A link to another origin is refused before any request; links inside the approved origin are the Universal Browser's own pages.
+   assert.deepEqual(await open("Foreign Cases"),{status:"INVALID_INPUT"});
    assert.deepEqual(requests,[["GET","/home"]]);
    const caseLink=page.getByRole("link",{name:"Open Case"});
    await caseLink.evaluate(node=>node.setAttribute("aria-disabled","true"));
@@ -375,26 +385,41 @@ test("dynamic link refs reach only the originally observed, reviewed DP GET dest
    assert.deepEqual(requests,[["GET","/home"]]);
    await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-1"));
    observed=(await ui.observe({view:"interactive"})).data;
-   assert.deepEqual(await open("Open Case"),{status:"OK",data:{surface:"case_detail",object:{kind:"case",id:"case-1"}}});
-   assert.deepEqual(requests,[["GET","/home"],["GET","/cases/case-detail/case-1"]]);
+   const opened=await open("Open Case");
+   assert.equal(opened.status,"OK",JSON.stringify(opened));
+   assert.equal(page.url(),origin+"/cases/case-detail/case-1");
+   assert.deepEqual(requests.slice(0,2),[["GET","/home"],["GET","/cases/case-detail/case-1"]]);
+   // A link opens exactly the address it was observed with: a redirect away from it is reported as not the observed
+   // destination, with the address the application sent the page to. (Registered and public sessions also restore the page; see UB02.)
    await page.goto(origin+"/home");
    observed=(await ui.observe({view:"interactive"})).data;
-   assert.deepEqual(await open("Redirected Case"),{status:"SURFACE_NOT_OBSERVED"});
-   assert.equal(page.url(),origin+"/home");
+   const redirectedCase=await open("Redirected Case");
+   assert.equal(redirectedCase.status,"SURFACE_NOT_OBSERVED");
+   assert.equal(redirectedCase.data?.url_after,origin+"/cases/case-detail/different");
+   await page.goto(origin+"/home");
    observed=(await ui.observe({view:"interactive"})).data;
-   assert.deepEqual(await open("Redirected Filter"),{status:"SURFACE_NOT_OBSERVED"});
-   assert.equal(page.url(),origin+"/home");
-   assert.deepEqual(requests.slice(-6),[
-    ["GET","/cases/case-detail/redirected"],["GET","/cases/case-detail/different"],["GET","/home"],
-    ["GET","/cases/case-detail/case-filter"],["GET","/cases/case-detail/case-filter?unreviewed=value"],["GET","/home"]
+   const redirectedFilter=await open("Redirected Filter");
+   assert.equal(redirectedFilter.status,"SURFACE_NOT_OBSERVED");
+   assert.equal(redirectedFilter.data?.url_after,origin+"/cases/case-detail/case-filter?unreviewed=value");
+   assert.deepEqual(requests.filter(([,path])=>path.includes("redirected")||path.includes("different")||path.includes("case-filter")),[
+    ["GET","/cases/case-detail/redirected"],["GET","/cases/case-detail/different"],
+    ["GET","/cases/case-detail/case-filter"],["GET","/cases/case-detail/case-filter?unreviewed=value"]
    ]);
+   // The same-origin API path and a query-bearing link are reached like any other page of the application.
+   await page.goto(origin+"/home");
+   observed=(await ui.observe({view:"interactive"})).data;
+   assert.equal((await open("Alter Filter")).status,"OK");
+   assert.equal(page.url(),origin+"/alerts?unreviewed=value");
+   assert.ok(requests.every(([method])=>method==="GET"),"opening a link only ever issues GET requests");
+   assert.ok(requests.every(([,path])=>!path.includes("foreign")),"nothing was requested from another origin");
  }finally{
    await browser.close();
+   server.closeAllConnections();
    await new Promise(resolve=>server.close(resolve));
  }
 });
 
-test("generic SPA action recovers its last approved page without redispatch or unreviewed network requests",{timeout:30000},async()=>{
+test("a Universal Browser SPA action stays on the page the application moved to, without redispatch, reload or extra requests",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage(),gate=createEffectGate();
@@ -412,21 +437,21 @@ test("generic SPA action recovers its last approved page without redispatch or u
    await page.getByRole("button",{name:"Open new page"}).evaluate(node=>{
      node.addEventListener("click",()=>window.fixtureClick());
    });
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+   const ui=createPageNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
    const view=await ui.observe({view:"interactive"});
    const ref=view.data.items.find(item=>item.name==="Open new page").ref;
    const result=await ui.act_ref({kind:"click",revision:view.data.revision,ref});
-   assert.equal(result.status,"SURFACE_NOT_OBSERVED");
-   assert.equal(page.url(),origin+"/home");
-   assert.equal(homeHits,2,"only the previous approved document was fetched");
+   assert.equal(result.status,"OK");
+   assert.equal(page.url(),origin+"/unknown-page","the page is where the application moved it; nothing is rolled back");
+   assert.equal(homeHits,1,"the document was not fetched again");
    assert.equal(unreviewedHits,0);
-   assert.equal(effects,1,"the control was not replayed");
+   assert.equal(effects,1,"the control was dispatched once and not replayed");
    assert.equal((await ui.act_ref({kind:"click",revision:view.data.revision,ref})).status,"STALE_REFERENCE");
    const fresh=await ui.observe({view:"interactive"});
    const local=fresh.data.items.find(item=>item.name==="Local view").ref;
    assert.equal((await ui.act_ref({kind:"click",revision:fresh.data.revision,ref:local})).status,"OK");
    assert.equal(await page.getByRole("heading").textContent(),"New view");
-   assert.equal(homeHits,2,"valid local interaction was not reloaded");
+   assert.equal(homeHits,1,"a local interaction was not reloaded");
  }finally{await browser.close();}
 });
 
@@ -453,7 +478,7 @@ test("T05 mixed credential canaries stay out of semantics, inspection, extractio
        </script></main>`}));
    await page.goto(origin+"/settings");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {effectGate:createEffectGate()});
    const output=[];
    for(const view of ["compact","interactive"]){
      const observed=await ui.observe({view});
@@ -537,7 +562,7 @@ test("T05 clickable generics and icon controls remain discoverable with stable o
        <button aria-label="ARIA icon"><svg aria-hidden="true" width="18" height="18"></svg></button></main>`}));
    await page.goto(origin);
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate()});
+     {resolveMode:"fast",effectGate:createEffectGate()});
    const first=await ui.observe({view:"interactive"}),second=await ui.observe({view:"interactive"});
    assert.equal(first.status,"OK");
    assert.equal(second.status,"OK");
@@ -588,7 +613,7 @@ test("T05 universal frame refs bind same-origin, cross-origin and nested control
    const page=await browser.newPage();
    await page.goto(site);
    const ui=createBrowserNavigation(page,site,async()=>({authenticated:true}),
-     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
+     {resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
    const first=await ui.observe({view:"interactive"});
    assert.equal(first.status,"OK");
    for(const [name,path] of [["Same-origin control",[0]],["Cross-origin control",[1]],["Nested control",[1,0]]]){
@@ -636,7 +661,7 @@ test("T05 a credential inside an unreadable frame is never read, projected or re
    const page=await browser.newPage();
    await page.goto(site);
    const ui=createBrowserNavigation(page,site,async()=>({authenticated:true}),
-     {policyProfile:"universal",resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
+     {resolveMode:"fast",effectGate:createEffectGate(),captureAllowed:()=>true,artifacts:{}});
    const child=page.mainFrame().childFrames()[0],locate=child.locator;
    child.locator=()=>{throw new Error("fixture canary unavailable");};
    try{
@@ -673,7 +698,7 @@ test("T05 adaptive document and region text page across revision-checked offsets
      '<section aria-label="Appendix">'+paragraphs+'</section><p>Outside the appendix</p></main>'}));
    await page.goto(origin+"/manual?ignored=1#fragment");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {effectGate:createEffectGate()});
    const overview=(await ui.observe({view:"overview"})).data;
    assert.equal(overview.title,"Installation guide");
    assert.equal(overview.origin,origin);
@@ -740,7 +765,7 @@ test("UB01 interactive cursor pages preserve refs across the revision",{timeout:
      Array.from({length:240},(_,index)=>`<div role="group" aria-label="Group ${index}"><button>Button ${index}</button></div>`).join("")+"</main>"}));
    await page.goto(origin+"/controls");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000});
+     {effectGate:createEffectGate(),snapshotBudgetMs:30000});
    const first=(await ui.observe({view:"interactive"})).data;
    assert.equal(first.truncated,true);
    assert.ok(first.next_cursor);
@@ -781,7 +806,7 @@ test("T05 E-RESOLVE fast resolves first, middle and last controls in a 3000-row 
    await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body:
      "<!doctype html><table><tbody>"+rows+"</tbody></table>"}));
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
-     policyProfile:"universal",effectGate:createEffectGate(),resolveMode:"fast",denseNodeThreshold:10000
+     effectGate:createEffectGate(),resolveMode:"fast",denseNodeThreshold:10000
    });
    await page.goto(origin+"/sensors");
    assert.equal(await page.locator("tr").count(),3000);
@@ -843,7 +868,7 @@ test("T11 type and chords use native input in a mixed settings form",{timeout:30
        </script>`}));
    await page.goto(origin+"/settings");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {effectGate:createEffectGate()});
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK");
    const results=[observed];
@@ -975,7 +1000,7 @@ test("T12 complex ref actions use native events and verify observable outcomes",
      </script>`}));
    await page.goto(origin+"/complex-controls");
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate()});
+     {effectGate:createEffectGate()});
    const results=[];
    let observed;
    const observe=async()=>{
@@ -1113,7 +1138,7 @@ test("T12 point actions dispatch at exact CSS viewport coordinates at DPR 1 and 
        await page.goto(origin+"/point-controls");
        assert.equal(await page.evaluate(()=>devicePixelRatio),dpr);
        const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-         {policyProfile:"universal",effectGate:createEffectGate()});
+         {effectGate:createEffectGate()});
        const observe=async()=>{
          const observed=await ui.observe({view:"compact"});
          assert.equal(observed.status,"OK");
@@ -1173,11 +1198,11 @@ test("T12 point actions dispatch at exact CSS viewport coordinates at DPR 1 and 
  }finally{await browser.close();}
 });
 
-test("T12 point actions use the existing reviewed effect confirmation boundary",{timeout:20000},async()=>{
+test("T12 a point action dispatches the page's own request like any pointer click, once per click",{timeout:20000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
-   const gate=createEffectGate();
+   const gate=createEffectGate({adapter:()=>true});
    let saves=0;
    await page.route(origin+"/**",async route=>{
      const request=route.request(),url=new URL(request.url());
@@ -1200,16 +1225,13 @@ test("T12 point actions use the existing reviewed effect confirmation boundary",
      assert.equal(observation.status,"OK");
      return ui.act_point({revision:observation.data.revision,x:64,y:49,kind:"click"});
    };
-   const denied=await click();
-   assert.equal(denied.status,"EFFECT_BLOCKED",JSON.stringify(denied));
-   assert.equal(saves,0);
-   assert.equal(await page.locator("output").textContent(),"");
-   gate.grant({method:"POST",path:"/save",body:"widget"});
-   assert.equal((await click()).status,"OK");
+   // Converted from the effect confirmation boundary: the Universal Browser dispatches the click, so each click is one request.
+   const first=await click();
+   assert.equal(first.status,"OK",JSON.stringify(first));
    assert.equal(saves,1);
    assert.equal(await page.locator("output").textContent(),"saved");
-   assert.equal((await click()).status,"EFFECT_BLOCKED");
-   assert.equal(saves,1);
+   assert.equal((await click()).status,"OK");
+   assert.equal(saves,2,"a second click is a second request, never a replay of the first");
  }finally{await browser.close();}
 });
 
@@ -1223,7 +1245,7 @@ test("A1 dense interactive observation returns operable viewport controls",{time
      '<div style="height:900px"></div>'+
      Array.from({length:300},(_,i)=>`<button>Below ${i}</button>`).join("")}));
    await page.goto(origin+"/dense");
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000});
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),snapshotBudgetMs:30000});
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK");
    assert.ok(observed.data.counts.dom_nodes>=7000);
@@ -1273,7 +1295,7 @@ test("O-03 navigation isolates credential fields during late cross-origin frame 
        return result;
      };
      const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-       {publicContext:true,policyProfile:"universal",effectGate:createEffectGate(),siteMatcher:publicSiteMatcher});
+       {publicContext:true,effectGate:createEffectGate(),siteMatcher:publicSiteMatcher});
      const result=await ui.navigate({surface:"page",url:origin+"/frames"});
      assert.equal(result.status,"OK",JSON.stringify(result));
      assert.equal(page.frames().length,16);
@@ -1310,7 +1332,7 @@ test("F5 ordinary page with rotating ad frames stays observable; credential fram
        (credential?'{const f=document.createElement("iframe");f.src="'+remote+'/pw";document.body.append(f);}':'')+
        '</script>'}));
      const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-       {publicContext:true,policyProfile:"universal",effectGate:createEffectGate(),siteMatcher:publicSiteMatcher,snapshotBudgetMs:30000});
+       {publicContext:true,effectGate:createEffectGate(),siteMatcher:publicSiteMatcher,snapshotBudgetMs:30000});
      {const nv=await ui.navigate({surface:"page",url:origin+"/ads"});assert.equal(nv.status,"OK","NAV "+JSON.stringify(nv));}
      await page.waitForFunction(()=>document.querySelectorAll("iframe").length>=8);
      let observed;
@@ -1341,7 +1363,7 @@ test("filling a rich-text field (contenteditable, as in webmail bodies) with dou
 <input aria-label="Subject"></main>`;
    await context.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
    const page=await context.newPage();
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
    await page.goto(origin+"/compose");
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK",JSON.stringify(observed));
@@ -1381,7 +1403,7 @@ test("a recipient-style combobox that turns the typed text into a chip stays unv
 </script>`;
    await context.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
    const page=await context.newPage();
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
    await page.goto(origin+"/compose");
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK",JSON.stringify(observed));

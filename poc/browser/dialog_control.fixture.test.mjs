@@ -42,7 +42,7 @@ async function withSession(path,options,body){
    const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
    const {dialogTimeoutMs,holdBeforeUnload,...rest}=options;
    const dialogs=createDialogControl(page,{...(dialogTimeoutMs===undefined?{}:{timeoutMs:dialogTimeoutMs}),...(holdBeforeUnload?{holdBeforeUnload}:{})});
-   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),dialogs,...rest});
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),dialogs,...rest});
    await page.goto(origin+path);
    return {page,ui};
   };

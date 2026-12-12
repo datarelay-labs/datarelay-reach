@@ -1,4 +1,3 @@
-import {projectReviewedObject} from "./reviewed_artifact_scope.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -12,12 +11,10 @@ const origin="https://fixture.invalid";
 
 test("artifact retrieval preserves PNG bytes and rechecks the current session",async()=>{
  let authenticated=true;
- const make=()=>createSessionArtifacts({origin,projectObject:projectReviewedObject,verify:async()=>({authenticated})});
+ const make=()=>createSessionArtifacts({origin,verify:async()=>({authenticated})});
  const first=make(),other=make();
  try{
    const result=first.store(png,"dashboard");
-   const caseArtifact=first.store(png,"case_detail",{kind:"case",id:"case-1",private:"discard"});
-   assert.deepEqual(caseArtifact.data.scope,{origin,surface:"case_detail",object:{kind:"case",id:"case-1"}});
    assert.equal(result.status,"OK");
    const {id,scope,width,height,bytes,sha256}=result.data;
    assert.deepEqual({scope,width,height,bytes,sha256},{scope:{origin,surface:"dashboard"},
@@ -115,10 +112,10 @@ test("tile artifacts commit together and project only bounded render and tile fi
  const tile=index=>({index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0,text:"private"});
  const captures=[0,1].map(index=>({bytes:png,expected:{width:1,height:1},tile:tile(index)}));
  try{
-   assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",undefined,render),
+   assert.deepEqual(store.storeCaptures([captures[0],{...captures[1],bytes:Buffer.alloc(0)}],"page",render),
      {status:"INVALID_CAPTURE"});
    assert.deepEqual((await store.list()).data.artifacts,[]);
-   const result=store.storeCaptures(captures,"page",undefined,render);
+   const result=store.storeCaptures(captures,"page",render);
    assert.equal(result.status,"OK");
    const {tiles}=result.data;
    assert.equal(tiles.length,2);
@@ -128,7 +125,7 @@ test("tile artifacts commit together and project only bounded render and tile fi
    assert.equal(JSON.stringify(result).includes("private"),false);
    assert.deepEqual((await store.list()).data.artifacts,tiles);
    for(let i=0;i<5;i++)assert.equal(store.store(png,"page").status,"OK");
-   assert.deepEqual(store.storeCaptures(captures,"page",undefined,render),{status:"ARTIFACT_LIMIT"});
+   assert.deepEqual(store.storeCaptures(captures,"page",render),{status:"ARTIFACT_LIMIT"});
    assert.equal((await store.list()).data.artifacts.length,7);
  }finally{store.close();}
 });
@@ -158,7 +155,7 @@ test("original downloads are complete, digest-checked and scoped with a query-fr
 test("D6 captures record validated source url and title in capture and list results",async()=>{
  const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
  const source={url:"https://example.test/report",url_redacted:true,title:"Quarterly report"};
- const put=(value,surface="page")=>store.store(png,surface,undefined,undefined,undefined,undefined,value);
+ const put=(value,surface="page")=>store.store(png,surface,undefined,undefined,undefined,value);
  try{
    const single=put(source);
    assert.equal(single.status,"OK");
@@ -171,7 +168,7 @@ test("D6 captures record validated source url and title in capture and list resu
    const none=put({url:null,title:null});
    assert.deepEqual([none.data.source_url,none.data.source_title],[null,null]);
    const tiles=store.storeCaptures([0,1].map(index=>({bytes:png,expected:{width:1,height:1},
-     tile:{index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0}})),"page",undefined,undefined,source);
+     tile:{index,x:0,y:index,width:1,height:1,overlap_x:0,overlap_y:0}})),"page",undefined,source);
    assert.equal(tiles.status,"OK");
    assert.deepEqual(tiles.data.tiles.map(item=>[item.source_url,item.source_title]),
      [["https://example.test/report","Quarterly report"],["https://example.test/report","Quarterly report"]]);

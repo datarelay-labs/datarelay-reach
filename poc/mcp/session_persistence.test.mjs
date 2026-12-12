@@ -315,7 +315,7 @@ test("UB14 the replacement grant owns the surviving sites and the former grant c
   for(const origin of ["https://keep.invalid","https://changed.invalid"]){
    const pending=await call(first.access_token,sid,"site_add");
    const attempt=sites.begin("alice",new URL(pending.url).searchParams.get("request"),{origin},()=>({
-    policyProfile:"universal",browserControlAvailable:()=>true,ui:{snapshot:()=>({status:"OK",data:{origin}})},
+    browserControlAvailable:()=>true,ui:{snapshot:()=>({status:"OK",data:{origin}})},
     dispose:async()=>{disposed++;}
    }));
    assert.equal(await attempt.verify(),true);

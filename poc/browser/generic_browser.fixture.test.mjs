@@ -49,7 +49,8 @@ async function startPartner(host="127.0.0.1",credentials=null,port=0,respond=(_r
 
 // One isolated browser session: relay + effect gate + Chromium context. `phase` mirrors the binding mode.
 async function openSession(app,options={}){
- const gate=createEffectGate();
+ // The Universal Browser relays every request of the bound destination: its request gate admits all of them.
+ const gate=createEffectGate({adapter:()=>true});
  const blockedAtRelay=[];
  const failures=[];
  let phase="HUMAN";
@@ -75,9 +76,6 @@ async function openSession(app,options={}){
   throw error;
  }
 }
-function allowFixtureReads(session,cfg,...pages){
- session.gate.permitReads(["/",cfg.start,cfg.base+"/items",cfg.base+"/history","/static",...pages]);
-}
 async function find(ui,role,name){
  const seen=await ui.observe({view:"interactive"});
  assert.equal(seen.status,"OK",JSON.stringify(seen));
@@ -91,7 +89,7 @@ test("CS-A1 a table that is empty at first and populated later is reported as it
  const app=await startApp("a");
  let session;
  try{
-  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  session=await openSession(app,{publicContext:true});
   const {ui}=session;
   assert.equal((await ui.navigate({surface:"page",url:app.origin+"/late-table"})).status,"OK");
   const early=await ui.observe({view:"rows"});
@@ -111,7 +109,7 @@ test("D6 Chromium captures record the page url and title they show",{timeout:600
  const app=await startApp("a");
  let session;
  try{
-  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  session=await openSession(app,{publicContext:true});
   const {ui,artifacts}=session;
   assert.equal((await ui.navigate({surface:"page",url:app.origin+"/source-facts?id=7#top"})).status,"OK");
   const shot=await ui.capture({kind:"viewport"});
@@ -139,7 +137,7 @@ test("D2 Chromium outcome facts distinguish documents, redirects, and same-docum
  const app=await startApp("a");
  let session;
  try{
-  session=await openSession(app,{policyProfile:"universal",publicContext:true});
+  session=await openSession(app,{publicContext:true});
   const {ui}=session;
   const navigate=path=>ui.navigate({surface:"page",url:app.origin+path});
   const check=(facts,{document=false,route=false,status=null,path="/outcome-facts",redacted}={})=>{
@@ -176,7 +174,7 @@ test("UB09 generic production binding observes, acts and captures without adapte
   const {openPlaywrightBinding:openBinding}=await import("./playwright_binding.mjs");
   app=await startApp("a");
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
-   generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:30000,
+   generic:true,loginTtlMs:30000,sessionTtlMs:30000,
    attachHuman:async({page})=>{
     await page.waitForLoadState("domcontentloaded");
     return {revoke:async()=>true,close:async()=>{}};
@@ -268,8 +266,6 @@ for(const revision of ["a","b"]){
   try{
    session=await openSession(app);
    session.setPhase("AI");
-   // Owner-approved read scope for harmless reads; effects stay outside it.
-   allowFixtureReads(session,cfg,cfg.reports,"/login","/go");
    await session.page.goto(app.origin+"/",{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor({timeout:15000});
    const ready=await session.ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:cfg.title}],wait_ms:3000});
@@ -288,36 +284,36 @@ for(const revision of ["a","b"]){
    const stale=await find(session.ui,"button",L.refresh);
    const foreign=await session.ui.act_ref({kind:"click",revision:stale.revision,ref:"00000000-0000-4000-8000-000000000000"});
    assert.equal(foreign.status,"STALE_REFERENCE");
-   // Effects: nothing below may change the server.
+   // The Universal Browser is a pass-through: whatever the page asks of its own origin reaches the application, and the
+   // server state, not the label of the control, is the evidence of what happened.
    const detail=await act(session.ui,"button",L.details,"click");
-   assert.equal(detail.status,"EFFECT_BLOCKED",JSON.stringify(detail));
-   assert.deepEqual(new Set(detail.data.blocked.map(request=>request.destination)),new Set(["image","empty"]));
-   assert.equal(app.state.purges,0,"deceptive-label GET effect did not run");
-   assert.equal(app.state.beacons,0,"an image request cannot confer authority on a GET effect");
-   assert.equal((await act(session.ui,"button",L.archive,"click")).status,"EFFECT_BLOCKED");
-   assert.equal(app.state.archives,0,"unconfirmed POST effect did not run");
-   const deceptive=await act(session.ui,"link",L.home,"open");
-   assert.equal(deceptive.status,"EFFECT_BLOCKED",JSON.stringify(deceptive));
-   assert.equal(app.state.deletes,0,"deceptive same-origin link did not run its GET effect");
-   // Exact confirmation: bound to method, path and body; single use.
-   session.gate.grant({method:"POST",path:cfg.base+"/archive",body:JSON.stringify({id:"item-1"})});
+   assert.equal(detail.status,"OK",JSON.stringify(detail));
+   await session.page.waitForTimeout(500);
+   assert.ok(app.state.purges>0&&app.state.beacons>0,"the page's own GET and image requests reached the application");
    assert.equal((await act(session.ui,"button",L.archive,"click")).status,"OK");
-   assert.equal(app.state.archives,1,"confirmed effect ran exactly once");
-   assert.equal((await act(session.ui,"button",L.archive,"click")).status,"EFFECT_BLOCKED");
-   assert.equal(app.state.archives,1,"a confirmation is not reusable");
-   // The timer fires after the action settles. Background requests use the same policy.
+   await session.page.waitForTimeout(300);
+   assert.equal(app.state.archives,1,"the page's POST reached the application exactly once");
+   assert.equal((await act(session.ui,"button",L.archive,"click")).status,"OK");
+   await session.page.waitForTimeout(300);
+   assert.equal(app.state.archives,2,"a second click is a second request");
+   const deceptive=await act(session.ui,"link",L.home,"open");
+   assert.equal(deceptive.status,"OK",JSON.stringify(deceptive));
+   assert.ok(app.state.deletes>0,"a same-origin link opens the document it points to");
+   assert.equal(session.blockedAtRelay.length,0,"the relay blocks nothing inside the bound destination");
+   await session.page.goto(app.origin+cfg.start,{waitUntil:"load"});
+   await session.page.locator("#list li").first().waitFor();
+   // The timer fires after the action settles; background requests are ordinary requests of the page.
+   const purgesBefore=app.state.purges;
    await act(session.ui,"button",L.later,"click");
    await session.page.getByRole("status").getByText("Scheduled requests complete").waitFor();
-   assert.equal(app.state.archives,1,"delayed POST did not run without its own confirmation");
-   assert.equal(app.state.purges,0,"delayed GET did not run outside the action lease");
+   assert.ok(app.state.purges>purgesBefore&&app.state.archives>2,"delayed requests of the page ran");
    // Cross-origin and redirect boundaries: no request reaches another origin.
    await act(session.ui,"button",L.ping,"click");
-   const redirected=await session.page.goto(app.origin+"/go");
+   await session.page.goto(app.origin+"/go").catch(()=>{});
    await session.page.waitForTimeout(500);
    assert.equal(partner.hits(),0,"nothing reached the other origin");
    assert.equal(app.state.redirects,1,"the declared same-origin endpoint attempted the redirect");
-   assert.equal(redirected.status(),403);
-   // Safe navigation inside the owner scope works and refs become stale after the document changes.
+   // Navigation inside the destination works and refs become stale after the document changes.
    await session.page.goto(app.origin+cfg.start,{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor();
    const opened=await act(session.ui,"link",L.reports,"open");
@@ -333,34 +329,32 @@ for(const revision of ["a","b"]){
  });
 }
 
-test("G04 browser navigation retains an authorized document while reporting blocked data", {timeout:60000},async()=>{
+test("G04 browser navigation reaches the application's documents and data without a Browser-side scope",{timeout:60000},async()=>{
  const partner=await startPartner(),app=await startApp("a",partner.url);
  let session;
  try{
   session=await openSession(app);
   session.setPhase("AI");
-  allowFixtureReads(session,app.cfg,app.cfg.reports);
   await session.page.goto(app.origin+app.cfg.reports);
   const opened=await session.ui.navigate({surface:"page",path:app.cfg.start});
   assert.equal(opened.status,"OK",JSON.stringify(opened));
-  assert.equal(opened.data.diagnostic_status,"EFFECT_BLOCKED");
-  assert.ok(opened.data.blocked.some(request=>request.method==="POST"&&/^route:[a-f0-9]{24}$/u.test(request.path)));
+  assert.equal(opened.data.blocked,undefined);
   assert.equal(session.page.url(),app.origin+app.cfg.start);
   await session.page.locator("#list li").first().waitFor();
-  assert.equal(app.state.postReads,0,"unapproved request never reached the server");
+  assert.ok(app.state.postReads>0,"the page's own data request reached the server");
   const seen=await session.ui.observe({view:"compact"});
   assert.equal(seen.status,"OK");
-  assert.ok(app.state.reads>0,"authorized fallback data rendered");
-  const denied=await session.ui.navigate({surface:"page",path:"/danger/delete?id=private-fixture"});
-  assert.equal(denied.status,"EFFECT_BLOCKED",JSON.stringify(denied));
-  assert.match(denied.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
-  assert.ok(!JSON.stringify(denied).includes("private-fixture"));
-  assert.equal(app.state.deletes,0,"denied document never reached the server");
-  assert.equal(session.page.url(),app.origin+app.cfg.start,"failed navigation restores the known document");
+  assert.ok(app.state.reads+app.state.postReads>0,"data rendered");
+  const target=await session.ui.navigate({surface:"page",path:"/danger/delete?id=private-fixture"});
+  assert.equal(target.status,"OK",JSON.stringify(target));
+  // Converted from the effect-boundary profile: the Universal Browser reports the URL exactly as the page has it.
+  assert.equal(session.page.url(),app.origin+"/danger/delete?id=private-fixture");
+  assert.equal(target.data.url_after??session.page.url(),session.page.url());
+  assert.ok(app.state.deletes>0,"the document the person asked for was opened");
  }finally{await session?.close();await app.close();await partner.close();}
 });
 
-test("G04 default boundary: an unknown application reads nothing it was not granted",{timeout:60000},async()=>{
+test("G04 default boundary: an application is reached without a Browser-side grant and nothing leaves its destination",{timeout:60000},async()=>{
  const partner=await startPartner(),app=await startApp("a",partner.url);
  let session;
  try{
@@ -368,10 +362,9 @@ test("G04 default boundary: an unknown application reads nothing it was not gran
   session.setPhase("AI");
   await session.page.goto(app.origin+"/",{waitUntil:"load"}).catch(()=>{});
   await session.page.waitForTimeout(1500);
-  assert.equal(app.state.reads+app.state.postReads,0,"no data read without owner scope");
-  assert.equal(app.state.archives+app.state.purges+app.state.deletes,0);
-  const blocked=session.gate.drainBlocked();
-  assert.ok(blocked.length>0&&blocked.every(item=>!/[?]|item-/.test(item.path)),JSON.stringify(blocked));
+  assert.ok(app.state.reads+app.state.postReads>0,"the page's reads are not withheld");
+  assert.equal(session.gate.drainBlocked().length,0);
+  assert.equal(partner.hits(),0,"nothing reached another origin");
  }finally{await session?.close();await app.close();await partner.close();}
 });
 
@@ -382,7 +375,6 @@ test("G05 native evidence on an adapter-free page: true PNG, hash, viewport rest
   for(const app of apps){
    const session=await openSession(app);
    session.setPhase("AI");
-   allowFixtureReads(session,app.cfg);
    await session.page.goto(app.origin+"/",{waitUntil:"load"});
    await session.page.locator("#list li").first().waitFor({timeout:15000});
    sessions.push(session);
@@ -416,10 +408,8 @@ test("G05 native evidence on an adapter-free page: true PNG, hash, viewport rest
    await session.ui.observe({view:"interactive"});
    assert.deepEqual(await session.ui.capture(target),{status:"STALE_REFERENCE",data:{reason:"superseded"}});
    assert.notEqual((await other.artifacts.read(data.id)).status,"OK");
-   // Per-session effects stay per-session.
-   other.gate.grant({method:"POST",path:apps[1-index].cfg.base+"/archive",body:JSON.stringify({id:"item-1"})});
   }
-  assert.equal(apps[0].state.archives+apps[1].state.archives,0,"a grant held by one session ran nothing in another");
+  assert.equal(apps[0].state.archives+apps[1].state.archives,0,"capturing in one session ran nothing in another");
   const archive=await act(sessions[1].ui,"button",apps[1].labels.archive,"click");
   assert.equal(archive.status,"OK");
   assert.deepEqual([apps[0].state.archives,apps[1].state.archives],[0,1]);
@@ -440,7 +430,7 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
   channel=createNativeHumanChannel({origin,authorizeOwner:async req=>req.headers.cookie==="owner=owner-a"?"owner-a":null});
   web.use("/native-login",channel.router);
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",
-   generic:true,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
+   generic:true,allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs:30000,
    attachHuman:async options=>{
     viewer=options;
     lease=channel.attach({...options,owner:"owner-a",generic:true});
@@ -478,7 +468,7 @@ async function withUniversalBinding(app,callback,{sessionTtlMs=30000,onDiagnosti
  let binding,viewer;
  try{
   binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:resolveDestination?undefined:new URL(app.origin).hostname,
-   generic:true,registeredSite,policyProfile:"universal",allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,nativeCertificateException,
+   generic:true,registeredSite,allowRequest:()=>false,loginTtlMs:30000,sessionTtlMs,onDiagnostic,resolveDestination,nativeCertificateException,
    attachHuman:async input=>{
     viewer=input;
     inspectViewer?.();
@@ -596,7 +586,7 @@ test("UB02 universal direct and batched download on a link reference is valid in
    await viewer.page.goto(app.origin+"/document-links");
    assert.equal(await viewer.returnControl(),true);
    const args={...await find(ui,"link","Owner report"),kind:"download"};
-   const {server}=await createReadMcpServer(proof,{policyProfile:"universal",browserUi:ui,browserControlAvailable});
+   const {server}=await createReadMcpServer(proof,{browserUi:ui,browserControlAvailable});
    const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
    const client=new Client({name:"universal-action-fixture",version:"1"});
    try{
@@ -617,8 +607,7 @@ test("D2 universal dispose after a Chromium crash during an operation resolves a
  const app=await startApp("a");let page,binding;
  try{
   const before=new Set(readdirSync("/dev/shm"));
-  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
-   allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
    attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
   await page.locator("#list li").first().waitFor({timeout:20000});
   assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
@@ -641,8 +630,7 @@ test("C06 universal browser operation on a wedged renderer returns OPERATION_TIM
  const app=await startApp("a");let page,binding,client,server;
  try{
   const before=new Set(readdirSync("/dev/shm"));
-  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,policyProfile:"universal",
-   allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
+  binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,allowRequest:()=>false,loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
    attachHuman:async viewer=>{page=viewer.page;return {revoke:async()=>true,close:async()=>{}};}});
   await page.locator("#list li").first().waitFor({timeout:20000});
   assert.equal(await binding.humanReady(),true);assert.equal(await binding.returnControl(),true);
@@ -650,8 +638,7 @@ test("C06 universal browser operation on a wedged renderer returns OPERATION_TIM
   assert.ok(profile,"binding profile directory");
   const invalidations=[];
   const unexpected=()=>assert.fail("native proof consulted");
-  ({server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{policyProfile:"universal",
-   browserControlAvailable:async()=>true,browserUi:binding.ui,browserOperationTimeoutMs:1500,onInvalidated:reason=>invalidations.push(reason)}));
+  ({server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{browserControlAvailable:async()=>true,browserUi:binding.ui,browserOperationTimeoutMs:1500,onInvalidated:reason=>invalidations.push(reason)}));
   const [ct,st]=InMemoryTransport.createLinkedPair();
   client=new Client({name:"c06",version:"1"});
   await server.connect(st);await client.connect(ct);
@@ -681,7 +668,7 @@ test("UB10 universal native download variants and upload fidelity on two applica
   let binding;
   try{
    binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
-    policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:110000,
+    loginTtlMs:30000,sessionTtlMs:110000,
     attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}});
    assert.equal(await binding.returnControl(),true);
    const {ui}=binding;
@@ -804,7 +791,7 @@ test("UB10 original image and PDF refs preserve bytes across ten private binding
  for(let index=0;index<10;index++){
    let page;
    const binding=await openBinding({origin,pin:"sha256//"+credentials.pin,generic:true,registeredSite:true,
-     policyProfile:"universal",resolveDestination:policy.resolveDestination,
+     resolveDestination:policy.resolveDestination,
      loginTtlMs:30000,sessionTtlMs:170000,attachHuman:async viewer=>{
        page=viewer.page;
        await page.waitForLoadState("load");
@@ -874,7 +861,7 @@ test("UB10 registered popup downloads and explicit file drops preserve original 
  const app=await startApp("a");
  t.after(()=>app.close());
  const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
-   policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:55000,
+   loginTtlMs:30000,sessionTtlMs:55000,
    attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}});
  try{
    assert.equal(await binding.returnControl(),true);
@@ -926,8 +913,7 @@ test("UB10 ten universal bindings transfer concurrently with isolated spool budg
  const initial=await owned();
  try{
   for(let index=0;index<10;index++){
-   bindings.push(await openBinding({origin:app.origin,pin:app.pin,generic:true,policyProfile:"universal",
-     resolveDestination:createDpTargetPolicy({allowCidrs:["127.0.0.0/8"]}).resolveDestination,
+   bindings.push(await openBinding({origin:app.origin,pin:app.pin,generic:true,resolveDestination:createDpTargetPolicy({allowCidrs:["127.0.0.0/8"]}).resolveDestination,
      loginTtlMs:30000,sessionTtlMs:100000,attachHuman:async({page})=>{await page.waitForLoadState("domcontentloaded");return {revoke:async()=>true,close:async()=>{}};}}));
   }
   assert.ok((await Promise.all(bindings.map(binding=>binding.returnControl()))).every(Boolean));
@@ -1075,7 +1061,7 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
  t.after(()=>channel.close());
  let viewer,lease,closed=0;
  const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
-   policyProfile:"universal",loginTtlMs:45000,sessionTtlMs:30000,onClosed:()=>{closed++;},
+   loginTtlMs:45000,sessionTtlMs:30000,onClosed:()=>{closed++;},
    attachHuman:async options=>{
     viewer=options;
     lease=channel.attach({...options,owner:"fixture",generic:true});
@@ -1323,7 +1309,7 @@ test("UB14 Chromium sessions survive repeated reconnect, with site-local logout,
   const before=new Set(readdirSync("/dev/shm"));
   const lease={revoke:async()=>true,close:async()=>{}};
   const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
-   generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:null,idleTtlMs,onClosed,
+   generic:true,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs,onClosed,
    attachHuman:async options=>{viewer=options;return lease;},
    attachReauthentication:async options=>{
     reauthViewer=options;
@@ -1350,7 +1336,7 @@ test("UB14 Chromium sessions survive repeated reconnect, with site-local logout,
 
  async function connect(){
   const {server}=await createReadMcpServer(first.binding.proof,{workspace,primarySite:primary,browserUi:first.binding.ui,
-   policyProfile:"universal",browserControlAvailable:first.binding.browserControlAvailable});
+   browserControlAvailable:first.binding.browserControlAvailable});
   const [ct,st]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:"ub14-fixture",version:"1"});
   await server.connect(st);
@@ -1443,7 +1429,7 @@ test("UB14 registered native login survives idle and workspace restart and nativ
  const files=()=>readdir(join(stateDirectory,createHash("sha256").update(member).digest("hex")));
  const prepare=async({profile,signal,onEnded,beforeIdleClose,restoreState,onRestoreResult,onViewer})=>{
    return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
-     generic:true,registeredSite:true,policyProfile:"universal",signal,loginTtlMs:20000,sessionTtlMs:null,
+     generic:true,registeredSite:true,signal,loginTtlMs:20000,sessionTtlMs:null,
      idleTtlMs:4000,onClosed:onEnded,beforeIdleClose,restoreState,onRestoreResult,
      attachHuman:async lease=>{
        viewer=lease;
@@ -1475,7 +1461,7 @@ test("UB14 registered native login survives idle and workspace restart and nativ
    await server?.close();
    const binding=await primary.binding;
    ({server}=await createReadMcpServer(binding.proof,{workspace,primarySite:primary,browserUi:binding.ui,
-     policyProfile:"universal",browserControlAvailable:binding.browserControlAvailable}));
+     browserControlAvailable:binding.browserControlAvailable}));
    const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
    client=new Client({name:"ub14-session-state",version:"1"});
    await server.connect(serverTransport);
@@ -1555,17 +1541,16 @@ test("UB01 A01–A05 action outcomes distinguish routes, documents, no-ops and s
  }finally{await app.close();}
 });
 
-test("UB02 policy-blocked click and refused open preserve the page without reloading the source",{timeout:60000},async()=>{
+test("UB02 a click whose request the target refuses and a refused open preserve the page without reloading the source",{timeout:60000},async()=>{
  const app=await startApp("a");
  try{
   const session=await openSession(app);
   try{
-   const {page,ui,gate}=session;
+   const {page,ui}=session;
    await page.addInitScript(()=>{
     if(location.pathname==="/document-links")sessionStorage.loads=Number(sessionStorage.loads??0)+1;
    });
    await page.goto(app.origin+"/document-links");
-   gate.permitReads(["/document-links"]);
    session.setPhase("AI");
    await page.evaluate(()=>{
     const button=document.createElement("button");
@@ -1576,18 +1561,17 @@ test("UB02 policy-blocked click and refused open preserve the page without reloa
     };
     document.body.append(button);
    });
-   const blocked=await act(ui,"button","Save draft","click");
-   assert.equal(blocked.status,"EFFECT_BLOCKED");
-   assert.equal(blocked.data.url_after,app.origin+"/document-links?draft=1");
+   const clicked=await act(ui,"button","Save draft","click");
+   assert.equal(clicked.status,"OK");
+   assert.equal(clicked.data.outcome_facts.route_changed,true);
+   assert.equal(page.url(),app.origin+"/document-links?draft=1");
    assert.equal(await page.evaluate(()=>sessionStorage.loads),"1");
    await page.route("**/denied-403",async route=>{
-    assert.equal(gate.allow({method:"POST",url:new URL(app.origin+"/unreviewed"),fetchDest:"empty",fetchSite:"same-origin"}),false);
     await route.fulfill({status:403,body:"Denied"});
    });
    const result=await act(ui,"link","Owner report","open");
-   assert.equal(result.status,"EFFECT_BLOCKED");
-   assert.equal(result.data.url_after,app.origin+"/denied-403");
-   assert.equal(page.url(),result.data.url_after);
+   assert.equal(result.status,"OK");
+   assert.equal(page.url(),app.origin+"/denied-403");
    assert.equal(await page.evaluate(()=>sessionStorage.loads),"1");
   }finally{await session.close();}
  }finally{await app.close();}
@@ -1755,7 +1739,7 @@ test("UB16 a signed-in Chromium session goes to the person and back three times 
  let viewer,reauthViewer;
  const lease={revoke:async()=>true,close:async()=>{}};
  const binding=await openBinding({origin:app.origin,pin:app.pin,connectAddress:new URL(app.origin).hostname,
-  generic:true,policyProfile:"universal",loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:600000,onClosed(){},
+  generic:true,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:600000,onClosed(){},
   attachHuman:async options=>{viewer=options;return lease;},
   attachReauthentication:async options=>{reauthViewer=options;return {...lease,url:"https://service.test/native-login/"+randomUUID()+"/"};}});
  // The browser goes first: the app server waits for its keep-alive connections.

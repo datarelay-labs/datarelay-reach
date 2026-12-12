@@ -171,33 +171,7 @@ async function scanUniversal(page,main,deadline){
  return entries[0]?.frame===main?{entries,omitted:final.size-entries.length}:undefined;
 }
 
-async function scanReviewed(page,main){
- const topology=[];
- function visit(frame,path){
-   const children=page.frames?frame.childFrames():[];
-   topology.push({frame,path,children});
-   for(const [index,child] of children.entries())visit(child,[...path,index]);
- }
- visit(main,[]);
- const scanned=[];
- for(let start=0;start<topology.length;start+=16){
-   scanned.push(...await Promise.all(topology.slice(start,start+16).map(async({frame,path,children})=>{
-     const document=path.length?frame:page;
-     const locator=document.locator(credentialFields);
-     const [count,owners]=await Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
-     if(owners!==children.length)throw new Error("Frame enumeration changed");
-     return {frame,path,locator,count};
-   })));
- }
- if(page.frames&&(page.frames().length!==scanned.length||topology.some(({frame,children})=>
-   !sameFrames(children,frame.childFrames()))))throw new Error("Frame enumeration changed");
- return scanned;
-}
-
-export async function protectedBrowserView(page,options){
- // Initialization recovery retains its existing conservative reload guard.
- if(!options)return Boolean(await page.locator("iframe, frame, frameset, "+credentialFields).count());
- if(!options.universal)return scanProtectedView(page,options);
+export async function protectedBrowserView(page,options={}){
  const deadline=performance.now()+8000;
  let timer;
  try{
@@ -208,32 +182,16 @@ export async function protectedBrowserView(page,options){
 }
 
 async function scanProtectedView(page,options,deadline){
- const {approvedFrame,universal,overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
+ const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
  try{
    const main=page.mainFrame?.()??page;
-   const scanned=universal?await scanUniversal(page,main,deadline):{entries:await scanReviewed(page,main),omitted:0};
+   const scanned=await scanUniversal(page,main,deadline);
    if(!scanned)return {denial:isolationUnavailable()};
    let {entries,omitted}=scanned;
-   if(!universal){
-     if(await page.locator("frameset").count()||entries.length>1&&!approvedFrame)
-       return {denial:{status:"FORBIDDEN"}};
-     for(const {frame,path} of entries){
-       if(!path.length)continue;
-       const url=frame.url();
-       if(path.length!==1||!approvedFrame(url))return {denial:{status:"FORBIDDEN"}};
-       const owner=await frame.frameElement();
-       try{
-         const source=await owner.evaluate(node=>node instanceof HTMLIFrameElement&&
-           !node.hasAttribute("srcdoc")&&node.hasAttribute("src")?node.src:null);
-         if(source!==url||frame.url()!==url)return {denial:{status:"FORBIDDEN"}};
-       }finally{await owner.dispose();}
-     }
-   }
    let count=entries.reduce((total,entry)=>total+entry.count,0);
    let [top]=entries;
-   if(!universal&&count)return {denial:{status:"FORBIDDEN"}};
    let loginPage=false;
-   if(universal){
+   {
      const status=mainStatus?.();
      let outside=0,proven=false;
      // Frames can change while the dominance check runs. Rescan (unchanged

@@ -45,7 +45,7 @@ function readRange(path,buffer,start=0){
  }finally{closeSync(fd);}
 }
 
-export function createSessionArtifacts({origin,verify,evictDelivered=false,projectObject=()=>null,validateDownload=()=>false,spool=null,limits=fileLimits}){
+export function createSessionArtifacts({origin,verify,evictDelivered=false,validateDownload=()=>false,spool=null,limits=fileLimits}){
   const entries=new Map();
   const expired=new Map();
   let closed=false,total=0,fileBytes=0,fileItems=0,reading=false,generation=0;
@@ -96,17 +96,15 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     }
     return fields;
   }
-  function storeCaptures(captures,surface,visibleObject,render,source){
+  function storeCaptures(captures,surface,render,source){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(captures.length>maxItems)return {status:"ARTIFACT_LIMIT"};
     if(!captures.length||typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
-    const object=visibleObject===undefined?null:projectObject(visibleObject);
-    if(visibleObject!==undefined&&!object)return {status:"INVALID_CAPTURE"};
     const safeRender=render&&projectRender(render);
     if(render&&!safeRender)return {status:"INVALID_CAPTURE"};
     const safeSource=projectSource(source);
     if(!safeSource)return {status:"INVALID_CAPTURE"};
-    const scope=Object.freeze({origin,surface,...(object?{object:Object.freeze(object)}:{})});
+    const scope=Object.freeze({origin,surface});
     const fields=captures.map(capture=>captureFields(capture,scope,safeRender,safeSource));
     if(fields.some(value=>!value))return {status:"INVALID_CAPTURE"};
     const bytes=captures.reduce((sum,capture)=>sum+capture.bytes.length,0);
@@ -114,8 +112,8 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,proje
     const stored=captures.map((capture,index)=>saveMemory(capture.bytes,"capture",fields[index]).data);
     return {status:"OK",data:stored.length===1?stored[0]:{render:safeRender,tiles:stored}};
   }
-  function store(png,surface,visibleObject,expected,render,tile,source){
-    return storeCaptures([{bytes:png,expected,tile}],surface,visibleObject,render,source);
+  function store(png,surface,expected,render,tile,source){
+    return storeCaptures([{bytes:png,expected,tile}],surface,render,source);
   }
   function storeDownload(bytes,contract,surface,{original=false}={}){
     if(closed)return {status:"AUTH_REQUIRED"};

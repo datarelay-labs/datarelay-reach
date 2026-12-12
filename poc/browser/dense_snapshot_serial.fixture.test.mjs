@@ -24,7 +24,7 @@ async function withPage(body){
  }finally{await browser.close();}
 }
 const navigation=(tab,options={})=>createBrowserNavigation(tab,denseOrigin,async()=>({authenticated:true}),
- {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,denseNodeThreshold:500,...options});
+ {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,denseNodeThreshold:500,...options});
 
 // Counts how many accessibility snapshots of a single control are waiting at the same time.
 function watchSnapshots(tab){

@@ -61,7 +61,7 @@ async function harness(t,{prepared=[],capacity=3}={}){
  router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
   prepared.push(input.profile.origin);
   input.onViewer(viewer(++viewerCount));
-  return {policyProfile:"universal",browserControlAvailable:()=>true,dispose:async()=>{}};
+  return {browserControlAvailable:()=>true,dispose:async()=>{}};
  }}));
  router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);
  const web=await serve(router);
@@ -127,7 +127,7 @@ test("a site that is already signed in shows no sign-in screen and starts no sec
  const pending=await h.workspace.registered.activate(h.site.site_id);
  const request=new URL(pending.login_url).searchParams.get("request");
  const attempt=h.workspace.beginSite({connection:"grant",member:"alice",request,profile:{...h.site,generic:true},
-  prepare:()=>({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{}})});
+  prepare:()=>({browserControlAvailable:()=>true,dispose:async()=>{}})});
  assert.equal(await attempt.verify(),true);
  assert.equal(h.workspace.registered.status(h.site.site_id).auth_state,"ready");
  const link=new URL(h.link);
@@ -182,11 +182,10 @@ test("the sign-in link stays unusable for a visitor without a member console eve
 // ---- MCP surface -------------------------------------------------------------------------------------------------
 async function mcp(t,options){
  const h=await harness(t,options);
- const primary=h.workspace.addPrimary(h.site,Promise.resolve({browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
+ const primary=h.workspace.addPrimary(h.site,Promise.resolve({browserControlAvailable:()=>true,dispose:async()=>{},
    reauthenticate:options?.reauthenticate??(async()=>viewer(7)),ui:{snapshot:()=>({status:"OK",data:{}})}}),null,"ai");
  const workspace=options?.activate?{...h.workspace,registered:{...h.workspace.registered,activate:options.activate(h.workspace.registered.activate)}}:h.workspace;
- const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
-  browserUi:{snapshot:()=>({status:"OK",data:{}})},browserControlAvailable:()=>true});
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,browserUi:{snapshot:()=>({status:"OK",data:{}})},browserControlAvailable:()=>true});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
  return {...h,call};
 }

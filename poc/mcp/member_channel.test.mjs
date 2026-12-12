@@ -299,42 +299,6 @@ test("an invalid roster reload leaves the current roster untouched",async()=>{
 });
 
 
-test("review UI is available only for a current owner binding with a matching manual contract",async()=>{
- const {browserReviewPath,createBrowserReviewChannel}=await import("./browser_review_channel.mjs");
- const {channel}=build();
- const review=createBrowserReviewChannel({origin,authorizeOwner:channel.authorizeOwner});
- const router=express.Router();
- router.use(review.router);
- router.use(async(req,res,next)=>{
-  if(await review.available(req))res.locals.browserReviewPath=browserReviewPath;
-  return channel.router(req,res,next);
- });
- const web=await serve(router);
- const path="/native-login/browser-review/",consolePath="/native-login/member/";
- let ready=false,live=true;
- const binding={reviewAvailable:()=>ready,reviewedBrowserReads:async()=>ready?{generation:"fixture-generation",choices:[{id:"fixture-read",pages:["/fixture"]}],active:null}:null,
-  approveBrowserReads:async()=>false};
- try{
-  const alice=await member(web,"alice",code("a"),"dp-a.example.test","alice-dp");
-  const bob=await member(web,"bob",code("b"),"dp-b.example.test","bob-dp");
-  const get=(path,cookie)=>web.call("GET",path,{headers:{Cookie:cookie}});
-  assert.equal((await get(path,"")).status,404);
-  assert.match((await get(path,alice)).text,/Browser review unavailable/);
-  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
-  const detach=review.attach("alice","https://dp-a.example.test",binding,()=>live);
-  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
-  ready=true;
-  assert.match((await get(consolePath,alice)).text,/Review browser reads/);
-  assert.match((await get(path,alice)).text,/Approve fixture-read/);
-  assert.doesNotMatch((await get(consolePath,bob)).text,/Review browser reads/);
-  assert.doesNotMatch((await get(path,bob)).text,/fixture-read|dp-a/);
-  live=false;
-  assert.doesNotMatch((await get(consolePath,alice)).text,/Review browser reads/);
-  assert.match((await get(path,alice)).text,/Browser review unavailable/);
-  detach();
- }finally{review.close();await web.close();}
-});
-
 test("a member saves an approved generic origin without a DP account and admission rechecks the pin",async()=>{
  const genericOrigin="https://app.example.test";
  let pin=pinFor(1),connectAddress="93.184.216.34";
@@ -456,7 +420,7 @@ test("UB12 member console reviews and confirms the app origin through the pendin
  router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
   controls=input;
   input.onViewer(loginUrl(9));
-  return {policyProfile:"universal",browserControlAvailable:()=>ready,dispose:async()=>{disposed++;}};
+  return {browserControlAvailable:()=>ready,dispose:async()=>{disposed++;}};
  }}));
  router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);
  const web=await serve(router);

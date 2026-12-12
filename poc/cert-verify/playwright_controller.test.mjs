@@ -10,7 +10,7 @@ test("the Playwright controller requires trusted owner admission bound to one en
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
    authorizeOwner:async()=>null,publishLogin:async()=>false,ownerChannelReady:async()=>ready,
    admit:async()=>{admissions++;return allowed?{origin:"https://dp-fixture.invalid",
-     pin:"sha256//"+Buffer.alloc(32).toString("base64"),owner:"owner-fixture",account:"synthetic"}:null;}});
+     pin:"sha256//"+Buffer.alloc(32).toString("base64"),owner:"owner-fixture",connectAddress:"93.184.216.34",generic:true}:null;}});
  assert.equal(await controller.ready({}),false);
  ready=true;
  assert.equal(await controller.ready({}),true);
@@ -32,7 +32,7 @@ test("a service lease is released exactly when its request can no longer become 
  const resource="https://fixture.invalid/mcp";
  const pin="sha256//"+Buffer.alloc(32).toString("base64");
  let released=0,contexts=[],opened=[],failOpen=false;
- const target=(extra={})=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",account:"alice-dp",release:()=>{released++;},...extra});
+ const target=(extra={})=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",generic:true,release:()=>{released++;},...extra});
  let next=()=>target();
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
@@ -48,7 +48,7 @@ test("a service lease is released exactly when its request can no longer become 
  one.abort.abort();one.abort.abort();
  assert.equal(released,1);
  // an admission the controller refuses is released immediately
- next=()=>target({account:"bad account"});
+ next=()=>target({generic:false,account:"alice-dp"});
  one=make();assert.equal(await controller.approve(one.request,{member:"alice"}),false);
  assert.equal(released,2);
  next=()=>target({origin:"http://insecure.invalid"});
@@ -69,7 +69,6 @@ test("a service lease is released exactly when its request can no longer become 
  const binding=await controller.prepareNativeBinding(one.request,()=>{closedCalls++;});
  assert.equal(opened.at(-1).idleTtlMs,1800000);
  assert.equal(opened.at(-1).connectAddress,"93.184.216.34");
- assert.equal(opened.at(-1).policyProfile,process.env.ISOC_BROWSER_POLICY||"universal");
  one.abort.abort();
  assert.equal(released,4);
  opened.at(-1).onClosed();opened.at(-1).onClosed();
@@ -83,30 +82,27 @@ test("a service lease is released exactly when its request can no longer become 
  assert.equal(controller.consentIdentify(),"alice");assert.equal(controller.consentSignInPath,null);
 });
 
-test("requests the browser policy refuses are reported by mode and fixed request category, once each",async()=>{
+test("the Universal Browser binding admits every request and reports no policy denial",async()=>{
  const resource="https://fixture.invalid/mcp";
  const pin="sha256//"+Buffer.alloc(32).toString("base64");
  const events=[],opened=[];
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,idleTtlMs:1800000,
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,identify:()=>"alice",
-  policyProfile:"reviewed",
   onDiagnostic:event=>events.push(event),
-  admit:async()=>({origin:"https://dp-fixture.invalid",pin,connectAddress:"93.184.216.34",owner:"alice",account:"alice-dp",release:()=>{}}),
+  admit:async()=>({origin:"https://app.example.com",pin,connectAddress:"93.184.216.34",owner:"alice",generic:true,release:()=>{}}),
   openBinding:async options=>{opened.push(options);return {dispose:async()=>{}};}});
  const abort=new AbortController(),request={request_id:"r1",resource,signal:abort.signal};
  assert.equal(await controller.approve(request,{member:"alice"}),true);
  await controller.prepareNativeBinding(request,()=>{});
  const allow=opened[0].allowRequest;
- const ask=(mode,path,search="",fetchDest="empty")=>allow({url:new URL("https://dp-fixture.invalid"+path+search),
+ const ask=(mode,path,search="",fetchDest="empty")=>allow({url:new URL("https://app.example.com"+path+search),
   method:"GET",mode,fetchDest,contentType:undefined,body:Buffer.alloc(0)});
- assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
- assert.equal(ask("HUMAN_VERIFIED","/api/devices","?feature=sensor"),false);
- assert.equal(ask("HUMAN_VERIFIED","/api/cases/9f8e7d6c5b4a3210","?token=secret"),false);
- assert.equal(ask("HUMAN_VERIFIED","/sso/callback-fixture-secret","","document"),false);
- assert.equal(ask("HUMAN_VERIFIED","/login"),true);
- assert.deepEqual(events,[{kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",category:"read"},
-  {kind:"native_policy",reason:"denied",mode:"HUMAN_VERIFIED",category:"navigation"}]);
- assert.doesNotMatch(JSON.stringify(events),/secret|9f8e|sensor|devices|sso/);
+ assert.equal(opened[0].generic,true);
+ assert.equal(opened[0].account,undefined);
+ for(const mode of ["HUMAN_VERIFIED","AI"])
+  for(const path of ["/api/devices","/api/cases/9f8e7d6c5b4a3210","/anything/new","/login"])
+   assert.equal(ask(mode,path),true,mode+" "+path);
+ assert.deepEqual(events.filter(event=>event.kind==="native_policy"),[]);
 });
 
 test("universal controller admits an explicitly generic target without a DP account",async()=>{
@@ -118,15 +114,16 @@ test("universal controller admits an explicitly generic target without a DP acco
   publishLogin:async()=>true,ownerChannelReady:async()=>true,admit:async()=>target,
   openBinding:async options=>{opened.push(options);return {dispose:async()=>{}};}};
  const request={resource,signal:new AbortController().signal};
- const universal=createPlaywrightController({...options,policyProfile:"universal"});
+ const universal=createPlaywrightController({...options});
  assert.equal(await universal.approve(request),true);
  await universal.prepareNativeBinding(request,()=>{});
  assert.equal(opened[0].generic,true);
  assert.equal(opened[0].account,undefined);
  await universal.close();
- const reviewed=createPlaywrightController({...options,policyProfile:"reviewed"});
- assert.equal(await reviewed.approve(request),false);
- await reviewed.close();
+ // A target that names a DP account is not a Browser target any more.
+ const legacy=createPlaywrightController({...options,admit:async()=>({...target,generic:false,account:"alice-dp"})});
+ assert.equal(await legacy.approve(request),false);
+ await legacy.close();
 });
 
 test("the approved profile key stays bound to the admitted target across a profile save",async()=>{
@@ -135,7 +132,7 @@ test("the approved profile key stays bound to the admitted target across a profi
  let current="generic-profile";
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
   authorizeOwner:async()=>"alice",publishLogin:async()=>true,ownerChannelReady:async()=>true,
-  policyProfile:"universal",profileKey:()=>current,
+  profileKey:()=>current,
   admit:async()=>({generic:true,owner:"alice",origin:"https://app.example.com",pin,
    connectAddress:"93.184.216.34",profileKey:"generic-profile"}),
   openBinding:async options=>{assert.equal(options.origin,"https://app.example.com");return {dispose:async()=>{}};}});
@@ -160,7 +157,7 @@ test("UB12 trusted site allocation forwards the destination policy and opens an 
  const profile={origin:"https://app.example",pin:"sha256//"+Buffer.alloc(32).toString("base64"),
    connectAddress:"93.184.216.34",source:"ca"};
  let prepare,viewerUrl;
- const controller=createPlaywrightController({resource,policyProfile:"universal",loginTtlMs:5000,sessionTtlMs:30000,
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
    authorizeOwner:async()=>owner,ownerChannelReady:async()=>true,
    admit:async()=>assert.fail("secondary site must use its own workspace reservation"),
    publishLogin:async()=>assert.fail("secondary viewer must not resume OAuth enrollment"),
@@ -189,7 +186,7 @@ test("failed session restoration disposes the attempted browser and reopens a fr
    connectAddress:"93.184.216.34",source:"ca",site_id:"fixture"};
  const saved={cookies:[],origins:[]};
  const opened=[],events=[];
- const controller=createPlaywrightController({resource,policyProfile:"universal",loginTtlMs:5000,sessionTtlMs:30000,
+ const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:30000,
    authorizeOwner:async()=>owner,ownerChannelReady:async()=>true,admit:async()=>null,publishLogin:async()=>true,
    siteConsent:()=>()=>{},
    openBinding:async options=>{
@@ -217,7 +214,7 @@ test("PC1 trusted member approval leaves the public browser lazy",async t=>{
  const resource="https://fixture.invalid/mcp";
  let prepared=0,released=0;
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:null,idleTtlMs:30000,
-   policyProfile:"universal",authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
+   authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
    ownerChannelReady:async()=>true,registry:{},siteConsent:()=>{},
    admit:async()=>({connectionOnly:true,owner:"alice",release:()=>{released++;}}),
    openBinding:async options=>{prepared++;return options;}
@@ -232,7 +229,6 @@ test("PC1 trusted member approval leaves the public browser lazy",async t=>{
  assert.equal(lease.browserControlAvailable(),false);
  const options=await controller.preparePublic({signal:request.signal,registeredOrigin:()=>null,onEnded:()=>{}});
  assert.equal(options.publicContext,true);
- assert.equal(options.policyProfile,"universal");
  for(const field of ["pin","restoreState","beforeIdleClose","attachHuman"])
    assert.equal(Object.hasOwn(options,field),false);
  assert.equal(prepared,1);
@@ -244,7 +240,7 @@ test("PC2 a request built for a grant kept across a restart is approved like a l
  const resource="https://fixture.invalid/mcp";
  let released=0;
  const controller=createPlaywrightController({resource,loginTtlMs:5000,sessionTtlMs:null,idleTtlMs:30000,
-   policyProfile:"universal",authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
+   authorizeOwner:async()=>"alice",publishLogin:async()=>assert.fail("unexpected viewer"),
    ownerChannelReady:async()=>true,registry:{},siteConsent:()=>{},
    admit:async()=>({connectionOnly:true,owner:"alice",release:()=>{released++;}}),
    openBinding:async()=>assert.fail("no browser is opened")

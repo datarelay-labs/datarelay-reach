@@ -18,13 +18,12 @@ export const toolAnnotations=Object.freeze({
  browser_inspect_ref:entry("Inspect an element",true,false,true,true),
  browser_preview:entry("Preview the page",true,false,true,true),
  browser_ready:entry("Wait for the page to settle",true,false,true,true),
- // Reviewed DP tools: native readbacks of one tenant.
- browser_inspect_object:entry("Read a Case, Alert or Dashboard",true,false,true,true),
- browser_search_events:entry("Search events",true,false,true,true),
- browser_count_events:entry("Count events",true,false,true,true),
- browser_preview_query:entry("Preview a saved query",true,false,true,true),
- browser_post_install_audit:entry("Read installation state",true,false,true,true),
- browser_wait:entry("Wait for a control",true,false,true,true),
+ // Native API helper tools: readbacks of one tenant through the pinned Native API carrier.
+ native_inspect_object:entry("Read a Case, Alert or Dashboard",true,false,true,true),
+ native_search_events:entry("Search events",true,false,true,true),
+ native_count_events:entry("Count events",true,false,true,true),
+ native_preview_query:entry("Preview a saved query",true,false,true,true),
+ native_post_install_audit:entry("Read installation state",true,false,true,true),
  // Change state but only add or move: nothing the person had is removed. Navigating or capturing is not marked destructive:
  // a page is opened or an image stored, and what a site does on a plain GET is outside this server's control; every click,
  // fill or submit goes through the destructive act/batch tools below.
@@ -35,19 +34,12 @@ export const toolAnnotations=Object.freeze({
  site_add:entry("Register a site",false,false,false,false),
  // Moves control to the person in the same session; refs and staged files are dropped and the person has a time limit to return.
  site_request_control:entry("Ask the person to take control",false,false,true,true),
- // Reviewed DP tools that change only page state within the reviewed surfaces.
- browser_select:entry("Select a reviewed tab",false,false,true,true),
- browser_hover:entry("Hover a reviewed control",false,false,true,true),
- browser_fill:entry("Fill the Content Search field",false,false,true,true),
- browser_search:entry("Run Content Search",false,false,false,true),
- // Operate the real page or session: a click or fill can submit, delete or send; closing ends a session.
+  // Operate the real page or session: a click or fill can submit, delete or send; closing ends a session.
  browser_act_ref:entry("Operate an element",false,true,false,true),
  browser_act_point:entry("Operate a point on the page",false,true,false,true),
  // Accepting a confirm can submit or delete what the page asked about; status only reads.
  browser_dialog:entry("Answer a page dialog",false,true,false,true),
  browser_batch:entry("Run page steps",false,true,false,true),
- browser_click:entry("Click a reviewed control",false,true,false,true),
- browser_keypress:entry("Send a reviewed key",false,true,false,true),
  // authenticate can also be called with signed_out:true, which deletes the saved session of that site.
  authenticate:entry("Check or reset sign-in",false,true,true,false),
  site_login:entry("Sign in to a site",false,true,true,true),

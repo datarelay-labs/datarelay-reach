@@ -24,7 +24,7 @@ async function withPage(body,options={},source=html){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),...options});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),...options});
   await page.goto(origin+"/");
   await body({page,ui});
  }finally{await browser.close();server.close();}
@@ -84,7 +84,7 @@ test("references from the concurrent projection are unique and act on exactly th
 
 test("invalid readConcurrency is refused at construction",()=>{
  for(const bad of [0,-1,1.5,"4",33,null])
-  assert.throws(()=>createBrowserNavigation({},"http://127.0.0.1:1",async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate(),readConcurrency:bad}),/readConcurrency/u,String(bad));
+  assert.throws(()=>createBrowserNavigation({},"http://127.0.0.1:1",async()=>({authenticated:true}),{effectGate:createEffectGate(),readConcurrency:bad}),/readConcurrency/u,String(bad));
 });
 
 // Frames: advertisements and embedded widgets sit in iframes, each resolved through its owner element and read in

@@ -60,11 +60,10 @@ test("a refused site_add leaves a ready site, its sign-in state and its tools un
  const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:"https://service.example/mcp",registry,capacity:2});
  t.after(()=>workspace.close());
  const [first]=(await registry.add("alice",[entry("one")])).sites;
- const binding={browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
+ const binding={browserControlAvailable:()=>true,dispose:async()=>{},
    ui:{snapshot:()=>({status:"OK",data:{label:"one"}})}};
  const primary=workspace.addPrimary(first,Promise.resolve(binding),null,"ai");
- const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
-   browserUi:binding.ui,browserControlAvailable:binding.browserControlAvailable});
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,browserUi:binding.ui,browserControlAvailable:binding.browserControlAvailable});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
  const before=await call("site_list"),authBefore=await call("auth_status");
  assert.equal(before.sites[0].auth_state,"ready");
@@ -119,14 +118,13 @@ test("MCP reuses ready sessions, evicts only the least recently used idle bindin
  t.after(()=>workspace.close());
  const [first]=(await registry.add("alice",[entry("one")])).sites;
  const fake=label=>{
-   const binding={browserControlAvailable:()=>true,policyProfile:"universal",closed:false,expired:false,
+   const binding={browserControlAvailable:()=>true,closed:false,expired:false,
      dispose:async()=>{binding.closed=true;},ui:{snapshot:()=>binding.expired?{status:"AUTH_REQUIRED"}:{status:"OK",data:{label}}}};
    return binding;
  };
  const firstBinding=fake("one");
  const primary=workspace.addPrimary(first,Promise.resolve(firstBinding),null,"ai");
- const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
-   browserUi:firstBinding.ui,browserControlAvailable:firstBinding.browserControlAvailable});
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,browserUi:firstBinding.ui,browserControlAvailable:firstBinding.browserControlAvailable});
  const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
  assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{label:"one"}});
  const explicit=await call("browser_snapshot",{site_id:first.site_id});
@@ -184,12 +182,11 @@ test("expired binding reports AUTH_REQUIRED with a trusted link and resumes the 
  const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:"https://service.example/mcp",registry});
  t.after(()=>workspace.close());
  let expired=true,verify;
- const binding={browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{},
+ const binding={browserControlAvailable:()=>true,dispose:async()=>{},
    reauthenticate:async handBack=>{verify=handBack;return "https://service.example/native-login/00000000-0000-0000-0000-000000000000/";},
    ui:{snapshot:()=>({status:expired?"AUTH_REQUIRED":"OK"})}};
  const primary=workspace.addPrimary(site,Promise.resolve(binding),null,"ai");
- const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,policyProfile:"universal",
-   browserUi:binding.ui,browserControlAvailable:binding.browserControlAvailable});
+ const {handlers}=createBrowserMcpServer(null,{workspace,primarySite:primary,browserUi:binding.ui,browserControlAvailable:binding.browserControlAvailable});
  const call=async name=>JSON.parse((await handlers.callTool({params:{name,arguments:{site_id:site.site_id}}},{})).content[0].text);
  const blocked=await call("browser_snapshot");
  assert.equal(blocked.status,"AUTH_REQUIRED");
@@ -219,7 +216,7 @@ test("a retired primary handle can be activated again using the connection's bas
  const pending=await workspace.registered.activate(site.site_id);
  assert.equal(pending.status,"OK");
  assert.equal(pending.auth_state,"login_required");
- const binding={browserControlAvailable:()=>true,policyProfile:"universal",dispose:async()=>{}};
+ const binding={browserControlAvailable:()=>true,dispose:async()=>{}};
  const request=new URL(pending.login_url).searchParams.get("request");
  const attempt=workspace.beginSite({connection:"grant",member:"alice",request,profile:{...site,generic:true},prepare:()=>binding});
  assert.equal(await attempt.verify(),true);

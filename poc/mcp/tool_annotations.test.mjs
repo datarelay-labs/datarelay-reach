@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {annotateTools,toolAnnotations} from "./tool_annotations.mjs";
 
-const READ_ONLY=["artifact_fetch","artifact_list","artifact_view","auth_status","browser_count_events","browser_inspect_object","browser_inspect_ref","browser_observe","browser_post_install_audit","browser_preview","browser_preview_query","browser_ready","browser_search_events","browser_snapshot","browser_wait","describe_operation","search_operations","site_list"];
-const DESTRUCTIVE=["authenticate","browser_act_point","browser_act_ref","browser_batch","browser_click","browser_keypress","execute_operation","logout","site_close","site_login","site_remove","site_update"];
+const READ_ONLY=["artifact_fetch","artifact_list","artifact_view","auth_status","browser_inspect_ref","browser_observe","browser_preview","browser_ready","browser_snapshot","describe_operation","native_count_events","native_inspect_object","native_post_install_audit","native_preview_query","native_search_events","search_operations","site_list"];
+const DESTRUCTIVE=["authenticate","browser_act_point","browser_act_ref","browser_batch","execute_operation","logout","site_close","site_login","site_remove","site_update"];
 
 test("only tools that change nothing are marked read-only, and tools that act or end sessions are never marked so",()=>{
  const names=Object.keys(toolAnnotations).sort();

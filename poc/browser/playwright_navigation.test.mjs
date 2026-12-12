@@ -3,13 +3,14 @@ import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
-import {createBrowserNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
+import {createBrowserNavigation as createNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
-import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 
-const createDpNavigation=(page,origin,verify,options)=>
- createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
+const createBrowserNavigation=(page,origin,verify,options={})=>{
+ return createNavigation(page,origin,verify,{effectGate:createEffectGate(),...options});
+};
+
 
 function pointFixture({framed=false}={}){
  const origin="https://fixture.invalid";
@@ -46,7 +47,7 @@ function pointFixture({framed=false}={}){
      up:async()=>calls.push(["up"])
    }});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  const observe=async()=>({revision:(await ui.observe({view:"compact"})).data.revision,x:20,y:30,kind:"click"});
  return {binding,state,calls,ui,observe,page,child,children};
 }
@@ -131,7 +132,7 @@ test("universal snapshot projects a mixed page and stays observable when a frame
    [{role:"textbox",name:"private label",text:"private value",box}]:[])]};
  const main={childFrames:()=>[]};
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate(),artifacts:{},captureAllowed:()=>true});
+  {effectGate:createEffectGate(),artifacts:{},captureAllowed:()=>true});
  const snapshot=await browser.snapshot();
  assert.equal(snapshot.status,"OK");
  assert.equal(snapshot.data.surface,"page");
@@ -150,82 +151,17 @@ test("universal snapshot projects a mixed page and stays observable when a frame
  assert.doesNotMatch(JSON.stringify(partial),/private label|private value/u);
 });
 
-test("browser navigation builds fixed destinations and projects only reviewed visible controls",async()=>{
- const origin="https://fixture.invalid";
- let url=origin+"/home",authed=true,responseCode=200;
- const requests=[];
- const page={url:()=>url,goto:async(destination,options)=>{
-   requests.push(destination);
-   assert.equal(options.waitUntil,"domcontentloaded");
-   url=destination;
-   return {ok:()=>responseCode===200,status:()=>responseCode};
- },locator:()=>({}),getByPlaceholder:()=>({and:()=>({count:async()=>0})}),getByRole:(role,{name,exact})=>{
-   assert.equal(exact,true);
-   return {count:async()=>role==="button"?1:name==="Timeline"?2:0,isVisible:async()=>role==="button"};
- }};
- const browser=createDpNavigation(page,origin,async()=>({authenticated:authed}));
- assert.deepEqual(await browser.snapshot(),{status:"OK",data:{surface:"dashboard",controls:["search"]}});
- assert.equal(browser.evaluate,undefined);
- assert.deepEqual(await browser.snapshot({selector:"body"}),{status:"INVALID_INPUT"});
- assert.deepEqual(await browser.navigate({surface:"cases"}),{status:"OK",data:{surface:"cases"}});
- assert.deepEqual(await browser.navigate({surface:"https://other.invalid/"}),{status:"INVALID_INPUT"});
- assert.deepEqual(await browser.navigate({surface:"cases",path:"/login"}),{status:"INVALID_INPUT"});
- url=origin+"/login";
- assert.deepEqual(await browser.snapshot(),{status:"SURFACE_NOT_OBSERVED"});
- authed=false;
- assert.deepEqual(await browser.navigate({surface:"alerts"}),{status:"AUTH_REQUIRED"});
- authed=true;
- responseCode=403;
- assert.deepEqual(await browser.navigate({surface:"alerts"}),{status:"FORBIDDEN"});
- assert.deepEqual(requests,[origin+"/cases",origin+"/alerts"]);
-});
-
 test("browser navigation serializes actions and suppresses results after identity loss",async()=>{
  const origin="https://fixture.invalid";
  let complete,authed=true;
  const page={url:()=>origin+"/home",goto:()=>new Promise(resolve=>{complete=resolve;})};
- const browser=createDpNavigation(page,origin,async()=>({authenticated:authed}));
- const first=browser.navigate({surface:"dashboard"});
- await Promise.resolve();
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:authed}));
+ const first=browser.navigate({surface:"page",path:"/cases"});
+ await new Promise(resolve=>setTimeout(resolve,20));
  assert.deepEqual(await browser.snapshot(),{status:"BROWSER_BUSY"});
  authed=false;
  complete({ok:()=>true,status:()=>200});
  assert.deepEqual(await first,{status:"AUTH_REQUIRED"});
-});
-
-test("browser interaction is limited to reviewed controls, parameters and keys",async()=>{
- const origin="https://fixture.invalid",calls=[];
- const locator={count:async()=>1,click:async options=>calls.push(["click",options.timeout]),
-   hover:async()=>calls.push(["hover"]),waitFor:async options=>calls.push(["wait",options.state]),
-   fill:async text=>calls.push(["fill",text]),press:async key=>calls.push(["key",key])};
- let url=origin+"/home";
- const page={url:()=>url,getByRole:()=>locator,locator:selector=>{
-   assert.equal(selector,'input:is([type="text"],[type="search"],:not([type]))');
-   return locator;
- },getByPlaceholder:(label,{exact})=>{
-   assert.equal(label,"Content Search");
-   assert.equal(exact,true);
-   return {and:other=>{assert.equal(other,locator);return locator;}};
- },mouse:{wheel:async(h,v)=>calls.push(["wheel",h,v])}};
- const browser=createDpNavigation(page,origin,async()=>({authenticated:true}));
- for(const [op,input] of [["click",{control:"search"}],["hover",{control:"search"}],["wait",{control:"search"}],
-   ["fill",{control:"content_search",text:"example"}],["search",{control:"content_search",text:"Example alert"}],
-   ["keypress",{control:"content_search",key:"Escape"}],["scroll",{pixels:900}]]){
-   assert.equal((await browser[op](input)).status,"OK");
- }
- assert.deepEqual(calls,[["click",5000],["hover"],["wait","visible"],["fill","example"],["fill","Example alert"],
-   ["key","Enter"],["key","Escape"],["wheel",0,900]]);
- for(const [op,input] of [["click",{control:"selector"}],["click",{control:"search",selector:"body"}],
-   ["fill",{control:"search",text:"other"}],["search",{control:"content_search",text:""}],
-   ["keypress",{control:"search",key:"Alt+F4"}],["scroll",{pixels:9000}]]){
-   assert.equal((await browser[op](input)).status,"INVALID_INPUT");
- }
- url=origin+"/login";
- assert.deepEqual(await browser.fill({control:"content_search",text:"fixture"}),{status:"SURFACE_NOT_OBSERVED"});
- assert.equal(calls.length,8);
- url=origin+"/cases/case-detail/case-1";
- assert.equal((await browser.select({control:"timeline"})).status,"OK");
- assert.deepEqual(await browser.select({control:"search"}),{status:"INVALID_INPUT"});
 });
 
 test("semantic observation and inspection expose ordinary values and exclude verification codes",async()=>{
@@ -243,7 +179,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
    locator:selector=>selector==="aria-ref=e1"?refLocator:{count:async()=>Number(!!control.closest(selector)),
      evaluateAll:async(_fn,limit)=>typeof limit==="number"?[box]:4},
    ariaSnapshotJSON:async()=>[{role:"searchbox",name:"Filter",ref:"e1",text:value,box}]};
- const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
  const observed=await browser.observe({view:"interactive"});
  assert.equal(observed.status,"OK");
  const {revision,items:[item]}=observed.data;
@@ -273,22 +209,21 @@ test("capture and preview return the browser rendering unmodified and store only
  const artifacts={store:(bytes,surface,...rest)=>{
    reported++;
    assert.equal(bytes,png);
-   assert.equal(surface,"dashboard");
-   assert.equal(rest[0],undefined,"no masking arguments are passed to the store");
+   assert.equal(surface,"page");
+   assert.equal(rest.some(value=>value&&typeof value==="object"&&Object.hasOwn(value,"mask")),false,"no masking arguments are passed to the store");
    return {status:"OK",data:{id:"opaque"}};
  }};
  const verify=async()=>({authenticated:guarded});
- const browser=createDpNavigation(page,origin,verify,{captureAllowed:surface=>surface==="dashboard",artifacts});
+ const browser=createBrowserNavigation(page,origin,verify,{captureAllowed:surface=>surface==="page",artifacts});
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"OK",data:{id:"opaque"}});
- assert.deepEqual(await browser.capture({kind:"element",control:"search"}),{status:"OK",data:{id:"opaque"}});
- assert.deepEqual((await browser.preview({})).data,{surface:"dashboard",width:640,height:480});
+ assert.deepEqual((await browser.preview({})).data,{surface:"page",width:640,height:480});
  assert.deepEqual(calls.map(([kind,options])=>[kind,options.type,options.scale,Object.hasOwn(options,"mask")]),[
-   ["viewport","png","device",false],["element","png","device",false],["viewport","jpeg","css",false]
+   ["viewport","png","device",false],["viewport","jpeg","css",false]
  ]);
  assert.deepEqual(await browser.capture({kind:"element",control:"body"}),{status:"INVALID_INPUT"});
  credentialFields=1;
  assert.equal((await browser.capture({kind:"viewport"})).status,"OK","a page with credential-type fields is rendered as it is");
- const universal=createDpNavigation(page,origin,verify,{policyProfile:"universal",captureAllowed:()=>true,artifacts});
+ const universal=createBrowserNavigation(page,origin,verify,{captureAllowed:()=>true,artifacts});
  assert.equal((await universal.capture({kind:"viewport"})).status,"OK");
  const preview=await universal.preview({});
  assert.equal(preview.status,"OK");
@@ -297,38 +232,20 @@ test("capture and preview return the browser rendering unmodified and store only
  credentialFields=0;
  page.screenshot=async()=>{guarded=false;return png;};
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
- assert.equal(reported,4);
- const disabled=createDpNavigation(page,origin,async()=>({authenticated:true}));
+ assert.equal(reported,3);
+ const disabled=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
  assert.deepEqual(await disabled.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
 
-test("detail navigation validates scoped object identifiers and supports Sensor Overview",async()=>{
- const origin="https://fixture.invalid",seen=[];
- let url=origin+"/home";
- const browser=createDpNavigation({url:()=>url,goto:async destination=>{
-   seen.push(destination);
-   url=destination;
-   return {ok:()=>true,status:()=>200};
- }},origin,async()=>({authenticated:true}));
- for(const request of [{surface:"case_detail",id:"case-1"},
-   {surface:"alert_detail",id:"alert-1",index:"aella-ser-2026.12.02"},{surface:"sensors"}])
-   assert.deepEqual(await browser.navigate(request),{status:"OK",data:{surface:request.surface,
-     ...(request.id?{object:{kind:request.surface==="case_detail"?"case":"alert",id:request.id,
-       ...(request.index?{index:request.index}:{})}}:{})}});
- assert.deepEqual(seen,[origin+"/cases/case-detail/case-1",origin+"/alerts/alert/aella-ser-2026.12.02/alert-1",
-   origin+"/system/collect/sensors"]);
- for(const invalid of [{surface:"case_detail",id:"../case-2"},{surface:"alert_detail",id:"alert-2",index:"other-index"},
-   {surface:"case_detail",id:"case-1",tenant:"foreign"},{surface:"sensors",id:"fake"}])
-   assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
-});
-
-test("capture rejects a case switch during the screenshot even on the same surface",async()=>{
+test("capture rejects a document switch during the screenshot even on the same surface",async()=>{
  const origin="https://fixture.invalid";
  let url=origin+"/cases/case-detail/case-1";
- const page={url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
-   screenshot:async()=>{url=origin+"/cases/case-detail/case-2";return Buffer.from("fixture");}};
- const browser=createDpNavigation(page,origin,async()=>({authenticated:true}),{
-   captureAllowed:()=>true,artifacts:{store:()=>assert.fail("changed scope cannot be stored")}
+ const main={childFrames:()=>[]};
+ const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
+   mainFrame:()=>main,frames:()=>[main],
+   screenshot:async()=>{url=origin+"/cases/case-detail/case-2";page.emit("framenavigated",main);return Buffer.from("fixture");}});
+ const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
+   captureAllowed:()=>true,artifacts:{store:()=>assert.fail("a changed document cannot be stored")}
  });
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
@@ -345,68 +262,55 @@ test("a typed browser batch stops dispatching steps after its shared deadline",a
    elapsed=31000;
    return {ok:()=>true,status:()=>200};
  }};
- const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
  const result=await ui.batch({steps:[
-   {op:"navigate",args:{surface:"cases"}},
-   {op:"navigate",args:{surface:"alerts"},expect:{surface:"cases"}}
+   {op:"navigate",args:{surface:"page",path:"/cases"}},
+   {op:"navigate",args:{surface:"page",path:"/alerts"},expect:{surface:"page"}}
  ]});
- assert.deepEqual(result,{status:"OK",data:{complete:false,stopped_at:1,stop_reason:"DEADLINE_REACHED",results:[
-   {op:"navigate",status:"OK",data:{surface:"cases"}},
-   {op:"navigate",status:"DEADLINE_REACHED"}
- ]}});
+ assert.equal(result.status,"OK");
+ assert.deepEqual([result.data.complete,result.data.stopped_at,result.data.stop_reason],[false,1,"DEADLINE_REACHED"]);
+ assert.deepEqual(result.data.results.map(step=>[step.op,step.status]),[["navigate","OK"],["navigate","DEADLINE_REACHED"]]);
+ assert.equal(result.data.results[0].data.surface,"page");
  assert.deepEqual(destinations,[origin+"/cases"]);
- assert.equal((await ui.navigate({surface:"dashboard"})).status,"OK");
+ assert.equal((await ui.navigate({surface:"page",path:"/home"})).status,"OK");
  assert.deepEqual(destinations,[origin+"/cases",origin+"/home"]);
 });
 
-test("explicit navigation reports denied document and resource requests without disclosing query values",async()=>{
- const origin="https://fixture.invalid",gate=createEffectGate();
- let url=origin+"/home",attempts=0,documentAllowed=false;
+test("explicit navigation reports a refused document as a sanitized request failure without disclosing query values",async()=>{
+ const origin="https://fixture.invalid";
+ let url=origin+"/home";
+ const attempts=[];
  const page={url:()=>url,goto:async destination=>{
+   attempts.push(destination);
    if(destination.endsWith("/home")){url=destination;return {ok:()=>true,status:()=>200};}
-   attempts++;
-   assert.equal(gate.armed(),true);
-   assert.equal(gate.allow({method:"GET",url:new URL("/api/report?secret=hidden",origin),fetchDest:"empty",fetchSite:"same-origin"}),false);
    url=destination;
-   return {ok:()=>documentAllowed,status:()=>documentAllowed?200:403};
+   return {ok:()=>false,status:()=>403,url:()=>destination};
  }};
- const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
- const result=await ui.navigate({surface:"cases"});
- assert.equal(result.status,"EFFECT_BLOCKED");
- assert.equal(result.data.blocked.length,1);
- assert.equal(result.data.denial.kind,"READ_DENIED");
- const {id,...descriptor}=result.data.blocked[0];
- assert.ok(id);
- assert.match(descriptor.path,/^route:[a-f0-9]{24}$/u);
- assert.deepEqual({...descriptor,path:undefined},{method:"GET",path:undefined,class:"read",destination:"empty"});
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const result=await ui.navigate({surface:"page",path:"/cases?secret=hidden"});
+ assert.equal(result.status,"OK");
+ assert.deepEqual(result.data.request_failures,[{source:"upstream",status:403,category:"navigation"}]);
+ assert.equal(result.data.diagnostic_scope,"this_request");
  assert.equal(JSON.stringify(result).includes("hidden"),false);
- assert.equal(url,origin+"/home");
- assert.equal(attempts,1);
- assert.equal(gate.drainBlocked().length,0);
- documentAllowed=true;
- const partial=await ui.navigate({surface:"cases"});
- assert.equal(partial.status,"OK");
- assert.equal(partial.data.surface,"cases");
- assert.equal(partial.data.diagnostic_status,"EFFECT_BLOCKED");
- assert.equal(partial.data.denial.kind,"READ_DENIED");
- assert.equal(partial.data.blocked[0].path,descriptor.path);
- assert.equal(url,origin+"/cases","successful navigation is retained");
+ const fixed=await ui.navigate({surface:"page",path:"/cases"});
+ assert.deepEqual(fixed.data.request_failures,[{source:"upstream",status:403,category:"navigation"}]);
+ assert.equal(url,origin+"/cases","the refused page is reported, not silently replaced");
 });
 
 test("incomplete readiness reports recent background denials and does not claim causality",async()=>{
  const origin="https://fixture.invalid",gate=createEffectGate();
- const absent={count:async()=>0};
+ const absent={count:async()=>0,evaluateAll:async()=>[]};
  const page={url:()=>origin+"/home",locator:()=>absent,
    getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
- const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
  const request={method:"GET",url:new URL("/api/data?cust_id=private",origin),fetchDest:"empty",fetchSite:"same-origin"};
  assert.equal(gate.armed(),false);
  assert.equal(gate.allow(request),false);
- const args={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const args={target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
  const result=await ui.ready(args);
  assert.equal(result.status,"EFFECT_BLOCKED");
  assert.equal(result.data.state,"PARTIAL");
- assert.equal(result.data.diagnostic_scope,"recent_session");
+ assert.equal(result.data.diagnostic_scope,"since_previous_operation");
  assert.match(result.data.blocked[0].path,/^route:[a-f0-9]{24}$/u);
  assert.equal(JSON.stringify(result).includes("private"),false);
  assert.equal((await ui.ready(args)).data.state,"PARTIAL");
@@ -418,50 +322,20 @@ test("incomplete readiness reports recent background denials and does not claim 
  assert.equal(cleared.data.blocked,undefined);
 });
 
-test("generic page targets reuse exact approved DP routes without expanding the adapter policy",async()=>{
- const origin="https://fixture.invalid",seen=[];
- let url=origin+"/home";
- const visible={count:async()=>1};
- const page={url:()=>url,goto:async destination=>{
-   seen.push(destination);url=destination;return {ok:()=>true,status:()=>200};
- },locator:()=>({count:async()=>0}),getByRole:()=>({filter:()=>({...visible,and:()=>visible})})};
- const ui=createDpNavigation(page,origin,async()=>({authenticated:true}));
- const paths=[
-   ["/home","dashboard"],
-   ["/cases","cases"],
-   ["/cases/case-detail/case-1","case_detail"],
-   ["/alerts/alert/aella-ser-2026.12.02/alert-1","alert_detail"],
-   ["/visualize/creation/dashboards/custom?dashboard=chart-1","dashboard_detail"]
- ];
- for(const [path,surface] of paths){
-   const result=await ui.navigate({surface:"page",path});
-   assert.equal(result.status,"OK",path);
-   assert.equal(result.data.surface,surface);
-   const ready=await ui.ready({target:{surface:"page",path},witnesses:[{role:"heading",name:"Results"}],wait_ms:0});
-   assert.equal(ready.data.state,"READY",path);
- }
- assert.equal((await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0})).data.state,"READY");
- for(const path of ["/login","/unreviewed","/api/cases","/home?mode=write","/not-a-route/../home",
-   "/cases/case-detail/case-1&view=other","//other.invalid/home","/home#secret"])
-   assert.deepEqual(await ui.navigate({surface:"page",path}),{status:"INVALID_INPUT"},path);
- assert.deepEqual(seen,paths.map(([path])=>origin+path));
- assert.deepEqual(await ui.ready({target:{surface:"page",path:"/home"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
-});
-
 test("partial readiness distinguishes recent upstream and policy failures without replay",async()=>{
- const origin="https://fixture.invalid",gate=createEffectGate(),absent={count:async()=>0};
+ const origin="https://fixture.invalid",gate=createEffectGate(),absent={count:async()=>0,evaluateAll:async()=>[]};
  const failures=[{mode:"HUMAN_VERIFIED",source:"policy",status:403,category:"read"},
    {mode:"AI",source:"upstream",status:403,category:"read"}];
  let navigations=0;
  const page={url:()=>origin+"/home",goto:async()=>{navigations++;},locator:()=>absent,
    getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
- const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate,requestFailures:()=>failures.splice(0)});
- const input={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate,requestFailures:()=>failures.splice(0)});
+ const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
  const result=await ui.ready(input);
  assert.equal(result.status,"OK");
  assert.equal(result.data.state,"PARTIAL");
  assert.deepEqual(result.data.request_failures.map(x=>x.source),["policy","upstream"]);
- assert.equal(result.data.diagnostic_scope,"recent_session");
+ assert.equal(result.data.diagnostic_scope,"since_previous_operation");
  assert.equal((await ui.ready(input)).data.request_failures,undefined);
  failures.push({mode:"AI",source:"policy",status:403,category:"read"});
  ui.clearClientState();
@@ -473,16 +347,16 @@ test("partial readiness distinguishes recent upstream and policy failures withou
 // reads were denied (the action itself may have been delivered and a page may have loaded) or an effect was blocked.
 test("blocked-request reports separate denied reads from blocked effects without changing the status contract",async()=>{
  const origin="https://fixture.invalid";
- const absent={count:async()=>0};
+ const absent={count:async()=>0,evaluateAll:async()=>[]};
  const page={url:()=>origin+"/home",locator:()=>absent,getByRole:()=>({filter:()=>({...absent,and:()=>absent})})};
- const args={target:{surface:"dashboard"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
+ const args={target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
  const read={method:"GET",url:new URL("/api/data?cust_id=private",origin),fetchDest:"empty",fetchSite:"same-origin"};
  const effect={method:"POST",url:new URL("/api/data",origin),fetchDest:"empty",fetchSite:"same-origin",body:Buffer.from('{"private":1}')};
  for(const [requests,kind,counts] of [[[read],"READ_DENIED",{effect:0,read:1,render:0,navigation:0}],
     [[effect],"EFFECT_BLOCKED",{effect:1,read:0,render:0,navigation:0}],
     [[read,effect],"MIXED",{effect:1,read:1,render:0,navigation:0}]]){
    const gate=createEffectGate();
-   const ui=createDpNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:gate});
    for(const request of requests)assert.equal(gate.allow(request),false);
    const result=await ui.ready(args);
    assert.equal(result.status,"EFFECT_BLOCKED",kind);
@@ -500,7 +374,7 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
   return {ok:()=>true,status:()=>200};
  }};
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {effectGate:createEffectGate()});
  const target={surface:"page",url:origin+"/preferences?mode=compact"};
  assert.deepEqual(await browser.navigate(target),{status:"OK",data:{surface:"page"}});
  for(const invalid of [
@@ -519,7 +393,7 @@ test("universal readiness reports a stalled region even when the shell witness m
    locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
      {evaluateAll:async()=>busy?[{role:"region",name:"Data"}]:[]}:{})})};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Shell"}],wait_ms:25};
  const pending=await ui.ready(input);
  assert.equal(pending.status,"OK");
@@ -534,7 +408,7 @@ test("universal readiness reports a stalled region even when the shell witness m
 test("universal action validation rejects unlisted kinds before direct or batched dispatch",async()=>{
  const origin="https://fixture.invalid";
  const ui=createBrowserNavigation({url:()=>origin+"/"},origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  for(const kind of ["upload","request_upload","request_effect","execute_effect","unknown"]){
   const args={kind,ref:"a".repeat(36),revision:"b".repeat(36),
     ...(["request_effect","execute_effect"].includes(kind)?{effect_id:"fixture"}:{})};
@@ -553,7 +427,7 @@ test("return navigation requires final authorization and never restores an exter
    return {ok:()=>true,status:()=>200};
  }};
  const verify=async()=>({authenticated:new URL(current).origin===origin});
- const options={policyProfile:"universal",effectGate:createEffectGate()};
+ const options={effectGate:createEffectGate()};
  const input={surface:"page",url:origin+"/home"};
  const withoutRecovery=createBrowserNavigation(page,origin,verify,options);
  assert.deepEqual(await withoutRecovery.navigate(input),{status:"AUTH_REQUIRED"});
@@ -575,7 +449,7 @@ test("universal readiness waits for tracked mutations and requests after witness
   getByRole:()=>({filter:()=>({...found,and:()=>found})}),
   locator:()=>({count:async()=>0,evaluateAll:async()=>[]})});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {effectGate:createEffectGate()});
  const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Shell"}],wait_ms:25};
  assert.equal((await ui.ready(input)).data.state,"STILL_LOADING");
  idle=1000;
@@ -596,7 +470,7 @@ test("generic navigation refusal reports the actual URL without reloading the so
    return {ok:()=>true,status:()=>200};
  }};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {effectGate:createEffectGate()});
  assert.deepEqual(await ui.navigate({surface:"page",path:"/destination"}),
   {status:"SURFACE_NOT_OBSERVED",data:{url_after:foreign}});
  // The page left the permitted destination set, so the previously authorized document is revisited once.
@@ -618,7 +492,7 @@ test("generic actions report route, document and no-op facts and verify selectio
   locator:selector=>selector==="aria-ref=e1"?{count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:async()=>null}:{count:async()=>0},
   ariaSnapshotJSON:async()=>[{role,name:"Fixture control",ref:"e1",box}]});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {effectGate:createEffectGate()});
  async function act(kind,extra={}){
   const result=await ui.observe({view:"interactive"});
   return ui.act_ref({kind,revision:result.data.revision,ref:result.data.items[0].ref,...extra});
@@ -679,7 +553,7 @@ test("unnamed semantic controls retain state and get bounded DOM hints",async()=
    return {evaluate:async(fn,args)=>fn(node,args)};
  },ariaSnapshotJSON:async()=>titles.map((_,index)=>({role:"button",ref:"e"+(index+1),box,disabled:index===0}))};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  const result=await ui.observe({view:"interactive"});
  assert.equal(result.status,"OK");
  assert.deepEqual(result.data.items.map(item=>item.label_hint),titles.map(label=>label.slice(0,120)));
@@ -691,12 +565,11 @@ test("unnamed semantic controls retain state and get bounded DOM hints",async()=
 const adaptiveOrigin="https://fixture.invalid";
 const opaqueToken="12345678-1234-1234-1234-123456789abc";
 const adaptiveUi=(page,options={})=>createBrowserNavigation(page,adaptiveOrigin,async()=>({authenticated:true}),
- {policyProfile:"universal",effectGate:createEffectGate(),...options});
+ {effectGate:createEffectGate(),...options});
 
-test("adaptive observe validates view-specific inputs before dispatch and preserves reviewed validation",async()=>{
+test("adaptive observe validates view-specific inputs before dispatch",async()=>{
  const page={url:()=>adaptiveOrigin+"/home"};
  const refuse=async()=>({authenticated:false});
- const reviewed=createDpNavigation(page,adaptiveOrigin,refuse);
  const universal=adaptiveUi(page);
  const valid=[
    {view:"compact"},{view:"interactive",since:opaqueToken},{view:"interactive",cursor:opaqueToken},{view:"compact",cursor:opaqueToken},
@@ -716,10 +589,8 @@ test("adaptive observe validates view-specific inputs before dispatch and preser
  ];
  for(const input of rejected)assert.deepEqual(await universal.observe(input),{status:"INVALID_INPUT"},JSON.stringify(input));
  const unauthenticated=createBrowserNavigation(page,adaptiveOrigin,refuse,
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  for(const input of valid)assert.deepEqual(await unauthenticated.observe(input),{status:"AUTH_REQUIRED"},JSON.stringify(input));
- for(const input of valid.slice(2))assert.deepEqual(await reviewed.observe(input),{status:"INVALID_INPUT"});
- for(const input of valid.slice(0,2))assert.deepEqual(await reviewed.observe(input),{status:"AUTH_REQUIRED"});
 });
 
 test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
@@ -765,11 +636,6 @@ test("universal snapshot measures budget and skips AX above the configurable DOM
  assert.equal(observed.data.truncated,false);
  assert.equal(observed.data.items[0].name,"Fixture");
  assert.equal(budget,8000);
- const reviewed=createDpNavigation(page,adaptiveOrigin,async()=>({authenticated:true}));
- const reviewedResult=await reviewed.observe({view:"compact"});
- assert.equal(reviewedResult.status,"OK");
- assert.equal(budget,2000);
- assert.equal(Object.hasOwn(reviewedResult.data,"counts"),false);
 });
 
 test("the compact time budget counts the projection, not the accessibility snapshot that precedes it",async()=>{
@@ -1157,7 +1023,7 @@ test("type and chords validate before dispatch, refuse credential targets and ne
    }
  });
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  const observed=await ui.observe({view:"interactive"});
  const target={revision:observed.data.revision,ref:observed.data.items[0].ref};
  const type={...target,kind:"type",text:"!"};
@@ -1235,7 +1101,7 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
    keyboard:{press:async()=>{keys++;}}
  });
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate()});
+   {effectGate:createEffectGate()});
  const observed=await ui.observe({view:"interactive"});
  const newer=await ui.observe({view:"interactive"});
  const refs=data=>data.items.map(item=>item.ref);
@@ -1338,7 +1204,7 @@ test("late frames are rescanned and an unreadable frame is left out instead of r
        return 1;
      }})
    };
-   const result=await protectedBrowserView(page,{universal:true});
+   const result=await protectedBrowserView(page);
    if(count===null){
      assert.equal(result.denial,undefined);
      assert.equal(result.entries.length,1,"only the proven main document is read");
@@ -1420,7 +1286,7 @@ test("frame scan retries additions and reuses stable frame proofs",async()=>{
    if(additions++<5)children.push(frame(1));
  });
  children.push(frame());
- const result=await protectedBrowserView(page,{universal:true});
+ const result=await protectedBrowserView(page);
  assert.equal(result.denial,undefined);
  assert.equal(result.count,5);
  assert.equal(result.entries.length,7);
@@ -1437,7 +1303,7 @@ test("frame scan rejects a credential frame attached after the topology snapshot
    if(++reads===3)children.push(late);
    return children;
  };
- const result=await protectedBrowserView(page,{universal:true});
+ const result=await protectedBrowserView(page);
  assert.equal(result.denial,undefined);
  assert.equal(result.count,1);
  assert.ok(result.entries.some(entry=>entry.frame===late));
@@ -1445,14 +1311,14 @@ test("frame scan rejects a credential frame attached after the topology snapshot
 
 test("persistent churn and a stalled frame count leave those frames out and never refuse the page",{timeout:20000},async()=>{
  const {page,children,frame}=scanFixture(()=>children.push(frame()));
- const churn=await protectedBrowserView(page,{universal:true});
+ const churn=await protectedBrowserView(page);
  assert.equal(churn.denial,undefined);
  assert.equal(churn.entries[0].path.length,0,"the main document stays proven");
  assert.ok(churn.omitted>0);
  const stalled=scanFixture();
  stalled.children.push(frame(()=>new Promise(()=>{})));
  const started=performance.now();
- const result=await protectedBrowserView(stalled.page,{universal:true});
+ const result=await protectedBrowserView(stalled.page);
  assert.equal(result.denial,undefined);
  assert.equal(result.entries.length,1);
  assert.equal(result.omitted,1);
@@ -1471,7 +1337,7 @@ test("frame scan drops a detached frame and invalidates a navigated frame proof"
    throw Error("Frame detached");
  });
  children.push(navigating,detaching);
- const result=await protectedBrowserView(page,{universal:true});
+ const result=await protectedBrowserView(page);
  assert.equal(result.denial,undefined);
  assert.equal(result.count,1);
  assert.equal(navigating.scans,2);
@@ -1539,7 +1405,7 @@ test("public navigation failures with a response report the sanitized final URL"
    return {status:()=>status,ok:()=>status===200,url:()=>origin+responsePath+"?code=fixture-canary"};
  }};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",publicContext:true,effectGate:createEffectGate()});
+  {publicContext:true,effectGate:createEffectGate()});
  const input={surface:"page",url:origin+"/start"};
  for(const [httpStatus,expected] of [[418,"UPSTREAM_ERROR"],[502,"UPSTREAM_ERROR"],[403,"FORBIDDEN"],[401,"AUTH_REQUIRED"],[200,"SURFACE_NOT_OBSERVED"]]){
   status=httpStatus;
@@ -1568,7 +1434,7 @@ test("universal navigation reports failures observed during its own operation an
    return {ok:()=>true,status:()=>200};
  }};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
+  {effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
  const first=await ui.navigate({surface:"page",path:"/first"});
  assert.deepEqual(first.data.request_failures,[during,settling]);
  assert.equal(first.data.diagnostic_scope,"this_request");
@@ -1580,12 +1446,12 @@ test("universal navigation reports failures observed during its own operation an
 
 test("universal readiness reports delayed failures from after the previous operation, once",async()=>{
  const {page}=pointFixture(),origin="https://fixture.invalid";
- const absent={count:async()=>0};
+ const absent={count:async()=>0,evaluateAll:async()=>[]};
  const delayed={source:"upstream",status:418,category:"read"};
  const failures=[delayed];
  page.getByRole=()=>({filter:()=>({...absent,and:()=>absent})});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
+  {effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
  const input={target:{surface:"page"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0};
  const first=await ui.ready(input);
  assert.deepEqual(first.data.request_failures,[delayed]);
@@ -1602,7 +1468,7 @@ test("D6 capture records the sanitized source url and a clean bounded title from
    viewportSize:()=>({width:640,height:480}),evaluate:async()=>({x:0,y:0}),getByRole:()=>locator,
    locator:()=>locator,mainFrame:()=>main,frames:()=>[main],on(){},off(){},screenshot:async()=>png};
  const artifacts={store:(...args)=>{stored.push(args.at(-1));return {status:"OK",data:{id:"opaque"}};}};
- const options={policyProfile:"universal",captureAllowed:()=>true,artifacts,effectGate:createEffectGate()};
+ const options={captureAllowed:()=>true,artifacts,effectGate:createEffectGate()};
  const registered=createBrowserNavigation(page,origin,async()=>({authenticated:true}),options);
  assert.equal((await registered.capture({kind:"viewport"})).status,"OK");
  assert.deepEqual(stored.at(-1),{url:origin+"/report?id=7#top",title:"Quarterly report"});
@@ -1628,7 +1494,7 @@ test("generic navigation reports a committed redirect or query normalisation ins
  let current=origin+"/home",landing=null;
  const page={url:()=>current,goto:async address=>{current=landing??address;return {ok:()=>true,status:()=>200};}};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-  {policyProfile:"universal",effectGate:createEffectGate()});
+  {effectGate:createEffectGate()});
  // Same document with the query parameters in another order: no redirect to report.
  landing=origin+"/cases?b=2&a=1";
  const reordered=await ui.navigate({surface:"page",path:"/cases?a=1&b=2"});

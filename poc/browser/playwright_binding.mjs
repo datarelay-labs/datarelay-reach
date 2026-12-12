@@ -1,11 +1,10 @@
-// Trusted composition of the browser allocator with optional product modules.
+// Trusted composition of the browser allocator. The Universal Browser is the only Web profile. The Native API
+// carrier (`native: true`) is the account-bound transport of the product API operations: it opens no Browser UI.
 import {openBrowserBinding} from "./browser_binding.mjs";
 
-export async function openPlaywrightBinding({generic=false,policyProfile="reviewed",reviewedReads=[],initializationRead=()=>false,allowRequest,...options}){
- if(typeof initializationRead!=="function")throw Error("Trusted Playwright allocator configuration required");
- const requestPolicy=allowRequest??(policyProfile==="universal"?()=>true:undefined);
- const createSessionAuth=generic&&policyProfile==="universal"?undefined:(await import("./dp_session_auth.mjs")).createDpSessionAuth;
- const createReviewedBinding=policyProfile==="reviewed"?(await import("./reviewed_binding.mjs")).createReviewedBinding:undefined;
- return openBrowserBinding({...options,generic,policyProfile,allowRequest:requestPolicy,createSessionAuth,createReviewedBinding,
-   reviewedOptions:{reviewedReads,initializationRead}});
+export async function openPlaywrightBinding({generic=false,native=false,allowRequest,...options}){
+ if(generic&&native)throw Error("Trusted Playwright allocator configuration required");
+ const carrier=native?await import("./native_api_carrier.mjs"):null;
+ return openBrowserBinding({...options,generic,allowRequest:allowRequest??(native?undefined:()=>true),
+   native:carrier?carrier.createNativeApiCarrier({}):null});
 }

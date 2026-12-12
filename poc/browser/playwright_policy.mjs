@@ -1,6 +1,5 @@
-// Browser-side and API effects use the same reviewed path registry. This
-// policy runs in the private HTTPS relay, including for redirected requests.
-import {matchBrowserSurface} from "./dp_browser_surfaces.mjs";
+// Request policy of the Native API carrier: reviewed API reads and the native login interval. This
+// policy runs in the private HTTPS relay, including for redirected requests. It names no Browser UI route.
 const loginPages=new Set(["/","/login","/local/login","/checkAuthentication","/landing","/mfaverify","/mfasetup"]);
 const identity=new Set(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"]);
 const loginReads=new Set(["/auth/is_authenticated_first_vector","/auth/is_sso_user","/auth/is_global_sso"]);
@@ -52,17 +51,6 @@ function allowLoginSubmission(path,method,search){
  return !search&&(method==="POST"&&loginPosts.has(path)||method==="PUT"&&path==="/auth/mfa_failed");
 }
 
-// Recovery evidence is narrower than the admission policy: only existing
-// reviewed data reads, never login, document navigation, or effect grants.
-export function reviewedInitializationRead(request){
- const {url,method,fetchDest,fetchSite,nativeEffect}=request;
- if(fetchDest!=="empty"||fetchSite!=="same-origin"||nativeEffect!==undefined||
-    !url.pathname.startsWith("/api/")||url.pathname.startsWith("/api/auth/")||
-    !["GET","HEAD","POST"].includes(method)||
-    (method==="POST"&&!readPosts.has(url.pathname)))return false;
- return allowPlaywrightRequest({...request,mode:"HUMAN_VERIFIED",humanVerified:true});
-}
-
 // The pinned relay admits native login rendering and navigation without registering paths. Only reviewed
 // submissions are admitted, including in the interval between the DP creating a session and native identity proof.
 export function allowPlaywrightRequest({url,method,mode,contentType,body,fetchDest,fetchSite,nativeEffect,humanVerified=false}){
@@ -78,8 +66,8 @@ export function allowPlaywrightRequest({url,method,mode,contentType,body,fetchDe
    if(identity.has(path))return !url.search;
    if(["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING"].includes(mode)&&
      (loginPages.has(path)||loginReads.has(path)||staticResource(path,fetchSite)||
-      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)||matchBrowserSurface(path,url.search)!==null))return true;
-   if((mode==="AI"||verifiedData)&&!(body?.length>0))return matchBrowserSurface(path,url.search)!==null||readApis.has(path)||caseResource.test(path)||
+      /^\/api\/custom-logos\/[A-Za-z0-9_-]+$/.test(path)))return true;
+   if((mode==="AI"||verifiedData)&&!(body?.length>0))return readApis.has(path)||caseResource.test(path)||
      watcherResource.test(path)||(!url.search&&savedQueryResource.test(path))||(!url.search&&shellReads.has(path))||(path==="/api/software_license"&&(!url.search||tenantQuery.test(url.search)))||dashboardResource.test(path)||
      lookupResource.test(path)||(trafficResource.test(path)&&tenantQuery.test(url.search))||(path==="/api/app_list"&&tenantQuery.test(url.search))||(!url.search&&assetResource.test(path)&&![".",".."].includes(path.slice(12)))||(!url.search&&(logFilterResource.test(path)||path==="/api/dms/profile"))||
      (!url.search&&(path==="/api/connectors/configurations"||connectorDetail.test(path)))||

@@ -42,7 +42,7 @@ test("UB11 native file quota cancels partial downloads while ordinary HTTP bodie
    async function open(){
      let viewer;
      const binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",
-       generic:true,policyProfile:"universal",loginTtlMs:20000,sessionTtlMs:50000,
+       generic:true,loginTtlMs:20000,sessionTtlMs:50000,
        attachHuman:async input=>{viewer=input;return {revoke:async()=>true,close:async()=>{}};}});
      bindings.push(binding);
      assert.equal(await viewer.returnControl(),true);

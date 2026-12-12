@@ -71,12 +71,10 @@ export async function readRoster(path,options){
    throw fail("INVALID_LAUNCHER_INPUT");
  try{
   parseGenericTargets(raw.genericTargets);
-  const reviewed=raw.reviewedBrowserReads===undefined?[]:options?.deferReviewed?
-    raw.reviewedBrowserReads:(await import("../browser/reviewed_browser_reads.mjs")).reviewedBrowserReads(raw.reviewedBrowserReads);
-  if(!Array.isArray(reviewed))throw fail("INVALID_LAUNCHER_INPUT");
+  // An older roster may still carry the retired reviewed-read list. It is accepted and ignored.
+  if(raw.reviewedBrowserReads!==undefined&&!Array.isArray(raw.reviewedBrowserReads))throw fail("INVALID_LAUNCHER_INPUT");
   return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
-  ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets}),
-  reviewedBrowserReads:reviewed}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
+  ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets})}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
@@ -120,7 +118,7 @@ export function diagnosticLogger(write){
          event.outcome==="RESTORE_FAILED"&&["expired","apply_failed","load_failed","sign_in_form","not_ready","not_authenticated","identity_mismatch","user_read_failed",
            "identity_unbound","binding_mismatch","proof_error","proof_origin","proof_page_closed","proof_response_type","proof_auth_state","proof_upstream","proof_build","proof_navigated","proof_parse","not_human_phase","handback_refused","restore_error","revoke_refused","phase_changed","not_settled",
            "identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error","handback_revoke_error","handback_identity_error",
-           "handback_recovery_error","handback_recheck_error"].includes(event.reason)?event.reason:
+           ].includes(event.reason)?event.reason:
          // The step that failed when a session closed with an error, again a fixed word.
          event.outcome==="CLOSED_ERROR"&&["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error",
            "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"].includes(event.reason)?event.reason:undefined}));
@@ -249,8 +247,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  const config=await readDeploymentConfig(configPath);
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
  if(config.maxSessions>10)throw fail("SERVICE_CAPACITY_EXCEEDS_TEN");
- const reviewed=(process.env.ISOC_BROWSER_POLICY||"universal")==="reviewed";
- const roster=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
+ const roster=await readRoster(membersPath,{uid});
  const ready=await preflight(config);
  if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");
  let ownerChannel;
@@ -258,10 +255,10 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
   const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.idleTtlMs??idleTtlMs,
-   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:!reviewed,siteConsentEnabled:!reviewed,registryDirectory:reviewed?null:join(stateDirectory,"registered-sites")});
+   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:true,siteConsentEnabled:true,registryDirectory:join(stateDirectory,"registered-sites")});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime;
- try{runtime=await openRuntime(config,{ownerChannel:{...ownerChannel,reviewedReads:reviewed?roster.reviewedBrowserReads:[],rawReviewedReads:reviewed?undefined:roster.reviewedBrowserReads},onDiagnostic:diagnosticLogger(log)});}
+ try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log)});}
  catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  // SIGHUP re-reads the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
@@ -277,7 +274,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
    do{
     reloadAgain=false;
     try{
-     const fresh=await readRoster(membersPath,{uid,deferReviewed:!reviewed});
+     const fresh=await readRoster(membersPath,{uid});
      if(signalsStopped)return;
      const {ended,...result}=ownerChannel.reload(fresh.members);
      const members=ownerChannel.memberIds().length;

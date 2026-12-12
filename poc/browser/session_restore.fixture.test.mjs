@@ -37,7 +37,7 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
  const open=async options=>{
   let page,revocations=0;
   const outcomes=[];
-  const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,generic:true,policyProfile:"universal",allowRequest:()=>true,
+  const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,generic:true,allowRequest:()=>true,
    loginTtlMs:20000,sessionTtlMs:20000,
    attachHuman:async attached=>{
     page=attached.page;
@@ -110,13 +110,13 @@ test("persistent DP binding reports failed identity proof and preserves the huma
   cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
   origins:[]
  };
- const opened=await open({generic:false,account:"approved-user",restoreState,createSessionAuth:({page,account})=>{
+ const opened=await open({generic:false,account:"approved-user",restoreState,native:{createSessionAuth:({page,account})=>{
   const identity=async()=>{
    const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
    return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
   };
   return {humanIdentity:identity,identity};
- }});
+ }}});
  assert.equal(requests.at(-1),"sid=fixture");
  assert.deepEqual(identityRequests,[true]);
  assert.deepEqual(opened.outcomes,[{outcome:"FAILED",reason:"identity_mismatch"}],"the failing proof step is named");
@@ -148,14 +148,14 @@ test("a restored DP sign-in whose proof and hand-back both pass is handed to the
   cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
   origins:[],nativeExpiresAt:Date.now()+60000
  };
- const opened=await open({generic:false,account:"approved-user",restoreState,createSessionAuth:({page,account})=>{
+ const opened=await open({generic:false,account:"approved-user",restoreState,native:{createSessionAuth:({page,account})=>{
   const identity=async()=>{
    const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
    return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
   };
   // A session the AI accepts is logged out when it is disposed, which the refusal cases never reach.
   return {humanIdentity:identity,identity,logout:async()=>({})};
- }});
+ }}});
  assert.equal(requests.at(-1),"sid=fixture");
  assert.deepEqual(opened.outcomes,[{outcome:"RESTORED"}],"a good restore names no refusing step");
  assert.equal(opened.revocations,1,"the human viewer is revoked once when control returns");

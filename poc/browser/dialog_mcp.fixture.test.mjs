@@ -27,13 +27,12 @@ async function withBrowser(body){
   const registry={list:()=>[],select:()=>({status:"SITE_UNAVAILABLE"}),changing:()=>false};
   const workspace=createBrowserWorkspace({owner:"grant-dialog",member:"dialog",resource:"https://gateway.test/mcp",registry,
     preparePublic:async args=>{
-      const binding=await openPlaywrightBinding({publicContext:true,generic:true,policyProfile:"universal",
-        resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000,
+      const binding=await openPlaywrightBinding({publicContext:true,generic:true,resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000,
         signal:args.signal,onClosed:args.onEnded,registeredOrigin:args.registeredOrigin});
       bindings.add(binding);
       return binding;
     }});
-  const mcp=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>false});
+  const mcp=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false});
   const call=async(name,args={})=>JSON.parse((await mcp.handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
   const press=async(page_id,role,name)=>{
     const seen=await call("browser_observe",{view:"target",target:{role,name},page_id});

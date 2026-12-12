@@ -61,6 +61,8 @@ test("real Chromium can type into and hand back from the owner-scoped login view
 
    await view.keyboard.press("Enter");
    await view.waitForFunction(()=>document.getElementById("status").textContent==="","",{timeout:10000});
+   // The status is empty both before and after the key is sent, so wait for the key itself rather than racing it.
+   for(let attempt=0;attempt<100&&!keys.length;attempt++)await new Promise(resolve=>setTimeout(resolve,100));
    assert.deepEqual(keys,["Enter"]);
    assert.ok(Math.abs(clicks[0][0]-320)<=2&&Math.abs(clicks[0][1]-240)<=2);
 

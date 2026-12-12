@@ -1,4 +1,4 @@
-// MCP schemas for the universal browser profile.
+// MCP schemas of the single Universal Browser. DP and any other web service use this one schema.
 import {registeredSiteLimit,siteAliasLimit} from "./site_registry.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "../browser/universal_policy.mjs";
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
@@ -179,20 +179,6 @@ const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_
 export function browserRoute(name){
  if(siteTools.has(name))return "site";
  return name.startsWith("browser_")?"page":null;
-}
-// The reviewed DP tools and the universal tools share names but not schemas. A connection that has both a registered DP
-// site and the public context lists each name once, so the listed schema must describe the calls either route accepts.
-export function unionBrowserTool(first,second){
- const a=first.inputSchema,b=second.inputSchema;
- const description=first.description===second.description?first.description:
-   `${first.description} On a registered DP site: ${second.description}`;
- if(JSON.stringify(a)===JSON.stringify(b))return description===first.description?first:{...first,description};
- const properties={};
- for(const key of new Set([...Object.keys(a.properties??{}),...Object.keys(b.properties??{})])){
-   const x=a.properties?.[key],y=b.properties?.[key];
-   properties[key]=x&&y?(JSON.stringify(x)===JSON.stringify(y)?x:{anyOf:[x,y]}):(x??y);
- }
- return {...first,description,inputSchema:{type:"object",properties,anyOf:[a,b]}};
 }
 export function routedBrowserTool(tool,registered=false,publicContext=false){
  const route=browserRoute(tool.name);

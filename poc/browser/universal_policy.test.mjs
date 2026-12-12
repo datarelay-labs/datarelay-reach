@@ -4,7 +4,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {createEffectGate} from "./effect_gate.mjs";
-import {POLICY_PROFILES,allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
+import {allowUniversalRequest} from "./universal_policy.mjs";
 
 const req=(method,path,extra={})=>({method,url:new URL(path,"https://target.invalid"),body:Buffer.alloc(0),fetchDest:"empty",fetchSite:"same-origin",...extra});
 
@@ -14,9 +14,6 @@ test("universal admission adds no path, method or effect rule in any live phase"
  assert.equal(allowUniversalRequest({mode:"CLOSED"}),false);
  assert.equal(allowUniversalRequest({mode:"NOPE"}),false);
  assert.equal(allowUniversalRequest(),false);
- assert.deepEqual([...POLICY_PROFILES],["reviewed","universal"]);
- assert.equal(isPolicyProfile("universal"),true);
- assert.equal(isPolicyProfile("allow-all"),false);
 });
 
 test("an effect gate over the universal adapter blocks nothing and records no denial",()=>{

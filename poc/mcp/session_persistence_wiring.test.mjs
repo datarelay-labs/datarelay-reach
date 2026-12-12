@@ -50,7 +50,7 @@ function fake(initialPhase="human"){
  let phase=initialPhase,value=secret,captures=0,stored=null;
  const status=async()=>({authenticated:phase==="ai",current_user_read:phase==="ai"});
  return {
-   policyProfile:"universal",proof:{status,compareVisibleIdentifier:status},
+   proof:{status,compareVisibleIdentifier:status},
    dispose:async()=>{phase="closed";}, captureState:async()=>{captures++;return phase==="ai"?state(value,stored):null;},
    captures:()=>captures, phase:next=>{phase=next;}, rotate:next=>{value=next;}, rotateStorage:next=>{stored=next;}
  };
@@ -171,7 +171,7 @@ test("native logout, offline revoke, site removal and roster removal isolate fil
  const first=await begin(f,workspace,f.first,fake());
  await first.handBack();
  const primary=workspace.resolve(f.first.site_id,undefined,false).site;
- const api=createBrowserMcpServer(null,{workspace,primarySite:primary,browserControlAvailable:()=>true,policyProfile:"universal"});
+ const api=createBrowserMcpServer(null,{workspace,primarySite:primary,browserControlAvailable:()=>true});
  const bob=await f.files("bob");
  assert.equal((await f.files()).length,2);
  const result=await api.handlers.callTool({params:{name:"logout",arguments:{site_id:f.first.site_id}}});
@@ -282,7 +282,7 @@ test("a call cut short because its MCP session was superseded does not stop late
  const handle={...fake(),browserControlAvailable:()=>true,ui:{snapshot:async()=>{await gate;return {status:"OK",data:{items:[]}};}}};
  const site=await begin(f,workspace,f.first,handle);
  assert.equal(await site.handBack(),true);
- const api=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ const api=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
  // A client that reconnects supersedes its old MCP session; a call still running on the old one is answered with the fixed
  // stale-session guidance and its child servers close, so the operation that completes afterwards is refused as AUTH_REQUIRED.
  const running=api.handlers.callTool({params:{name:"browser_snapshot",arguments:{site_id:f.first.site_id}}},{});
@@ -304,7 +304,7 @@ test("a sign-out reported by the page in a live MCP session leaves the saved sta
  const handle={...fake(),browserControlAvailable:()=>true,ui:{snapshot:async()=>({status:"AUTH_REQUIRED"})}};
  const site=await begin(f,workspace,f.first,handle);
  assert.equal(await site.handBack(),true);
- const api=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ const api=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
  t.after(()=>api.handlers.close());
  const refused=JSON.parse((await api.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{})).content[0].text);
  // The handler answers the page's sign-out with its re-authentication step (this fixture cannot re-authenticate).
@@ -326,14 +326,14 @@ test("after a superseded session's call was refused, a sign-out the next session
    ui:{snapshot:async()=>{if(!signedOut){await gate;return {status:"OK",data:{items:[]}};}return {status:"AUTH_REQUIRED"};}}};
  const site=await begin(f,workspace,f.first,handle);
  assert.equal(await site.handBack(),true);
- const old=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ const old=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
  const running=old.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{});
  await delay(30);
  old.handlers.close();
  release();
  await running;
  signedOut=true;
- const fresh=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>true});
+ const fresh=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
  t.after(()=>fresh.handlers.close());
  const refused=JSON.parse((await fresh.handlers.callTool({params:{name:"browser_snapshot",arguments:{}}},{})).content[0].text);
  assert.notEqual(refused.status,"OK");
@@ -465,7 +465,7 @@ test("restored site: site_list, site_login, site_request_control and auth_status
  }});
  const id=f.first.site_id;
  const make=primarySite=>{
-   const {handlers,server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>false,
+   const {handlers,server}=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false,
      ...(primarySite?{primarySite}:{})});
    t.after(()=>server.close());
    return async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);

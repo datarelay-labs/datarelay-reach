@@ -1,11 +1,10 @@
-// Optional DP-native operations and browser surface shortcuts.
+// Native API operations of the Stellar Cyber DP. This module drives API requests only; it has no Browser UI.
 import {randomUUID} from "node:crypto";
 import {inspectPostInstall} from "./post_install_audit.mjs";
 import {createBuiltinParserPermit} from "./builtin_parser_permit.mjs";
 import {createChartPermit,createDashboardPermit} from "./dashboard_create_permit.mjs";
 import {createWatchlistPermits} from "./watchlist_permit.mjs";
 import {adIntervalBody,caseCreateBody,customGeoCreateBody,customGeoUpdateBody,dnsTrackingBody,createPlannedBodyPermit,dashboardRenameBody,detectionPreferenceBody,detectionProfileRenameBody,dhcpLeaseBody,inactiveAthBody,logFilterRenameBody,logFilterCreateBody,trafficApplicationCreateBody,trafficApplicationUpdateBody,trafficGroupBody,logSourceCreateBody,logSourceParserBody,privateIpRangesBody,savedQueryCreateBody,sensorAssignmentBody,sensorIdsNetworkBody,sensorProfileBody,viewFilterCloneBody,viewFilterRenameBody} from "./planned_body_permit.mjs";
-import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createPublicNativeDispatcher} from "../mcp/public_native_operations.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 
@@ -206,14 +205,25 @@ export function createDpAdapter({account,effectGate,createProof,active,generatio
         ["renameCaseCandidate","updateCaseStatusCandidate","createCaseCommentCandidate","updateCaseCommentCandidate","createWatchlistCandidate","renameWatchlistCandidate","createSensorProfileCandidate","cloneSensorProfileCandidate","assignSensorProfileCandidate","updateSensorIdsNetworksCandidate","renameSavedQueryCandidate","renameLogFilterCandidate","renameAutoTriageCandidate","createSavedQueryCandidate","createCaseCandidate","renameViewFilterCandidate","cloneViewFilterCandidate","renameDashboardCandidate","renameDetectionProfileCandidate","createDetectionProfileCandidate","updateDetectionPreferenceCandidate","activateBuiltinParserCandidate","createAthDefinitionCandidate","updateAthScheduleCandidate","updateDhcpLeaseCandidate","addPrivateIpRangesCandidate","addDnsTrackingDomainsCandidate","updateAssetTagsCandidate","updateWatchlistValuesCandidate","createLogFilterCandidate","createTrafficGroupCandidate","updateTrafficGroupCandidate","createTrafficApplicationCandidate","updateTrafficApplicationCandidate","createCustomGeoOverrideCandidate","updateCustomGeoCoordinatesCandidate","updateAdIntervalCandidate","createLogSourceCandidate","updateLogSourceParserCandidate","createTextChartCandidate","createCounterChartCandidate","createDashboardCandidate"].includes(operation)?{status:"OUTCOME_UNKNOWN"}:unavailable();
     })
   ])));
-  async function readVisibleObject({kind,id,index},{alert,counter}){
+  async function readObject({kind,id,index,alert,counter}){
     if(kind==="dashboard"&&counter){
       const result=await guarded.inspectInventoryCandidate("dashboard.counter.render",{...counter,dashboard_id:id});
+      if(result?.authenticated===false)return {status:"AUTH_REQUIRED"};
       return result.status==="OK"?{status:"OK",data:{id,counter:result.data}}:result;
     }
     const operation=kind==="dashboard"?"dashboard.custom.detail":kind+".detail";
-    return guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id,...(alert?{alert}:{})});
+    const result=await guarded.inspectInventoryCandidate(operation,kind==="alert"?{id,index}:{id,...(alert?{alert}:{})});
+    return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
   }
+  const objectKinds=["case","alert","dashboard"];
+  const inspectObject=input=>{
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||typeof input.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(input.id)||
+       !objectKinds.includes(input.kind))return {status:"INVALID_INPUT"};
+    // A counter belongs to the dashboard named by `id`; it never carries a dashboard of its own.
+    if(input.counter!==undefined&&(input.kind!=="dashboard"||input.counter===null||typeof input.counter!=="object"||
+       Reflect.ownKeys(input.counter).some(key=>!["chart_id","start","end","density"].includes(key))))return {status:"INVALID_INPUT"};
+    return readObject(input);
+  };
   let auditing=false;
   async function readBrowserInventory(operation,input){
     const result=await guarded.inspectInventoryCandidate(operation,input);
@@ -229,6 +239,7 @@ export function createDpAdapter({account,effectGate,createProof,active,generatio
   const ui={
     search_events:input=>readBrowserInventory("event.search",input),
     count_events:input=>readBrowserInventory("event.count_by_minute",input),
+    inspect_object:input=>inspectObject(input),
     preview_query:previewQuery,post_install_audit:async checks=>{
       if(auditing)return {status:"BROWSER_BUSY"};
       auditing=true;
@@ -236,6 +247,6 @@ export function createDpAdapter({account,effectGate,createProof,active,generatio
       finally{auditing=false;}
     }
   };
-  return {product:dpBrowserSurfaces,status:bound.status,proof:guarded,readVisibleObject,ui,
+  return {status:bound.status,proof:guarded,ui,
     executeNativeOperation:createPublicNativeDispatcher(guarded)};
 }

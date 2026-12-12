@@ -63,7 +63,7 @@ try{
  if(typeof pagePrototype.evaluate==="function")wrap(pagePrototype,"evaluate");
  if(typeof handlePrototype.evaluate==="function")wrap(handlePrototype,"evaluate","handleEvaluate");
  const ui=createBrowserNavigation(page,denseOrigin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,
+   {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,
     ...(DENSE_THRESHOLD===undefined?{}:{denseNodeThreshold:DENSE_THRESHOLD})});
  const report={n:N,filler:FILLER,below:BELOW,dense_threshold:DENSE_THRESHOLD??"default",fixture:{nodes:await page.evaluate(()=>document.getElementsByTagName("*").length)},views:{}};
  for(const view of ["overview","compact","interactive"]){

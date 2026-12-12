@@ -49,7 +49,7 @@ const result={head:process.env.BENCH_HEAD??null,chromium:browser.version(),n:N,c
 async function open(path){
  const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"});
  const page=await context.newPage();
- const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{policyProfile:"universal",effectGate:createEffectGate()});
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
  await page.goto(origin+path);
  return {context,page,ui};
 }

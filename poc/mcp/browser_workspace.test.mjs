@@ -13,7 +13,7 @@ function fakeBinding(label){
  const tileId=randomUUID();
  const tiles=[metadata,{...metadata,id:tileId,uri:"isoc-artifact://capture/"+tileId}];
  const binding={
-   policyProfile:"universal",ready:true,closed:0,
+   ready:true,closed:0,
    async dispose(){binding.closed++;},
    browserControlAvailable:()=>binding.ready,
    ui:{
@@ -42,8 +42,7 @@ function fixture(t,options={}){
  const primaryPage=()=>[...primary.pages.keys()][0];
  async function connect(){
    const {server}=createBrowserMcpServer(null,{
-     workspace,primarySite:primary,policyProfile:"universal",
-     browserUi:primaryBinding.ui,browserControlAvailable:primaryBinding.browserControlAvailable,
+     workspace,primarySite:primary,browserUi:primaryBinding.ui,browserControlAvailable:primaryBinding.browserControlAvailable,
      readArtifact:primaryBinding.readArtifact
    });
    const client=new Client({name:"workspace-test",version:"1"});
@@ -517,7 +516,7 @@ test("PC1 member workspace connects with zero registrations and allocates public
  async function connect(member){
    const workspace=createBrowserWorkspace({owner:member,member,...options});
    const {handlers,server}=createBrowserMcpServer(null,{
-     workspace,policyProfile:"universal",browserControlAvailable:()=>false
+     workspace,browserControlAvailable:()=>false
    });
    t.after(async()=>{await server.close();await workspace.close();});
    const call=async(name,args={})=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
@@ -601,8 +600,7 @@ test("registered-site renderer timeout is reported when the timed-out site close
    request:new URL(pending.login_url).searchParams.get("request"),profile:record,prepare:()=>binding});
  assert.equal(await site.verify(),true);
  const [pageId]=workspace.authStatus(record.site_id).page_ids;
- const {server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",
-   browserControlAvailable:()=>false,browserOperationTimeoutMs:20});
+ const {server}=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false,browserOperationTimeoutMs:20});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"timeout-test",version:"1"});
  t.after(async()=>{await client.close();await server.close();await workspace.close();});
@@ -620,8 +618,7 @@ async function registeredDpRoute(t,binding,onAudit){
  const record={site_id:randomUUID(),origin:"https://registered.test",kind:"dp",generic:false,account:"fixture"};
  const registry={list:()=>[record],select:()=>({status:"OK",site:record}),changing:()=>false};
  const workspace=createBrowserWorkspace({owner:"conn",member:"alice",registry,resource:"https://service.test/mcp"});
- const {handlers,server}=createBrowserMcpServer(null,{workspace,policyProfile:"universal",
-   browserControlAvailable:()=>false,onAudit});
+ const {handlers,server}=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false,onAudit});
  t.after(async()=>{await server.close();await workspace.close();});
  const pending=await workspace.registered.activate(record.site_id);
  const site=workspace.beginSite({connection:"conn",member:"alice",

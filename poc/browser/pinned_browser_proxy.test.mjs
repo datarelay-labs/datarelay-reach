@@ -4,14 +4,14 @@ import https from "node:https";
 import http from "node:http";
 import {createHash} from "node:crypto";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
-import {dpBrowserSurfaces} from "./dp_browser_surfaces.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
 import {chromium} from "playwright";
-import {allowPlaywrightRequest} from "./playwright_policy.mjs";
+import {allowUniversalRequest} from "./universal_policy.mjs";
 import {createRelayCertificate,openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 
-const createDpNavigation=(page,origin,verify,options)=>
- createBrowserNavigation(page,origin,verify,{...options,product:dpBrowserSurfaces});
+const createPageNavigation=(page,origin,verify,options)=>
+ createBrowserNavigation(page,origin,verify,{effectGate:createEffectGate(),...options});
 
 test("direct Chromium uses the pin-checked relay for cookies, redirects and request effects",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
@@ -69,8 +69,12 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
    try{
-     const ui=createDpNavigation(page,origin,verify,{artifacts,captureAllowed:surface=>surface==="dashboard"});
-     for(const input of [{kind:"viewport"},{kind:"element",control:"search"}]){
+     const ui=createPageNavigation(page,origin,verify,{artifacts,captureAllowed:()=>true});
+     const seen=await ui.observe({view:"compact"});
+     assert.equal(seen.status,"OK");
+     const search=seen.data.items.find(item=>item.name==="Search");
+     assert.ok(search?.ref,JSON.stringify(seen));
+     for(const input of [{kind:"viewport"},{kind:"element",revision:seen.data.revision,ref:search.ref}]){
        const capture=await ui.capture(input);
        assert.equal(capture.status,"OK");
        const {metadata,bytes}= (await artifacts.read(capture.data.id)).data;
@@ -95,7 +99,7 @@ test("direct Chromium uses the pin-checked relay for cookies, redirects and requ
  }
 });
 
-test("G04 Chromium async dashboard reads survive verified hand-back without forwarding unknown effects",{timeout:30000},async()=>{
+test("G04 Chromium async application requests pass through every live mode and stop outside them",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const hits=[];
  const server=https.createServer({key,cert},(req,res)=>{
@@ -103,15 +107,17 @@ test("G04 Chromium async dashboard reads survive verified hand-back without forw
    if(req.url==="/home")res.writeHead(200,{"content-type":"text/html"}).end('<main id="chart">Loading</main>');
    else res.writeHead(200,{"content-type":"application/json"}).end('{"value":42}');
  });
- let relay,browser,mode="HUMAN_AUTHENTICATED";
+ let relay,browser,mode="CLOSED";
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
    relay=await openPinnedBrowserProxy({origin,pin:"sha256//"+pin,requestMode:()=>mode,
-     allowRequest:req=>allowPlaywrightRequest({...req,mode,humanVerified:mode==="VERIFYING"})});
+     allowRequest:()=>allowUniversalRequest({mode})});
    browser=await chromium.launch({headless:true,chromiumSandbox:true,proxy:relay.proxy,args:[...relay.args]});
    const page=await browser.newPage({serviceWorkers:"block",acceptDownloads:false});
+   mode="HUMAN_AUTHENTICATED";
    await page.goto(origin+"/home");
+   mode="CLOSED";
    const render=()=>page.evaluate(async()=>{
      const results=await Promise.all([
        fetch("/api/system_info"),
@@ -120,16 +126,17 @@ test("G04 Chromium async dashboard reads survive verified hand-back without forw
      if(results.slice(0,2).every(r=>r.ok))document.querySelector("#chart").textContent=String((await results[1].json()).value);
      return results.map(r=>r.status);
    });
-   assert.deepEqual(await render(),[403,403,403]);
+   assert.deepEqual(await render(),[403,403,403],"outside a live mode nothing reaches the application");
    assert.equal(await page.locator("#chart").textContent(),"Loading");
-   for(const next of ["HUMAN_VERIFIED","VERIFYING","AI"]){
+   assert.equal(hits.filter(x=>x.startsWith("GET /api")||x.startsWith("POST /api")).length,0);
+   for(const next of ["HUMAN_AUTHENTICATED","HUMAN_VERIFIED","VERIFYING","AI"]){
      mode=next;
-     assert.deepEqual(await render(),[200,200,403]);
+     assert.deepEqual(await render(),[200,200,200]);
      assert.equal(await page.locator("#chart").textContent(),"42");
    }
-   assert.equal(hits.filter(x=>x==="GET /api/system_info").length,3);
-   assert.equal(hits.filter(x=>x==="POST /api/dashboard/chart-data").length,3);
-   assert.equal(hits.filter(x=>x.includes("/api/unknown")).length,0);
+   assert.equal(hits.filter(x=>x==="GET /api/system_info").length,4);
+   assert.equal(hits.filter(x=>x==="POST /api/dashboard/chart-data").length,4);
+   assert.equal(hits.filter(x=>x==="POST /api/unknown").length,4,"the Universal Browser forwards the application's own request instead of judging it");
  }finally{
    try{await browser?.close();}finally{
      await relay?.close();

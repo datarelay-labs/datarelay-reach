@@ -1,5 +1,5 @@
 import {validDownloadSpec,validDownloadBytes} from "../browser/download_format.mjs";
-import {browserTools as reviewedBrowserTools} from "./dp_browser_tools.mjs";
+import {nativeHelperTools} from "./native_helper_tools.mjs";
 import {createReadGateway} from "./read_gateway.mjs";
 
 import {publicNativeOperations} from "./public_native_operations.mjs";
@@ -14,4 +14,4 @@ const tools=[
    required:["operation_id","parameters"],additionalProperties:false}}
 ];
 
-export const dpMcpTools={tools,reviewedBrowserTools,createReadGateway,publicNativeOperations,ids,executableCatalog,searchOperations,searchSchema,validDownloadSpec,validDownloadBytes};
+export const dpMcpTools={tools,nativeHelperTools,createReadGateway,publicNativeOperations,ids,executableCatalog,searchOperations,searchSchema,validDownloadSpec,validDownloadBytes};

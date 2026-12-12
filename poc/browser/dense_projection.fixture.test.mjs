@@ -29,7 +29,7 @@ test("dense interactive projection resolves each control's selector at most twic
      t.mock.method(locatorPrototype,name,function(...args){calls[name]++;return original.apply(this,args);});
    }
    const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-     {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000});
+     {effectGate:createEffectGate(),snapshotBudgetMs:30000});
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
    const inView=observed.data.items.filter(item=>item.name?.startsWith("In view "));

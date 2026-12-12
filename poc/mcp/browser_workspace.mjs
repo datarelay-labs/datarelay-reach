@@ -245,7 +245,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        site.listPages=binding?.listPages;
        site.recoverablePages=binding?.recoverablePages;
        if(site.phase!=="verifying")return false;
-       if(!binding||typeof binding.dispose!=="function"||(typeof binding.browserControlAvailable!=="function"&&(!registry||profile.generic!==false))||binding.policyProfile!=="universal"){
+       if(!binding||typeof binding.dispose!=="function"||(typeof binding.browserControlAvailable!=="function"&&(!registry||profile.generic!==false))){
          void closeSite(site,undefined,"binding_unsupported");
          return false;
        }

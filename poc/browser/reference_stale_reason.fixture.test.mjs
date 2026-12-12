@@ -31,7 +31,7 @@ async function withPage(t,body,options={}){
    await page.goto(origin+"/case");
    const verify=async()=>({authenticated:true});
    const artifacts=createSessionArtifacts({origin,verify});
-   const ui=createBrowserNavigation(page,origin,verify,{policyProfile:"universal",effectGate:createEffectGate(),
+   const ui=createBrowserNavigation(page,origin,verify,{effectGate:createEffectGate(),
      artifacts,captureAllowed:surface=>surface==="page",...options});
    try{await body({page,ui});}finally{artifacts.close();}
  }finally{await browser.close();}

@@ -122,19 +122,18 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],recoverInitialization=async()=>"SKIPPED",effectGate=null,reviewedScope=null,downloads=null,uploads=null,effects=null,reviewPath=null,projectObject,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,validateDownload,context=null,tabs=null,policyProfile="reviewed",siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  beforeIdleClose,restoredExpiresAt,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
-     (generic?(policyProfile!=="universal"||account!==undefined||createSessionAuth!==undefined):
+     (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
        (typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||typeof createSessionAuth!=="function"))||
-     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures,recoverInitialization].every(fn=>typeof fn==="function")||
+     ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures].every(fn=>typeof fn==="function")||
      !duration(loginTtlMs)||(sessionTtlMs===null?!duration(idleTtlMs):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let preserve=false;
-  let reviewGeneration=randomUUID();
-  let clientEpoch=0,initializationRecovery="SKIPPED";
+  let clientEpoch=0;
   let stopTracking;
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
@@ -153,10 +152,6 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }});
   function endBrowserScope(){
     phase="CLOSED";
-    reviewedScope?.close();
-    downloads?.close();
-    uploads?.close();
-    effects?.close();
     transfer?.clear();
     artifacts.close();
     clearTimeout(timer);
@@ -194,7 +189,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return result;
   };
   const auth=generic?null:createSessionAuth({page,origin,account,phase:()=>phase,binding:()=>fingerprint??humanFingerprint,beforeLogout});
-  const adapter=policyProfile==="reviewed"?createAdapter?.({account,effectGate,createProof:auth.createProof,
+  const adapter=!generic?createAdapter?.({account,effectGate,createProof:auth.createProof,
     active:()=>phase==="AI",generation:()=>phase==="AI"?clientEpoch:null,binding:()=>fingerprint,
     verifyAI,markActivity,wrapProof:proof=>lifecycle.wrapProof(proof)}):null;
   const verifiedIdentity=result=>result.authenticated===true&&result.identity_match===true&&
@@ -295,34 +290,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(phase==="AI")browserClosed(registeredSite?"expired":"error");
     return unavailable();
   }
-  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:policyProfile==="universal",projectObject,validateDownload,spool});
+  const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:generic,spool});
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
     status:verifyAI,compareVisibleIdentifier:markActivity(expected=>expected==null?verifyAI():unavailable())});
   const transfer=spool?createBrowserFileTransfer(artifacts,downloadResponses,spool,()=>phase==="AI"):null;
   transfer?.listen(context);
-  async function downloadBrowserLink(url,frame,stillCurrent,shown,timeout){
-    if(!downloads||!await stillCurrent()||(await verifyAI()).authenticated!==true)return {status:"FILE_TRANSFER_UNAVAILABLE"};
-    const epoch=clientEpoch,permit=downloads.begin(url);
-    if(!permit)return {status:"FILE_TRANSFER_UNAVAILABLE"};
-    try{
-      if(!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
-      // The request uses the live native browser context. Only the private
-      // relay sees the file bytes; page code receives a status with no body.
-      const status=await frame.evaluate(async({url,marker,timeout})=>{
-        const response=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",
-          headers:{"x-isoc-native-effect":marker},signal:AbortSignal.timeout(timeout)});
-        return response.status;
-      },{url,marker:permit.marker,timeout});
-      if(status!==204)return {status:"DOWNLOAD_FAILED"};
-      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"AUTH_REQUIRED"};
-      const result=permit.take();
-      if(!result)return {status:"DOWNLOAD_FAILED"};
-      try{return artifacts.storeDownload(result.bytes,result.contract,shown.surface);}
-      finally{result.bytes.fill(0);}
-    }catch{return {status:"DOWNLOAD_FAILED"};}
-    finally{permit.close();}
-  }
   async function downloadBrowserOriginal(target,frame,stillCurrent,surface,timeout,checkSignIn){
     const epoch=clientEpoch;
     const authorize=async()=>{
@@ -338,111 +311,6 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       return await authorize()??artifacts.storeDownload(result.chunks,result.contract,surface,{original:true});
     }finally{for(const chunk of result.chunks)chunk.fill(0);}
   }
-  async function requestBrowserUpload(target,stillCurrent){
-    if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
-    const pending=uploads.request({...target,account:fingerprint});
-    return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,filename:pending.filename,
-      review_path:reviewPath,expires_at:pending.expires_at}}:{status:"FILE_TRANSFER_UNAVAILABLE"};
-  }
-  async function executeBrowserUpload(target,element,stillCurrent,timeout){
-    if(!uploads||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"FILE_TRANSFER_UNAVAILABLE"};
-    const epoch=clientEpoch,permit=uploads.begin({...target,account:fingerprint});
-    if(!permit)return {status:"CONFIRMATION_REQUIRED"};
-    // A native form submission can replace the execution context while the
-    // MCP call is awaiting it. One deadline covers selection, dispatch,
-    // response and redirect settling; never wait on the detached input.
-    const until=performance.now()+timeout;
-    let committed=false,loaded=false,expired=false,timer;
-    const onNavigate=frame=>{if(frame===page.mainFrame()){committed=true;loaded=false;}};
-    const onLoaded=()=>{if(committed)loaded=true;};
-    page.on("framenavigated",onNavigate);
-    page.on("domcontentloaded",onLoaded);
-    const remaining=()=>Math.max(1,Math.ceil(until-performance.now()));
-    const deadline=new Promise(resolve=>{timer=setTimeout(()=>{
-      expired=true;
-      permit.close();
-      resolve({status:"OUTCOME_UNKNOWN"});
-    },remaining());});
-    const work=(async()=>{
-      if(!permit.active()||!await stillCurrent()||expired||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
-      await element.setInputFiles({name:permit.name,mimeType:permit.mimeType,buffer:permit.bytes},{timeout:remaining()});
-      if(!permit.started()){
-        if(!permit.active()||!await stillCurrent()||expired||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
-        // Schedule the one native submission after the evaluation returns,
-        // rather than holding an evaluation open across document replacement.
-        await element.evaluate((node,expected)=>{
-          const form=node.form;
-          if(!node.isConnected||!form||location.href!==expected.document||form.action!==expected.action||
-             node.name!==expected.field||form.method!=="post"||form.enctype!=="multipart/form-data"||
-             !["","_self"].includes(form.target)||[...form.elements].some(control=>control!==node&&
-               !(["submit","button"].includes(control.type)&&!control.name)))return false;
-          setTimeout(()=>{if(node.isConnected&&node.form===form&&location.href===expected.document&&
-            form.action===expected.action&&node.name===expected.field)form.requestSubmit();},0);
-          return true;
-        },{document:target.document,action:target.action,field:target.field});
-      }
-      while(!expired&&permit.active()&&performance.now()<until){
-        const response=permit.response();
-        if(response!==null&&(!(response>=300&&response<400)||committed&&loaded))break;
-        await new Promise(resolve=>setTimeout(resolve,25));
-      }
-      if(expired||epoch!==clientEpoch||!permit.active())return {status:"OUTCOME_UNKNOWN"};
-      const status=permit.response();
-      if(status===null||status>=300&&status<400&&(!committed||!loaded))return {status:"OUTCOME_UNKNOWN"};
-      if((await verifyAI()).authenticated!==true||expired||epoch!==clientEpoch)return {status:"OUTCOME_UNKNOWN"};
-      if(status===401||status===403)return {status:"FORBIDDEN"};
-      if(status<200||status>=400)return {status:"UPLOAD_FAILED"};
-      return {status:"OK",data:{outcome:"SUBMITTED",http_status:status,verification:"REQUIRES_UI_READBACK"}};
-    })().catch(()=>({status:"OUTCOME_UNKNOWN"}));
-    try{
-      const result=await Promise.race([work,deadline]);
-      // A stuck browser operation must not remain eligible to send a later
-      // request or leave staged files accessible. Close only this binding.
-      if(expired)browserClosed();
-      return result;
-    }finally{
-      clearTimeout(timer);
-      permit.close();
-      page.off("framenavigated",onNavigate);
-      page.off("domcontentloaded",onLoaded);
-      if(!expired&&!committed&&epoch===clientEpoch){
-        // No old-document cleanup on a committed redirect. If the context is
-        // stalled, revoke the binding instead of blocking the tool indefinitely.
-        let cleanupTimer;
-        try{
-          const cleaned=await Promise.race([(async()=>{
-            if(await stillCurrent())await element.setInputFiles([],{timeout:1000});
-            return true;
-          })().catch(()=>false),new Promise(resolve=>{cleanupTimer=setTimeout(()=>resolve(false),1000);})]);
-          if(!cleaned)browserClosed();
-        }finally{clearTimeout(cleanupTimer);}
-      }
-    }
-  }
-  async function requestBrowserEffect(target,stillCurrent){
-    if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
-    const pending=effects.request({...target,account:fingerprint});
-    return pending?{status:"CONFIRMATION_REQUIRED",data:{confirmation_id:pending.id,summary:pending.summary,
-      review_path:reviewPath,expires_at:pending.expires_at}}:{status:"EFFECT_NOT_REVIEWED"};
-  }
-  async function executeBrowserEffect(target,element,stillCurrent,timeout){
-    if(!effects||(await verifyAI()).authenticated!==true||!await stillCurrent())return {status:"EFFECT_NOT_REVIEWED"};
-    const epoch=clientEpoch,permit=effects.begin({...target,account:fingerprint});
-    if(!permit)return {status:"CONFIRMATION_REQUIRED"};
-    const until=performance.now()+timeout;
-    try{
-      if(!permit.active()||!await stillCurrent()||epoch!==clientEpoch)return {status:"STALE_REFERENCE"};
-      await element.click({timeout:Math.max(1,Math.floor(until-performance.now()))});
-      while(permit.active()&&permit.response()===null&&performance.now()<until)
-        await new Promise(resolve=>setTimeout(resolve,50));
-      const status=permit.response();
-      if(epoch!==clientEpoch||(await verifyAI()).authenticated!==true||status===null)return {status:"OUTCOME_UNKNOWN"};
-      if(status===401||status===403)return {status:"FORBIDDEN"};
-      if(status<200||status>=400)return {status:"OUTCOME_UNKNOWN"};
-      return {status:"OK",data:{outcome:"SUBMITTED",http_status:status,verification:"REQUIRES_UI_READBACK"}};
-    }catch{return {status:"OUTCOME_UNKNOWN"};}
-    finally{permit.close();}
-  }
   const navigation=new Map();
   let actionPage,activeActions=0;
   // Native download accounting is context-wide. Keep overlapping page actions
@@ -456,16 +324,19 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   };
   function pageUi(candidate){
     if(navigation.has(candidate))return navigation.get(candidate).ui;
+    // A Native API carrier has no Browser UI: only the product API helpers of its adapter.
+    if(!generic){
+      const ui=Object.freeze(Object.fromEntries(Object.entries(adapter?.ui??{}).map(([name,fn])=>[name,markActivity(fn)])));
+      navigation.set(candidate,{ui,clearClientState:()=>{}});
+      return ui;
+    }
     const verify=tabs?async()=>({authenticated:phase==="AI"&&(publicContext?!candidate.isClosed():onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {dialogs:policyProfile==="universal"?createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}):null,captureAllowed,artifacts,transfer,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),readVisibleObject:adapter?.readVisibleObject,effectGate,requestFailures,initializationRecovery:()=>initializationRecovery,product:adapter?.product,policyProfile,siteMatcher,
-     ...(generic?{navigationRecoverable:()=>navigationRecoverable(candidate)}:{}),
-     approvedPage:path=>reviewedScope?.document(path)===true,approvedFrame:reviewedScope?.frame??null,approvedFrameCapture:reviewedScope?.captureFrame??null,downloadBrowserLink:downloads?downloadBrowserLink:null,
-     downloadBrowserOriginal:policyProfile==="universal"&&spool&&context?downloadBrowserOriginal:null,
-     requestBrowserUpload:uploads?requestBrowserUpload:null,executeBrowserUpload:uploads?executeBrowserUpload:null,
-     openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===tabs.find(candidate)?.id):null,
-     reviewedEffects:reviewedScope?.effectsFor??null,requestBrowserEffect:effects?requestBrowserEffect:null,executeBrowserEffect:effects?executeBrowserEffect:null});
-    const ui=Object.freeze(Object.fromEntries(Object.entries({...browser,...adapter?.ui})
+     {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),effectGate,requestFailures,siteMatcher,
+     navigationRecoverable:()=>navigationRecoverable(candidate),
+     downloadBrowserOriginal:spool&&context?downloadBrowserOriginal:null,
+     openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===tabs.find(candidate)?.id):null});
+    const ui=Object.freeze(Object.fromEntries(Object.entries(browser)
       .map(([name,fn])=>[name,markActivity(tabAction(candidate,name,fn))])));
     navigation.set(candidate,{ui,clearClientState});
     return ui;
@@ -505,19 +376,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
           if(humanFingerprint!==null&&humanFingerprint!==result.binding)return decline("identity_changed");
           fingerprint=result.binding;
           humanFingerprint=null;
-          thrownAs="handback_recovery_error";
-          initializationRecovery=await recoverInitialization();
-          if(phase!=="VERIFYING")return decline("phase_changed");
-          if(initializationRecovery!=="SKIPPED"){
-            // A refreshed document is not proof of authentication or data readiness.
-            thrownAs="handback_recheck_error";
-            const fresh=await auth.identity();
-            if(phase!=="VERIFYING")return decline("phase_changed");
-            if(!verifiedIdentity(fresh))return decline("recheck_unverified");
-            if(fresh.binding!==fingerprint||fresh.tenant_digest!==result.tenant_digest)return decline("recheck_changed");
-          }
           thrownAs="handback_error";
-          reviewedScope?.enableOrdinary(result.tenant_digest);
         }
         if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
         onControlVerified();
@@ -544,7 +403,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       // sign-in form after the document has loaded, so the page must stay free of credential fields for a short window.
       // A scan that cannot conclude because the page is changing is retried, not treated as a login form.
       const quiet=await waitUntilQuiet({
-        scan:()=>protectedBrowserView(page,{universal:true}),
+        scan:()=>protectedBrowserView(page),
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       if(!quiet)return refuse("sign_in_form");
@@ -607,19 +466,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   function clearClientState(){
     if(phase!=="AI")return false;
     clientEpoch++;
-    reviewGeneration=randomUUID();
-    reviewedScope?.clear();
     effectGate?.clearGrants();
     clearBrowserOutput();
-    downloads?.clear();
-    uploads?.clear();
-    effects?.clear();
     transfer?.clear();
     artifacts.clear();
     return true;
   }
   function beginReauthentication(){
-    if(policyProfile!=="universal"||phase!=="AI"||activeActions||!clearClientState())return false;
+    if(!generic||phase!=="AI"||activeActions||!clearClientState())return false;
     phase="HUMAN";
     handBack=null;
     humanFingerprint=null;
@@ -648,44 +502,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(idleTtlMs===null)deadline(sessionTtlMs);
     else touch();
   }else deadline(loginTtlMs);
-  return Object.freeze({policyProfile,proof:guarded,ui,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation,inspectVisibleCase:()=>ui.inspect_object({kind:"case"}),
-    inspectVisibleAlert:()=>ui.inspect_object({kind:"alert"}),inspectVisibleDashboard:()=>ui.inspect_object({kind:"dashboard"}),
-    inspectPostInstall:ui.post_install_audit}:{}),readArtifact:markActivity(artifacts.read),humanReady,
-    // Trusted in-process authority only (exact confirmations, read scopes); never exposed as an MCP tool.
-    reviewedEffect:async()=>effects&&(await verifyAI()).authenticated===true?effects.view():null,
-    decideReviewedEffect:async(id,generation,decision,stillOwner)=>{
-      if(!effects||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
-         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
-      return effects.decide(id,decision);
-    },
-    reviewedUpload:async()=>uploads&&(await verifyAI()).authenticated===true?uploads.view():null,
-    selectReviewedUpload:async(id,generation,name,bytes,stillOwner)=>{
-      if(!uploads||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
-         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
-      return uploads.select(id,name,bytes);
-    },
-    decideReviewedUpload:async(id,generation,decision,stillOwner)=>{
-      if(!uploads||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
-         !await stillOwner()||phase!=="AI"||generation!==reviewGeneration)return false;
-      return uploads.decide(id,decision);
-    },
-    reviewAvailable:()=>phase==="AI"&&!!reviewedScope?.choices().length,
-    reviewedBrowserReads:async()=>reviewedScope&&(await verifyAI()).authenticated===true?
-      {generation:reviewGeneration,choices:reviewedScope.choices(),active:reviewedScope.activeId()}:null,
-    approveBrowserReads:async(id,generation,stillCurrent)=>{
-      if(!reviewedScope||generation!==reviewGeneration||(await verifyAI()).authenticated!==true||
-         !await stillCurrent()||phase!=="AI"||generation!==reviewGeneration)return false;
-      if(id===null)reviewedScope.clear();
-      else if(!reviewedScope.activate(id))return false;
-      reviewGeneration=randomUUID();
-      clearBrowserOutput();
-      downloads?.clear();
-      uploads?.clear();
-      effects?.clear();
-      transfer?.clear();
-      artifacts.clear();
-      return true;
-    },
+  return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();

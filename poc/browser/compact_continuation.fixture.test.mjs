@@ -23,7 +23,7 @@ async function withPage(t,body,run,navigationOptions={}){
   await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
   await page.goto(origin+"/doc");
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
-    {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,...navigationOptions});
+    {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,...navigationOptions});
   await run({page,ui});
  }finally{await browser.close();}
 }

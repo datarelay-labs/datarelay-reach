@@ -194,7 +194,7 @@ async function run({users,rounds,mode,resolution}){
         let page;
         const binding=await openPlaywrightBinding({
           origin:app.origin,pin:app.pin,connectAddress:"127.0.0.1",generic:true,
-          policyProfile:"universal",allowRequest:()=>false,loginTtlMs:60000,
+          allowRequest:()=>false,loginTtlMs:60000,
           sessionTtlMs:null,idleTtlMs:300000,
           attachHuman:async viewer=>{
             page=viewer.page;

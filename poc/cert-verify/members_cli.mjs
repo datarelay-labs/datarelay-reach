@@ -23,8 +23,7 @@ async function load(path){
  try{await access(path);}catch{return emptyRoster();}
  const value=await readRoster(path);
  return {version:1,members:value.members.map(({id,codeHash})=>({id,codeHash})),
-  dp:structuredClone(value.dp),captureSurfaces:[...value.captureSurfaces],
-  ...(value.reviewedBrowserReads.length?{reviewedBrowserReads:structuredClone(value.reviewedBrowserReads)}:{})};
+  dp:structuredClone(value.dp),captureSurfaces:[...value.captureSurfaces]};
 }
 async function save(path,roster){
  const temporary=join(dirname(path),".roster-"+randomBytes(6).toString("hex")+".tmp");

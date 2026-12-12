@@ -16,20 +16,20 @@ import {createEffectGate} from "./effect_gate.mjs";
 import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
-import {allowUniversalRequest,isPolicyProfile} from "./universal_policy.mjs";
+import {allowUniversalRequest} from "./universal_policy.mjs";
 import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,policyProfile="reviewed",createSessionAuth,createReviewedBinding,reviewedOptions,
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
   restoreState,onRestoreResult,beforeIdleClose,loginRetryDelays=[1000,2500,5000]}){
  const target=publicContext?{origin:null}:settings(origin,pin);
  if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
-    typeof onClosed!=="function"||!isPolicyProfile(policyProfile)||
-    (generic&&(policyProfile!=="universal"||account!==undefined))||(signal!==null&&!(signal instanceof AbortSignal)))
+    typeof onClosed!=="function"||
+    (generic&&(native!==null||account!==undefined))||(!generic&&!publicContext&&native===null)||(native!==null&&!publicContext&&typeof native.createSessionAuth!=="function")||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
- // "universal": destination-bound pass-through, no adapter. "reviewed": the previous product adapter policy.
- const universal=policyProfile==="universal";
- const reviewed=universal?null:createReviewedBinding({target,pin,...reviewedOptions});
+ // The Universal Browser is a destination-bound pass-through. A Native API carrier (`native`) is only the account-bound
+ // transport of the product API operations; it has no Browser UI and no product web routes.
+ const universal=native===null;
  const memory="/dev/shm";
  if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
  if(signal?.aborted)throw Error("Playwright allocation cancelled");
@@ -42,12 +42,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  }
  const downloadResponses=universal?createDownloadResponses():null;
  let spool,proxy,browser,context,page,binding,human,closeResult,mode=publicContext?"AI":"HUMAN",humanVerified=false,humanTenantDigest=null;
- const {isDownloadMarker=()=>false,validateDownload,recovery,reviewedScope,downloads,uploads,effects,createAdapter,reviewPath,projectObject,diagnosticLabels,
-   labelPath=createRequestPathLabel()}=reviewed??{};
- const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>isDownloadMarker(request.nativeEffect)?downloads.allow(request):
-   reviewedScope.effectTarget(request)?effects.allow(request):
-   request.method==="POST"&&reviewedScope.uploadTarget(request.url.href)?uploads.allow(request):
-   reviewedScope.allow(request)||allowRequest({...request,mode:"AI"})===true});
+ const {createAdapter,createSessionAuth,diagnosticLabels,labelPath=createRequestPathLabel()}=native??{};
+ const gate=createEffectGate({labelPath,adapter:universal?()=>allowUniversalRequest({mode:"AI"}):request=>allowRequest({...request,mode:"AI"})===true});
  // Keep only bounded non-secret counts, never request payloads or user URLs.
  const recentFailures=[];
  let loginResourceFailed=false;
@@ -103,13 +99,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  function closeBrowser(){
    if(closeResult)return closeResult;
    mode="CLOSED";
-   recovery?.clear();
    humanTenantDigest=null;
    gate.close();
-   downloads?.close();
-   uploads?.close();
-   effects?.close();
-   reviewedScope?.clear();
    lifecycle.abort();
    closeResult=(async()=>{
      try{await human?.close?.();}
@@ -142,14 +133,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,onLoginResourceError:markLoginFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
-       const allowed=!isDownloadMarker(request.nativeEffect)&&!reviewedScope.effectTarget(request)&&
-         (humanVerified&&["HUMAN_VERIFIED","VERIFYING"].includes(mode)&&reviewedScope.allowInitialization(request,humanTenantDigest)||
-          allowRequest({...request,mode,humanVerified})===true);
-       if(!allowed&&page&&!reviewedScope.effectTarget(request))recovery.denied(request,mode,page.url());
-       return allowed;
-     },
-     acceptDownload:(request,response)=>mode==="AI"&&downloads?.accept(request,response)===true,
-     observeUpload:(request,response)=>{if(mode==="AI"){uploads?.observe(request,response);effects?.observe(request,response);}}});
+       return allowRequest({...request,mode,humanVerified})===true;
+     }});
    requireActive();
    // The Gateway owns signal handling so native logout and ordered cleanup
    // can complete before Playwright terminates Chromium.
@@ -190,7 +175,6 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      await observeNativeDownloadHeaders(context,page,nativeEvents);
      context.on("page",candidate=>void observeNativeDownloadHeaders(context,candidate,nativeEvents).catch(()=>{}));
    }
-   page.on("framenavigated",frame=>{if(frame===page.mainFrame())recovery?.documentChanged();});
    if(!tabs)for(const extra of context.pages())if(extra!==page)await extra.close();
    if(!universal)context.on("page",candidate=>{if(candidate!==page)void candidate.close().catch(()=>{});});
    const publicNavigation=new WeakMap();
@@ -248,12 +232,10 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    binding=bindPlaywrightSession({page,publicContext,registeredOrigin,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,restoredExpiresAt:restoreState?.nativeExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
-     createAdapter,reviewPath,projectObject,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     spool,downloadResponses,validateDownload,context,tabs,policyProfile,effectGate:gate,reviewedScope,downloads,uploads,effects,requestFailures:()=>recentFailures.splice(0),
-     recoverInitialization:async()=>recovery?.recover(page,()=>mode==="VERIFYING"&&!lifecycle.signal.aborted)??"SKIPPED",
+     createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+     spool,downloadResponses,context,tabs,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
-         if(humanVerified&&!verified)recovery?.documentChanged();
          humanVerified=verified===true;
          humanTenantDigest=humanVerified?tenantDigest:null;
          if(authenticated===null){

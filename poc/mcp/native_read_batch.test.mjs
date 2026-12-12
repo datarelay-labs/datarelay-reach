@@ -93,8 +93,8 @@ test("authenticated MCP resource delivery preserves original PNG bytes and does 
    await client.connect(ct);
    assert.deepEqual(await client.listResources(),{resources:[]});
    assert.equal(client.getInstructions(),undefined);
-   assert.deepEqual((await client.callTool({name:"browser_capture",arguments:{kind:"viewport"}})).content,
-     [{type:"text",text:JSON.stringify(capture)}]);
+   // The Native API carrier has no Browser UI: capture is a Browser tool and is not offered here.
+   assert.notEqual(JSON.parse((await client.callTool({name:"browser_capture",arguments:{kind:"viewport"}})).content[0].text).status,"OK");
    assert.deepEqual(await client.readResource({uri}),{contents:[{uri,mimeType:"image/png",blob:png.toString("base64")}]});
    const byTool=await client.callTool({name:"artifact_fetch",arguments:{id}});
    assert.equal(byTool.isError,false);
@@ -120,7 +120,7 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
    actions.push(input);
    return input.surface==="cases"?{status:"OK",data:{surface:"cases"}}:{status:"INVALID_INPUT"};
  },evaluate:async()=>{throw Error("must never be exposed");}};
- const {server}=await createReadMcpServer(proof,{browserUi});
+ const {server}=await createReadMcpServer(proof,{browserUi,browserControlAvailable:()=>true,logoutBrowser:async()=>true});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"browser-fixture",version:"0.0.1"});
  const call=async(name,arguments_={})=>JSON.parse((await client.callTool({name,arguments:arguments_})).content[0].text);
@@ -130,8 +130,6 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
    const listed=(await client.listTools()).tools;
    assert.deepEqual(listed.filter(tool=>tool.name.startsWith("browser_")).map(tool=>tool.name),
      ["browser_snapshot","browser_observe","browser_act_ref","browser_navigate"]);
-   assert.match(client.getInstructions(),/^Start DP web workflows with browser_observe/u);
-   assert.match(client.getInstructions(),/verified Native operations to optimize structured search or exact readback/u);
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:[]}});
    assert.deepEqual(await call("browser_navigate",{surface:"cases"}),{status:"OK",data:{surface:"cases"}});
    assert.deepEqual(await call("browser_navigate",{surface:"https://foreign.invalid"}),{status:"INVALID_INPUT"});
@@ -312,26 +310,29 @@ test("approved download artifacts keep original text bytes and reject wrong scop
  }finally{await client.close();await server.close();}
 });
 
-test("universal listing is product-agnostic and the reviewed listing preserves the catalog with updated artifact delivery",async()=>{
+test("the Browser listing is product-agnostic and the Native API carrier lists only the operation tools and API helpers",async()=>{
  const ok=async()=>({status:"OK"});
  const proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:ok};
  const operations=["snapshot","observe","inspect_ref","act_ref","act_point","navigate","ready","inspect_object",
    "search_events","count_events","preview_query","preview","post_install_audit","click","select","hover",
    "wait","fill","search","keypress","scroll","capture","batch"];
  const browserUi=Object.fromEntries(operations.map(operation=>[operation,ok]));
- for(const policyProfile of ["universal","reviewed"]){
-  const {server}=await createReadMcpServer(proof,{policyProfile,browserUi,executeNativeOperation:ok,readArtifact:ok,logoutCurrent:ok});
+ for(const mode of ["generic","carrier"]){
+  const options=mode==="generic"?{browserUi,browserControlAvailable:()=>true,readArtifact:ok,logoutBrowser:ok}:
+    {browserUi,executeNativeOperation:ok,readArtifact:ok,logoutCurrent:ok};
+  const {server}=await createReadMcpServer(proof,options);
   const [ct,st]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:"browser-listing-fixture",version:"0.0.1"});
   try{
    await server.connect(st);
    await client.connect(ct);
    const {tools}=await client.listTools();
-   if(policyProfile==="reviewed"){
-    // Ordered reviewed catalog, including the D5 input constraints.
-    // Annotations are reviewed separately (tool_annotations.test.mjs); the pinned catalog is everything else.
-    assert.equal(createHash("sha256").update(JSON.stringify(tools.map(({annotations,...tool})=>tool))).digest("hex"),
-      "e12fd379da81f1dc94070597224aac3cea1fe77d62878ad90e88580eef2eddd7");
+   if(mode==="carrier"){
+    // The carrier carries no Browser UI: only the Native API tools and the API helpers are listed.
+    assert.deepEqual(tools.map(tool=>tool.name),["auth_status","search_operations","describe_operation","execute_operation",
+      "authenticate","logout","artifact_fetch","artifact_view","native_inspect_object","native_search_events",
+      "native_count_events","native_preview_query","native_post_install_audit"]);
+    assert.equal(tools.some(tool=>tool.name.startsWith("browser_")),false);
     for(const tool of tools){
      assert.notEqual(toolAnnotations[tool.name],undefined,tool.name+" is in the reviewed table");
      assert.deepEqual(tool.annotations,toolAnnotations[tool.name],tool.name);
@@ -423,7 +424,7 @@ test("generic authenticate and auth_status report browser control without native
  let available=false,recoverable=false;
  const unexpected=()=>assert.fail("unexpected native proof call");
  const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
-   policyProfile:"universal",browserControlAvailable:async()=>available,navigationRecoverable:()=>recoverable});
+   browserControlAvailable:async()=>available,navigationRecoverable:()=>recoverable});
  const client=new Client({name:"generic-control-test",version:"1"});
  const [ct,st]=InMemoryTransport.createLinkedPair();
  try{
@@ -448,7 +449,7 @@ for(const configured of [false,true]){
   const cleanup=new Promise(resolve=>{release=resolve;});
   const unexpected=()=>assert.fail("DP dispatch consulted");
   const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
-   policyProfile:"universal",browserControlAvailable:()=>true,
+   browserControlAvailable:()=>true,
    executionBackend:configured?{invoke:unexpected,active:()=>true}:null,
    logoutBrowser:()=>{calls++;started();return cleanup;}
   });
@@ -472,7 +473,7 @@ for(const configured of [false,true]){
 
 test("generic logout reports an unknown outcome when cleanup is not acknowledged",async()=>{
  const {server}=await createReadMcpServer(null,{
-  policyProfile:"universal",browserControlAvailable:()=>true,logoutBrowser:async()=>false
+  browserControlAvailable:()=>true,logoutBrowser:async()=>false
  });
  const client=new Client({name:"generic-cleanup-test",version:"1"});
  const [ct,st]=InMemoryTransport.createLinkedPair();
@@ -487,7 +488,7 @@ test("generic logout reports an unknown outcome when cleanup is not acknowledged
 test("universal artifact delivery acknowledges only returned byte ranges",async()=>{
  const id="12345678-aaaa-bbbb-cccc-1234567890aa",size=1024*1024+10;
  const delivered=[],proof={status:async()=>({authenticated:true}),compareVisibleIdentifier:async()=>({authenticated:true})};
- const {server}=await createReadMcpServer(proof,{policyProfile:"universal",readArtifact:async(requested,options)=>{
+ const {server}=await createReadMcpServer(proof,{browserControlAvailable:()=>true,readArtifact:async(requested,options)=>{
    assert.equal(requested,id);
    assert.deepEqual(options,{deferDelivery:true});
    return {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:size},bytes:Buffer.alloc(size)},
@@ -515,7 +516,7 @@ test("C06 a browser operation that never answers returns a typed timeout, invali
  const invalidations=[];
  const unexpected=()=>assert.fail("native proof consulted");
  const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
-   policyProfile:"universal",browserControlAvailable:async()=>true,browserOperationTimeoutMs:40,
+   browserControlAvailable:async()=>true,browserOperationTimeoutMs:40,
    onInvalidated:reason=>invalidations.push(reason),
    browserUi:{snapshot:async()=>({status:"OK",data:{items:[]}}),
      observe:()=>{calls++;return new Promise(resolve=>{release=resolve;});}}});
@@ -545,7 +546,7 @@ test("C06 a browser operation that finishes inside its deadline is unaffected",a
  const invalidations=[];
  const unexpected=()=>assert.fail("native proof consulted");
  const {server}=await createReadMcpServer({status:unexpected,compareVisibleIdentifier:unexpected},{
-   policyProfile:"universal",browserControlAvailable:async()=>true,browserOperationTimeoutMs:2000,
+   browserControlAvailable:async()=>true,browserOperationTimeoutMs:2000,
    onInvalidated:reason=>invalidations.push(reason),
    browserUi:{snapshot:async()=>({status:"OK",data:{items:[]}}),observe:async()=>({status:"OK",data:{items:[]}})}});
  const [ct,st]=InMemoryTransport.createLinkedPair();
@@ -609,7 +610,7 @@ test("a stalled artifact proof cannot hold whole-read slots and requests indefin
  const uri="isoc-artifact://capture/12345678-aaaa-bbbb-cccc-123456789000";
  const invalidations=[],gates=[];
  const {server}=await createReadMcpServer(null,{
-   policyProfile:"universal",browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
+   browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
    readArtifact:()=>new Promise(resolve=>gates.push(resolve)),
    onInvalidated:reason=>invalidations.push(reason)
  });
@@ -645,7 +646,7 @@ test("universal file tools stage opaque bytes and deliver authenticated spool ra
  const store=createSessionArtifacts({spool,verify,origin:"https://example.test"});
  t.after(()=>store.close());
  const {server}=createBrowserMcpServer({},{
-   policyProfile:"universal",browserControlAvailable:()=>true,
+   browserControlAvailable:()=>true,
    browserUi:{file_put:store.put,artifact_list:store.list},readArtifact:store.read
  });
  const client=new Client({name:"file-fixture",version:"1"});
@@ -704,7 +705,7 @@ test("a stalled artifact_fetch uses the browser operation deadline",async()=>{
  const invalidations=[];
  let release;
  const {server}=await createReadMcpServer(null,{
-   policyProfile:"universal",browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
+   browserControlAvailable:()=>true,browserOperationTimeoutMs:40,
    readArtifact:()=>new Promise(resolve=>{release=resolve;}),
    onInvalidated:reason=>invalidations.push(reason)
  });

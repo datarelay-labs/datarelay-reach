@@ -134,7 +134,7 @@ async function work(config,signal,request){
       const admission=workspace.beginSite({connection:owner,member,
         request:new URL(intent.url).searchParams.get("request"),profile,
         prepare:({profile,signal:siteSignal,onEnded})=>openBinding({
-          ...profile,generic:true,policyProfile:"universal",allowRequest:()=>false,
+          ...profile,generic:true,allowRequest:()=>false,
           loginTtlMs:60000,sessionTtlMs:null,idleTtlMs:300000,
           signal:AbortSignal.any([siteSignal,signal]),onClosed:onEnded,
           attachHuman:async({page,tabs})=>{

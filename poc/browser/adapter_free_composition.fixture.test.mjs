@@ -15,10 +15,10 @@ test("UB09 production generic composition starts and lists tools without adapter
    const {Client}=await import("../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js");
    const {InMemoryTransport}=await import("../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js");
    const controller=createPlaywrightController({resource:"https://gateway.invalid/mcp",authorizeOwner:async()=>null,
-     admit:async()=>null,publishLogin:async()=>false,ownerChannelReady:async()=>true,loginTtlMs:1000,sessionTtlMs:1000,policyProfile:"universal"});
+     admit:async()=>null,publishLogin:async()=>false,ownerChannelReady:async()=>true,loginTtlMs:1000,sessionTtlMs:1000});
    assert.equal(await controller.ready(),true);
    assert.equal(typeof openPlaywrightBinding,"function");
-   const {server}=await createReadMcpServer(null,{policyProfile:"universal",browserControlAvailable:()=>true,
+   const {server}=await createReadMcpServer(null,{browserControlAvailable:()=>true,
      browserUi:{observe:async()=>{},act_ref:async()=>{},capture:async()=>{}}});
    const client=new Client({name:"generic-test",version:"1"}),[ct,st]=InMemoryTransport.createLinkedPair();
    try{

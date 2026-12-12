@@ -19,7 +19,7 @@ async function withDensePage(html,body){
   await page.route(denseOrigin+"/**",route=>route.fulfill({contentType:"text/html",body:html}));
   await page.goto(denseOrigin+"/dense");
   const ui=createBrowserNavigation(page,denseOrigin,async()=>({authenticated:true}),
-   {policyProfile:"universal",effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000});
+   {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000});
   await body({page,ui});
  }finally{await browser.close();}
 }
