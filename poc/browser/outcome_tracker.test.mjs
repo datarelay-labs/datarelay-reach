@@ -625,3 +625,65 @@ test("C24 action settle keeps waiting for an infinite animation started by the d
   assert.equal(facts.loading,true);
  });
 });
+
+function expectedFixture({visible=false, framesAvailable=true}={}){
+ const page=new EventEmitter(),main={};
+ let count=0,idle=0,clock=1000;
+ const heading={role:"heading",name:"Saved"};
+ page.url=()=>"https://fixture.invalid/";
+ page.mainFrame=()=>main;
+ page.evaluate=async code=>{
+  const frames=code.includes("requestAnimationFrame");
+  if(frames)await new Promise(resolve=>setImmediate(resolve));
+  return {origin:1,count,idle,domLoaded:true,loading:false,
+   ...(frames?{surface:{stable:true,framesAvailable}}:{})};
+ };
+ const tracker=createOutcomeTracker(page,{now:()=>clock});
+ return {page,main,tracker,heading,
+  expect:{witnesses:[heading],measure:async()=>[{absent:!visible,ready:visible}],inScope:()=>true},
+  render(){visible=true;count++;},
+  quiet(){idle=500;clock+=500;}
+ };
+}
+
+test("C25 fake newly visible witness settles without confirming an effect",async()=>{
+ const {tracker,expect,render}=expectedFixture();
+ try{
+  const mark=await tracker.begin(expect);
+  render();
+  const facts=await tracker.settle(mark,{maxMs:100,requestQuiet:true});
+  assert.equal(facts.expected,true);
+  assert.equal(facts.loading,false);
+  assert.equal(facts.dom_changed,true);
+  assert.equal((await tracker.readiness()).confirmedEffect,false);
+ }finally{tracker.dispose();}
+});
+
+test("C25 fake a pre-existing witness or pending navigation cannot accelerate settle",async()=>{
+ for(const alreadyPresent of [true,false]){
+  const {tracker,expect,render,heading,page,main}=expectedFixture({visible:alreadyPresent});
+  try{
+   const mark=await tracker.begin(expect);
+   if(!alreadyPresent){
+    page.emit("request",{resourceType:()=>"document",isNavigationRequest:()=>true,frame:()=>main});
+    render();
+   }
+   const facts=await tracker.settle(mark,{maxMs:35,requestQuiet:true});
+   assert.equal(facts.expected,false);
+   assert.deepEqual(facts.unmet_witnesses,[heading]);
+   assert.equal(facts.loading,true);
+  }finally{tracker.dispose();}
+ }
+});
+
+test("C25 fake navigation accepts quiet probes when frames are unavailable",async()=>{
+ const {tracker,expect,render,quiet,page}=expectedFixture({framesAvailable:false});
+ try{
+  const mark=await tracker.begin(expect);
+  render();
+  quiet();
+  const result=await tracker.settleDestination(mark,{matches:url=>url===page.url(),maxMs:150,dispatchMs:0,waitForReady:true});
+  assert.equal(result.outcome,"expected_result");
+  assert.equal(result.facts.expected,true);
+ }finally{tracker.dispose();}
+});

@@ -590,7 +590,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    if(name==="browser_navigate"&&Object.hasOwn(input,"url")){
      const destination=typeof input.url==="string"&&input.url.length<=2048&&publicWebUrl(input.url);
      if(!destination||
-        Object.keys(input).some(key=>!["url","surface"].includes(key))||
+        Object.keys(input).some(key=>!["url","surface","expect"].includes(key))||
         Object.hasOwn(input,"surface")&&input.surface!=="page"||
         page_id!==undefined&&typeof page_id!=="string")return toolResult({status:"INVALID_INPUT"});
      input.surface="page";
@@ -632,7 +632,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(!active()||closed)return toolResult({status:"AUTH_REQUIRED"});
      const destination=publicWebUrl(payload.registered_url);
      if(destination&&publicContext.registeredOrigin(destination.origin)===id)
-       return callRegistered("browser_navigate",{site_id:id,surface:"page",url:destination.href},context);
+       return callRegistered("browser_navigate",{site_id:id,surface:"page",url:destination.href,
+         ...(Object.hasOwn(input,"expect")?{expect:input.expect}:{})},context);
      const site=await registered.activate(id);
      if(site.status!=="OK")return toolResult(site);
      return toolResult(site.auth_state==="ready"?

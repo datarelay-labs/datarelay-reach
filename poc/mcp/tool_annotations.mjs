@@ -26,7 +26,8 @@ export const toolAnnotations=Object.freeze({
  native_post_install_audit:entry("Read installation state",true,false,true,true),
  // Change state but only add or move: nothing the person had is removed. Navigating or capturing is not marked destructive:
  // a page is opened or an image stored, and what a site does on a plain GET is outside this server's control; every click,
- // fill or submit goes through the destructive act/batch tools below.
+ // fill or submit goes through the destructive act/batch tools below. Tool annotations describe the underlying
+ // operation regardless of any result witnesses.
  browser_navigate:entry("Open a page",false,false,false,true),
  browser_scroll:entry("Scroll the page",false,false,false,true),
  browser_capture:entry("Capture the page",false,false,false,true),

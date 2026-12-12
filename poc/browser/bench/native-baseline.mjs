@@ -27,7 +27,9 @@ await once(fixture,"listening");
 const origin="http://127.0.0.1:"+fixture.address().port;
 const target={role:"button",name:"Show result"},witness={role:"heading",name:"Result shown"};
 const observe={view:"interactive"}, ready={target:{surface:"page",path:"/"},witnesses:[witness],wait_ms:5000};
-const navigate={surface:"page",path:"/"}, capture={kind:"viewport"};
+const navigate={surface:"page",path:"/"};
+const navExpect={witnesses:[{role:"heading",name:"Status"}]},actExpect={witnesses:[witness]};
+const capture={kind:"viewport"};
 const verify=async()=>({authenticated:true});
 let browser,client,server,artifacts;
 try{
@@ -86,27 +88,32 @@ try{
      await rawOp("ready",()=>raw.getByRole(witness.role,{name:witness.name,exact:true}).waitFor());
      assert.ok((await rawOp("capture",()=>raw.screenshot({type:"png",animations:"disabled"}))).length);
    },
-   reach_individual:async()=>{
-     await call("navigate",navigate);
+   ...Object.fromEntries([false,true].map(expected=>[expected?"reach_individual_expect":"reach_individual",async()=>{
+     const opened=await call("navigate",expected?{...navigate,expect:navExpect}:navigate);
+     if(expected)assert.equal(opened.outcome_detail,"expected_result");
      const projection=await call("observe",observe);
      const control=projection.items.find(item=>item.role===target.role&&item.name===target.name);
      assert.ok(control?.ref);
-     await call("act_ref",{kind:"click",revision:projection.revision,ref:control.ref});
+     const acted=await call("act_ref",{kind:"click",revision:projection.revision,ref:control.ref,
+       ...(expected?{expect:actExpect}:{})});
+     if(expected)assert.equal(acted.outcome_detail,"expected_result");
      assert.equal((await call("ready",ready)).state,"READY");
      assert.ok((await call("capture",capture)).id);
-   },
-   reach_batch:async()=>{
-     await call("navigate",navigate);
+   }])),
+   ...Object.fromEntries([false,true].map(expected=>[expected?"reach_batch_expect":"reach_batch",async()=>{
+     const opened=await call("navigate",expected?{...navigate,expect:navExpect}:navigate);
+     if(expected)assert.equal(opened.outcome_detail,"expected_result");
      const result=await call("batch",{steps:[
        {op:"observe",args:observe},
-       {op:"act_target",args:{target,kind:"click"}},
+       {op:"act_target",args:{target,kind:"click",...(expected?{expect:actExpect}:{})}},
        {op:"ready",args:ready},
        {op:"capture",args:capture}
      ]});
      assert.equal(result.complete,true,JSON.stringify(result).slice(0,600));
+     if(expected)assert.equal(result.results[1].data.outcome_detail,"expected_result");
      assert.equal(result.results[2].data.state,"READY");
      assert.ok(result.results[3].data.id);
-   }
+   }]))
  };
  const samples=Object.fromEntries(Object.keys(strategies).map(name=>[name,[]]));
  const methods=Object.entries(strategies);
@@ -121,7 +128,7 @@ try{
      artifacts.clear();
    }
  }
- const calls={playwright:0,reach_individual:5,reach_batch:2};
+ const calls={playwright:0,reach_individual:5,reach_batch:2,reach_individual_expect:5,reach_batch_expect:2};
  console.table(Object.entries(samples).map(([scenario,times])=>{
    const {count,p50,p95}=latencyStats(times);
    return {scenario,count,mcp_calls:calls[scenario],p50_ms:p50.toFixed(1),p95_ms:p95.toFixed(1)};

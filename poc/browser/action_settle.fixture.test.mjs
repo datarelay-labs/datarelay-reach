@@ -12,6 +12,8 @@ import {createEffectGate} from "./effect_gate.mjs";
 // sides: no stacked wait, and no loss of the effects an action starts a moment after it was dispatched.
 const shell=(body,script)=>"<!doctype html><meta charset=utf-8><title>settle</title><body>"+body+"<script>"+script+"</script>";
 const pages={
+ "/c25-spa":shell('<h1>Loading data</h1>',
+  'fetch("/slow").then(response=>response.text()).then(text=>{document.querySelector("h1").textContent=text;window.renderedAt=performance.now();});'),
  "/quiet":shell('<h1>Quiet</h1><label>Name <input id="name"></label><button id="noop">Noop</button><button id="mutate">Mutate</button><ul id="out"></ul>',
   `const out=document.getElementById("out");document.getElementById("mutate").onclick=()=>{const li=document.createElement("li");li.textContent="mutated";out.append(li);};`),
  "/delayed":shell('<h1>Delayed</h1><button id="late">Late request</button><label>Search <input id="search"></label><ul id="out"></ul>',
@@ -477,5 +479,143 @@ test("C24 ready reaches its quiet window while a third-party beacon keeps firing
    assert.ok(!(result.data.pending??[]).includes("quiet_window"));
    assert.ok(performance.now()-started<2000,"ready ended well before its budget");
   }finally{await page.evaluate(()=>clearInterval(window.__beacon)).catch(()=>{});}
+ });
+});
+
+const c25Heading={role:"heading",name:"Result   shown"};
+const c25Expect={witnesses:[c25Heading]};
+async function installExpectedClick(page,mode){
+ await page.setContent(shell('<h1>Quiet</h1><button>Show result</button><p></p>',`
+  const mode=${JSON.stringify(mode)}, heading=document.querySelector("h1");
+  if(mode==="already")heading.textContent="Result shown";
+  document.querySelector("button").onclick=()=>{
+   window.clicks=(window.clicks??0)+1;
+   if(mode==="already"||mode==="incidental")document.querySelector("p").textContent="Clicked";
+   if(mode==="delayed"||mode==="incidental")
+    setTimeout(()=>{heading.textContent="Result shown";},300);
+  };`));
+}
+for(const mode of ["delayed","incidental","already","missing"]){
+ test("C25 reference click with "+mode+" result witness",async()=>{
+  await withPage("/quiet",async({page,ui})=>{
+   await installExpectedClick(page,mode);
+   const observed=await ui.observe({view:"interactive"});
+   const {result,facts}=await timed(ui,request(observed,item(observed,"Show result"),"click",{expect:c25Expect}));
+   assert.equal(result.status,"OK");
+   assert.equal(result.data.outcome,"DISPATCHED");
+   assert.equal(await page.evaluate(()=>window.clicks),1);
+   if(mode==="delayed"||mode==="incidental"){
+    assert.equal(await page.locator("h1").textContent(),"Result shown");
+    assert.equal(result.data.outcome_detail,"expected_result");
+    assert.equal(facts.expected,true);
+    assert.ok(facts.waited_ms>=280&&facts.waited_ms<650,JSON.stringify(facts));
+   }else{
+    const fresh=await ui.observe({view:"interactive"});
+    const baseline=await timed(ui,request(fresh,item(fresh,"Show result"),"click"));
+    assert.equal(result.data.outcome_detail,baseline.result.data.outcome_detail);
+    assert.equal(facts.expected,false);
+    assert.deepEqual(facts.unmet_witnesses,[c25Heading]);
+    assert.ok(facts.waited_ms>=700&&Math.abs(facts.waited_ms-baseline.facts.waited_ms)<250,JSON.stringify(facts));
+   }
+  });
+ });
+}
+
+test("C25 navigating to a SPA settles when the fetched data renders",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  const result=await ui.navigate({surface:"page",path:"/c25-spa",expect:{
+   path:"/c25-spa",witnesses:[{role:"heading",name:"slow done"}]
+  }});
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome_detail,"expected_result");
+  assert.equal(result.data.outcome_facts.expected,true);
+  assert.equal(await page.locator("h1").textContent(),"slow done");
+  const afterRender=await page.evaluate(()=>performance.now()-window.renderedAt);
+  assert.ok(afterRender<350,"settled "+afterRender+" ms after the data rendered");
+ });
+});
+
+test("C25 a witness does not verify a rewritten field or repeat the write",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.setContent(shell('<h1>Quiet</h1><label>Name <input></label>',`
+   document.querySelector("input").oninput=event=>{
+    window.edits=(window.edits??0)+1;
+    event.target.value="rewritten";
+    document.querySelector("h1").textContent="Result shown";
+   };`));
+  const observed=await ui.observe({view:"interactive"});
+  const {result,facts}=await timed(ui,request(observed,item(observed,"Name"),"fill",{text:"requested",expect:c25Expect}));
+  assert.equal(result.status,"OUTCOME_UNVERIFIED");
+  assert.equal(facts.expected,true);
+  assert.equal(facts.value_confirmed,false);
+  assert.equal(await page.evaluate(()=>window.edits),1);
+ });
+});
+
+test("C25 batch act_target accepts a result witness",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"delayed");
+  const result=await ui.batch({steps:[
+   {op:"observe",args:{view:"interactive"}},
+   {op:"act_target",args:{target:{role:"button",name:"Show result"},kind:"click",expect:c25Expect}}
+  ]});
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.results[1].data.outcome_detail,"expected_result");
+ });
+});
+
+test("C25 direct act_point accepts a result witness",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"incidental");
+  const observed=await ui.observe({view:"interactive"});
+  const box=await page.getByRole("button",{name:"Show result"}).boundingBox();
+  const point=await ui.act_point({kind:"click",revision:observed.data.revision,
+   x:Math.round(box.x+box.width/2),y:Math.round(box.y+box.height/2),expect:c25Expect});
+  assert.equal(point.status,"OK");
+  assert.equal(point.data.outcome_detail,"expected_result");
+  assert.equal(point.data.outcome_facts.expected,true);
+ });
+});
+
+test("C25 malformed result expectations refuse before dispatch, including a later batch step",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"delayed");
+  const observed=await ui.observe({view:"interactive"});
+  const args=request(observed,item(observed,"Show result"),"click");
+  for(const expect of [{...c25Expect,extra:true},{witnesses:Array(5).fill(c25Heading)}]){
+   for(const result of [
+    await ui.act_ref({...args,expect}),
+    await ui.act_point({kind:"click",revision:args.revision,x:10,y:10,expect}),
+    await ui.navigate({surface:"page",path:"/delayed",expect}),
+    await ui.batch({steps:[{op:"act_ref",args},{op:"act_target",args:{
+     kind:"click",target:{role:"button",name:"Show result"},expect
+    }}]})
+   ])assert.equal(result.status,"INVALID_INPUT");
+  }
+  assert.equal(await page.evaluate(()=>window.clicks??0),0);
+  assert.match(page.url(),/\/quiet$/u);
+ });
+});
+
+test("C25 a witness that a style rule reveals on focus does not end the wait before the page changes",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.evaluate(()=>{
+   const style=document.createElement("style");
+   style.textContent="#c25box .reveal{display:none}#c25box:focus-within .reveal{display:block}";
+   document.head.append(style);
+   const box=document.createElement("div");box.id="c25box";
+   box.innerHTML='<button id="c25save">Save draft</button><h2 class="reveal">Saved state</h2>';
+   document.body.append(box);
+   window.saves=0;
+   box.querySelector("button").addEventListener("click",()=>{
+    setTimeout(()=>{window.saves++;const li=document.createElement("li");li.textContent="saved";document.querySelector("#out").append(li);},300);
+   });
+  });
+  const observed=await ui.observe({view:"interactive"});
+  const {result,facts}=await timed(ui,request(observed,item(observed,"Save draft"),"click",
+   {expect:{witnesses:[{role:"heading",name:"Saved state"}]}}));
+  assert.equal(result.status,"OK");
+  assert.equal(await page.evaluate(()=>window.saves),1,"the deferred handler ran before the result was returned");
+  assert.ok(facts.waited_ms>=280,JSON.stringify(facts));
  });
 });

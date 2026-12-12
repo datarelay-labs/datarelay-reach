@@ -129,15 +129,16 @@ const validUniversalObserve=input=>{
 };
 const readinessLevels=["document","rendering","app_data","task_semantic"];
 const readyOptional=["quiet_ms","level","semantic_witness"];
+const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length>=1&&witnesses.length<=max&&
+  witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
+    witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
+    (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...readyOptional.filter(key=>Object.hasOwn(input??{},key))])&&isTarget(input.target)&&
   (!Object.hasOwn(input,"level")||readinessLevels.includes(input.level))&&
   (!Object.hasOwn(input,"semantic_witness")||text(input.semantic_witness)&&!!input.semantic_witness.trim())&&
   Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
   (!Object.hasOwn(input,"quiet_ms")||Number.isInteger(input.quiet_ms)&&input.quiet_ms>=0&&input.quiet_ms<=2000)&&
-  Array.isArray(input.witnesses)&&input.witnesses.length>=1&&input.witnesses.length<=3&&
-  input.witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
-    witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
-    (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
+  validWitnesses(input.witnesses,3);
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
 
 // Registration binds the browser to one exact origin. Navigation to same-site
@@ -172,22 +173,34 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   const navigationTarget=input=>publicContext?absoluteTarget(input):genericPath(input)??absoluteTarget(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input);
+  const validExpectation=expect=>exact(expect,["witnesses",...["target","path"].filter(key=>Object.hasOwn(expect??{},key))])&&
+    validWitnesses(expect.witnesses,4)&&
+    (!Object.hasOwn(expect,"target")||!Object.hasOwn(expect,"path")&&isTarget(expect.target))&&
+    (!Object.hasOwn(expect,"path")||pageTarget({surface:"page",path:expect.path}));
+  const withExpectation=validate=>input=>{
+    if(!Object.hasOwn(input??{},"expect"))return validate(input);
+    if(Object.getPrototypeOf(input)!==Object.prototype||!validExpectation(input.expect))return false;
+    const {expect,...args}=input;
+    return validate(args);
+  };
+  const validNavigate=withExpectation(navigationTarget);
+  const validPoint=withExpectation(validPointAction);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (!Object.hasOwn(input,"control")&&opaque(input.revision)&&opaque(input.ref)));
-  const validProfileAction=input=>input?.kind==="upload"?
+  const validProfileAction=withExpectation(input=>input?.kind==="upload"?
     exact(input,["kind","revision","ref","file_ids",...(Object.hasOwn(input,"drop")?["drop"]:[])])&&
       (!Object.hasOwn(input,"drop")||input.drop===true)&&opaque(input.revision)&&opaque(input.ref)&&
       Array.isArray(input.file_ids)&&input.file_ids.length>0&&input.file_ids.length<=16&&input.file_ids.every(fileId):
-    validAction(input)&&universalRefActions.includes(input.kind);
+    validAction(input)&&universalRefActions.includes(input.kind));
   const validateObserve=validUniversalObserve;
-  const validBoundAction=input=>{
+  const validBoundAction=withExpectation(input=>{
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"target")||!validBoundTarget(input.target))return false;
     const {target,...rest}=input;
     // The reference comes from the observation, never from the step.
     return !Object.hasOwn(rest,"revision")&&!Object.hasOwn(rest,"ref")&&boundKinds.includes(rest.kind)&&
       validAction({...rest,revision:boundPlaceholder,ref:boundPlaceholder});
-  };
-  const batchValidators={navigate:navigationTarget,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPointAction,act_target:validBoundAction,
+  });
+  const batchValidators={navigate:validNavigate,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPoint,act_target:validBoundAction,
     observe:validateObserve,capture:validBrowserCapture};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
@@ -253,7 +266,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return a.origin===b.origin&&a.pathname===b.pathname&&a.hash===b.hash&&key(a)===key(b);
     }catch{return false;}
   }
-  function targetIsCurrent(target,pathnameOnly=false){
+  function targetIsCurrent(target,pathnameOnly=false,allowPublicPath=false){
     const shown=scope();
     if(!shown)return false;
     if(target.surface==="page"){
@@ -261,7 +274,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(Object.hasOwn(target,"url"))return absoluteTarget(target)===page.url();
       if(target.path===undefined)return true;
       const current=new URL(page.url());
-      return current.origin===origin&&(pathnameOnly&&!target.path.includes("?")?current.pathname:current.pathname+current.search)===target.path;
+      return (allowPublicPath&&publicContext||current.origin===origin)&&(pathnameOnly&&!target.path.includes("?")?current.pathname:current.pathname+current.search)===target.path;
     }
     return false;
   }
@@ -450,9 +463,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     }
   }
-  async function settleOutcome(mark,reservation){
+  function witnessMeasure(witnesses){
+    const idle=page.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
+    const candidates=witnesses.map(({role,name,selected})=>{
+      const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
+      return {visible,ready:visible.and(idle)};
+    });
+    return ()=>Promise.all(candidates.map(async({visible,ready})=>{
+      const count=await visible.count();
+      return {absent:count===0,available:count===1,ready:count===1&&await ready.count()===1};
+    }));
+  }
+  function beginOutcome(expect){
+    if(!expect)return tracker?.begin();
+    const measure=witnessMeasure(expect.witnesses);
+    const target=expect.target??{surface:"page",...(expect.path!==undefined?{path:expect.path}:{})};
+    return tracker?.begin({witnesses:expect.witnesses,measure,inScope:()=>targetIsCurrent(target,true,true)});
+  }
+  const expectedDetail=facts=>facts.expected===true?{outcome_detail:"expected_result"}:{};
+  const unobservedExpectation=expect=>expect?{expected:false,unmet_witnesses:expect.witnesses}:{};
+  async function settleUpload(expect,reservation,perform){
+    if(!expect)return perform();
+    const mark=await beginOutcome(expect);
+    if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+    const result=await perform();
+    if(result.status!=="OK")return result;
+    const facts=await tracker.settleNetwork(budget(3000,reservation),mark);
+    return {...result,data:{...result.data,...expectedDetail(facts),outcome_facts:{...result.data?.outcome_facts,...facts}}};
+  }
+  async function settleOutcome(mark,reservation,options){
     if(!tracker)return {};
-    return redactOutcome(await measurePhase("page_settle",()=>tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:true})));
+    return redactOutcome(await measurePhase("page_settle",()=>tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:true,...options})));
   }
   function redactOutcome({dispatched,...facts}){
     const redaction={};
@@ -559,11 +600,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{return "unknown";}
     finally{await disposeHandles(after);}
   }
-  async function contextClick(frame,element,stillCurrent,actionTimeout,reservation){
+  async function contextClick(frame,element,stillCurrent,actionTimeout,reservation,expect){
     const menus=visibleMenus(frame);
     const before=await menus.elementHandles();
     try{
-      const mark=await tracker?.begin();
+      const mark=await beginOutcome(expect);
       if(!await stillCurrent())return null;
       await element.click({button:"right",timeout:actionTimeout()});
       const facts=await settleOutcome(mark,reservation);
@@ -573,7 +614,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }finally{await disposeHandles(before);}
   }
   async function actPoint(input,reservation=null){
-    if(!validPointAction(input))return invalid();
+    if(!validPoint(input))return invalid();
     const {x,y,kind,to}=input;
     return run(()=>semantics.resolvePoint(input,scope,async({hits,inspect,stalePoint})=>{
       const [source,destination]=hits;
@@ -611,7 +652,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               }
             }finally{await node.dispose();}
           }
-          const mark=await tracker?.begin();
+          const mark=await beginOutcome(input.expect);
           const denied=await check(input,source)??(to?await check(to,destination):null);
           if(denied)return denied;
           await move(input);
@@ -643,7 +684,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const after=scope();
           if(!after)return unverified();
           return {status:"OK",data:{...shown,...after,outcome:"DISPATCHED",
-            ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
+            ...(facts.document_changed?{document_changed:true}:{}),...expectedDetail(facts),outcome_facts:facts}};
         }catch{return unverified();}
         finally{await disposeHandles(before);}
       },shown,reservation);
@@ -713,7 +754,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return result;
   }
   // The handles stay pinned under the same observation while both centres are measured.
-  async function dragRef(source,target,actionTimeout,reservation){
+  async function dragRef(source,target,actionTimeout,reservation,expect){
     const shown={surface:source.data.surface,ref:source.data.ref};
     const current=async()=>await source.stillCurrent()&&await target.stillCurrent();
     if(source.frame!==target.frame)return staleReference("frame_changed");
@@ -769,7 +810,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           };
         },target.element);
         page.on("request",onRequest);
-        mark=await tracker?.begin();
+        mark=await beginOutcome(expect);
         if(!await current())return staleReference();
         const sameCentre=async(entry,point)=>{
           const box=await entry.element.boundingBox({timeout:actionTimeout()});
@@ -792,7 +833,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           await page.mouse.move(to.x,to.y);
         }finally{await page.mouse.up();}
         dispatched=true;
-        let facts={...await settleOutcome(mark,reservation),dispatched};
+        const allowExpected=signals=>signals.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
+          mark.origin!==null&&signals.activity.origin!==mark.origin);
+        let facts={...await settleOutcome(mark,reservation,{allowExpected}),dispatched};
         const read=()=>watch.evaluate(state=>state.read()).catch(()=>null);
         let events=await read();
         const observedDocumentChange=()=>facts.document_changed&&page.evaluate(()=>performance.timeOrigin)
@@ -818,7 +861,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           }
         }
         const outcome_facts={...facts,drag_started:events?.started??"unknown",drop_observed:events?.targetDropped??"unknown"};
-        return changed()?{status:"OK",data:{...shown,outcome:"DISPATCHED",outcome_facts}}:
+        return changed()?{status:"OK",data:{...shown,outcome:"DISPATCHED",...expectedDetail(facts),outcome_facts}}:
           {status:"OUTCOME_UNVERIFIED",data:{outcome_facts}};
       }catch{
         return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched}}};
@@ -851,7 +894,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const remaining=()=>Math.max(1,Math.min(actionTimeout(),Math.ceil(deadline-performance.now())));
       let detail={};
       const unverified=(facts={},timing={})=>({status:"OUTCOME_UNVERIFIED",data:{outcome_detail:"outcome_unverified",...timing,
-        ...(dispatched?{reason:"dispatched_but_unverified",message:"The action was dispatched but its effect could not be verified."}:{}),outcome_facts:{...facts,dispatched:dispatched||(!dispatchAttempted?false:"unknown")}}});
+        ...(dispatched?{reason:"dispatched_but_unverified",message:"The action was dispatched but its effect could not be verified."}:{}),outcome_facts:{...(dispatchAttempted?unobservedExpectation(input.expect):{}),...facts,dispatched:dispatched||(!dispatchAttempted?false:"unknown")}}});
       try{
         const tab=kind==="select"&&role==="tab";
         const selection=kind==="select"&&role!=="menuitem";
@@ -860,7 +903,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             node.getAttribute(controlRole==="menuitemradio"||controlRole==="menuitemcheckbox"?"aria-checked":"aria-selected")==="true"),role);
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
-            outcome_facts:{selected_confirmed:true}}}:staleReference();
+            outcome_facts:{selected_confirmed:true,...unobservedExpectation(input.expect)}}}:staleReference();
         if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"CONTROL_NOT_READY"};
         const slider=kind==="slide"?await readSlider(element):null;
         if(kind==="slide"){
@@ -878,13 +921,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(link&&sameAddress(page.url(),link))link=null;
         let chosen,typed,slide,contextFacts;
         if((link||complexRefActions.has(kind))&&!await stillCurrent())return staleReference();
-        mark=kind==="contextclick"?null:await tracker?.begin();
+        mark=kind==="contextclick"?null:await beginOutcome(input.expect);
+        if(input.expect&&mark&&!await stillCurrent())return staleReference();
         if(performance.now()>=deadline)return {status:"DEADLINE_REACHED"};
         dispatchAttempted=true;
         if(kind==="click"||kind==="select")await element.click({timeout:remaining(),...(link?{noWaitAfter:true}:{})});
         else if(kind==="dblclick")await element.dblclick({timeout:actionTimeout()});
         else if(kind==="contextclick"){
-          contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation);
+          contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation,input.expect);
           if(!contextFacts)return staleReference();
         }
         else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
@@ -953,8 +997,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
             return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
           },input.text).catch(()=>null);
-          if(!filled?.match||!await stillCurrent())return unverified(filled?
-            {value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}:{value_confirmed:"unknown"});
+          if(!filled?.match||!await stillCurrent())return unverified({...input.expect&&facts,...(filled?
+            {value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}:{value_confirmed:"unknown"})});
         }
         if(kind==="check"&&await element.isChecked()!==input.checked)return unverified(facts);
         const outcome=(["click","dblclick","contextclick","press","hover"].includes(kind)||kind==="select"&&!selection)?"DISPATCHED":
@@ -967,12 +1011,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
            ["Control","Meta"].includes(input.modifiers[0]))
           selectAllTarget={revision:input.revision,ref:input.ref};
         return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
-          outcome,...detail,
+          outcome,...detail,...expectedDetail(facts),
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
       }catch{
         if(link&&dispatchAttempted&&mark&&scope()&&page.url()!==mark.url&&sameAddress(page.url(),link)){
           return {status:"OK",data:{...shown,...scope(),outcome:"DISPATCHED",outcome_detail:"destination_reached",
-            phase_ms:{dispatch:null,url_change:Date.now()-mark.startedAt,ready:null},outcome_facts:{dispatched:true}}};
+            phase_ms:{dispatch:null,url_change:Date.now()-mark.startedAt,ready:null},outcome_facts:{dispatched:true,...unobservedExpectation(input.expect)}}};
         }
         return unverified(["type","slide"].includes(kind)?{value_confirmed:"unknown"}:{});
       }
@@ -1021,25 +1065,27 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return checkReference();
         };
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-        return downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
+        const result=await downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
           registeredSite||publicContext?nativeSignIn:async()=>null);
+        return input.expect&&result.status==="OK"?{...result,data:{...result.data,outcome_facts:{...result.data.outcome_facts,...unobservedExpectation(input.expect)}}}:result;
       }
       if(input.kind==="drag"){
         selectAllTarget=null;
         const source={data,element,locator,frame,stillCurrent};
         return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
-          navigationResult(()=>dragRef(source,target,actionTimeout,reservation),reservation));
+          navigationResult(()=>dragRef(source,target,actionTimeout,reservation,input.expect),reservation));
       }
       if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
-        return leased(()=>transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null),data,reservation);
+        return leased(()=>settleUpload(input.expect,reservation,()=>
+          transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
       if(data.capture_only||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
         try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
-        return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:staleReference();
+        return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE",...(input.expect?{outcome_facts:unobservedExpectation(input.expect)}:{})}}:staleReference();
       }
       if(input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))
         return navigationResult(()=>genericAct({...input,kind:"click"},data,element,stillCurrent,actionTimeout,reservation),reservation);
@@ -1062,11 +1108,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             return navigationResult(async()=>{
               const result=await leased(async()=>{
                 try{
-                  const mark=await tracker?.begin();
+                  const mark=await beginOutcome(input.expect);
+                  if(input.expect&&!await stillCurrent())return staleReference();
+                  if(input.expect&&reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
                   const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
                   const facts=await settleOutcome(mark,reservation);
                   if(response!==null)return {status:"OUTCOME_UNVERIFIED"};
-                  return {status:"OK",data:{outcome_facts:facts}};
+                  return {status:"OK",data:{...expectedDetail(facts),outcome_facts:facts}};
                 }catch{return {status:"OUTCOME_UNVERIFIED"};}
               // Same-document anchors can run hashchange handlers. An effect
               // blocked by that interaction must still fail the action.
@@ -1090,7 +1138,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
           const linkTarget={surface:"page",url:destination.href};
           return navigationResult(()=>leased(async()=>{
-            const result=await followTarget(linkTarget,destination.href,reservation,!publicContext);
+            const result=await followTarget(linkTarget,destination.href,reservation,!publicContext,input.expect);
             return result.status==="OK"?{...result,data:{...result.data,outcome:"OPENED"}}:result;
           },{surface:data.surface},reservation,true),reservation,{document:true});
         }
@@ -1132,18 +1180,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
         const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true})
           .and(page.locator(`:not(:is(${protectedText}), :is(${protectedText}) *, :has(${protectedText}))`)):null;
-        const documents=[page];
-        const candidates=input.witnesses.map(({role,name,selected})=>documents.map(document=>{
-          const idle=document.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
-          const visible=document.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
-          return {visible,ready:visible.and(idle)};
-        }));
-        const measure=()=>Promise.all(candidates.map(async matches=>{
-          const counts=await Promise.all(matches.map(async({visible,ready})=>[await visible.count(),await ready.count()]));
-          const count=counts.reduce((total,[visible])=>total+visible,0);
-          const ready=counts.reduce((total,[,confirmed])=>total+confirmed,0);
-          return {available:count===1,ready:count===1&&ready===1};
-        }));
+        const measure=witnessMeasure(input.witnesses);
         const busyRegions=()=>page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
           nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
@@ -1310,20 +1347,24 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation,false,false,input.view==="overview",true);
   }
   function navigate(parameters,reservation=null){
-    const path=navigationTarget(parameters);
+    const path=validNavigate(parameters);
     if(!path)return invalid();
-    return run(()=>navigationResult(()=>leased(()=>followTarget(parameters,path,reservation),
+    const {expect,...target}=parameters;
+    return run(()=>navigationResult(()=>leased(()=>followTarget(target,path,reservation,false,expect),
       {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
-  async function followTarget(parameters,path,reservation,exactAddress=false){
+  async function followTarget(parameters,path,reservation,exactAddress=false,expect){
     try{
       const destination=publicContext?publicWebUrl(path):new URL(path,origin);
       if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
       const registered=publicContext&&registeredOrigin(destination.origin);
       if(registered)return {status:"AUTH_REQUIRED",registered_site_id:registered,registered_url:destination.href};
-      const mark=await tracker?.begin();
-      const deadline=performance.now()+budget(15000,reservation);
-      const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",timeout:budget(15000,reservation)});
+      const start=expect?performance.now():null;
+      const mark=await beginOutcome(expect);
+      const deadline=(start??performance.now())+budget(15000,reservation);
+      if(expect&&(performance.now()>=deadline||reservation&&performance.now()>=reservation.expires))return {status:"DEADLINE_REACHED"};
+      const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",
+        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)});
       tracker?.dispatched(mark);
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){

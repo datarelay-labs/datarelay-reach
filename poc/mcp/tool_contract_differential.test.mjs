@@ -212,6 +212,22 @@ function targeted(operation, schema) {
   }
 }
 
+function resultExpectationExamples(operation, schema) {
+  if (!["navigate", "act_ref", "act_point", "act_target"].includes(operation)) return [];
+  const input = seeds(operation, schema)[0];
+  const heading = {role: "heading", name: "Result shown"};
+  return [
+    {witnesses: [heading]},
+    {witnesses: [heading], path: "/result"},
+    {witnesses: [{role: "tab", name: "Report", selected: true}], target: {surface: "page", url: origin + "/"}},
+    {witnesses: Array(4).fill(heading)},
+    {witnesses: Array(5).fill(heading)},
+    {witnesses: [heading], extra: true},
+    {witnesses: [heading], path: "/result", target: {surface: "page"}},
+    {witnesses: [{...heading, selected: true}]}
+  ].map(expect => ({...input, expect}));
+}
+
 function examples(operation, schema) {
   if (operation !== "batch") {
     return [
@@ -225,7 +241,8 @@ function examples(operation, schema) {
           : null;
         return [seed, ...mutations(schema, seed, undefined, fields, discriminator)];
       }),
-      ...targeted(operation, schema)
+      ...targeted(operation, schema),
+      ...resultExpectationExamples(operation, schema)
     ];
   }
   const branches = schema.properties.steps.items.oneOf;

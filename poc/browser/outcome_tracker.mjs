@@ -215,10 +215,21 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  };
 
  // Call immediately before the native dispatch.
- async function begin(){
+ async function begin(expect){
   let origin=null,count=0,sampledAt=null;
   try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;sampledAt=value.sampledAt;}catch{}
-  return {url:page.url(),origin,count,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
+  const mark={url:page.url(),origin,count,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
+  if(expect){
+   const before=await expect.measure().catch(()=>null);
+   const current=await probe();
+   const sameSample=origin!==null&&current?.origin===origin&&current.count===count&&page.url()===mark.url&&
+    !navigating.has(page.mainFrame?.());
+   mark.expect={...expect,absent:sameSample?before?.map(result=>result.absent):null};
+   Object.assign(mark,{url:page.url(),origin:current?.origin??null,count:current?.count??0,
+    sampledAt:current?.sampledAt??null,startedAt:now(),requestSequence:sequence,
+    responseSequence:mainDocumentResponse()?.sequence??0});
+  }
+  return mark;
  }
 
  const stillCurrent=async signals=>{
@@ -232,12 +243,39 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    !signals.surface?.images&&!signals.surface?.fonts);
  const contentReady=signals=>rendered(signals)&&!signals.surface?.indicator&&!signals.requests;
 
+ // Check the witness and the frame sample against the same document and mutation revision.
+ // Failed or interrupted samples supply no evidence.
+ const unmetAtDispatch=mark=>mark.expect?.witnesses;
+ // A witness only ends a wait once the page itself changed after the dispatch: a witness that a style rule reveals on
+ // focus or hover can appear before a debounced handler has run, and its later work would go unreported.
+ const changedSince=(mark,signals)=>Boolean(signals?.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
+  mark.origin!==null&&signals.activity.origin!==mark.origin));
+ async function unmetExpected(mark,signals,deadline){
+  const expect=mark.expect;
+  if(!expect?.absent?.every(Boolean)||!signals.activity||signals.navigation||!expect.inScope())
+   return unmetAtDispatch(mark);
+  if(performance.now()>=deadline)return expect.witnesses;
+  const address=page.url();
+  const results=await sample(expect.measure().catch(()=>null),deadline-performance.now());
+  if(!results||page.isClosed?.()||performance.now()>=deadline||
+     !await sample(stillCurrent(signals),deadline-performance.now())||performance.now()>=deadline||
+     address!==page.url()||!expect.inScope())return expect.witnesses;
+  return expect.witnesses.filter((_,i)=>!expect.absent[i]||!results[i]?.ready);
+ }
+ const expectationFacts=(expected,unmet)=>unmet===undefined?{}:expected?
+  {expected:true}:{expected:false,unmet_witnesses:unmet};
+ function expectedStable(signals){
+  if(!signals.stable||!signals.activity?.domLoaded)return false;
+  return signals.surface.framesAvailable||
+   Math.min(signals.activity.idle,signals.readinessQuietFor)>=fallbackQuietMs;
+ }
+
  // Settle early on corroborated frame and request evidence. Keep observing ambiguous
  // activity for a deferred dispatch, such as a debounced input or click.
- async function settle(mark,{quietMs,maxMs=3000,requestQuiet=false}={}){
+ async function settle(mark,{quietMs,maxMs=3000,requestQuiet=false,allowExpected=signals=>changedSince(mark,signals)}={}){
   if(maxMs>0)invalidate();
   const began=now(),observationStart=performance.now(),deadline=observationStart+maxMs;
-  let value=null,stillBusy=true,quietSince=null;
+  let value=null,stillBusy=true,quietSince=null,unmet=unmetAtDispatch(mark),expected=false;
   for(;;){
    const sampleStart=performance.now();
    const remaining=deadline-sampleStart;
@@ -263,11 +301,18 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    quietSince=stillBusy?null:quietSince??now();
    const confirmLeft=!signals.surface&&!requestQuiet&&quietMs>0&&quietSince!==null?
     Math.max(0,Math.min(quietMs,150)-(now()-quietSince)):0;
-   if(!stillBusy&&confirmLeft===0){
-    if(signals.surface&&!page.isClosed?.()){
-     if(conclusive&&hasFrames)confirmed=proof(value);
-     if(quietMs===undefined&&fallback===fallbackQuietMs&&requestQuiet)settledQuiet=proof(value);
-    }
+   const settled=!stillBusy&&confirmLeft===0;
+   if(settled&&signals.surface&&!page.isClosed?.()){
+    if(conclusive&&hasFrames)confirmed=proof(value);
+    if(quietMs===undefined&&fallback===fallbackQuietMs&&requestQuiet)settledQuiet=proof(value);
+   }
+   if(mark.expect){
+    unmet=await unmetExpected(mark,signals,deadline);
+    expected=unmet.length===0&&expectedStable(signals)&&allowExpected(signals);
+   }
+   if(settled)break;
+   if(expected){
+    stillBusy=signals.activity.loading||inFlight()>0||!!(signals.surface?.indicator||signals.surface?.images||signals.surface?.fonts);
     break;
    }
    if(page.isClosed?.()||!maxMs||performance.now()>=deadline)break;
@@ -284,6 +329,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   const response=mainDocumentResponse(value?.documentUrl);
   return {
    dispatched:true,
+   ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:sameDocument&&url!==mark.url,
@@ -298,7 +344,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
 
  async function settleDestination(mark,{matches,maxMs,dispatchMs,waitForReady=false}){
   const deadline=performance.now()+maxMs;
-  let url,readinessState,activity,ready=false,urlMs=null;
+  let url,readinessState,activity,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
   const recordUrl=address=>{
    if(address!==mark.url&&urlMs===null)urlMs=Math.max(0,(lastRoute?.url===address?lastRoute.at:now())-mark.startedAt);
   };
@@ -319,6 +365,12 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     settledQuiet=proof(activity);
     if(readinessState.surface?.framesAvailable!==false)confirmed=settledQuiet;
    }
+   if(mark.expect){
+    unmet=await unmetExpected(mark,readinessState,deadline);
+    expected=unmet.length===0&&page.url()===url&&matches(url)&&expectedStable(readinessState)&&
+     !(mainDocumentResponse(activity?.documentUrl)?.status>=400);
+    if(expected)break;
+   }
    // A matched route is already conclusive. Report readiness if available without
    // holding the action behind unrelated resources or a slow application fetch.
    if(page.url()===url&&matches(url)&&(!waitForReady||ready))break;
@@ -330,7 +382,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    const left=deadline-performance.now();
    if(page.isClosed?.()||left<=0)break;
    // During the remaining quiet window, lifecycle and request events can invalidate the sample.
-   if(contentReady(readinessState)&&quietLeft>0&&(matches(url)||url!==mark.url))
+   if(!mark.expect?.absent?.every(Boolean)&&contentReady(readinessState)&&quietLeft>0&&(matches(url)||url!==mark.url))
     await waitForChange(readinessState.revision,Math.min(left,quietLeft));
    // While the original address is still shown, wait for a navigation event.
    else if(page.url()===url&&(!matches(url)&&url===mark.url||!readinessState.surface))
@@ -340,22 +392,23 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   }while(performance.now()<deadline);
   const lastUrl=page.url();
   recordUrl(lastUrl);
-  if(lastUrl!==url)ready=false;
+  if(lastUrl!==url)ready=expected=false;
   activity??=!page.isClosed?.()&&performance.now()<deadline?await sample(probe(),deadline-performance.now()):null;
   const documentChanged=activity!=null&&mark.origin!==null&&activity.origin!==mark.origin;
   const response=mainDocumentResponse(activity?.documentUrl);
   const navigationPending=navigating.has(page.mainFrame?.());
   const pending=navigationPending||readinessState?.requests||readinessState?.surface?.indicator;
   const facts={
+   ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:activity!=null&&mark.origin!==null&&activity.origin===mark.origin&&lastUrl!==mark.url,
    dom_changed:!documentChanged&&activity!=null&&activity.count>mark.count,
-   loading:page.isClosed?.()?null:!ready,
+   loading:page.isClosed?.()?null:expected?!!(pending||activity?.loading||readinessState.surface.images||readinessState.surface.fonts):!ready,
    ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,url_after:lastUrl,waited_ms:now()-mark.startedAt
   };
-  return {facts,outcome:facts.page_closed?"outcome_unverified":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
+  return {facts,outcome:facts.page_closed?"outcome_unverified":expected&&!(facts.http_status>=400)?"expected_result":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
     pending,ready,dispatched:true,failed:facts.http_status>=400}),
    phase_ms:{dispatch:dispatchMs,url_change:urlMs,ready:ready&&matches(lastUrl)?now()-mark.startedAt:null}};
  }
@@ -375,17 +428,29 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   if(inFlight()>0)signals.push("requests_in_flight");
   return signals;
  }
- async function settleNetwork(maxMs){
+ async function settleNetwork(maxMs,mark){
   const deadline=performance.now()+maxMs;
   const began=now();
+  let unmet=mark?.expect?.witnesses;
+  const result=(quiet,expected=false)=>mark?{...expectationFacts(expected,unmet),waited_ms:now()-mark.startedAt}:quiet;
   for(;;){
    // This diagnostic wait has no effect evidence. Keep its original request-quiet interval.
    const quietLeft=300-(now()-Math.max(lastRequestAt,began));
    const busy=inFlight()>0;
-   if(!busy&&quietLeft<=0)return true;
+   if(!mark&&!busy&&quietLeft<=0)return true;
    const remaining=deadline-performance.now();
-   if(page.isClosed?.()||remaining<=0)return false;
-   await waitForChange(revision,busy?remaining:Math.min(quietLeft,remaining));
+   if(page.isClosed?.()||remaining<=0)return result(false);
+   if(mark?.expect?.absent?.every(Boolean)){
+    const signals=await readiness({since:mark.startedAt,mark,maxMs:remaining});
+    unmet=await unmetExpected(mark,signals,deadline);
+    if(unmet.length===0&&expectedStable(signals)&&changedSince(mark,signals))return result(false,true);
+    if(!busy&&quietLeft<=0)return result(true);
+    if(signals.surface?.framesAvailable===false||!signals.surface)
+     await waitForProbe(signals.revision,deadline-performance.now());
+   }else{
+    if(!busy&&quietLeft<=0)return result(true);
+    await waitForChange(revision,busy?remaining:Math.min(quietLeft,remaining));
+   }
   }
  }
  function watchPopupNavigations(){
