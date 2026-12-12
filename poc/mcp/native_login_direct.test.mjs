@@ -36,7 +36,7 @@ async function serve(router){
  return {call,close:()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);})};
 }
 
-async function harness(t,{prepared=[],capacity=3}={}){
+async function harness(t,{prepared=[],capacity=3,prepare=null,diagnose=undefined}={}){
  const directory=await mkdtemp(join(tmpdir(),"isoc-native-direct-"));
  t.after(()=>rm(directory,{recursive:true,force:true}));
  const dpPolicy=createDpTargetPolicy({resolve:async()=>["8.8.8.8"],probe:async()=>({authorized:true,hostnameOk:true,pin})});
@@ -58,11 +58,11 @@ async function harness(t,{prepared=[],capacity=3}={}){
  channel.attachWorkingSites({status:(member,id)=>member==="alice"?workspace.registered.status(id):null,
   activate:sites.activate,close:async(member,id)=>member==="alice"?workspace.registered.close(id):true});
  const router=express.Router();
- router.use("/site-add",channel.siteConsent({sites,prepare:async input=>{
+ router.use("/site-add",channel.siteConsent({sites,diagnose,prepare:prepare??(async input=>{
   prepared.push(input.profile.origin);
   input.onViewer(viewer(++viewerCount));
   return {browserControlAvailable:()=>true,dispose:async()=>{}};
- }}));
+ })}));
  router.use((_req,res,next)=>{res.locals.siteConsentEnabled=true;next();},channel.router);
  const web=await serve(router);
  t.after(()=>web.close());
@@ -433,4 +433,16 @@ test("the stable sign-in link keeps working after the viewer it first opened has
  assert.deepEqual(h.prepared,["https://docs.example","https://docs.example"]);
  // Another member never reaches it, with or without a session.
  assert.equal((await h.get(link.pathname+link.search,h.cookieOf(await h.signIn("bob",bobCode)))).status,404);
+});
+
+test("a sign-in link whose browser cannot be opened shows the same page and reports the step and a fixed cause word to the operator",async t=>{
+ const events=[];
+ const h=await harness(t,{diagnose:event=>events.push(event),prepare:async()=>{throw Error("Trusted Playwright allocator configuration required at https://docs.example/private?token=leak");}});
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const direct=new URL(h.link);
+ const response=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(response.status,400);
+ assert.match(response.text,/Site could not be opened/u);
+ assert.deepEqual(events,[{kind:"site_open_failed",stage:"binding",cause:"allocator_config"}]);
+ assert.equal(JSON.stringify(events).includes("leak"),false);
 });

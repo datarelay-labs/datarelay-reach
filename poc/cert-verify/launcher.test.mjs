@@ -57,6 +57,11 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    f.state.onDiagnostic({kind:"session_state_shape",phase:"loaded",site_id:siteId,age_s:75,expired_cookies_dropped:2,...shape,cookies:-1,origins:1.5});
    f.state.onDiagnostic({kind:"session_state_shape",phase:"other",site_id:siteId,...shape});
    f.state.onDiagnostic({kind:"session_state_shape",phase:"saved",site_id:"not-an-id",...shape});
+   // A sign-in link that could not open a browser: a fixed step and cause word; error text and unknown words never get through.
+   f.state.onDiagnostic({kind:"site_open_failed",stage:"binding",cause:"allocator_config",message:"leak https://x.example/p",secret:"leak"});
+   f.state.onDiagnostic({kind:"site_open_failed",stage:"prepare",cause:"tls_untrusted"});
+   f.state.onDiagnostic({kind:"site_open_failed",stage:"binding",cause:"net::ERR_CERT leak"});
+   f.state.onDiagnostic({kind:"site_open_failed",stage:"leak",cause:"other"});
    f.proc.emit("SIGTERM");
    await settle();
    assert.equal(f.state.closed,1);
@@ -70,6 +75,8 @@ test("launcher wires config, owner channel, runtime and graceful shutdown withou
    assert.deepEqual(f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state_shape"),[
     {event:"session_state_shape",phase:"saved",trigger:"handback",site_id:siteId,...shape,session_storage_keys:2,indexeddb_databases:1,indexeddb_records:7},
     {event:"session_state_shape",phase:"loaded",site_id:siteId,age_s:75,expired_cookies_dropped:2,...Object.fromEntries(Object.entries(shape).filter(([key])=>key!=="cookies"&&key!=="origins"))}]);
+   assert.deepEqual(f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="site_open_failed"),[
+    {event:"site_open_failed",stage:"binding",cause:"allocator_config"},{event:"site_open_failed",stage:"prepare",cause:"tls_untrusted"}]);
    assert.deepEqual(JSON.parse(f.lines[0]),{event:"started",mode:"personal",port:18546,max_sessions:1});
    assert.deepEqual(JSON.parse(f.lines.at(-1)),{event:"shutdown",signal:"SIGTERM",exit_code:0});
    started.shutdown.dispose();

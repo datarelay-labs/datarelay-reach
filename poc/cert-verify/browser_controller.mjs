@@ -79,7 +79,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
        return openBinding({publicContext:true,generic:true,signal,registeredOrigin,
          resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??null,onDiagnostic,onClosed:onEnded});
      }}:{}),
-     siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered})
+     siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered,...(typeof onDiagnostic==="function"?{diagnose:onDiagnostic}:{})})
    }:{}),
    ready:async options=>!closed&&await ownerChannelReady(options)===true&&!closed,
    approve:async(request,context)=>{

@@ -1,4 +1,5 @@
 import {sanitizeRequestDiagnostic} from "../browser/request_diagnostics.mjs";
+import {OPEN_FAILURE_CAUSES,OPEN_FAILURE_STAGES} from "../mcp/open_failure.mjs";
 // Process entrypoint for the direct-Playwright Gateway. It joins the existing
 // reviewed pieces and adds no new trust: operator configuration, an operator
 // owner secret (0600 file, never a command-line argument or log field), the
@@ -106,6 +107,12 @@ export function diagnosticLogger(write){
    // Whether the stored OAuth grants were brought back at start, or why not: a fixed outcome and a count.
    if(["RESTORED","ABSENT","REJECTED","LOAD_FAILED","SAVE_FAILED","CLEAR_FAILED"].includes(event.outcome))
     write(JSON.stringify({event:"oauth_state",outcome:event.outcome,grants:safeNumber(event.grants)>=0?event.grants:undefined}));
+   return;
+  }
+  if(event?.kind==="site_open_failed"){
+   // A sign-in link that could not open a browser: the step and a cause word from a fixed vocabulary, never error text.
+   if(OPEN_FAILURE_STAGES.includes(event.stage)&&OPEN_FAILURE_CAUSES.includes(event.cause))
+    write(JSON.stringify({event:"site_open_failed",stage:event.stage,cause:event.cause}));
    return;
   }
   if(event?.kind==="session_state"){

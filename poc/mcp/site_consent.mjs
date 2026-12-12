@@ -1,13 +1,16 @@
 import express from "express";
 import {randomUUID} from "node:crypto";
 import {canonicalSiteOrigin} from "./dp_target.mjs";
+import {openFailureCause} from "./open_failure.mjs";
 
 const path="/native-login/site-add";
 const token=value=>typeof value==="string"&&/^[0-9a-f-]{36}$/u.test(value);
 const hidden=(name,value)=>'<input type="hidden" name="'+name+'" value="'+value+'">';
 
-export function createSiteConsent({origin,session,page,escape,validate,sites,prepare,registry}){
+export function createSiteConsent({origin,session,page,escape,validate,sites,prepare,registry,diagnose}){
  const router=express.Router();
+ // The page never says why a site could not be opened; the operator journal gets the step and a fixed cause word.
+ const failed=(stage,error)=>{if(typeof diagnose==="function")try{diagnose({kind:"site_open_failed",stage,cause:openFailureCause(error)});}catch{}};
  const drafts=new Map(),validating=new Set();
  function current(req,res){
   const member=session(req);
@@ -39,9 +42,11 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   if(!token(request)||!sites.has(owner.member,request))return res.sendStatus(404);
   const saved=sites.ticket(owner.member,request);
   if(!saved)return res.sendStatus(404);
+  let stage="prepare";
   try{
    const profile=await registry.prepare(saved);
    if(session(req)?.key!==owner.key)return res.sendStatus(401);
+   stage="begin";
    let viewerUrl;
    const site=sites.begin(owner.member,request,profile,options=>prepare({
     ...options,owner:owner.member,onViewer:url=>{viewerUrl=url;sites.viewer(owner.member,saved.site_id,url);}
@@ -53,13 +58,15 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
     if(known&&!new URL(known).searchParams.get("request")&&session(req)?.key===owner.key)return res.redirect(303,known);
     return res.sendStatus(404);
    }
+   stage="binding";
    if(!await site.binding||!viewerUrl||session(req)?.key!==owner.key){
     await site.cancel();
     return res.sendStatus(401);
    }
+   stage="restoration";
    if((await site.restoration)===true)return ready(res,saved);
    return res.redirect(303,viewerUrl);
-  }catch{return page(res,"<h1>Site could not be opened</h1><p>Check the HTTPS origin and certificate.</p>",400);}
+  }catch(error){failed(stage,error);return page(res,"<h1>Site could not be opened</h1><p>Check the HTTPS origin and certificate.</p>",400);}
  }
  async function openSite(req,res,owner,siteId){
   const site=registry.select(owner.member,siteId).site;
@@ -132,20 +139,24 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   if(validating.has(owner.member))return res.sendStatus(429);
   drafts.delete(owner.key);
   validating.add(owner.member);
+  let stage="validate";
   try{
    const profile=await validate(draft.app);
    if(session(req)?.key!==owner.key)return res.sendStatus(401);
+   stage="begin";
    let viewerUrl;
    const site=sites.begin(owner.member,request,profile,options=>prepare({
     ...options,owner:owner.member,onViewer:url=>{viewerUrl=url;}
    }));
    if(!site)return res.sendStatus(404);
+   stage="binding";
    if(!await site.binding||!viewerUrl||session(req)?.key!==owner.key){
     await site.cancel();
     return res.sendStatus(401);
    }
    return res.redirect(303,viewerUrl);
-  }catch{
+  }catch(error){
+   failed(stage,error);
    return page(res,'<h1>Site could not be opened</h1><p>Check the app origin, certificate and service policy.</p>'+
     '<p><a href="'+path+'?request='+request+'">Review site again</a></p>',400);
   }finally{validating.delete(owner.member);}
