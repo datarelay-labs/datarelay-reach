@@ -67,7 +67,7 @@ export function createTokenRateGuard({ connectionOf, clock = Date.now, limits = 
   }
 
   const parse = express.urlencoded({ extended: false, limit: "16kb" });
-  return function tokenRateGuard(req, res, next) {
+  function tokenRateGuard(req, res, next) {
     if (req.method !== "POST") return next();
     parse(req, res, parseError => {
       try {
@@ -113,5 +113,8 @@ export function createTokenRateGuard({ connectionOf, clock = Date.now, limits = 
         next(error);
       }
     });
-  };
+  }
+  // Sizes only, for tests and diagnostics: no key, token or id is exposed.
+  tokenRateGuard.stats = () => ({ connections: connections.size, clients: clients.size, services: services.size });
+  return tokenRateGuard;
 }

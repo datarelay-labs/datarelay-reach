@@ -3,12 +3,16 @@
 // because the SDK's per-address bucket is one bucket for every user behind the proxy.
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {randomBytes} from "node:crypto";
+import {randomBytes,createHash} from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {once} from "node:events";
 import {createServer} from "node:http";
 import express from "express";
 import {mcpAuthRouter} from "@modelcontextprotocol/sdk/server/auth/router.js";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
+import {createGrantStore} from "./oauth_grant_store.mjs";
 import {createTokenRateGuard,tokenLimits} from "./token_rate_guard.mjs";
 
 const resource="https://fixture.invalid/mcp",callback="https://client.invalid/callback",url=new URL(resource);
@@ -21,7 +25,8 @@ async function service({limits,clients=[SHARED],users=0,guard=true,clock}={}){
   onDiagnostic:event=>events.push(event)});
  for(const id of clients)e.provider.clientsStore.registerClient({client_id:id,client_id_issued_at:1,redirect_uris:[callback],token_endpoint_auth_method:"none"});
  const app=express();
- if(guard)app.use("/token",createTokenRateGuard({connectionOf:e.connectionOfRefresh,limits,clock,onDiagnostic:event=>diagnostics.push(event)}));
+ const tokenGuard=createTokenRateGuard({connectionOf:e.connectionOfRefresh,limits,clock,onDiagnostic:event=>diagnostics.push(event)});
+ if(guard)app.use("/token",tokenGuard);
  const server=createServer(app);
  // The SDK mounts its own limiter unless it is turned off; the guard replaces it, so the router is built exactly as the gateway builds it.
  app.use(mcpAuthRouter({provider:e.provider,issuerUrl:new URL("http://127.0.0.1"),resourceServerUrl:url,scopesSupported:["mcp:tools"],
@@ -46,7 +51,7 @@ async function service({limits,clients=[SHARED],users=0,guard=true,clock}={}){
   if(result.status===200)connection.refresh=result.body.refresh_token;
   return result;
  };
- return {e,post,refresh,connections,events,diagnostics,base,close:async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));await e.close();}};
+ return {e,post,refresh,connections,events,diagnostics,base,stats:tokenGuard.stats,close:async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));await e.close();}};
 }
 
 test("the SDK default is one shared bucket: the 51st token request of a window is refused whoever sends it",{timeout:60000},async()=>{
@@ -225,4 +230,95 @@ test("a failing connection lookup or a malformed body never crashes the process 
   assert.equal(await send("grant_type=refresh_token&client_id=a&refresh_token=t"),429);
   assert.deepEqual(diagnostics.map(({scope})=>scope),["unauthenticated"]);
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+});
+
+test("a long AI job at the measured peak, and at a sustained 40 calls a minute, is never refused",{timeout:120000},async()=>{
+ // Production journal 2026-12-01..12: the whole service peaked at 15 token requests a minute and 67 in any 15 minutes.
+ let now=1_000_000;
+ const s=await service({users:1,clock:()=>now});
+ try{
+  const [a]=s.connections;
+  // Three hours at the measured peak of one refresh before each tool call.
+  for(let minute=0;minute<180;minute++)for(let i=0;i<15;i++){now+=4000;assert.equal((await s.refresh(a)).status,200);}
+  // Sustained 40 calls a minute for a full window is exactly the allowance; the next request in the window is the first refusal.
+  now+=tokenLimits.windowMs;
+  for(let i=0;i<tokenLimits.connection;i++){now+=Math.floor((tokenLimits.windowMs-1000)/tokenLimits.connection);assert.equal((await s.refresh(a)).status,200);}
+  const over=await s.refresh(a);
+  assert.equal(over.status,429);
+  assert.ok(Number(over.headers.get("retry-after"))>=1);
+  now+=Number(over.headers.get("retry-after"))*1000;
+  assert.equal((await s.refresh(a)).status,200,"the connection recovers without signing in again");
+ }finally{await s.close();}
+});
+
+test("a saturated unauthenticated bucket blocks neither a new sign-in nor a valid refresh",{timeout:60000},async()=>{
+ const s=await service({users:1,limits:{unauthenticated:3,client:1000,login:50}});
+ try{
+  const forged=()=>randomBytes(32).toString("base64url");
+  for(let i=0;i<10;i++)await s.post({grant_type:"refresh_token",client_id:"junk-"+i,refresh_token:forged(),resource});
+  assert.equal((await s.post({grant_type:"refresh_token",client_id:"junk-x",refresh_token:forged(),resource})).status,429);
+  assert.equal((await s.refresh(s.connections[0])).status,200,"a valid refresh is served");
+  // A new sign-in through the real token endpoint: authorization code, PKCE verifier, then its first refresh.
+  const verifier=randomBytes(32).toString("base64url");
+  const challenge=createHash("sha256").update(verifier).digest("base64url");
+  const client=await s.e.provider.clientsStore.getClient(SHARED);
+  let location;
+  await s.e.provider.authorize(client,{redirectUri:callback,codeChallenge:challenge,resource:url},{redirect:(_s,to)=>location=to});
+  const code=new URL(location).searchParams.get("code");
+  const login=await s.post({grant_type:"authorization_code",client_id:SHARED,code,code_verifier:verifier,redirect_uri:callback,resource});
+  assert.equal(login.status,200,JSON.stringify(login.body));
+  const next=await s.post({grant_type:"refresh_token",client_id:SHARED,refresh_token:login.body.refresh_token,resource});
+  assert.equal(next.status,200);
+ }finally{await s.close();}
+});
+
+test("a stored session keeps working after a restart and is charged to its own connection",{timeout:60000},async()=>{
+ const directory=await mkdtemp(join(tmpdir(),"isoc-guard-"));
+ const boot=async limits=>{
+  const store=await createGrantStore({directory});
+  const e=createEnrollmentProvider({resource,allowedRedirects:[callback],approve:async()=>true,maxGrants:2,validationTimeoutMs:2000,clientMetadata:false,store,validateGrant:async()=>true,onRevoke:async()=>{}});
+  await e.restore();
+  // A restored session brings its client back with it; only a first boot registers it.
+  if(!await e.provider.clientsStore.getClient(SHARED))e.provider.clientsStore.registerClient({client_id:SHARED,client_id_issued_at:1,redirect_uris:[callback],token_endpoint_auth_method:"none"});
+  const app=express();
+  app.use("/token",createTokenRateGuard({connectionOf:e.connectionOfRefresh,limits}));
+  app.use(mcpAuthRouter({provider:e.provider,issuerUrl:new URL("http://127.0.0.1"),resourceServerUrl:url,scopesSupported:["mcp:tools"],tokenOptions:{rateLimit:false}}));
+  const server=createServer(app);server.listen(0,"127.0.0.1");await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  const post=async body=>{const r=await fetch(base+"/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams(body)});return {status:r.status,body:await r.json().catch(()=>null)};};
+  return {e,post,close:async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));await e.close();}};
+ };
+ try{
+  let run=await boot({});
+  const client=await run.e.provider.clientsStore.getClient(SHARED);
+  let location;
+  await run.e.provider.authorize(client,{redirectUri:callback,codeChallenge:randomBytes(32).toString("base64url"),resource:url},{redirect:(_s,to)=>location=to});
+  const first=await run.e.provider.exchangeAuthorizationCode(client,new URL(location).searchParams.get("code"),"fixture",callback,url);
+  const second=await run.post({grant_type:"refresh_token",client_id:SHARED,refresh_token:first.refresh_token,resource});
+  assert.equal(second.status,200);
+  await run.close();
+  // Restart with a connection allowance of 2 and no allowance for anything unauthenticated: only a stored session mapped to its connection passes.
+  run=await boot({connection:2,unauthenticated:1,client:1});
+  let token=second.body.refresh_token;
+  for(let i=0;i<2;i++){const r=await run.post({grant_type:"refresh_token",client_id:SHARED,refresh_token:token,resource});assert.equal(r.status,200);token=r.body.refresh_token;}
+  const over=await run.post({grant_type:"refresh_token",client_id:SHARED,refresh_token:token,resource});
+  assert.equal(over.status,429);
+  assert.equal(over.body.limit_scope,"connection");
+  await run.close();
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test("rate limit state is bounded and is cleaned up when windows end",{timeout:60000},async()=>{
+ let now=5_000_000;
+ const s=await service({users:3,clock:()=>now,limits:{maxClientKeys:64,client:1000,unauthenticated:1_000_000}});
+ try{
+  for(const c of s.connections)await s.refresh(c);
+  for(let i=0;i<500;i++){now+=10;await s.post({grant_type:"refresh_token",client_id:"c-"+i,refresh_token:randomBytes(32).toString("base64url"),resource});}
+  const busy=s.stats();
+  assert.ok(busy.clients<=65,"client keys are bounded, saw "+busy.clients);
+  assert.equal(busy.connections,3,"one entry per live connection, never per request");
+  now+=tokenLimits.windowMs+1000;
+  await s.post({grant_type:"refresh_token",client_id:"after",refresh_token:randomBytes(32).toString("base64url"),resource});
+  assert.deepEqual(s.stats(),{connections:0,clients:1,services:1},"expired windows are removed");
+ }finally{await s.close();}
 });
