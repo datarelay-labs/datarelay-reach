@@ -41,6 +41,26 @@ the declared size, up to 33,177,600 payload bytes plus one kind byte. Use
 binary header before allocating the body and emits the control and binary
 callbacks only after receiving the complete pair.
 
+## Session input gate (C4)
+
+Create one `rdp_control_gate.mjs` gate per member and target session. The gate
+starts with AI ownership at epoch 0 and admits input after `markReady` records
+the first frame size. `setSize` updates the bounds. The snapshot reports
+ownership, epoch, readiness, closure, dimensions and pending count.
+
+`requestHuman` and `returnControl` advance the epoch on an ownership change and
+return an array of pending IDs settled as `UNKNOWN`. Same-owner calls return an
+empty array. `close` disables admission and settles pending IDs the same way.
+Late results for settled IDs are ignored. Never replay `UNKNOWN` input.
+
+| Admission check in order | Rejection reason |
+| --- | --- |
+| Closed or awaiting the first frame | `NOT_READY` |
+| Actor differs from the owner or epoch differs from the current epoch | `NOT_CONTROLLER` |
+| Unsupported input type or invalid wire message | `UNSUPPORTED` |
+| Pointer at or beyond the current width or height | `OUT_OF_BOUNDS` |
+| Pending limit reached (default 8) | `NOT_READY` |
+
 ## Framebuffer evidence (NR3-A)
 
 `rdp_frame_evidence.mjs` accepts packed, top-down 8-bit pixels as a Buffer or

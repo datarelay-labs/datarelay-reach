@@ -2,6 +2,6 @@
   "name": "reach-rdp-worker",
   "private": true,
   "scripts": {
-    "test": "node --test rdp_worker_protocol.test.mjs rdp_worker_supervisor.test.mjs rdp_frame_evidence.test.mjs"
+    "test": "node --test rdp_worker_protocol.test.mjs rdp_worker_supervisor.test.mjs rdp_frame_evidence.test.mjs rdp_control_gate.test.mjs"
   }
 }
