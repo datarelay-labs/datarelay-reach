@@ -44,6 +44,27 @@ Immediately after the active Web navigation/redirect fix is safely committed, ex
 | WB-C04 | Verify Core with all product modules absent (extend UB09 to real production composition, DP and non-DP Web fixtures; single schema including DP-registered case where applicable); static source/config/package/import and tools/list audit shows no remaining DP-specific Browser path or selectable fallback. Existing valid registration/session ownership and ordinary page/capture fidelity unchanged; no auth or network boundary weakening. |
 | WB-C05 | Exact-candidate affected tests, existing Native API regression with catalog ID/schema/effect parity (or explicitly justified compatible migration); preserve supported operations and private candidate inventory, native denial, uncertain-write behavior. Actual generic Browser E2E for DP, Docs and public Web as required; no native API substitution for Browser success. Record test evidence and CI; only then final Browser acceptance. |
 
+The tracked `poc/` tree changed as follows from `8e9054c` to `621cead`, including changes after O-14. For each revision, group the paths from `git ls-tree -r --name-only "$rev" -- poc/` by extension (treat `.gitignore` as its own group), count the files and sum the newline counts from `git show "$rev:$path" | wc -l`.
+
+| Language / format | Files (before → after, Δ) | Lines (before → after, Δ) |
+|---|---:|---:|
+| JavaScript (`.mjs`) | 282 → 291 (+9) | 63,197 → 62,399 (−798) |
+| Rust | 20 → 22 (+2) | 5,014 → 5,715 (+701) |
+| Python | 4 → 4 (0) | 301 → 301 (0) |
+| Shell | 3 → 3 (0) | 90 → 90 (0) |
+| JSON | 12 → 13 (+1) | 3,899 → 3,906 (+7) |
+| TOML | 1 → 3 (+2) | 25 → 46 (+21) |
+| Markdown | 3 → 4 (+1) | 48 → 176 (+128) |
+| Lockfiles | 1 → 2 (+1) | 1,462 → 2,461 (+999) |
+| Git ignore files | 4 → 5 (+1) | 6 → 7 (+1) |
+| Public suffix data | 1 → 1 (0) | 14,958 → 14,958 (0) |
+
+Removed paths from `git diff --diff-filter=D --name-only --no-renames 8e9054c 621cead -- poc/` cover the DP UI surface catalog, special tool schemas and review channel, reviewed binding and controller, reviewed read/effect/artifact scopes and transfer handlers, initialization recovery, and their retired tests:
+
+- `poc/browser/` — `dp_browser_surfaces.mjs`, `initialization_recovery.mjs`, `initialization_recovery.test.mjs`, `product_login_flow.fixture.test.mjs`, `reviewed_artifact_scope.mjs`, `reviewed_binding.mjs`, `reviewed_browser_reads.mjs`, `reviewed_browser_reads.test.mjs`, `reviewed_download.mjs`, `reviewed_effect.mjs`, `reviewed_upload.mjs`.
+- `poc/cert-verify/` — `reviewed_browser_controller.mjs`.
+- `poc/mcp/` — `browser_review_channel.mjs`, `browser_tool_union.test.mjs`, `dp_browser_tools.mjs`.
+
 O-12/O-13 remain in force: Web completion including WB-C01–05 → IronRDP NR0–NR5 → M-NATIVE API-D01–06 → M-API-DISCOVERY → M-ADAPTIVE-ACCESS. M-RUST deferred. No extra dependency on optional API or new release approval; no deployment or credential/permission change authorized by this record.
 
 ## Stages

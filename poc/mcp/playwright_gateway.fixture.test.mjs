@@ -10,7 +10,7 @@ import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
 import {createReadMcpServer} from "./native_read_batch.mjs";
 
-test("synthetic Chromium login hands back one Native API session for the API helper tools and logout",{timeout:300000},async()=>{
+test("synthetic Chromium keeps Native API helpers and Universal Browser state isolated for the same account and site",{timeout:300000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode,unknownRequests=0;
@@ -42,6 +42,8 @@ test("synthetic Chromium login hands back one Native API session for the API hel
      return json({});
    }
    if(req.url==="/")return res.writeHead(302,{location:"/login"}).end();
+   if(req.url==="/browser-workspace")return res.writeHead(200,{"content-type":"text/html"}).end(
+     '<main>Fixture workspace</main><button onclick="localStorage.setItem(\'draft\',\'browser draft\')">Save draft</button>');
    if(req.url==="/login")return res.writeHead(200,{"content-type":"text/html"}).end(
      '<button onclick="fetch(\'/local/login/callback\',{method:\'POST\'}).then(()=>location.assign(\'/home\'))">Fixture sign in</button>');
    if(req.url==="/cases/case-detail/case-1"&&hasSession(req))
@@ -153,7 +155,7 @@ test("synthetic Chromium login hands back one Native API session for the API hel
    }
    return json({},403);
  });
- let binding,cancelledBinding,fixturePage,serverMcp,client;
+ let binding,universalBinding,cancelledBinding,fixturePage,browserPage,serverMcp,client;
  try{
    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
    const origin="https://127.0.0.1:"+server.address().port;
@@ -279,10 +281,35 @@ test("synthetic Chromium login hands back one Native API session for the API hel
      counter:{dashboard_id:"dash-1",chart_id:"chart-1",value:17,window_start:counter.start,window_end:counter.end}}});
    assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED"});
    assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT"});
+
+   // The owner's registered site uses a generic binding at the same origin.
+   // Its account label stays in the registry, while the carrier proves that account.
+   universalBinding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",
+     generic:true,registeredSite:true,loginTtlMs:15000,sessionTtlMs:600000,
+     attachHuman:async({page})=>{
+       browserPage=page;
+       await page.goto(origin+"/browser-workspace");
+       assert.equal(await page.evaluate(()=>fetch("/auth/is_authenticated").then(response=>response.json())
+         .then(result=>result.isAuthenticated)),false);
+       await page.getByRole("button",{name:"Save draft"}).click();
+       return {revoke:async()=>true,close:async()=>{}};
+     }});
+   assert.equal(await universalBinding.returnControl(),true);
+   const [api,browser]=await Promise.all([
+     call("native_inspect_object",{kind:"case",id:"case-1"}),
+     universalBinding.ui.snapshot()
+   ]);
+   assert.equal(api.status,"OK");
+   assert.equal(api.data.cust_id,"fixture-tenant");
+   assert.equal(browser.status,"OK");
+   assert.equal(await fixturePage.evaluate(()=>localStorage.getItem("draft")),null);
+
    assert.equal((await call("logout")).status,"OK");
    assert.equal(logouts,1);
    assert.equal(fixturePage.isClosed(),true);
    assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED"});
+   assert.equal((await universalBinding.ui.snapshot()).status,"OK");
+   assert.equal(await browserPage.evaluate(()=>localStorage.getItem("draft")),"browser draft");
 
    // Native readiness was observed, but the second human cancels before
    // hand-back. The pinned relay must permit only that session's logout.
@@ -299,6 +326,7 @@ test("synthetic Chromium login hands back one Native API session for the API hel
    await client?.close();
    await serverMcp?.close();
    await binding?.dispose();
+   await universalBinding?.dispose();
    await cancelledBinding?.dispose();
    if(server.listening)await new Promise(resolve=>server.close(resolve));
  }
