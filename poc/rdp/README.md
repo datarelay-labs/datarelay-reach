@@ -76,3 +76,7 @@ session association when the PNG is registered.
 
 Run the socket-free evidence tests with `node --test rdp_frame_evidence.test.mjs`
 from this directory.
+
+`rdp_session.mjs` links the input gate to an injected worker channel with socket-free unit tests. Supervisor integration is pending.
+The wire has no input ID, so the session correlates `input_result` by send order (FIFO). A result for an input already settled as `UNKNOWN`
+is consumed in order and never reaches a newer input; a result with nothing in flight, or a malformed one, closes the session (`BAD_RESULT`).

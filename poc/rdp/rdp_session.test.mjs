@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createControlGate} from "./rdp_control_gate.mjs";
+import {createRdpSession} from "./rdp_session.mjs";
+
+const text = {type: "input_text", text: "SECRET-MARKER"};
+const key = {type: "input_key", action: "press", key: "KeyQ", modifiers: []};
+const rejected = reason => ({ok: false, code: "REJECTED", reason});
+
+function fixture({gate, send, ready = true} = {}) {
+  const sent = [];
+  const session = createRdpSession({gate, channel: {send: send ?? (message => sent.push(message))}});
+  const frame = (width, height) => session.onWorkerMessage({type: "frame", width, height});
+  // The worker wire carries no input ID: results arrive in send order.
+  const result = (code = "DELIVERED", reason) => session.onWorkerMessage({
+    type: "input_result", code, ...(reason === undefined ? {} : {reason})
+  });
+  const submit = (message = text, actor = "ai", epoch = 0) => session.submit({actor, epoch, message});
+  if (ready) frame(100, 100);
+  return {session, sent, frame, result, submit};
+}
+
+test("waits for the first frame and sends admitted input exactly as the wire codec defines it", async () => {
+  const {sent, frame, result, submit, session} = fixture({ready: false});
+  assert.deepEqual(await submit(), rejected("NOT_READY"));
+  assert.deepEqual(sent, []);
+  frame(100, 100);
+  const completion = submit();
+  assert.deepEqual(sent, [text]);
+  result();
+  assert.deepEqual(await completion, {id: 1, code: "DELIVERED"});
+  assert.deepEqual(session.snapshot(), {
+    owner: "ai", epoch: 0, ready: true, closed: false, width: 100, height: 100,
+    pending: 0, closedReason: null, submitted: 1, settled: 1
+  });
+});
+
+test("results settle inputs in send order", async () => {
+  const {session, result, submit} = fixture();
+  const first = submit();
+  const second = submit(key);
+  result("DELIVERED");
+  result("REJECTED", "UNSUPPORTED");
+  assert.deepEqual(await first, {id: 1, code: "DELIVERED"});
+  assert.deepEqual(await second, {id: 2, code: "REJECTED", reason: "UNSUPPORTED"});
+  assert.equal(session.snapshot().settled, 2);
+});
+
+test("a result with nothing in flight or a malformed result closes the session", async () => {
+  const stray = fixture();
+  stray.result();
+  assert.equal(stray.session.snapshot().closedReason, "BAD_RESULT");
+  assert.deepEqual(await stray.submit(), rejected("NOT_READY"));
+
+  const malformed = fixture();
+  const pending = malformed.submit();
+  assert.doesNotThrow(() => malformed.result("REJECTED", text.text));
+  assert.deepEqual(await pending, {id: 1, code: "UNKNOWN", reason: "BAD_RESULT"});
+  assert.equal(malformed.session.snapshot().closedReason, "BAD_RESULT");
+});
+
+test("a late result for an input settled UNKNOWN is consumed and never reaches a newer input", async () => {
+  const {session, sent, result, submit} = fixture();
+  const ai = submit();
+  session.requestHuman();
+  assert.deepEqual(await ai, {id: 1, code: "UNKNOWN"});
+  assert.deepEqual(await submit(text, "ai", 1), rejected("NOT_CONTROLLER"));
+  assert.deepEqual(await submit(key, "human", 0), rejected("NOT_CONTROLLER"));
+  const human = submit(key, "human", 1);
+  assert.deepEqual(sent, [text, key]);
+  result("DELIVERED"); // late result of the AI input
+  assert.equal(session.snapshot().pending, 1);
+  result("DELIVERED");
+  assert.deepEqual(await human, {id: 2, code: "DELIVERED"});
+  assert.equal(session.snapshot().settled, 2);
+});
+
+test("both ownership transitions settle pending input and reject stale epochs", async () => {
+  const {session, result, submit} = fixture();
+  assert.deepEqual(session.requestHuman(), []);
+  const human = submit(key, "human", 1);
+  assert.deepEqual(session.requestHuman(), []);
+  assert.equal(session.snapshot().pending, 1);
+  session.returnControl();
+  assert.deepEqual(await human, {id: 1, code: "UNKNOWN"});
+  assert.deepEqual(await submit(key, "human", 1), rejected("NOT_CONTROLLER"));
+  assert.deepEqual(await submit(text, "ai", 1), rejected("NOT_CONTROLLER"));
+  result("DELIVERED"); // late result consumed
+  assert.equal(session.snapshot().closedReason, null);
+  const next = submit(text, "ai", 2);
+  result("DELIVERED");
+  assert.deepEqual(await next, {id: 2, code: "DELIVERED"});
+});
+
+test("send failure releases only its own slot, is not in flight and suppresses the channel error", async () => {
+  const sent = [];
+  const {session, result, submit} = fixture({
+    gate: createControlGate({maxPending: 2}),
+    send(message) {
+      if (message.type === "input_text") throw new Error(message.text);
+      sent.push(message);
+    }
+  });
+  const first = submit(key);
+  assert.deepEqual(await submit(), {id: 2, code: "SEND_FAILED", delivered: false});
+  assert.equal(session.snapshot().pending, 1);
+  const third = submit(key);
+  assert.equal(sent.length, 2);
+  result("DELIVERED");
+  result("DELIVERED");
+  assert.deepEqual(await first, {id: 1, code: "DELIVERED"});
+  assert.deepEqual(await third, {id: 3, code: "DELIVERED"});
+  assert.equal(session.snapshot().settled, 3);
+  assert.equal(session.snapshot().closedReason, null);
+});
+
+test("accepts a synchronous result from the injected channel", async () => {
+  const session = createRdpSession({
+    channel: {
+      send() {
+        session.onWorkerMessage({type: "input_result", code: "DELIVERED"});
+      }
+    }
+  });
+  session.onWorkerMessage({type: "frame", width: 100, height: 100});
+  assert.deepEqual(await session.submit({actor: "ai", epoch: 0, message: key}),
+    {id: 1, code: "DELIVERED"});
+});
+
+test("worker closure settles pending inputs, preserves the first reason and cannot reopen", async () => {
+  const {session, frame, result, submit} = fixture();
+  const first = submit();
+  const second = submit(key);
+  session.onWorkerClosed("WORKER_EXITED");
+  session.onWorkerClosed("STOPPED");
+  frame(200, 200);
+  result();
+  assert.deepEqual(await first, {id: 1, code: "UNKNOWN", reason: "WORKER_EXITED"});
+  assert.deepEqual(await second, {id: 2, code: "UNKNOWN", reason: "WORKER_EXITED"});
+  assert.deepEqual(await submit(), rejected("NOT_READY"));
+  assert.equal(session.snapshot().closedReason, "WORKER_EXITED");
+  assert.equal(session.snapshot().pending, 0);
+});
+
+test("frame resizing updates pointer bounds and invalid sizes close the session", async () => {
+  const {session, frame, result, submit} = fixture();
+  const pointer = {type: "input_pointer", action: "move", x: 100, y: 99};
+  assert.deepEqual(await submit(pointer), rejected("OUT_OF_BOUNDS"));
+  frame(101, 100);
+  const accepted = submit(pointer);
+  result();
+  assert.deepEqual(await accepted, {id: 1, code: "DELIVERED"});
+  frame(101, 99);
+  assert.deepEqual(await submit(pointer), rejected("OUT_OF_BOUNDS"));
+  const pending = submit();
+  frame(0, 99);
+  assert.deepEqual(await pending, {id: 2, code: "UNKNOWN", reason: "BAD_FRAME"});
+  assert.equal(session.snapshot().closedReason, "BAD_FRAME");
+  assert.deepEqual(await submit(), rejected("NOT_READY"));
+
+  for (const [width, height] of [[1.5, 99], [100, -1], [100, NaN], [undefined, 99]]) {
+    const unready = fixture({ready: false});
+    unready.frame(width, height);
+    assert.equal(unready.session.snapshot().closedReason, "BAD_FRAME");
+  }
+});
+
+test("snapshots and errors omit input text, key values and unknown close reasons", async () => {
+  const {session, submit} = fixture();
+  const first = submit();
+  const second = submit(key);
+  const clean = value => assert.doesNotMatch(JSON.stringify(value), /SECRET-MARKER|KeyQ|"text"|"key"/);
+  clean(session.snapshot());
+  await assert.rejects(submit(text, text.text), error => {
+    assert.equal(error.message, "BAD_ACTOR");
+    clean(error.message);
+    return true;
+  });
+  clean(await submit({...text, ignored: text.text}));
+  session.onWorkerClosed(text.text);
+  assert.equal(session.snapshot().closedReason, "OTHER");
+  assert.deepEqual(await first, {id: 1, code: "UNKNOWN", reason: "OTHER"});
+  clean(await second);
+  clean(session.snapshot());
+});
