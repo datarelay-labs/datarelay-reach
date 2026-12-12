@@ -97,7 +97,10 @@ test("restore uses the registered binding and failed proof drops only its file a
  // Each restore attempt is traceable by fixed outcome words, so an expired sign-in can be told apart from a failed restore.
  const trace=f.diagnostics.filter(event=>["LOADED","RESTORED","RESTORE_FAILED","NO_STATE"].includes(event.outcome));
  assert.deepEqual(trace.map(event=>event.outcome),["LOADED","RESTORED","LOADED","RESTORE_FAILED"]);
- for(const event of f.diagnostics.filter(event=>event.kind==="session_state"))assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ for(const event of f.diagnostics.filter(event=>event.kind==="session_state"&&event.outcome!=="LOGIN_REQUIRED"))
+   assert.deepEqual(Object.keys(event).sort(),["kind","outcome","site_id"]);
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED"),[
+   {kind:"session_state",outcome:"LOGIN_REQUIRED",reason:"RESTORE_FAILED",site_id:f.first.site_id}]);
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
 });
@@ -177,6 +180,8 @@ test("native logout, offline revoke, site removal and roster removal isolate fil
  const result=await api.handlers.callTool({params:{name:"logout",arguments:{site_id:f.first.site_id}}});
  assert.equal(JSON.parse(result.content[0].text).status,"OK");
  assert.deepEqual(await f.files(),[f.second.site_id+".enc"]);
+ assert.ok((await workspace.registered.activate(f.first.site_id)).login_url);
+ assert.equal(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").at(-1).reason,"LOGOUT");
  await workspace.close();
  workspace=f.build();
  assert.equal(await workspace.registered.close(f.second.site_id),true);
@@ -216,6 +221,20 @@ test("activation deletes stale or expired snapshots and never restores a blob co
  assert.equal((await begin(f,reopened,f.first,fake())).wiring.restoreState,undefined);
  assert.deepEqual(await f.files(),[]);
  await reopened.close();
+ await workspace.close();
+});
+
+test("activation journals native and stored-state expiry as the reason for human sign-in",async t=>{
+ let now=Date.now();
+ const f=await setup(t,{clock:()=>now,maxAgeMs:60000});
+ const workspace=f.build({prepareRegistered:()=>assert.fail("expired state must not be restored")});
+ await f.store.save({...key(f.first),state:{...state(secret),nativeExpiresAt:now-1}});
+ assert.ok((await workspace.registered.activate(f.first.site_id)).login_url);
+ await f.seed(f.second);
+ now+=120000;
+ assert.ok((await workspace.registered.activate(f.second.site_id)).login_url);
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").map(event=>event.reason),["NATIVE_EXPIRED","EXPIRED"]);
+ assert.deepEqual(await f.files(),[]);
  await workspace.close();
 });
 
@@ -388,6 +407,8 @@ test("CLOSED_ERROR names the step that failed",async t=>{
  const unknown=await begin(f,workspace,f.second,fake());
  assert.equal(await unknown.verify(async()=>{throw Error("secret "+secret);}),false);
  await delay(20);
+ assert.ok((await workspace.registered.activate(f.first.site_id)).login_url);
+ assert.equal(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").at(-1).reason,"handback_refused");
  const closed=f.diagnostics.filter(event=>event.outcome==="CLOSED_ERROR");
  assert.deepEqual(closed.map(event=>[event.site_id,event.reason]),[[f.first.site_id,"handback_refused"],[f.second.site_id,"verify_error"]]);
  for(const event of closed)assert.deepEqual(Object.keys(event).sort(),["kind","outcome","reason","site_id"]);
@@ -446,6 +467,7 @@ for(const scenario of [
  if(scenario.handoff)await workspace.registered.requestControl(f.first.site_id);
  else await workspace.registered.activate(f.first.site_id,"redo");
  assert.equal(typeof verify,"function","the person was handed the browser");
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").map(event=>event.reason),scenario.handoff?[]:["FORCE"]);
  assert.equal(await verify(async()=>true),true);
  const after=await workspace.registered.activate(f.first.site_id);
  assert.equal(after.auth_state,"ready");
@@ -603,4 +625,117 @@ test("a periodic save notices a change that is only in local storage",async t=>{
  assert.equal(saved.state.cookies[0].value,secret,"the cookies did not change");
  assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
  await workspace.close();
+});
+
+test("C13 one human sign-in survives repeated calls, replacement, restart, idle and site_close",async t=>{
+ const f=await setup(t);
+ const id=f.first.site_id;
+ let restoreAttempts=0,loginRequests=0,upstreamSignedIn=true,preserved=false;
+ const prepareRegistered=async({restoreState,onRestoreResult,onViewer})=>{
+   restoreAttempts++;
+   assert.equal(restoreState.cookies[0].value,secret);
+   if(upstreamSignedIn){
+     await onRestoreResult({outcome:"RESTORED"});
+     return {...fake("ai"),preserveSession:()=>{preserved=true;}};
+   }
+   await onRestoreResult({outcome:"FAILED",reason:"sign_in_form"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake();
+ };
+ let workspace=f.build({prepareRegistered});
+ let api;
+ const connect=()=>{
+   api?.handlers.close();
+   api=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
+ };
+ t.after(async()=>{api?.handlers.close();await workspace.close();});
+ const call=async(name,site_id=id,extra={})=>{
+   const result=await api.handlers.callTool({params:{name,arguments:{site_id,...extra}}});
+   return JSON.parse(result.content[0].text);
+ };
+ const expectReady=async()=>{
+   const result=await call("site_login");
+   if(result.login_url)loginRequests++;
+   assert.equal(result.auth_state,"ready",JSON.stringify(result));
+   assert.equal(loginRequests,0);
+ };
+ const timeline=()=>f.diagnostics.filter(row=>["LOADED","RESTORED"].includes(row.outcome)).map(row=>row.outcome);
+ const signedIn=await begin(f,workspace,f.first,fake());
+ assert.equal(await signedIn.handBack(),true);
+ connect();
+ await expectReady();
+ await expectReady();
+ assert.equal(restoreAttempts,0);
+
+ assert.equal(workspace.suspend(),true);
+ assert.equal(await workspace.adopt({owner:"replacement",member,matches:()=>true}),true);
+ connect();
+ await expectReady();
+ assert.equal(restoreAttempts,0);
+
+ await workspace.close();
+ const reopened=await openSessionPersistence(f.settings);
+ workspace=f.build({owner:"restart",sessionPersistence:reopened,prepareRegistered});
+ connect();
+ await expectReady();
+ assert.deepEqual(timeline(),["LOADED","RESTORED"]);
+
+ const idle=workspace.resolve(id,undefined,false).site;
+ assert.equal(await workspace.nativeEnded(idle,"idle"),true);
+ await expectReady();
+ assert.deepEqual(timeline(),["LOADED","RESTORED","LOADED","RESTORED"]);
+
+ assert.equal((await call("site_close")).status,"OK");
+ assert.equal(preserved,true);
+ await expectReady();
+ assert.deepEqual(timeline(),["LOADED","RESTORED","LOADED","RESTORED","LOADED","RESTORED"]);
+ assert.equal(restoreAttempts,3);
+ assert.deepEqual(f.diagnostics.filter(row=>row.outcome==="LOGIN_REQUIRED").map(row=>row.reason),["ABSENT"]);
+
+ const other=f.build({member:"bob",prepareRegistered});
+ t.after(()=>other.close());
+ assert.equal((await other.registered.activate(id)).status,"SITE_UNAVAILABLE");
+ assert.ok((await other.registered.activate(f.other.site_id)).login_url);
+ assert.equal(restoreAttempts,3);
+
+ assert.equal((await call("site_close")).status,"OK");
+ upstreamSignedIn=false;
+ assert.ok((await call("site_login")).login_url);
+ assert.equal(restoreAttempts,4);
+ assert.deepEqual(await f.files(),[]);
+ assert.equal((await call("logout")).status,"OK");
+ assert.ok((await call("site_login")).login_url);
+ assert.equal(restoreAttempts,4);
+ assert.deepEqual(f.diagnostics.filter(row=>row.outcome==="LOGIN_REQUIRED").map(row=>row.reason),
+   ["ABSENT","ABSENT","sign_in_form","LOGOUT"]);
+});
+
+test("logout submitted while activation loads state removes the restored session before the next activation",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ let loaded,resume;
+ const loading=new Promise(resolve=>{loaded=resolve;});
+ const blocked=new Promise(resolve=>{resume=resolve;});
+ const id=f.first.site_id;
+ const store={...f.store,load:async args=>{
+   const snapshot=await f.store.load(args);
+   loaded();
+   await blocked;
+   return snapshot;
+ }};
+ const workspace=f.build({sessionPersistence:{...f.settings,store},
+   prepareRegistered:async({onRestoreResult})=>{
+     await onRestoreResult({outcome:"RESTORED"});
+     return fake("ai");
+   }});
+ t.after(()=>workspace.close());
+ const first=workspace.registered.activate(id);
+ await loading;
+ const logout=workspace.registered.close(id,"closed_logout");
+ resume();
+ assert.equal((await first).auth_state,"ready");
+ assert.equal(await logout,true);
+ assert.deepEqual(await f.files(),[]);
+ assert.ok((await workspace.registered.activate(id)).login_url);
+ assert.equal(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED").at(-1).reason,"LOGOUT");
 });

@@ -158,7 +158,7 @@ const handle={type:"string",format:"uuid"};
 export const workspaceTools=Object.freeze([
  {name:"site_list",description:"List sites, their sign-in state and available page handles",inputSchema:model()},
  {name:"site_add",description:"Request a site. Open the returned trusted service URL to approve the destination and sign in",inputSchema:model()},
- {name:"site_close",description:"Close one site and remove its browser state and files",inputSchema:model({site_id:handle})}
+ {name:"site_close",description:"Close one site's browser and release its files",inputSchema:model({site_id:handle})}
 ]);
 const selector={type:"string",minLength:1,maxLength:siteAliasLimit};
 const siteInput=model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text},["origin"]);
@@ -172,7 +172,7 @@ export const registeredWorkspaceTools=Object.freeze([
  {name:"site_login",description:"Make sure a site is signed in. Name a registered site with site_id, or give an HTTPS origin to register and prepare it in one call. A valid session is reused (auth_state ready, no login_url); auth_evidence restored_unverified means a saved sign-in was restored but the application's acceptance is not confirmed, so if the page shows a sign-in screen call site_login with force, while signed_in_by_user means the person signed in; otherwise open login_url so the person signs in on the site's own screen, then Return control. Use force only to replace a session that still looks valid.",inputSchema:{type:"object",oneOf:[
    model({site_id:selector,force:{type:"boolean"}},["site_id"]),
    model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text,force:{type:"boolean"}},["origin"])]}},
- {name:"site_close",description:"End a site's working session and retain its registration",inputSchema:model({site_id:selector})},
+ {name:"site_close",description:"Close a site's browser and keep its saved sign-in and registration",inputSchema:model({site_id:selector})},
  {name:"site_request_control",description:"Ask the person to take over this site's open browser (for example an extra Windows, MFA or SSO prompt). The same browser, page and sign-in stay and no second browser opens, but element refs, staged uploads and downloads are dropped, so observe again after the person returns control. The AI cannot act meanwhile; the person has the sign-in time limit to return, after which the session ends. Check control in site_list. Not a sign-in.",inputSchema:model({site_id:selector},["site_id"])}
 ]);
 const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);

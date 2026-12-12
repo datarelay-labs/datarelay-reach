@@ -1772,14 +1772,15 @@ test("UB16 a signed-in Chromium session goes to the person and back three times 
  assert.equal(app.state.completedSignIns,1,"nothing was signed in again");
 });
 
-test("UB14 an expired saved login answers with the stable sign-in link that reaches a live viewer, also after a restart",{timeout:120000},async t=>{
+test("UB14 C13 one sign-in survives browser reuse and restart until the application rejects it",{timeout:120000},async t=>{
  const directory=await mkdtemp(join(tmpdir(),"isoc-expired-fixture-"));
  const app=await startApp("a",undefined,{signIn:true});
- const member="fixture",resource="https://service.test/mcp",owner="fixture-connection";
+ const member="fixture",resource="https://service.test/mcp";
+ let owner="fixture-connection";
  const validateSite=async origin=>({origin,pin:app.pin,connectAddress:"127.0.0.1",source:"ca"});
  const registry=createSiteRegistry({directory:join(directory,"registry"),dpPolicy:{validateSite},identity:()=>member});
  const {sites:[record]}=await registry.add(member,[{kind:"generic",origin:app.origin}]);
- const stateDirectory=join(directory,"state");
+ const stateDirectory=join(directory,"state"),diagnostics=[];
  let workspace,viewer,client,server,primary;
  t.after(async()=>{
   await client?.close();await server?.close();await workspace?.close();await app.close();
@@ -1794,7 +1795,7 @@ test("UB14 an expired saved login answers with the stable sign-in link that reac
    return {revoke:async()=>true,close:async()=>{}};
   }});
  async function freshWorkspace(){
-  const sessionPersistence=await openSessionPersistence({directory:stateDirectory,registry,memberIds:()=>[member],periodicMs:30000,maxAgeMs:60000});
+  const sessionPersistence=await openSessionPersistence({directory:stateDirectory,registry,memberIds:()=>[member],periodicMs:30000,maxAgeMs:60000,onDiagnostic:event=>diagnostics.push(event)});
   workspace=createBrowserWorkspace({owner,member,resource,registry,sessionPersistence,prepareRegistered:prepare,siteLifecycle:true});
  }
  async function reconnect(){
@@ -1835,16 +1836,53 @@ test("UB14 an expired saved login answers with the stable sign-in link that reac
  assert.equal(await opened.verify(()=>viewer.returnControl()),true);
  primary=workspace.resolve(record.site_id,undefined,false).site;
  await reconnect();
+ const site={site_id:record.site_id};
+ const expectReady=async()=>{
+  const result=await call("site_login",site);
+  assert.equal(result.auth_state,"ready",JSON.stringify(result));
+  assert.equal(result.login_url,undefined);
+  const navigation=await call("browser_navigate",{...site,surface:"page",path:"/inventory"});
+  assert.equal(navigation.status,"OK",JSON.stringify(navigation));
+  assert.equal(navigation.login_url,undefined);
+ };
+ await expectReady();
+ await expectReady();
+
+ assert.equal(workspace.suspend(),true);
+ owner="replacement";
+ assert.equal(await workspace.adopt({owner,member,matches:()=>true}),true);
+ await reconnect();
+ await expectReady();
+
+ assert.equal((await call("site_close",site)).status,"OK");
+ await expectReady();
+
+ await client.close();await server.close();await workspace.close();
+ client=server=undefined;
+ await freshWorkspace();
+ await reconnect();
+ await expectReady();
+
  const firstPage=viewer.page;
  const end=Date.now()+10000;
  while(!firstPage.isClosed()&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,50));
  assert.equal(firstPage.isClosed(),true,"the idle session was closed and its login saved");
+
+ await reconnect();
+ await expectReady();
+ assert.deepEqual(diagnostics.filter(row=>["LOADED","RESTORED"].includes(row.outcome)).map(row=>row.outcome),
+  ["LOADED","RESTORED","LOADED","RESTORED","LOADED","RESTORED"]);
+ assert.deepEqual(diagnostics.filter(row=>row.outcome==="LOGIN_REQUIRED").map(row=>row.reason),["ABSENT"]);
+ assert.equal(app.state.completedSignIns,1);
+ assert.equal((await call("site_close",site)).status,"OK");
 
  // The application stops accepting the saved login: restoring it shows the sign-in form (RESTORE_FAILED sign_in_form).
  app.state.rejectSessions=true;
  await reconnect();
  const expired=await call("browser_navigate",{site_id:record.site_id,surface:"page",path:"/inventory"});
  assertStable(expired);
+ assert.equal(diagnostics.findLast(row=>row.outcome==="LOGIN_REQUIRED")?.reason,"sign_in_form");
+ assert.equal(app.state.completedSignIns,1);
  assertStable(await call("browser_observe",{site_id:record.site_id,view:"overview"}));
  // Following that one link reaches the single live viewer, which shows the application's sign-in screen.
  const reached=await workspace.registered.activate(record.site_id);

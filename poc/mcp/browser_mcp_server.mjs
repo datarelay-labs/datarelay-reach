@@ -531,7 +531,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    const status=publicContext.status();
    if(name==="site_close"&&site_id&&site_id===status.context_id){
      if(Object.keys(input).length||page_id!==undefined)return toolResult({status:"INVALID_INPUT"});
-     return closeSite(site_id,"closed_revoked");
+     return closeSite(site_id,"closed_by_request");
    }
    const routeByPage=page_id!==undefined&&site_id===undefined&&workspace.resolve(undefined,page_id,true);
    if(page_id!==undefined&&site_id===undefined&&!routeByPage)
@@ -684,7 +684,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(Object.keys(input).some(key=>key!=="signed_out"||name!=="authenticate"||input[key]!==true))
        return toolResult({status:"INVALID_INPUT"});
      if(name==="site_close"||name==="logout"){
-       const cleanup=registered.close(id,name==="logout"?"closed_logout":"closed_revoked");
+       const cleanup=registered.close(id,name==="logout"?"closed_logout":"closed_by_request");
        const clean=await (closeWorkspaceSite?closeWorkspaceSite(cleanup):cleanup);
        // A logout that names no site ends the whole connection's browser state, public context included.
        const publicClean=name==="logout"&&site_id===undefined&&page_id===undefined&&publicContext?await publicContext.disconnect():true;
@@ -718,7 +718,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      return toolResult({status:"HUMAN_CONTROL",...(implicit?{}:{site_id:id}),control_url:registered.loginLink(id)});
    if(current.auth_state!=="ready"){
      if(kind!=="page"||implicit&&primarySite?.reason&&primarySite?.reason!=="closed_expired"&&
-        !(workspace.canRestore&&primarySite?.reason==="closed_idle"))
+        !(workspace.canRestore&&["closed_idle","closed_by_request"].includes(primarySite.reason)))
        return unavailable();
      const activated=await registered.activate(id);
      if(activated.status!=="OK"||activated.auth_state!=="ready")
@@ -794,7 +794,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(name==="site_close"||name==="logout"&&(Object.hasOwn(args,"site_id")||workspace.siteLifecycle&&!workspace.qualified())){
        const id=Object.hasOwn(args,"site_id")?args.site_id:(name==="logout"&&workspace.siteLifecycle&&!workspace.qualified()&&primarySite?.id);
        if(typeof id!=="string"||Object.keys(args).some(key=>key!=="site_id"))return toolResult({status:"INVALID_INPUT"});
-       const closing=await closeSite(id,name==="logout"?"closed_logout":"closed_revoked",!!registered&&args.site_id===undefined);
+       const closing=await closeSite(id,name==="logout"?"closed_logout":"closed_by_request",!!registered&&args.site_id===undefined);
        if(name==="logout"&&!Object.hasOwn(args,"site_id")&&publicContext)await publicContext.disconnect();
        return closing;
      }

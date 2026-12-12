@@ -325,7 +325,11 @@ test("UB14 the replacement grant owns the surviving sites and the former grant c
   assert.equal(await h.list(first.access_token,sid,99),401);
   assert.equal(h.state.allocations,1);
   const reconnected=await h.initialize(replacement.access_token);
-  assert.equal((await call(replacement.access_token,reconnected,"browser_snapshot",{site_id:handles[0]})).data.origin,"https://keep.invalid");
+  const firstCall=await call(replacement.access_token,reconnected,"browser_snapshot",{site_id:handles[0]});
+  assert.equal(firstCall.status,"OK");
+  assert.equal(firstCall.data.origin,"https://keep.invalid");
+  assert.equal(firstCall.login_url,undefined);
+  assert.equal(firstCall.control_url,undefined);
   assert.equal((await call(replacement.access_token,reconnected,"auth_status",{site_id:handles[1]})).state,"closed_revoked");
   assert.equal(disposed,1);
   await h.revoke(replacement.refresh_token);

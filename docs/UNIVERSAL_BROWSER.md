@@ -10,7 +10,7 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 |---|---|---|---|
 | Connect and discover | One MCP; registered sites, public context and live page handles listed separately; no site needed to connect. | A2 | Implemented in A2 PC1. `site_list` returns `sites`, `public_context` and `pages`; the member can connect before opening a browser. |
 | Public access | Public HTTP/HTTPS and cross-domain links without per-site registration; private sites within existing authorized network scope (O-02). | A2 | Implemented in A2 PC1. The public context supports ordinary cross-domain browsing and is created on the first URL-only navigation. Registered sites use separate contexts. |
-| Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive central browser independent of local user input (O-06); reuse of a valid session; encrypted state persistence and restoration across process close and restart, native expiry and logout/revocation respected (O-04). | A2 | PARTIAL (live reuse implemented; restart restoration NEW; mechanism selected, verification pending) |
+| Native sign-in | Human login, MFA, SSO in the temporary viewer, then AI-exclusive central browser independent of local user input (O-06); reuse of a valid session; encrypted state persistence and restoration across process close and restart, native expiry and logout/revocation respected (O-04). | A2 | PARTIAL (live reuse and restart restoration implemented; real-client verification pending) |
 | Registry | Batch add, list, alias, edit, delete; same-URL accounts; durable. | A2 | PARTIAL (uncommitted development work exists; adopt) |
 | Observe | Overview, interactive controls, content and rows, region, element detail, delta, visual preview with geometry. | A1, A3 | PARTIAL (compact and interactive views and delta exist) |
 | Navigate and act | Native page, tab and element interaction by ref (and ref-relative point where needed); readiness; outcome facts. | A1 (B, C) | IMPLEMENTED on fixtures (typing, chords, dblclick, contextclick, drag, slider, `browser_act_point`); real-DP T11/T12 pending |
@@ -20,6 +20,18 @@ Status values: IMPLEMENTED, PARTIAL, REUSE (existing technique to adapt), NEW, V
 | Recover | Clear reobserve, expired, auth-required, upstream and capacity states; no guessed or silently repeated effect. | A1 | PARTIAL |
 | Optional API | Existing supported Stellar operations for speed and exact readback; separate regression and exposed-surface verification (O-05); no initial expansion, never a substitute for a failed browser step. | existing | IMPLEMENTED |
 | Dynamic API discovery, other applications, DataRelay Link | Later milestone. | follow-up | NOT STARTED |
+
+## Saved site sign-ins
+
+| Event | Saved sign-in |
+|---|---|
+| Repeated calls, reconnect, or same-member connection replacement | Reuse the working browser when available. Restore saved state for the same member and site when a new browser is needed. |
+| `site_close`, Reach browser idle timeout, or clean service shutdown | Retain the encrypted snapshot and save eligible AI-controlled browser state before closing. A service restart can reuse the snapshot. |
+| `site_login` with `force` | Ask the member to sign in. Verified hand-back replaces the saved state. |
+| `logout`, explicit member revocation, or site removal | Delete the saved state for the affected scope. |
+| Native or stored-state expiry, or rejection during restore | Delete the expired or rejected state and require human sign-in. |
+
+`LOGIN_REQUIRED` in the `session_state` journal records a fixed reason word, such as `ABSENT`, `LOGOUT`, or `sign_in_form`.
 
 ## MCP surface plan
 Rule: extend existing tools with optional parameters and additive result fields; add a tool only when a different input contract is needed. Existing names, required parameters and the `page_id` and `site_id` routing stay valid for current clients. Descriptions must state actual behavior (F23). Every row needs schema tests, error cases and, for changes, a regression in T01 and the row's test.

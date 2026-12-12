@@ -19,6 +19,17 @@ import {installGracefulShutdown} from "./graceful_shutdown.mjs";
 
 const MAX_TARGET_BYTES=4096,MAX_SECRET_BYTES=257,MAX_ROSTER_BYTES=65536;
 const targetKeys=["version","origin","pin","account","captureSurfaces"];
+const noStateReasons=["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"];
+const restoreReasons=["expired","apply_failed","load_failed","sign_in_form","not_ready","not_authenticated","identity_mismatch","user_read_failed",
+  "identity_unbound","binding_mismatch","proof_error","proof_origin","proof_page_closed","proof_response_type","proof_auth_state","proof_upstream","proof_build","proof_navigated","proof_parse","not_human_phase","handback_refused","restore_error","revoke_refused","phase_changed","not_settled",
+  "identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error","handback_revoke_error","handback_identity_error",
+  "handback_tabs_error","handback_activate_error"];
+const closeErrorReasons=["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error",
+  "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"];
+const sessionStateReasons=new Map([
+  ["NO_STATE",noStateReasons],["RESTORE_FAILED",restoreReasons],["CLOSED_ERROR",closeErrorReasons],
+  ["LOGIN_REQUIRED",[...noStateReasons,...restoreReasons,...closeErrorReasons,"LOGOUT","FORCE","LOAD_FAILED","RESTORE_FAILED","CLOSED_ERROR","request_ttl"]]
+]);
 function fail(code){const error=Error(code);error.code=code;return error;}
 
 async function readBounded(path,maxBytes,{privateFile=false,uid=process.getuid?.(),privateCode="OWNER_SECRET_FILE_NOT_PRIVATE"}={}){
@@ -116,20 +127,10 @@ export function diagnosticLogger(write){
    return;
   }
   if(event?.kind==="session_state"){
-   if(["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","NO_STATE","RESTORED","RESTORE_FAILED",
-     "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_ERROR","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER"].includes(event.outcome)&&/^[a-f0-9-]{36}$/u.test(event.site_id))
+   if((sessionStateReasons.has(event.outcome)||["SAVE_FAILED","LOAD_FAILED","DELETE_FAILED","SAVED_HANDBACK","SAVED_IDLE","SAVED_CLOSE","LOADED","RESTORED",
+     "CLOSED_CAPACITY","CLOSED_IDLE","CLOSED_EXPIRED","CLOSED_REVOKED","CLOSED_LOGOUT","CLOSED_SHUTDOWN","CLOSED_DISCONNECTED","CLOSED_REQUEST_TTL","CLOSED_OTHER","CLOSED_BY_REQUEST"].includes(event.outcome))&&/^[a-f0-9-]{36}$/u.test(event.site_id))
      write(JSON.stringify({event:"session_state",outcome:event.outcome,site_id:event.site_id,
-       // Why there was nothing to restore, from a fixed vocabulary; any other value is dropped.
-       reason:event.outcome==="NO_STATE"&&["ABSENT","EXPIRED","EMPTY","INVALID_FORMAT","NATIVE_EXPIRED"].includes(event.reason)?event.reason:
-         // The step that refused a restore, again a fixed word.
-         event.outcome==="RESTORE_FAILED"&&["expired","apply_failed","load_failed","sign_in_form","not_ready","not_authenticated","identity_mismatch","user_read_failed",
-           "identity_unbound","binding_mismatch","proof_error","proof_origin","proof_page_closed","proof_response_type","proof_auth_state","proof_upstream","proof_build","proof_navigated","proof_parse","not_human_phase","handback_refused","restore_error","revoke_refused","phase_changed","not_settled",
-           "identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error","handback_revoke_error","handback_identity_error",
-           "handback_tabs_error","handback_activate_error",
-           ].includes(event.reason)?event.reason:
-         // The step that failed when a session closed with an error, again a fixed word.
-         event.outcome==="CLOSED_ERROR"&&["binding_failed","cancelled","binding_unsupported","handback_refused","readiness_unknown","verify_error",
-           "profile_unavailable","restore_not_ready","open_failed","adopt_not_ready","adopt_error","reauth_handback_failed","reauth_failed"].includes(event.reason)?event.reason:undefined}));
+       reason:sessionStateReasons.get(event.outcome)?.includes(event.reason)?event.reason:undefined}));
    return;
   }
   if(event?.kind==="session_state_shape"){
