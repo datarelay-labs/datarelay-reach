@@ -1,0 +1,18 @@
+# Native RDP worker (NR1-A)
+
+IronRDP is the only RDP engine (O-12). This directory holds the Node side that supervises one worker process per member and target, the
+control protocol, and the Rust worker skeleton. No RDP connection is made yet: `connect` answers `NOT_IMPLEMENTED`.
+
+- `rdp_worker_protocol.mjs`: length-prefixed frames on a unix socket, strict control vocabulary, no credential field.
+- `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup. The worker gets a socket path in argv and
+  an empty environment. The executable's bytes are hashed before every spawn and must equal the pinned build digest (`BAD_BINARY` otherwise);
+  the worker's own `hello` must then report the same digest.
+- `worker/`: Rust crate. IronRDP is pinned by git commit `8858824361c57f75bb7a59bf5854a7cf1e0a6f0c` (the commit the PoC measured), strict TLS
+  only, toolchain `1.94.1` from `rust-toolchain.toml`, dependencies fixed by `Cargo.lock`.
+
+Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
+Build record (2026-12-12, dev-atlas, toolchain 1.94.1): sha256 `da41f35229e58a930d82c0f8deea9b2f35d57536a72bc3332d00243262f7dd84`.
+Whether two builds in different directories give the same digest has not been checked yet; until it has, the digest is a record of one build,
+not a reproducibility claim.
+
+Tests: `npm test` in this directory (no Chromium, no network; they listen on unix sockets under a temporary directory).

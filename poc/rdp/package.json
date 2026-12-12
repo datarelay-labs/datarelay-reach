@@ -1,0 +1,7 @@
+{
+  "name": "reach-rdp-worker",
+  "private": true,
+  "scripts": {
+    "test": "node --test rdp_worker_protocol.test.mjs rdp_worker_supervisor.test.mjs"
+  }
+}
