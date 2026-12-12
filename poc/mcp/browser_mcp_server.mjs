@@ -73,16 +73,20 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  if(generic&&(!universal||typeof browserControlAvailable!=="function"))throw Error("Trusted browser control check required");
  if(logoutBrowser!==null&&(!generic||typeof logoutBrowser!=="function"))throw Error("Trusted browser cleanup required");
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
+ // Each tool call is one client round trip whose cost the gateway cannot lower, so a sequence that is already known is one call.
+ const batchAdvice="When the next steps are already known (navigate, ready, observe; fill, press Enter, observe) send them as one browser_batch of up to four steps. A batch stops at the first failed step and never replays a step, and each step it saves is a client round trip.";
  const instructions=browserFirst?[
    universal?"Start with browser_observe on the current page.":"Start DP web workflows with browser_observe on the current authorized page.",
    "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
+   ...(universal&&typeof browserUi.batch==="function"?[batchAdvice]:[]),
    ...(universal&&typeof browserUi.act_point==="function"?[
      "For visual targets without a ref, use browser_act_point with CSS viewport coordinates from a capture or preview of the same observation revision."
    ]:[]),
    ...(universal?[]:["Use verified Native operations to optimize structured search or exact readback."]),
    ...(readArtifact?["For evidence, use browser_capture and read the original PNG resource. The live preview is for visual inspection."]:[])
  ].join(" "):workspace?.publicContext?
-   "Use browser_navigate with an absolute HTTP or HTTPS URL to open a public page. Use site_list for registered sites and page handles.":undefined;
+   "Use browser_navigate with an absolute HTTP or HTTPS URL to open a public page. Use site_list for registered sites and page handles."+
+     " "+batchAdvice:undefined;
  const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{},...(readArtifact||workspace?{resources:{}}:{})},instructions});
  const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
  let logoutResult;

@@ -4,6 +4,7 @@ import {TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth
 import express from "express";
 import {randomUUID} from "node:crypto";
 import {mcpAuthRouter,createOAuthMetadata} from "@modelcontextprotocol/sdk/server/auth/router.js";
+import {createTokenRateGuard} from "./token_rate_guard.mjs";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
@@ -268,7 +269,8 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    if(typeof onDiagnostic==="function"){
      const path=req.path,method=req.method;
      const safePaths=new Set(["/authorize","/register","/token","/revoke","/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp"]);
-     if(safePaths.has(path))res.once("finish",()=>{try{onDiagnostic({path,method,status:res.statusCode});}catch{}});
+     const arrived=performance.now();
+     if(safePaths.has(path))res.once("finish",()=>{try{onDiagnostic({path,method,status:res.statusCode,ms:Math.round(performance.now()-arrived)});}catch{}});
    }
    next();
  });
@@ -363,7 +365,11 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  }
  if(nativeLoginRouter!==null)app.use("/native-login",nativeLoginRouter);
  if(consentRouter!==null)app.use("/authorize",consentRouter);
- app.use(mcpAuthRouter(options));
+ // The SDK's own token limit is one 50-per-15-minute bucket per remote address, and behind the proxy that address is the
+// proxy for every user. token_rate_guard.mjs charges each connection, client and unauthenticated request separately.
+ app.use("/token",createTokenRateGuard({connectionOf:enrollment.connectionOfRefresh,
+   onDiagnostic:typeof onDiagnostic==="function"?onDiagnostic:undefined}));
+ app.use(mcpAuthRouter({...options,tokenOptions:{rateLimit:false}}));
  async function acquire(owner){
    if(invalidOwners.has(owner))throw Error("Native connection invalidated");
    // A new MCP transport is NOT a new product session. The authenticated

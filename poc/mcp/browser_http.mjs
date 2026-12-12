@@ -134,7 +134,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
      if(owners.has(owner)&&!pending.has(owner)&&!quarantined.has(owner)){
        const previous=[...entries.values()].find(candidate=>candidate.owner===owner);
        if(previous){
-         diagnostic({kind:"mcp_session",reason:"superseded"});
+         diagnostic({kind:"mcp_session",reason:"superseded",ms:Math.round(performance.now()-started)});
          // A tool call still running on the old session can never be delivered once its transport closes:
          // answer it with the fixed stale-session guidance instead of leaving the client's request hanging.
          const stranded=[...previous.inflight];
@@ -192,7 +192,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
          onsessioninitialized:async id=>{
            if(!await reauthorize()||cancelled())throw Error("Authorization no longer valid");
            entries.set(id,fresh);owners.add(owner);
-           diagnostic({kind:"mcp_session",reason:"initialized"});
+           diagnostic({kind:"mcp_session",reason:"initialized",ms:Math.round(performance.now()-started)});
          }});
        let disposePromise;
        fresh={owner,server,gateway,transport,workspace:binding.workspace,staging:binding.policyProfile==="universal"&&typeof binding.browserUi?.file_put==="function",

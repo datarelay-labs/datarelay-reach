@@ -68,3 +68,24 @@ test("D8 a tools/call in flight when the same identity re-initializes is answere
   assert.equal(events.some(event=>event.reason==="superseded"),true);
  }finally{release();await h.close();}
 });
+
+test("per-call cost: initialize and supersede report the server time they took, so a client's own cost can be told apart",{timeout:20000},async t=>{
+ const {h,open,events}=await harness();
+ try{
+  const samples=[];
+  for(let i=0;i<12;i++){
+   const before=events.length,started=performance.now();
+   await open();
+   const session=events.slice(before).filter(event=>event.kind==="mcp_session");
+   const initialized=session.find(event=>event.reason==="initialized");
+   assert.ok(Number.isSafeInteger(initialized?.ms)&&initialized.ms>=0,"every initialized session carries its server time");
+   assert.ok(initialized.ms<=Math.ceil(performance.now()-started),"and it is not longer than the whole exchange");
+   if(i>0){
+    const superseded=session.find(event=>event.reason==="superseded");
+    assert.ok(Number.isSafeInteger(superseded?.ms)&&superseded.ms>=0&&superseded.ms<=initialized.ms,"a supersede is a step inside the initialize that caused it");
+   }
+   samples.push(initialized.ms);
+  }
+  t.diagnostic(JSON.stringify({initialize_server_ms:samples}));
+ }finally{await h.close();}
+});

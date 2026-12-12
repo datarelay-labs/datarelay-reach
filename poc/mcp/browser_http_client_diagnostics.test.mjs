@@ -91,7 +91,10 @@ test("session diagnostics keep their fixed shape",async t=>{
  const {h,events,initialize}=await fixture(t);
  try{
    await initialize({name:"openai-mcp",version:"1.0.0"});
-   for(const event of events.filter(item=>item.kind==="mcp_session"))
-     assert.deepEqual(Object.keys(event).sort(),["kind","reason"]);
+   for(const event of events.filter(item=>item.kind==="mcp_session")){
+     // A session step names its reason and, for initialization and supersession, the server time it took: nothing else.
+     assert.deepEqual(Object.keys(event).filter(key=>key!=="ms").sort(),["kind","reason"]);
+     if("ms" in event)assert.ok(Number.isSafeInteger(event.ms)&&event.ms>=0);
+   }
  }finally{await h.close();}
 });

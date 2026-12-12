@@ -139,5 +139,8 @@ test("session diagnostics name only initialization, supersession and closure",as
  const sessions=events.filter(event=>event.kind==="mcp_session");
  // The superseded session closes when it is replaced, the replacement when the listener shuts down.
  assert.deepEqual(sessions.map(event=>event.reason),["initialized","superseded","closed","closed"]);
- for(const event of sessions)assert.deepEqual(Object.keys(event).sort(),["kind","reason"]);
+ for(const event of sessions){
+   assert.deepEqual(Object.keys(event).filter(key=>key!=="ms").sort(),["kind","reason"]);
+   if("ms" in event)assert.ok(Number.isSafeInteger(event.ms)&&event.ms>=0);
+ }
 });

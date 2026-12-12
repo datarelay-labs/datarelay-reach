@@ -179,7 +179,9 @@ export function diagnosticLogger(write){
    return;
   }
   if(event?.kind==="mcp_session"){
-   if(["initialized","superseded","closed"].includes(event.reason))write(JSON.stringify({event:"mcp_session",reason:event.reason}));
+   if(["initialized","superseded","closed"].includes(event.reason))write(JSON.stringify({event:"mcp_session",reason:event.reason,
+     // Server time from the request arriving to this step, so a per-call cost can be told from the client's own.
+     ms:Number.isSafeInteger(event.ms)&&event.ms>=0?event.ms:undefined}));
    return;
   }
   if(event?.kind==="mcp_tools"){
@@ -202,6 +204,13 @@ export function diagnosticLogger(write){
     write(JSON.stringify({event:"native_policy",reason:event.reason,mode:event.mode,category:event.category}));
    return;
   }
+  if(event?.kind==="oauth_token_limit"){
+   // Which allowance was spent, never whose: a fixed scope word and numbers.
+   if(["connection","client","unauthenticated"].includes(event.scope))
+    write(JSON.stringify({event:"oauth_token_limit",scope:event.scope,limit:safeNumber(event.limit),
+     window_seconds:safeNumber(event.window_seconds),retry_after_seconds:safeNumber(event.retry_after_seconds)}));
+   return;
+  }
   if(event?.kind==="client_metadata"){
    // Discovery outcome name only; never the document, URL or resolved address.
    write(JSON.stringify({event:"client_metadata",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined}));
@@ -210,7 +219,9 @@ export function diagnosticLogger(write){
    const record={event:"gateway",path:typeof event?.path==="string"?event.path.slice(0,64):undefined,
      method:typeof event?.method==="string"?event.method.slice(0,8):undefined,status:safeNumber(event?.status),
      code:typeof event?.code==="string"?event.code.slice(0,64):undefined,
-     reason:typeof event?.reason==="string"?event.reason.slice(0,64):undefined};
+     reason:typeof event?.reason==="string"?event.reason.slice(0,64):undefined,
+     // Server time of this HTTP exchange, so token and session cost can be told from the client's own.
+     ms:Number.isSafeInteger(event?.ms)&&event.ms>=0?event.ms:undefined};
    write(JSON.stringify(record));
  };
 }

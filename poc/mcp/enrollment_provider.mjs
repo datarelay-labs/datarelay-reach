@@ -319,6 +319,15 @@ export function createEnrollmentProvider({resource,allowedRedirects=[],clientMet
    const grant=grants.get(id);
    return !closed&&!!grant&&grant.invalidated!==true&&grant.expires>now();
   },
+  // Read-only: which live connection a refresh token presented by this client belongs to, or null. A token that is
+  // unknown, expired, issued to another client or of an ended grant belongs to no connection. A token that was just
+  // rotated away counts for its own connection, because the same client may retry after a lost response.
+  connectionOfRefresh:(token,clientId)=>{
+   if(closed||!opaque(token)||typeof clientId!=="string")return null;
+   const hash=digest(token),v=refresh.get(hash)??spent.get(hash);
+   const g=v&&grants.get(v.owner);
+   return v&&g&&v.client===clientId&&g.invalidated!==true&&g.expires>now()?v.owner:null;
+  },
   provider,callbackAllowed,registeredCallbackAllowed,httpsOrigins,clientMetadataSupported:cimd!==null,sweep:reap,revokeConnection:revoke,invalidateConnection:id=>{const g=grants.get(id);if(g){g.invalidated=true;void persist();}refreshFlights.get(id)?.abort();const flight=exchangeFlights.get(id);if(flight)flight.controller.abort();},authorizeToken:async k=>{
    try{return (await provider.verifyAccessToken(k)).extra.connection_id;}catch{return null;}
  },close:async()=>{

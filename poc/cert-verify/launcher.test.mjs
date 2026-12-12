@@ -218,6 +218,20 @@ test("MCP session and tool-list diagnostics keep only fixed reasons, tool names 
    {event:"mcp_tools",count:1,digest:"0123456789abcdef",tools:["browser_observe:0123456789"]}]);
 });
 
+test("per-call cost diagnostics: session and token steps carry a duration, a token limit names only its scope",()=>{
+ const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"mcp_session",reason:"initialized",ms:41,token:"fixture-secret"});
+ log({kind:"mcp_session",reason:"superseded",ms:-1});
+ log({kind:"mcp_session",reason:"closed",ms:1.5});
+ log({path:"/token",method:"POST",status:200,ms:12,cookie:"fixture-secret"});
+ log({kind:"oauth_token_limit",scope:"connection",limit:600,window_seconds:900,retry_after_seconds:31,client_id:"fixture-secret",token:"fixture-secret"});
+ log({kind:"oauth_token_limit",scope:"fixture-secret",limit:1});
+ assert.deepEqual(lines,[{event:"mcp_session",reason:"initialized",ms:41},{event:"mcp_session",reason:"superseded"},{event:"mcp_session",reason:"closed"},
+   {event:"gateway",path:"/token",method:"POST",status:200,ms:12},
+   {event:"oauth_token_limit",scope:"connection",limit:600,window_seconds:900,retry_after_seconds:31}]);
+ assert.doesNotMatch(JSON.stringify(lines),/fixture-secret/u);
+});
+
 test("tool outcome diagnostics keep only a client label, a tool name, a status code and a duration",()=>{
  const lines=[];const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
  const secrets={url:"https://fixture-secret.invalid/x",text:"fixture-secret",owner:"fixture-owner"};
