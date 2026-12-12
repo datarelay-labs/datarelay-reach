@@ -1203,7 +1203,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           // for the original quiet period, including mutation bursts with gaps between frames.
           const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
             input.quiet_ms??(signals.confirmedEffect?0:400)):0;
-          const observationAge=signals?.settledQuiet&&input.quiet_ms===undefined?Infinity:performance.now()-started;
+          // Time this tracker already observed counts only for the document it watched settle, or end on the caller's
+          // expected result while no request of any origin has started since, with no mutation since and frames to
+          // sample. Explicit quiet_ms always waits within this call.
+          const priorQuiet=input.quiet_ms===undefined&&surface?.framesAvailable!==false&&
+            (signals?.settledQuiet||signals?.expectedQuiet&&signals.quietFor>=quietMs);
+          const observationAge=priorQuiet?Infinity:performance.now()-started;
           const quietLeft=Math.max(0,quietMs-Math.min(signals?.activity?.idle??0,
             signals?.readinessQuietFor??0,observationAge));
           const stable=!tracker||signals.stable&&quietLeft===0&&await tracker.stillCurrent(signals);

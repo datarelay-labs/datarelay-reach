@@ -75,7 +75,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  // through the supported debounce interval within the caller's existing deadline.
  const deferredEffectMs=700;
  let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity,revision=0;
- let confirmed=null,settledQuiet=null,lastReadinessRequestAt=lastRequestAt;
+ let confirmed=null,settledQuiet=null,expectedQuiet=null,lastReadinessRequestAt=lastRequestAt;
  const listeners=new Set();
  const changed=()=>{revision++;for(const listener of listeners)listener();};
  const waitForChange=(since,limitMs)=>new Promise(resolve=>{
@@ -129,7 +129,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    revision:sampledRevision,quietFor:now()-lastRequestAt,
    readinessQuietFor:now()-lastReadinessRequestAt,
    confirmedEffect:surface?.framesAvailable!==false&&sameProof(confirmed,address,activity),
-   settledQuiet:sameProof(settledQuiet,address,activity)};
+   settledQuiet:sameProof(settledQuiet,address,activity),
+   expectedQuiet:sameProof(expectedQuiet,address,activity)};
  };
  // Frames that asked for a new document and have not committed it yet. framenavigated also fires for History API and
  // hash changes, which keep the document and its requests, so only a frame in this set abandons its requests.
@@ -238,7 +239,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     revision===signals.revision&&!navigating.has(page.mainFrame?.());
  };
  const proof=activity=>({url:page.url(),origin:activity.origin,count:activity.count});
- const invalidate=()=>{confirmed=null;settledQuiet=null;};
+ const invalidate=()=>{confirmed=null;settledQuiet=null;expectedQuiet=null;};
  const rendered=signals=>Boolean(signals.stable&&signals.activity?.loading===false&&
    !signals.surface?.images&&!signals.surface?.fonts);
  const contentReady=signals=>rendered(signals)&&!signals.surface?.indicator&&!signals.requests;
@@ -313,6 +314,10 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    if(settled)break;
    if(expected){
     stillBusy=signals.activity.loading||inFlight()>0||!!(signals.surface?.indicator||signals.surface?.images||signals.surface?.fonts);
+    // This tracker watched the document from dispatch until the caller's result appeared with nothing in flight. Unlike
+    // settledQuiet this is one sample, not an observed quiet period: a later readiness check of the same unchanged
+    // document counts earlier quiet only while every request clock, not just the same-origin one, has also been quiet.
+    if(!stillBusy&&signals.surface&&hasFrames&&!page.isClosed?.())expectedQuiet=proof(value);
     break;
    }
    if(page.isClosed?.()||!maxMs||performance.now()>=deadline)break;
@@ -369,7 +374,12 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     unmet=await unmetExpected(mark,readinessState,deadline);
     expected=unmet.length===0&&page.url()===url&&matches(url)&&expectedStable(readinessState)&&
      !(mainDocumentResponse(activity?.documentUrl)?.status>=400);
-    if(expected)break;
+    if(expected){
+     // Same proof as an action that ended on its expected result, with every request settled, cross-origin included.
+     if(activity&&contentReady(readinessState)&&readinessState.surface?.framesAvailable!==false&&activity.loading===false&&
+        inFlight()===0&&!navigating.has(page.mainFrame?.())&&!page.isClosed?.())expectedQuiet=proof(activity);
+     break;
+    }
    }
    // A matched route is already conclusive. Report readiness if available without
    // holding the action behind unrelated resources or a slow application fetch.

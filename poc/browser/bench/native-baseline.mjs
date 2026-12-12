@@ -57,7 +57,12 @@ try{
      group.phases.get(phase).push(ms);
    }
  }
- let scenario;
+ let scenario,paused=0;
+ // A model client takes time to read one answer before it sends the next call. This scenario pauses between calls
+ // and leaves the pauses out of its sample, so it measures the tool calls a real client waits on.
+ const clientPauseMs=1000;
+ const pause=async()=>{const start=performance.now();await new Promise(resolve=>setTimeout(resolve,clientPauseMs));
+   paused+=performance.now()-start;};
  const call=async(op,args)=>{
    const start=performance.now();
    const response=await client.callTool({name:"browser_"+op,arguments:args});
@@ -100,6 +105,20 @@ try{
      assert.equal((await call("ready",ready)).state,"READY");
      assert.ok((await call("capture",capture)).id);
    }])),
+   reach_individual_client_pause:async()=>{
+     assert.equal((await call("navigate",{...navigate,expect:navExpect})).outcome_detail,"expected_result");
+     await pause();
+     const projection=await call("observe",observe);
+     const control=projection.items.find(item=>item.role===target.role&&item.name===target.name);
+     assert.ok(control?.ref);
+     await pause();
+     assert.equal((await call("act_ref",{kind:"click",revision:projection.revision,ref:control.ref,expect:actExpect}))
+       .outcome_detail,"expected_result");
+     await pause();
+     assert.equal((await call("ready",ready)).state,"READY");
+     await pause();
+     assert.ok((await call("capture",capture)).id);
+   },
    ...Object.fromEntries([false,true].map(expected=>[expected?"reach_batch_expect":"reach_batch",async()=>{
      const opened=await call("navigate",expected?{...navigate,expect:navExpect}:navigate);
      if(expected)assert.equal(opened.outcome_detail,"expected_result");
@@ -122,13 +141,15 @@ try{
    for(let offset=0;offset<methods.length;offset++){
      const [name,execute]=methods[(run+offset)%methods.length];
      scenario=name;
+     paused=0;
      const start=performance.now();
      await execute();
-     samples[name].push(performance.now()-start);
+     samples[name].push(performance.now()-start-paused);
      artifacts.clear();
    }
  }
- const calls={playwright:0,reach_individual:5,reach_batch:2,reach_individual_expect:5,reach_batch_expect:2};
+ const calls={playwright:0,reach_individual:5,reach_batch:2,reach_individual_expect:5,reach_batch_expect:2,
+   reach_individual_client_pause:5};
  console.table(Object.entries(samples).map(([scenario,times])=>{
    const {count,p50,p95}=latencyStats(times);
    return {scenario,count,mcp_calls:calls[scenario],p50_ms:p50.toFixed(1),p95_ms:p95.toFixed(1)};

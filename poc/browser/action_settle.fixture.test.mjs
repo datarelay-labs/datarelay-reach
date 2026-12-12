@@ -16,6 +16,8 @@ const pages={
   'fetch("/slow").then(response=>response.text()).then(text=>{document.querySelector("h1").textContent=text;window.renderedAt=performance.now();});'),
  "/quiet":shell('<h1>Quiet</h1><label>Name <input id="name"></label><button id="noop">Noop</button><button id="mutate">Mutate</button><ul id="out"></ul>',
   `const out=document.getElementById("out");document.getElementById("mutate").onclick=()=>{const li=document.createElement("li");li.textContent="mutated";out.append(li);};`),
+ "/c26-xorigin":shell('<h1>Shell ready</h1><ul id="rows"></ul>',
+  'fetch("https://api.invalid/rows").then(r=>r.text()).then(t=>{const li=document.createElement("li");li.textContent=t;document.getElementById("rows").append(li);}).catch(()=>{});'),
  "/delayed":shell('<h1>Delayed</h1><button id="late">Late request</button><label>Search <input id="search"></label><ul id="out"></ul>',
   `const out=document.getElementById("out");const add=t=>{const li=document.createElement("li");li.textContent=t;out.append(li);};
 document.getElementById("late").onclick=()=>setTimeout(()=>fetch("/slow").then(r=>r.text()).then(add),250);
@@ -479,6 +481,104 @@ test("C24 ready reaches its quiet window while a third-party beacon keeps firing
    assert.ok(!(result.data.pending??[]).includes("quiet_window"));
    assert.ok(performance.now()-started<2000,"ready ended well before its budget");
   }finally{await page.evaluate(()=>clearInterval(window.__beacon)).catch(()=>{});}
+ });
+});
+
+// C26: time this tracker already observed counts toward ready's quiet window only on a document it watched settle,
+// or end on the caller's expected result, with no mutation since. Every other ready keeps its own window, because
+// activity the tracker cannot see (shadow roots, frames, cross-origin requests) is only covered by that sampling.
+const pauseMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const resultReady={target:{surface:"page"},witnesses:[{role:"heading",name:"Result shown"}],wait_ms:2500};
+async function clickToExpectedResult(page,ui){
+ await installExpectedClick(page,"delayed");
+ const observed=await ui.observe({view:"interactive"});
+ const {result}=await timed(ui,request(observed,item(observed,"Show result"),"click",{expect:c25Expect}));
+ assert.equal(result.data.outcome_detail,"expected_result");
+ assert.equal(result.data.outcome_facts.loading,false);
+}
+async function timedReady(ui,args){
+ const started=performance.now();
+ const result=await ui.ready(args);
+ return {result,elapsed:performance.now()-started};
+}
+test("C26 ready after a client pause counts the quiet the tracker already saw after an expected result",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await clickToExpectedResult(page,ui);
+  await pauseMs(700);
+  const {result,elapsed}=await timedReady(ui,resultReady);
+  assert.equal(result.data.state,"READY");
+  assert.ok(elapsed<350,"ready re-waited a quiet window the tracker had already observed: "+elapsed.toFixed(0)+" ms");
+ });
+});
+test("C26 a mutation after the expected result drops its proof even once the page is quiet again",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await clickToExpectedResult(page,ui);
+  await pauseMs(700);
+  await page.evaluate(()=>{document.querySelector("p").textContent="Changed later";});
+  await pauseMs(600);
+  const {result,elapsed}=await timedReady(ui,resultReady);
+  assert.equal(result.data.state,"READY");
+  assert.ok(elapsed>=380,"ready answered "+elapsed.toFixed(0)+" ms after a fresh mutation");
+ });
+});
+test("C26 a navigation that ends on its witness while a cross-origin request is open leaves no proof",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.context().route("https://api.invalid/**",async route=>{await pauseMs(1500);
+   await route.fulfill({status:200,headers:{"access-control-allow-origin":"*","content-type":"text/plain"},body:"rows"}).catch(()=>{});});
+  const opened=await ui.navigate({surface:"page",path:"/c26-xorigin",expect:{path:"/c26-xorigin",witnesses:[{role:"heading",name:"Shell ready"}]}});
+  assert.equal(opened.data.outcome_detail,"expected_result");
+  await pauseMs(700);
+  const {result,elapsed}=await timedReady(ui,{target:{surface:"page"},witnesses:[{role:"heading",name:"Shell ready"}],wait_ms:2500});
+  assert.equal(result.status,"OK");
+  assert.ok(elapsed>=380,"ready reused a proof taken while a request was open: "+elapsed.toFixed(0)+" ms");
+ });
+});
+test("C26 a cross-origin request after the expected result keeps ready's own window",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await page.context().route("https://api.invalid/**",route=>route.fulfill({status:204,headers:{"access-control-allow-origin":"*"}}));
+  await clickToExpectedResult(page,ui);
+  await pauseMs(700);
+  // The same-origin readiness clock ignores this request; only the all-origin clock sees it.
+  await page.evaluate(()=>fetch("https://api.invalid/late").catch(()=>{}));
+  const {result,elapsed}=await timedReady(ui,resultReady);
+  assert.equal(result.data.state,"READY");
+  assert.ok(elapsed>=300,"ready counted quiet across a later request: "+elapsed.toFixed(0)+" ms");
+ });
+});
+test("C26 an explicit quiet_ms still waits within the ready call",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await clickToExpectedResult(page,ui);
+  await pauseMs(700);
+  const {result,elapsed}=await timedReady(ui,{...resultReady,quiet_ms:600});
+  assert.equal(result.data.state,"READY");
+  assert.ok(elapsed>=580,"explicit quiet_ms ended after "+elapsed.toFixed(0)+" ms");
+ });
+});
+test("C26 a page this tracker never watched settle keeps its own window after a quiet spell",async()=>{
+ await withPage("/quiet",async({ui})=>{
+  const quiet={target:{surface:"page"},witnesses:[{role:"heading",name:"Quiet"}],wait_ms:2500};
+  assert.equal((await ui.ready(quiet)).data.state,"READY");
+  await pauseMs(700);
+  const {result,elapsed}=await timedReady(ui,quiet);
+  assert.equal(result.data.state,"READY");
+  assert.ok(elapsed>=380,"ready skipped its own window on an unwatched page: "+elapsed.toFixed(0)+" ms");
+ });
+});
+test("C26 ready during a mutation burst waits the full window after the last mutation",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await clickToExpectedResult(page,ui);
+  await pauseMs(700);
+  await page.evaluate(()=>{
+   let n=0;const out=document.body.appendChild(document.createElement("ul"));out.id="burst";
+   const tick=()=>{const li=document.createElement("li");li.textContent="row "+n;out.append(li);window.lastMutation=performance.now();
+    if(++n<5)setTimeout(tick,50);};
+   tick();
+  });
+  const {result}=await timedReady(ui,resultReady);
+  const gap=await page.evaluate(()=>performance.now()-window.lastMutation);
+  assert.equal(result.data.state,"READY");
+  assert.equal(await page.locator("#burst li").count(),5,"ready answered before the burst ended");
+  assert.ok(gap>=380,"ready answered "+gap.toFixed(0)+" ms after the last mutation");
  });
 });
 
