@@ -148,10 +148,33 @@ function pageRows([skip,credentials,{index,start,count}]){
   }
   return text.replace(/\s+/gu," ").trim().slice(0,300);
  };
+ // A cell that shows no text but carries an accessible name (an icon with a label, a title or an image alternative text)
+ // is reported by that name. Nothing is inferred from an icon's shape or colour: no name, no value.
+ const accessibleName=element=>{
+  if(element.closest(skip)||!visible(element))return "";
+  const names=[];
+  const add=value=>{const text=(value??"").replace(/\s+/gu," ").trim();if(text&&!names.includes(text))names.push(text);};
+  const named=node=>{
+   if(node!==element&&(node.closest(skip)||!visible(node)))return;
+   add(node.getAttribute("aria-label"));
+   const by=node.getAttribute("aria-labelledby");
+   if(by)for(const id of by.split(/\s+/u).filter(Boolean))add(document.getElementById(id)?.textContent);
+   if(!names.length||node!==element){add(node.getAttribute("title"));if(node.localName==="img"||node.localName==="area"||node.getAttribute("role")==="img")add(node.getAttribute("alt"));}
+   if(node.localName==="svg")add(node.querySelector(":scope > title")?.textContent);
+  };
+  named(element);
+  for(const node of element.querySelectorAll("[aria-label],[aria-labelledby],[title],img[alt],svg"))named(node);
+  return names.join(", ").slice(0,300);
+ };
+ const cellText=element=>clean(element)||accessibleName(element);
  const cellsOf=row=>[...row.querySelectorAll(":scope > th,:scope > td,:scope > [role=cell],:scope > [role=gridcell],:scope > [role=columnheader],:scope > [role=rowheader]")]
-  .map(clean);
+  .map(cellText);
  const rowElements=[...table.querySelectorAll("tr,[role=row]")].filter(row=>row.closest("table,[role=table],[role=grid],[role=treegrid]")===table&&visible(row));
- const head=rowElements.find(row=>row.querySelector("th,[role=columnheader]"));
+ // The header is what the markup declares: a row of column headers (th that does not head a row, or role=columnheader), or
+ // else the first row of a thead. A body row whose first cell is a row header (th scope=row) is data, and a table that
+ // declares no header has none: its first row stays a data row.
+ const isColumnHeader=cell=>cell.matches("[role=columnheader]")||cell.localName==="th"&&cell.getAttribute("scope")!=="row"&&cell.getAttribute("role")!=="rowheader";
+ const head=rowElements.find(row=>[...row.children].some(isColumnHeader))??rowElements.find(row=>row.parentElement?.localName==="thead");
  const body=rowElements.filter(row=>row!==head);
  const declared=Number(table.getAttribute("aria-rowcount"));
  const total=body.length;

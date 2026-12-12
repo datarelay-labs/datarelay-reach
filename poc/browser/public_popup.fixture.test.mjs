@@ -30,6 +30,8 @@ async function withPublicBrowser(body){
     // still loading. A stalled page sends nothing for a while: the browser has not committed to it yet.
     if(path==="/slow"){response.write("<!doctype html><meta charset=utf-8><title>Slow child</title>");setTimeout(()=>{marks.slowEnded=Date.now();response.end("<h1>Slow child</h1>");},2500);return;}
     if(path==="/stalled"){stalledGate.then(()=>response.end(page("Stalled child")));return;}
+    // The headers of a late page arrive after the click has already been answered by a quick settle.
+    if(path==="/late"){setTimeout(()=>response.end(page("Late child")),1000);return;}
     if(path==="/child")return response.end(page("Child page"));
     if(path==="/grandchild")return response.end(page("Grandchild page"));
     response.end(page("Opener","<a href=\""+first+"/child\" target=\"_blank\">Open child</a> "+
@@ -37,6 +39,9 @@ async function withPublicBrowser(body){
       "<a href=\""+first+"/stalled\" target=\"_blank\">Open stalled</a> "+
       "<a href=\""+second+"/child?token=private-value#frag\" target=\"_blank\">Open other site</a> "+
       "<button type=\"button\" id=\"two\" onclick=\"window.open('/child');window.open('/grandchild')\">Open two</button> "+
+      "<a href=\""+first+"/child\" target=\"_blank\" rel=\"noopener noreferrer\">Open child detached</a> "+
+      "<a href=\""+first+"/late\" target=\"_blank\" rel=\"noopener noreferrer\">Open late page</a> "+
+      "<button type=\"button\" id=\"later\" onclick=\"setTimeout(()=>window.open('/child'),600)\">Open later</button> "+
       "<button type=\"button\" id=\"none\" onclick=\"document.title='changed'\">No popup</button> "+
       "<a href=\"/child\">Same tab</a>"));
   });
@@ -46,13 +51,12 @@ async function withPublicBrowser(body){
   const registry={list:()=>[],select:()=>({status:"SITE_UNAVAILABLE"}),changing:()=>false};
   const workspace=createBrowserWorkspace({owner:"grant-popup",member:"popup",resource:"https://gateway.test/mcp",registry,
     preparePublic:async args=>{
-      const binding=await openPlaywrightBinding({publicContext:true,generic:true,policyProfile:"universal",
-        resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000,
+      const binding=await openPlaywrightBinding({publicContext:true,generic:true,resolveDestination:policy.resolveDestination,loginTtlMs:30000,sessionTtlMs:null,idleTtlMs:30000,
         signal:args.signal,onClosed:args.onEnded,registeredOrigin:args.registeredOrigin});
       bindings.add(binding);
       return binding;
     }});
-  const mcp=createBrowserMcpServer(null,{workspace,policyProfile:"universal",browserControlAvailable:()=>false});
+  const mcp=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false});
   const call=async(name,args={})=>JSON.parse((await mcp.handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
   const opener=async()=>{
     const nav=await call("browser_navigate",{url:first+"/"});
@@ -154,5 +158,58 @@ test("P1 popup an action that opens nothing reports nothing",{timeout:90000},asy
     const same=await act(page_id,"link","Same tab");
     assert.equal(same.data?.page_ids,undefined);
     assert.equal(same.data?.opened_pages,undefined);
+  });
+});
+
+test("P1 popup a link that opens a detached tab (noopener, as external links usually do) reports the new page",{timeout:90000},async()=>{
+  await withPublicBrowser(async({call,opener,act,first})=>{
+    const page_id=await opener();
+    const clicked=await act(page_id,"link","Open child detached");
+    assert.equal(clicked.status,"OK",JSON.stringify(clicked).slice(0,400));
+    assert.equal(clicked.data.page_ids?.length,1,"the detached page is reported on the first response: "+JSON.stringify(clicked.data).slice(0,400));
+    const [childId]=clicked.data.page_ids;
+    assert.deepEqual(clicked.data.opened_pages,[{page_id:childId,url:first+"/child",title:"Child page",loading:false}]);
+    const child=await call("browser_observe",{view:"compact",page_id:childId});
+    assert.equal(child.status,"OK",JSON.stringify(child).slice(0,300));
+  });
+});
+
+test("P1 popup a page opened a moment after the click is reported by the click, or at once by the next call",{timeout:90000},async()=>{
+  await withPublicBrowser(async({call,opener,act,first})=>{
+    const page_id=await opener();
+    const clicked=await act(page_id,"button","Open later");
+    assert.equal(clicked.status,"OK",JSON.stringify(clicked).slice(0,400));
+    const listed=clicked.data.page_ids??[];
+    if(listed.length===0){
+      // The page had not been created when the click answered: it is never lost; the same page list names it as soon as it exists.
+      let found=null;
+      for(let i=0;i<40&&!found;i++){
+        await new Promise(resolve=>setTimeout(resolve,100));
+        found=(await call("site_list")).pages.find(entry=>entry.page_id!==page_id)??null;
+      }
+      assert.ok(found,"the delayed page appears in the page list");
+      // Its destination is verified by reading the page, not by trusting that the click led where it was expected.
+      const overview=await call("browser_observe",{view:"overview",page_id:found.page_id});
+      assert.equal(overview.status,"OK",JSON.stringify(overview).slice(0,300));
+      assert.equal(overview.data.origin,first);
+      assert.equal(overview.data.title,"Child page");
+    }else{
+      assert.equal(listed.length,1);
+      assert.equal(clicked.data.opened_pages[0].url,first+"/child");
+    }
+  });
+});
+
+test("P1 popup a link to a new tab whose first document is slow to commit is reported by the click that opened it",{timeout:90000},async()=>{
+  await withPublicBrowser(async({call,opener,act,first})=>{
+    const page_id=await opener();
+    const clicked=await act(page_id,"link","Open late page");
+    assert.equal(clicked.status,"OK",JSON.stringify(clicked).slice(0,400));
+    assert.equal(clicked.data.page_ids?.length,1,"the tab is on the first response: "+JSON.stringify(clicked.data).slice(0,400));
+    const [lateId]=clicked.data.page_ids;
+    assert.equal(clicked.data.opened_pages[0].page_id,lateId);
+    const seen=await call("browser_observe",{view:"overview",page_id:lateId});
+    assert.equal(seen.status,"OK",JSON.stringify(seen).slice(0,300));
+    assert.equal(seen.data.origin,first);
   });
 });

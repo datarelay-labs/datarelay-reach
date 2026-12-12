@@ -108,5 +108,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   page.off("request",onRequest);page.off("requestfinished",onDone);page.off("requestfailed",onFailed);page.off("framenavigated",onNavigated);
   pending.clear();
  }
- return Object.freeze({begin,settle,inFlight,dispose});
+ // What the page is doing right now, for a reader that wants to know whether what it just read can still change:
+ // the document has not finished loading, or requests it started are still in flight. It never waits and never decides.
+ async function loadingSignals(){
+  const value=await probe();
+  const signals=[];
+  if(value!==null&&value.loading)signals.push("document_loading");
+  if(inFlight()>0)signals.push("requests_in_flight");
+  return signals;
+ }
+ return Object.freeze({begin,settle,inFlight,loadingSignals,dispose});
 }
