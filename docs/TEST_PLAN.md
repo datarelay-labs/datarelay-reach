@@ -65,6 +65,17 @@ Execution procedure per workflow and client: (1) frozen request file and witness
 | Tool Call Count, Response Size, Estimated Tokens | per workflow; tokens = UTF-8 bytes of tool results ÷ 4, an estimate |
 | Resource Consumption | system CPU, PSS per browser process tree and per context (RSS is reported but not used for decisions, E4), process and context counts, start time, cleanup residue |
 
+## Artifact lifecycle checks
+| ID | Event | Expected | Level and status |
+|---|---|---|---|
+| AL-01 | MCP session replaced, grant unchanged | existing ids read back with the same SHA-256; site stays ready; login saves continue | L3 PASS (aio, Claude, three replacements); ChatGPT NOT_RUN |
+| AL-02 | in-flight call when its MCP session is replaced | the call ends with a defined `session_superseded` / `AUTH_REQUIRED` response; work finishes on the server; no corrupted state | code and journal only; real-client response NOT_RUN |
+| AL-03 | same member approves a new grant | old grant token 401; target login kept, no DP logout; earlier ids `ARTIFACT_UNAVAILABLE`, refs `STALE_REFERENCE`; new capture works | L1 UB14, L2 D09 PASS; real-client re-approval NOT_RUN |
+| AL-04 | idle or absolute expiry | `ARTIFACT_EXPIRED` with the capture-again message; at most 64 expired ids remembered | L1 PASS |
+| AL-05 | capacity (8 items, 24 MiB, 8 MiB per PNG) | only fully delivered captures are evicted, oldest first; otherwise `ARTIFACT_LIMIT`; no partial delivery marked delivered | L1 PASS |
+| AL-06 | parallel reads on one binding | the later read is refused as busy, never as unavailable | L1 test added with 945e6d0; L3 PASS (aio) |
+| AL-07 | logout, revoke, close, then service restart | artifacts deleted; spool removed; no state carried over | code only; L3 for logout/revoke then restart NOT_RUN |
+
 ## Quality criteria
 Immediate requirements (adopted now; no baseline needed):
 | Requirement | Criterion |

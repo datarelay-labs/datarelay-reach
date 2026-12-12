@@ -72,6 +72,18 @@ Playwright 1.63.0 / Chromium (one process per binding today)
 ```
 Entities and lifecycles are independent: MCP connector (OAuth grant), member identity, registered site (stored record), session state (encrypted file, optional), authenticated session (valid or expired inside the target), active context (live Chromium context), browser process, page/tab handle, artifact. Registration creates no browser. Closing a context neither deletes a registration nor proves the session invalid. Deleting a registration, explicit logout or revocation deletes the session state.
 
+Artifact lifecycle (as implemented, checked against source on 2026-12-12; evidence level in the last column). The artifact store belongs to a site binding, which belongs to the OAuth grant. It does not belong to an MCP session.
+| Event | What happens to existing artifact ids | Evidence |
+|---|---|---|
+| MCP session replaced while the grant stays (connector refresh, a new `initialize`, a second chat on the same grant) | kept; the same ids read back with the same SHA-256. Calls in flight on the replaced session end with `session_superseded` or `AUTH_REQUIRED`, and the periodic login save continues (1025938) | L3 on aio with Claude: three replacements; not run with ChatGPT; response of an in-flight call not yet observed on a real client |
+| Lifetime | each successful read refreshes an idle lifetime, bounded by an absolute cap from creation. Both default to 60 minutes (`TTL_MS`, `MAX_LIFETIME_MS`), so by default the cap decides. A read after expiry returns `ARTIFACT_EXPIRED` with a "capture it again" message; the 64 most recent expired ids are remembered | L1 `session_artifacts.test.mjs`, `artifact_lifetime_measurement.test.mjs` |
+| Capacity | at most 8 captures in memory and 24 MiB stored, 8 MiB per PNG. A new capture evicts only captures that were fully delivered (every chunk read), oldest first; an evicted id reads as `ARTIFACT_EXPIRED`. When nothing can be evicted the new capture is refused with `ARTIFACT_LIMIT` | L1 `session_artifacts.test.mjs`, `file_spool.test.mjs` |
+| Two reads at once on one binding | the later call is refused as busy, not reported as unavailable (945e6d0) | L3 on aio (parallel `artifact_fetch`) |
+| Same member approves a new OAuth grant (replacement), re-authentication begins, or control is handed to the person | the binding clears all client state (`clearClientState`): reviewed read scope, effect grants, transfer states, refs and every artifact are deleted. An earlier id reads as `ARTIFACT_UNAVAILABLE` (missing, deleted and foreign look the same, so existence is not disclosed), a ref as `STALE_REFERENCE`. The target site's login and browser stay; only a site whose target changed is closed as `closed_revoked` | L1 `browser_workspace.test.mjs` UB14, `playwright_session.test.mjs`; L2 `service_multi_user.fixture.test.mjs` D09; real-client re-approval not run |
+| Logout, revocation, `site_close`, binding disposal | deleted with the binding | code; L3 after logout/revoke NOT_RUN |
+| Service restart | lost: the store is in memory and spool files are removed by the startup sweep. Saved site logins are separate and are restored | L3 (restart matrix on aio) |
+Keeping artifacts across a grant replacement is deliberately not done: a new client would read what the previous client produced, which breaks per-owner isolation (FR-08). An AI client that needs a result after a replacement captures it again.
+
 State transitions (target design):
 | From | Event | To | Effects |
 |---|---|---|---|
