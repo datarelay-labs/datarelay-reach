@@ -1861,4 +1861,3 @@ test("UB14 an expired saved login answers with the stable sign-in link that reac
  assert.equal(workspace.registered.loginLink(record.site_id),stable());
  assert.notEqual(workspace.registered.status(record.site_id).auth_state,"ready");
 });
-
