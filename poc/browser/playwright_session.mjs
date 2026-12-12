@@ -363,10 +363,14 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
         if(generic){
           if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
           if(tabs){
+            thrownAs="handback_tabs_error";
             const authenticationOnly=other=>!onApprovedSite(other)||
               other!==candidate&&tabs.find(other)?.visitedExternal;
             await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
-            if(!await genericSettled(candidate)||phase!=="VERIFYING"||context.pages().some(authenticationOnly))return decline("not_settled");
+            thrownAs="handback_error";
+            if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
+            thrownAs="handback_tabs_error";
+            if(context.pages().some(authenticationOnly))return decline("not_settled");
           }
         }else{
           thrownAs="handback_identity_error";
@@ -376,10 +380,12 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
           if(humanFingerprint!==null&&humanFingerprint!==result.binding)return decline("identity_changed");
           fingerprint=result.binding;
           humanFingerprint=null;
-          thrownAs="handback_error";
         }
+        thrownAs="handback_error";
         if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
+        thrownAs="handback_activate_error";
         onControlVerified();
+        thrownAs="handback_error";
         phase="AI";
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();

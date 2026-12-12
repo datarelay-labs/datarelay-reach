@@ -274,7 +274,7 @@ test("C02 a transient DP probe failure keeps the browser and its authority; an e
  }
 });
 
-test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the binding live",async t=>{
+function tabFixture(){
  const context=new EventEmitter(),pages=new Set();
  context.pages=()=>[...pages];
  function open(url,parent=null){
@@ -292,6 +292,11 @@ test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the
    parent?.emit("popup",page);
    return page;
  }
+ return {context,open};
+}
+
+test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the binding live",async t=>{
+ const {context,open}=tabFixture();
  const initial=open(origin+"/login");
  const tabs=createNativePageRegistry(context,origin);
  const chosen=open("about:blank",initial),authentication=open("https://idp.invalid/confirm",initial);
@@ -480,53 +485,70 @@ test("a restore whose page was still navigating settles and proves again, a boun
  assert.equal(other.proofs(),1,"a failure that is not a navigation is not made again");
 });
 
+async function assertFailedHandback(binding,reason,closed){
+ const restored=await binding.restoreSession();
+ const refusal=binding.restoreFailure();
+ const available=binding.surface==="browser"
+  ?binding.browserControlAvailable()
+  :(await binding.proof.status()).authenticated;
+ const handback=await binding.returnControl();
+ assert.ok(!JSON.stringify([restored,refusal,available,handback]).includes("secret token abc"));
+ assert.equal(restored,false);
+ assert.equal(refusal,reason);
+ assert.equal(handback,false);
+ assert.equal(available,false);
+ assert.equal(closed(),1);
+}
+
 test("a restore whose hand-back is refused names the hand-back step",async()=>{
  const good={authenticated:true,current_user_read:true,identity_match:true,binding:fingerprint};
  const cases=[
   [{revokeHuman:async()=>false},"revoke_refused"],
   [{identity:async()=>({authenticated:false})},"identity_unverified"],
   [{identity:async()=>({...good,binding:"b".repeat(64)})},"identity_changed"],
-  // A throw is named by the step it came from, so a restore that fails on an exception says which one (L3 2026-12-12 showed only the
-  // single word handback_error, with no way to tell a navigation during the second proof from anything else).
   [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
   [{identity:async()=>{throw new Error("secret token abc");}},"handback_identity_error"],
-  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_error"]
+  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_activate_error"]
  ];
  for(const [override,reason] of cases){
-  const {binding}=fixture({createAdapter:null,effectGate:createEffectGate(),
+  const {binding,state}=fixture({createAdapter:null,effectGate:createEffectGate(),
    ...(override.revokeHuman?{revokeHuman:override.revokeHuman}:{}),
    ...(override.onControlVerified?{onControlVerified:override.onControlVerified}:{}),
    createSessionAuth:()=>({humanIdentity:async()=>good,identity:override.identity??(async()=>good),logout:async()=>({})})});
   try{
-   assert.equal(await binding.restoreSession(),false);
-   assert.equal(binding.restoreFailure(),reason);
+   await assertFailedHandback(binding,reason,()=>state.closed);
   }finally{await binding.dispose();}
  }
 });
 
-test("a restore of a registered generic site names the generic hand-back step, and a throw closes the binding",async()=>{
- // A generic site has no identity proof, so its hand-back reports one fixed word for every throw after the revocation.
- // The words for the native steps (identity) must never appear here.
+test("a restore of a registered generic site names the generic hand-back step, and a throw closes the binding",async t=>{
  const cases=[
   [{revokeHuman:async()=>false},"revoke_refused"],
   [{revokeHuman:async()=>{throw new Error("secret token abc");}},"handback_revoke_error"],
-  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_error"]
+  [{onControlVerified:()=>{throw new Error("secret token abc");}},"handback_activate_error"],
+  [{},"handback_tabs_error"]
  ];
  for(const [override,reason] of cases){
-  const page=new EventEmitter();
-  page.url=()=>origin;
-  page.evaluate=async()=>true;
-  page.locator=()=>({count:async()=>0,evaluateAll:async()=>0});
-  page.waitForLoadState=async()=>{};
-  let closed=0;
-  const binding=bindPlaywrightSession({page,origin,generic:true,registeredSite:true,effectGate:createEffectGate(),
-   revokeHuman:async()=>true,closeBrowser:async()=>{closed++;},loginTtlMs:30000,sessionTtlMs:30000,...override});
-  try{
-   assert.equal(await binding.restoreSession(),false,reason);
-   assert.equal(binding.restoreFailure(),reason);
-   assert.equal(binding.browserControlAvailable(),false,"a failed restore leaves no usable browser");
-   assert.ok(closed>=1,"a failed restore closes the browser");
-  }finally{await binding.dispose();}
+  await t.test(reason,async()=>{
+   const {context,open}=tabFixture();
+   const page=open(origin);
+   const tabs=createNativePageRegistry(context,origin);
+   let closeAttempts=0;
+   if(reason==="handback_tabs_error"){
+    const authentication=open("https://idp.invalid/confirm",page);
+    authentication.close=async()=>{closeAttempts++;throw new Error("secret token abc");};
+   }
+   page.evaluate=async()=>true;
+   page.locator=()=>({count:async()=>0,evaluateAll:async()=>0});
+   page.waitForLoadState=async()=>{};
+   let closed=0;
+   const binding=bindPlaywrightSession({page,origin,context,tabs,generic:true,registeredSite:true,effectGate:createEffectGate(),
+    revokeHuman:async()=>true,closeBrowser:async()=>{closed++;},loginTtlMs:30000,sessionTtlMs:30000,...override});
+   try{
+    await assertFailedHandback(binding,reason,()=>closed);
+    if(reason==="handback_tabs_error")assert.equal(closeAttempts,1);
+   }finally{await binding.dispose();}
+  });
  }
 });
 

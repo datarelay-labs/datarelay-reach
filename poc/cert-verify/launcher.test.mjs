@@ -339,14 +339,14 @@ test("a RESTORE_FAILED line carries only the refusing step from the fixed vocabu
    const site_id="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
    const known=["expired","apply_failed","load_failed","sign_in_form","not_authenticated","identity_mismatch","user_read_failed","identity_unbound",
      "binding_mismatch","proof_error","proof_origin","proof_page_closed","proof_response_type","proof_auth_state","proof_upstream","proof_build","proof_navigated","proof_parse","not_human_phase","handback_refused","not_ready","restore_error","revoke_refused","phase_changed","not_settled","identity_unverified","identity_changed","recheck_unverified","recheck_changed","handback_error",
-     "handback_revoke_error","handback_identity_error"];
-   for(const reason of [...known,"Error: token abc","https://leak.example/",7,undefined])
+     "handback_revoke_error","handback_identity_error","handback_tabs_error","handback_activate_error"];
+   for(const reason of [...known,"handback_unknown_error","Error: token abc","https://leak.example/",7,undefined])
      f.state.onDiagnostic({kind:"session_state",outcome:"RESTORE_FAILED",site_id,reason});
    f.state.onDiagnostic({kind:"session_state",outcome:"RESTORED",site_id,reason:"expired"});
    f.proc.emit("SIGTERM");
    await settle();
    const rows=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
-   assert.deepEqual(rows.map(row=>row.reason),[...known,undefined,undefined,undefined,undefined,undefined]);
+   assert.deepEqual(rows.map(row=>row.reason),[...known,undefined,undefined,undefined,undefined,undefined,undefined]);
    assert.ok(!f.lines.join("\n").includes("leak.example")&&!f.lines.join("\n").includes("token abc"));
    started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
