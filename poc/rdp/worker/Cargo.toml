@@ -1,0 +1,18 @@
+[package]
+name = "reach-rdp-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+publish = false
+
+[dependencies]
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["core", "pdu"] }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["rustls-ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "io-util"] }
+x509-cert = { version = "0.3.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

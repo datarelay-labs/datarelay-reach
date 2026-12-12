@@ -5,10 +5,17 @@ const plan=Object.freeze([
   ["system.info","inspectSystemCandidate"],
   ["tenant.list","inspectTenantCandidate"],
   ...["connector.list","parser.list","ids.custom.exists","case.list",
-    "report.config.list","detection.list","sensor.record","user.preferences","event.recent","data.enrichment"].map(id=>[id,"inspectInventoryCandidate"]),
-  ["event.search","inspectInventoryCandidate"]
+    "report.config.list","detection.list","sensor.record","user.preferences","event.recent"].map(id=>[id,"inspectInventoryCandidate"]),
+  ...["dns_tracking","private_ip_ranges","custom_geo"].map(type=>[
+    `data.enrichment.${type}`,"inspectInventoryCandidate","data.enrichment",Object.freeze({type})
+  ]),
+  ["event.search","inspectInventoryCandidate"],
+  ...["system.cluster_health","license.phishing_usage","sensor.profile.defaults","receiver.list",
+    "sensor.profile.template.default","query.saved.list","alert.watcher.list","ingestion.port.list",
+    "storage.external.list","system.dhcp_lease_period","system.notification.settings",
+    "sensor.profile.list","alert.view_filter.list"].map(id=>[id,"inspectInventoryCandidate"])
 ].map(Object.freeze));
-const statuses=new Set(["OK","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
+const statuses=new Set(["OK","NOT_OBSERVED","AUTH_REQUIRED","FORBIDDEN","LIMIT_EXCEEDED","UPSTREAM_ERROR","UNVERIFIED_OPERATION"]);
 export async function verifyReadCandidates({binding,labConfirmed=false}={}){
   const observations=Object.fromEntries(plan.map(([id])=>[id,"NOT_RUN"]));
   let initial="NOT_RUN",final="NOT_RUN";
@@ -25,10 +32,10 @@ export async function verifyReadCandidates({binding,labConfirmed=false}={}){
     catch{return "UPSTREAM_ERROR";}
   }
   initial=await identity();if(initial!=="OBSERVED")return result();
-  for(const [id,method] of plan){
+  for(const [id,method,operation=id,parameters] of plan){
     if(typeof p[method]!=="function"){observations[id]="UNVERIFIED_OPERATION";continue;}
     try{
-      const r=method==="inspectTenantCandidate"?await p[method]():id==="event.search"?await p[method](id,search):await p[method](id);
+      const r=method==="inspectTenantCandidate"?await p[method]():await p[method](operation,id==="event.search"?search:parameters);
       observations[id]=statuses.has(r?.status)?r.status:"UPSTREAM_ERROR";
     }catch{observations[id]="UPSTREAM_ERROR";}
     // Do not keep requesting product data after a lost or uncertain binding.

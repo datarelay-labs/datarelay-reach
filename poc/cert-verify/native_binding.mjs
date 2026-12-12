@@ -12,13 +12,20 @@ import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {settings} from "../browser/target_settings.mjs";
 import {createNativeLifecycle} from "./native_lifecycle.mjs";
 
-export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,chartAcceptance=false,onClosed=()=>{},signal=null}){
+export async function openNativeBinding({origin,pin,account,readOnly=false,visible=false,roleAcceptance=false,chartAcceptance=false,writeProofOptions=null,onClosed=()=>{},signal=null}){
  const cfg=settings(origin,pin);
  if(!cfg.pin||typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||
    typeof readOnly!=="boolean"||typeof visible!=="boolean"||typeof roleAcceptance!=="boolean"||typeof chartAcceptance!=="boolean"||typeof onClosed!=="function"||(signal!==null&&!(signal instanceof AbortSignal)))throw Error("Trusted fixed target/account/pin required");
  origin=cfg.origin;
  if(roleAcceptance&&(origin!=="https://remote.isoc.ooo:6002"||!rolePlan.some(r=>r.name===account)))throw Error("Designated lab role acceptance only");
  if(chartAcceptance&&(!roleAcceptance||readOnly||!["admin","mcp-reader"].includes(account)))throw Error("Explicit designated chart acceptance required");
+ // The trusted controller selects each write capability when opening a
+ // dedicated lab binding. A default or read-only binding has no write proof.
+ const writeKeys=["allowDhcpUpdate","allowPrivateIpAdd","allowDnsTrackingAdd","allowCustomGeoCreate","allowCustomGeoUpdate","allowNotificationFlagUpdate","allowNotificationRecipientsUpdate","allowReceiverCreate","allowLogSourceCreate","allowLogSourceParserUpdate","allowSavedQueryRename","allowSavedQueryCreate","allowDashboardCreate","allowDashboardMove","allowTextChartCreate","allowViewFilterClone","allowViewFilterRename","allowAthCreate","allowAthSchedule","allowSensorAssignment","allowSensorProfileCreate","allowSensorProfileClone","allowWatchlistCreate","allowWatchlistRename","allowWatchlistValuesUpdate"];
+ if(writeProofOptions!==null&&(!writeProofOptions||Object.getPrototypeOf(writeProofOptions)!==Object.prototype||
+    Reflect.ownKeys(writeProofOptions).some(key=>!writeKeys.includes(key)||typeof writeProofOptions[key]!=="boolean")||
+    readOnly||origin!=="https://remote.isoc.ooo:6002"))throw Error("Trusted lab write binding required");
+ const proofOptions=Object.freeze({...writeProofOptions});
  if(signal?.aborted)throw Error("Native allocation cancelled");
  const policy=createVerifier(origin,pin);
  const ses=newMemorySession();
@@ -97,7 +104,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
    w.webContents.on("render-process-gone",()=>{void lifecycle.nativeClosed().catch(()=>{});});
    await w.loadURL(origin+"/");
    requireAllocation();
-   raw=createReadProof(page,origin);
+   raw=createReadProof(page,origin,proofOptions);
    // Anonymous initial state must be proven before any operator login.
    let initial;
    for(let i=0;i<3;i++){

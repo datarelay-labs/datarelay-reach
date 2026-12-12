@@ -1,5 +1,9 @@
 version: 1
 
+# Rev20: registered checks are executable regressions for the current source, not independent product requirements.
+# Ordinary UI fidelity is required; adapter-specific policy tests cover existing optional paths only.
+# Keep actual test commands, paths, IDs and assertions; adjust with corresponding implementation and review.
+
 setup_command: ""
 
 paths:
@@ -71,9 +75,17 @@ scenarios:
     command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npm test"
     invariants:
       - "canonical HTTPS origin, verified pin format, read-only request allowlist"
+      - "contention-sensitive upload attachment budget preserves the idle limit and honors batch deadlines"
+      - "opaque file spool validates ordered staging, hashes, quota, range delivery, isolation and stale-owner cleanup"
       - "offline native certificate policy: exact origin, SPKI and restricted exception classes (not live browser verification)"
       - "no credential input or submission in the surface probe"
+      - "UB11 context evidence masks request routes and distinguishes server errors, network failures and download aborts; download MIME uses AI-phase headers"
+      - "UB11 temporary browser download bytes and already-stored artifacts share binding and global quotas"
+      - "UB11 probe classifies observed server errors and summarizes successful pre-login timing without exposing query strings or arbitrary headers"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
+      - "AI browser effect decisions require reviewed request evidence outside and inside an action lease, including stylesheet, image and deferred request contexts"
+      - "human login admits dynamic resource reads but refuses unreviewed submissions before and after native account proof"
+      - "binding-private pinned read pool: bounded active and waiting requests, cancellation during TLS negotiation, deferred policy recheck, separate fresh effect requests, no replay, expiry and cleanup"
     release_gate: true
 
   - id: POC-BROWSER-FIXTURE-001
@@ -90,7 +102,7 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture && npm run test:cli:fixture"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture && npm run test:cli:fixture"
     invariants:
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
@@ -98,8 +110,70 @@ scenarios:
       - "actual Chromium OAuth consent form submits same-origin POST, no cross-origin referrer, token exchange and SDK initialization; reject null/foreign origin"
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
+      - "pinned Chromium emits changed JPEG frames with viewport metadata and compares one and ten synthetic viewers against PNG polling"
+      - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
+      - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
+      - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
+      - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
+      - "UB10 generic download and upload fidelity, registered popup downloads, explicit file drops, ten isolated bindings and chunked MCP HTTP transfer"
+      - "UB13 generic hand-back verifies the chosen app tab, retires authentication pages, and surviving app tabs preserve liveness"
+      - "UB12/UB13 synthetic independent sign-ins, exact popup tab switching and hand-back, and dynamic IdP and CDN admission, metadata denial and wrong app key rejection"
+      - "UB11 TLS preflight, native protocol and error evidence, and cancellation of oversized or over-quota partial downloads"
+      - "default generic service drains queued viewer input before Return control and requires a labelled confirmation after a refused input"
+      - "default generic service responds with OPERATION_TIMEOUT for a wedged renderer, requires re-authentication, and disposes only that browser"
+      - "chunked original PNG delivery validates exact ranges and hashes, rejects out-of-range offsets, and only reclaims fully delivered captures"
+      - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
+      - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
+      - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
+      - "the central dispatcher advertises and executes only promoted native operations, preserves native tenant readback and rejects injected input or unregistered candidates"
+      - "an ordinary Case rename uses a single exact private relay permit, preserves native denial, rejects a stale baseline, and verifies saved Case state without forwarding the marker"
+      - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
+      - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
+      - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"
+      - "pinned Chromium projects bounded semantic metadata, shows ordinary control values, omits URLs, and refuses stale, foreign and credential-view references"
+      - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
+      - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"
+      - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
+      - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
+      - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"
+      - "typed browser batches stop before dispatching a step after the shared deadline"
+      - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
+      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate JPEG preview only after hand-back"
+      - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
+      - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
+      - "MCP minute counts use the fixed tenant histogram and distinguish empty windows, native denial and partial shard failure"
+      - "visible Case readback verifies an exact related Alert in the native Case roster and in the current tenant's SER data"
+      - "post-installation IDS audit reads saved Home/External settings and rechecks native sensor assignment without reporting propagation"
+      - "focused Private IP audit verifies the exact saved IPv4 CIDR independently of sensor IDS Home Network"
+      - "focused Custom Geo audit verifies a tenant-owned override by IPv4 or normalized IPv6 and strips unsanctioned native fields"
+      - "post-install notification audit projects native trigger flags without addresses or delivery claims"
+      - "post-install receiver audit preserves native denial and reports saved receiver metadata without claiming telemetry verification"
+      - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
+      - "MCP query preview runs the saved event-type clause and evaluates the native ATH threshold without dispatching playbook actions"
+      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render with no mask or overlay, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
+    release_gate: false
+
+  - id: POC-D09-HTTP-IDLE-FIXTURE-001
+    cost: cheap
+    estimated_seconds: 2
+    timeout_seconds: 15
+    agent_default: false
+    scope: integration
+    name: D09 fixture MCP POST socket lifetime
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - nightly
+    platforms:
+      - "linux"
+    command: "node --test poc/browser/service_fixture_http.test.mjs"
+    invariants:
+      - "an idle server close at the reuse boundary can reset a POST before the server sees it"
+      - "the D09 fixture uses fresh downstream sockets for measured MCP POSTs without retrying them"
     release_gate: false
 
   - id: POC-MCP-STDIO-001
@@ -117,9 +191,10 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs ../cert-verify/graceful_shutdown.test.mjs ../cert-verify/launcher.test.mjs ../cert-verify/service_launcher.test.mjs"
     invariants:
       - "actual SDK process initialization, listTools and callTool"
+      - "scoped artifact_view preserves every byte above the fetch chunk size, artifact_fetch verifies ordered default and client-sized chunks, and invalid offsets return text-only denials"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
       - "fresh child has no prior synthetic identity"
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"
@@ -133,6 +208,10 @@ scenarios:
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
       - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
+      - "site_consent.test.mjs and member_channel.test.mjs cover trusted app origin approval, pin and address policy, one-use tickets and member isolation"
+      - "member_pending.test.mjs verifies session-gated, per-member pending login polling keeps Member Console forms intact"
+      - "browser_workspace.test.mjs exercises UB12 site and page routing, pending and cleanup capacity, same-connection reconnect, artifact ownership, replacement-grant adoption races, site-local reauthentication and bounded closed-site status with in-memory MCP transports"
+      - "native_human_channel.test.mjs verifies queued UB13 popup input is refused after close and opener fallback"
       - "restricted SDK OAuth enrollment and synthetic consent fixture, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
       - "browser connection consent, exact server-bound OAuth request, one-time approval, same-origin POST, independent controller and native proof required"
       - "pre-grant native final authentication and identity binding; recheck before token exchange; expired/abandoned and late binding cleanup"
@@ -163,7 +242,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
+    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs ../cert-verify/launcher.runtime.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -184,4 +263,42 @@ scenarios:
       - "private service assembly requires ready trusted login controller and executable Rust backend before listening; no synthetic fallback; actual anonymous pregrant and actual SDK synthetic owner lifecycle"
       - "Rust router shutdown closes ledger admission and reports failure while any reservation remains without acknowledged cleanup"
       - "no public listener or actual authenticated DP integration"
+    release_gate: false
+
+  - id: POC-BROWSER-POLICY-PR-001
+    cost: medium
+    estimated_seconds: 100
+    timeout_seconds: 420
+    agent_default: false
+    scope: integration
+    name: Central browser authorization and Native dispatch
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+    platforms:
+      - "linux"
+    command: >-
+      timeout --kill-after=15s 420s bash -lc '
+      cd poc/browser &&
+      npx --no-install playwright install chromium &&
+      (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) &&
+      bash ../../tools/ci_chromium_sandbox.sh &&
+      npm run test:fixture:policy'
+    invariants:
+      - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
+      - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
+      - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
+      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and preserves the rendered frame in the original FHD PNG; a credential frame denies observation"
+      - "UB10 generic download and upload fidelity and opaque chunk round trip over the MCP service"
+      - "UB12/UB13 synthetic tab and authentication fixtures exercise bounded dynamic CONNECT admission, denied destinations, and fake IdP redirect and popup flows with an isolated Chromium CA"
+      - "UB14 real Chromium fixture retains cookies across reconnects, isolates native logout and reauthentication, and reclaims one idle browser and tmpfs profile while its peer remains usable"
+      - "UB11 CONNECT authenticates, supports half-close and teardown, preserves leaf-pin, validity and hostname exception semantics, and denies rejected handshakes before a Chromium dial"
+      - "UB11 universal Chromium streams SSE past the old relay deadline, echoes WebSocket, preserves native attachment metadata and bytes, and denies foreign redirects"
+      - "UB11 native login reports masked transport failures and upstream 5xx; attachment size and binding/global quota overflow cancel partial files while ordinary HTTP bodies stream"
+      - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
+      - "initialization recovery: one canonical GET before AI hand-back, visible chart, unchanged login count, zero unreviewed effects; ordinary resource/data reads retain exact body and tenant binding"
+      - "upstream login resource failure is distinguished from native readiness in the owner-only viewer; no automatic retry or premature hand-back"
+      - "tenant configuration verifies saved IDS networks, Private IP and Custom Geo, AD interval and log source parser routing with exact write permits and unauthorized-state checks"
     release_gate: false

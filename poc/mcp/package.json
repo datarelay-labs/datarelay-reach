@@ -1,10 +1,10 @@
 {
-  "name": "isoc-mcp-transport-poc",
+  "name": "datarelay-reach-mcp-transport-poc",
   "version": "0.0.1",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test transport.test.mjs native_read_batch.test.mjs http_transport.test.mjs reversible_fixture.test.mjs read_gateway.test.mjs bound_identity.test.mjs catalog_registry.test.mjs private_http.test.mjs enrollment_provider.test.mjs remote_gateway.test.mjs fixtures/operator_consent.test.mjs web_native_authorization.test.mjs native_login_ready.test.mjs confirmation_store.test.mjs browser_consent.test.mjs redirect_policy.test.mjs upload_intake.test.mjs"
+    "test": "node --test oauth_refresh_diagnostics.test.mjs oauth_grant_persistence.test.mjs oauth_restart.test.mjs tool_contract_differential.test.mjs transport.test.mjs native_read_batch.test.mjs native_login_view.test.mjs browser_http_disconnect.test.mjs browser_http_client_diagnostics.test.mjs browser_http_supersede.test.mjs browser_workspace.test.mjs tool_annotations.test.mjs native_catalog_freeze.test.mjs native_login_direct.test.mjs open_failure.test.mjs site_consent.test.mjs site_registry.test.mjs http_transport.test.mjs reversible_fixture.test.mjs read_gateway.test.mjs bound_identity.test.mjs catalog_registry.test.mjs private_http.test.mjs enrollment_provider.test.mjs remote_gateway.test.mjs fixtures/operator_consent.test.mjs web_native_authorization.test.mjs native_login_ready.test.mjs confirmation_store.test.mjs browser_consent.test.mjs native_human_channel.test.mjs owner_channel.test.mjs member_channel.test.mjs member_pending.test.mjs dp_target.test.mjs ../cert-verify/playwright_controller.test.mjs redirect_policy.test.mjs redirect_policy_defaults.test.mjs client_metadata.test.mjs client_metadata_gateway.test.mjs upload_intake.test.mjs protocol_compat.test.mjs same_tab_flow.test.mjs token_lifecycle.test.mjs token_rate_guard.test.mjs session_persistence.test.mjs session_persistence_wiring.test.mjs test_registration.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

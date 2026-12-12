@@ -90,11 +90,14 @@ test("inventory reads are trusted-only and preserve native identity and strict p
  assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
  active=true;assert.deepEqual(await p.inspectInventoryCandidate("arbitrary"),{status:"UNVERIFIED_OPERATION"});assert.equal(calls,0);
  assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"OK",data:{items:[{_id:"fixture",name:"Connector",is_collect:true}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"fixture"}),{status:"OK",data:{_id:"fixture",name:"Connector",is_collect:true}});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"missing"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("connector.readback",{id:"fixture",cust_id:"other"}),{status:"INVALID_INPUT"});
  assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"OK",data:{items:[{parser_name:"Parser",port:6801}],completeness:"unverified"}});
  mode="bad";for(const id of ["connector.list","parser.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});
  mode="denied";assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"FORBIDDEN"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("parser.list"),{status:"AUTH_REQUIRED"});
- identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,6);
+ identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("connector.list"),{status:"AUTH_REQUIRED"});assert.equal(calls,8);
  for(const id of ["connector.list","parser.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
@@ -118,9 +121,14 @@ test("case and report metadata is revalidated inside the bound native adapter",a
  }},"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"OK",data:{items:[{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123}],reported_total:7,completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"OK",data:{items:[{_id:"report-1",name:"Report",processing_status:"fixture"}],reported_total:7,completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1"}),{status:"OK",data:{_id:"report-1",name:"Report",processing_status:"fixture"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"missing"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"../report-1"}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1",cust_id:"other"}),{status:"INVALID_INPUT"});
  for(const m of ["bad","total"]){mode=m;for(const id of ["case.list","report.config.list"])assert.deepEqual(await p.inspectInventoryCandidate(id),{status:"UPSTREAM_ERROR"});}
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"AUTH_REQUIRED"});
  identity="a".repeat(64);assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1"}),{status:"AUTH_REQUIRED"});
  for(const id of ["case.list","report.config.list"])assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:id,parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
@@ -139,12 +147,28 @@ test("detection candidate retains native authorization and rejects malformed or 
 
 test("sensor candidate revalidates aggregate rows and drops stale native results",async()=>{
  let identity="a".repeat(64),mode="ok";
- const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
-   assert.equal(id,"sensor.record");if(mode==="lost")identity="b".repeat(64);
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,_expected,_binding,parameters)=>{
+   if(mode==="lost")identity="b".repeat(64);
+   if(id==="sensor.profile.assigned"){
+     assert.deepEqual(parameters,{id:"sensor-1"});
+     return {status:"OK",data:{engid:mode==="bad"?"other":"sensor-1",profile_id:"profile-1",policy_group:"group-1",conf:"discard"}};
+   }
+   if(id==="system.cluster_health")return {status:"OK",data:{connected:mode==="bad"?-1:1,disconnected:1,completeness:"unverified",raw:"discard"}};
+   if(id==="sensor.profile.template.default")return mode==="missing"?{status:"NOT_OBSERVED"}:{status:"OK",data:{version:"1",release:"r1",volume_level:"normal",raw:"discard"}};
+   if(id==="sensor.profile.defaults")return {status:"OK",data:{mt_max_file_size:mode==="bad"?-1:42,raw:"discard"}};
+   assert.equal(id,"sensor.record");
    return {status:"OK",data:{items:[{engid:"sensor-1",observed_records:mode==="bad"?-1:42,raw:"discard"}],completeness:"unverified"}};
  }},"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"OK",data:{items:[{engid:"sensor-1",observed_records:42}],completeness:"unverified"}});
- mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.defaults"),{status:"OK",data:{mt_max_file_size:42}});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"OK",data:{connected:1,disconnected:1,completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.template.default"),{status:"OK",data:{version:"1",release:"r1",volume_level:"normal"}});
+ mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.template.default"),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.assigned",{id:"sensor-1"}),{status:"OK",data:{engid:"sensor-1",profile_id:"profile-1",policy_group:"group-1"}});
+ mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.assigned",{id:"sensor-1"}),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.cluster_health"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("sensor.profile.defaults"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("sensor.record"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"sensor.record",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
@@ -176,11 +200,16 @@ test("recent event read revalidates time bounds, schema and native identity",asy
 test("enrichment candidate exposes only validated aggregate counts and rejects stale results",async()=>{
  let identity="a".repeat(64),mode="ok";
  const types=["dns_tracking","private_ip_ranges","custom_geo"];
- const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id)=>{
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,_expected,_binding,input)=>{
   assert.equal(id,"data.enrichment");if(mode==="lost")identity="b".repeat(64);
-  return {status:"OK",data:{items:types.map(type=>({type,configuration_rows:mode==="bad"?101:1,detail:"discard"})),completeness:"unverified"}};
+  const selected=input&&mode!=="wrong-type"?[input.type]:types;
+  return {status:"OK",data:{items:selected.map(type=>({type,configuration_rows:mode==="bad"?101:1,detail:"discard"})),completeness:"unverified"}};
  }},"fixture");
  assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"OK",data:{items:types.map(type=>({type,configuration_rows:1})),completeness:"unverified"}});
+ const input={type:"private_ip_ranges"};
+ assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment",input),{status:"OK",data:{items:[{type:input.type,configuration_rows:1}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment",{...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ mode="wrong-type";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment",input),{status:"UPSTREAM_ERROR"});
  mode="bad";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"UPSTREAM_ERROR"});
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("data.enrichment"),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"data.enrichment",parameters:{}})).status,"UNVERIFIED_OPERATION");
@@ -201,4 +230,246 @@ test("structured event search snapshots inputs and verifies returned page and fi
  mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("event.search",params),{status:"AUTH_REQUIRED"});
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:params})).status,"INVALID_INPUT");
  assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"event.search",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
+
+test("native phishing license summary rejects malformed counts and strips metadata",async()=>{
+ const fingerprint="a".repeat(64);
+ let total=8;
+ const p=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(id)=>{
+     assert.equal(id,"license.phishing_usage");
+     return {status:"OK",data:{total_usage:total,enabled_tenant_count:2,tenants:["discard"]}};
+   }
+ },"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("license.phishing_usage"),{status:"OK",data:{total_usage:8,enabled_tenant_count:2}});
+ total=-1;
+ assert.deepEqual(await p.inspectInventoryCandidate("license.phishing_usage"),{status:"UPSTREAM_ERROR"});
+ assert.equal((await createReadGateway(p).invoke("execute_operation",{operation_id:"license.phishing_usage",parameters:{}})).status,"UNVERIFIED_OPERATION");
+});
+
+test("bound receiver list validates native metadata and suppresses stale results",async()=>{
+ const fingerprint="a".repeat(64);
+ let active=true,mode="ok";
+ const row={id:"receiver-1",name:"Receiver",type:"fixture",connection_status:"connected"};
+ const p=bindNativeIdentity({
+   status:async()=>({authenticated:active}),
+   identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(id,_expected,_binding,parameters)=>{
+     if(id==="alert.view_filter.list")return {status:"OK",data:{items:[{_id:"filter-1",name:"Filter",context:mode==="other"?0:"alerts",config:{discard:true}}],completeness:"unverified"}};
+     if(id==="system.notification.settings")return {status:"OK",data:{use_recipient:false,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:mode==="other"?0:false,recipients:["discard"]}};
+     if(id==="system.dhcp_lease_period")return {status:"OK",data:{val_num:mode==="other"?"73":73,val_str:"discard"}};
+     if(id==="storage.external.list")return {status:"OK",data:{items:[{name:"Storage",type:"s3",mode:"cs",disk_used_in_percent:mode==="other"?101:12,params:{secret:"discard"}}],completeness:"unverified"}};
+     if(id==="ingestion.port.list")return {status:"OK",data:{items:[{ingestion_port:mode==="other"?123:6514,parser_port:6801,tls:true,udp:false,addresses:["discard"]}],completeness:"unverified"}};
+     if(id==="alert.watcher.detail"){
+       assert.deepEqual(parameters,{id:"watcher-1"});
+       return {status:"OK",data:{id:"watcher-1",name:"Watcher",active:false,conf:"discard"}};
+     }
+     if(id==="alert.watcher.list")return {status:"OK",data:{items:[{id:"watcher-1",name:"Watcher",active:mode==="other"?0:false,recipients:["discard"]}],completeness:"unverified"}};
+     if(id==="query.saved.detail"){
+       assert.deepEqual(parameters,{id:"query-1"});
+       return {status:"OK",data:{id:mode==="other"?"other":"query-1",name:"Saved query",conditions:"discard"}};
+     }
+     if(id==="query.saved.list")return {status:"OK",data:{items:[{id:"query-1",name:"Saved query",conditions:"discard"}],completeness:"unverified"}};
+     if(id==="receiver.detail"){
+       assert.deepEqual(parameters,{id:row.id});
+       return mode==="missing"?{status:"NOT_OBSERVED"}:{status:"OK",data:{...row,id:mode==="other"?"other":row.id,receiver_conf:"discard"}};
+     }
+     assert.equal(id,"receiver.list");
+     if(mode==="lost")active=false;
+     return {status:"OK",data:{items:mode==="duplicate"?[row,row]:[{...row,receiver_conf:"discard"}],completeness:"unverified"}};
+   }
+ },"fixture");
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"OK",data:{items:[row],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.list"),{status:"OK",data:{items:[{id:"query-1",name:"Saved query"}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.list"),{status:"OK",data:{items:[{id:"watcher-1",name:"Watcher",active:false}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.detail",{id:"query-1"}),{status:"OK",data:{id:"query-1",name:"Saved query"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.detail",{id:"watcher-1"}),{status:"OK",data:{id:"watcher-1",name:"Watcher",active:false}});
+ assert.deepEqual(await p.inspectInventoryCandidate("ingestion.port.list"),{status:"OK",data:{items:[{ingestion_port:6514,parser_port:6801,tls:true,udp:false}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("storage.external.list"),{status:"OK",data:{items:[{name:"Storage",type:"s3",mode:"cs",disk_used_in_percent:12}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.dhcp_lease_period"),{status:"OK",data:{val_num:73}});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.notification.settings"),{status:"OK",data:{use_recipient:false,license_expired:true,dp_disk_space_usage:false,license_expiring:true,exceeds_license_limit:false}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.list"),{status:"OK",data:{items:[{_id:"filter-1",name:"Filter",context:"alerts"}],completeness:"unverified"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"filter-1"}),{status:"OK",data:{_id:"filter-1",name:"Filter",context:"alerts"}});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"unknown"}),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.readback",{id:"filter-1",ownerId:"other"}),{status:"INVALID_INPUT"});
+ const input={id:row.id};
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"OK",data:row});
+ mode="missing";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"NOT_OBSERVED"});
+ mode="other";assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",input),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.watcher.list"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("query.saved.detail",{id:"query-1"}),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("receiver.detail",{...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await p.inspectInventoryCandidate("ingestion.port.list"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("storage.external.list"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.dhcp_lease_period"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("system.notification.settings"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await p.inspectInventoryCandidate("alert.view_filter.list"),{status:"UPSTREAM_ERROR"});
+ mode="duplicate";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"UPSTREAM_ERROR"});
+ mode="lost";assert.deepEqual(await p.inspectInventoryCandidate("receiver.list"),{status:"AUTH_REQUIRED"});
+});
+
+test("private DHCP update snapshots input and rejects uncertain outcomes",async()=>{
+ const fingerprint="a".repeat(64);
+ let calls=0,active=true,mode="ok";
+ const native={
+   status:async()=>({authenticated:active}),
+   identityBinding:async(_expected,current)=>({authenticated:active,current_user_read:active,identity_match:active,...(current===null?{binding:fingerprint}:{})}),
+   updateDhcpLease:async(account,binding,input)=>{
+     calls++;
+     assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{expected:73,value:74});assert.ok(Object.isFrozen(input));
+     if(mode==="lost")active=false;
+     return {status:"OK",data:{val_num:mode==="wrong"?75:74,raw:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,updateDhcpLease:undefined},"fixture").updateDhcpLeaseCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture");
+ const input={expected:73,value:74};
+ assert.deepEqual(await p.updateDhcpLeaseCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=p.updateDhcpLeaseCandidate(input);input.value=90;
+ assert.deepEqual(await pending,{status:"OK",data:{val_num:74}});
+ mode="wrong";assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"OUTCOME_UNKNOWN"});
+ mode="lost";assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await p.updateDhcpLeaseCandidate({expected:73,value:74}),{status:"AUTH_REQUIRED"});
+ assert.equal(calls,3);
+});
+
+test("private saved-query rename validates the exact readback under the bound identity",async()=>{
+ const fingerprint="a".repeat(64);
+ let mode="ok",calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   renameSavedQuery:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{id:"q1",expected:"Before",name:"After"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:mode==="wrong"?"q2":"q1",name:"After",raw:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,renameSavedQuery:undefined},"fixture").renameSavedQueryCandidate,undefined);
+ const proof=bindNativeIdentity(native,"fixture"),input={id:"q1",expected:" Before ",name:" After "};
+ assert.deepEqual(await proof.renameSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=proof.renameSavedQueryCandidate(input);input.id="q2";
+ assert.deepEqual(await pending,{status:"OK",data:{id:"q1",name:"After"}});
+ mode="wrong";
+ assert.deepEqual(await proof.renameSavedQueryCandidate({...input,id:"q1"}),{status:"OUTCOME_UNKNOWN"});
+});
+
+test("private saved-query create returns only a verified ID and name",async()=>{
+ const fingerprint="a".repeat(64);
+ let calls=0,mode="ok";
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createSavedQuery:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{name:"Fixture query",event_type:"fixture_event"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:mode==="wrong"?"../q1":"q1",name:input.name,conditions:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,createSavedQuery:undefined},"fixture").createSavedQueryCandidate,undefined);
+ const proof=bindNativeIdentity(native,"fixture"),input={name:" Fixture query ",event_type:"fixture_event"};
+ assert.deepEqual(await proof.createSavedQueryCandidate({...input,cust_id:"other"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=proof.createSavedQueryCandidate(input);input.event_type="changed";
+ assert.deepEqual(await pending,{status:"OK",data:{id:"q1",name:"Fixture query"}});
+ mode="wrong";
+ assert.deepEqual(await proof.createSavedQueryCandidate({...input,event_type:"fixture_event"}),{status:"OUTCOME_UNKNOWN"});
+ assert.equal(calls,2);
+});
+
+test("private native writes cannot overlap preconditions on one binding",async()=>{
+ const fingerprint="a".repeat(64),input={name:"Fixture query",event_type:"fixture_event"};
+ let finish,notifyDispatched,calls=0,saved=false;
+ const dispatched=new Promise(resolve=>{notifyDispatched=resolve;});
+ const proof=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createSavedQuery:async()=>{
+     calls++;
+     if(saved)return {status:"CONFLICT"};
+     notifyDispatched();
+     await new Promise(resolve=>{finish=resolve;});
+     saved=true;
+     return {status:"OK",data:{id:"q1",name:input.name}};
+   }
+ },"fixture");
+ const first=proof.createSavedQueryCandidate(input);
+ await dispatched;
+ assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"WRITE_IN_PROGRESS"});
+ assert.equal(calls,1);
+ finish();assert.deepEqual(await first,{status:"OK",data:{id:"q1",name:input.name}});
+ assert.deepEqual(await proof.createSavedQueryCandidate(input),{status:"CONFLICT"});
+ assert.equal(calls,2);
+});
+
+test("private dashboard create validates the exact projected readback",async()=>{
+ const fingerprint="a".repeat(64),id="b".repeat(32);
+ let calls=0;
+ const proof=bindNativeIdentity({
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(op,_account,_binding,input)=>{
+     assert.equal(op,"dashboard.custom.detail");assert.deepEqual(input,{id});
+     return {status:"OK",data:{id,name:"Fixture dashboard",chart_count:1,layout:"v2",raw:"discard"}};
+   },
+   createDashboard:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{name:"Fixture dashboard"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id:calls===1?id:"elsewhere",name:input.name,acls:["discard"]}};
+   }
+ },"fixture");
+ assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard",acls:[]}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ assert.deepEqual(await proof.createDashboardCandidate({name:" Fixture dashboard "}),{status:"OK",data:{id,name:"Fixture dashboard"}});
+ assert.deepEqual(await proof.createDashboardCandidate({name:"Fixture dashboard"}),{status:"OUTCOME_UNKNOWN"});
+ assert.deepEqual(await proof.inspectInventoryCandidate("dashboard.custom.detail",{id}),{status:"OK",data:{id,name:"Fixture dashboard",chart_count:1,layout:"v2"}});
+});
+
+test("private dashboard chart move snapshots the requested placement and checks readback",async()=>{
+ const fingerprint="a".repeat(64);
+ const expected={col_start:0,col_end:2,row_start:0,row_end:2};
+ const placement={...expected,col_start:2,col_end:4};
+ let calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   moveDashboardChart:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{id:"d1",chart_id:"c1",expected,placement});
+     assert.ok(Object.isFrozen(input.placement));
+     return {status:"OK",data:{id:"d1",chart_id:"c1",placement:calls===1?input.placement:expected,acls:["discard"]}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,moveDashboardChart:undefined},"fixture").moveDashboardChartCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture"),input={id:"d1",chart_id:"c1",expected,placement:{...placement}};
+ assert.deepEqual(await p.moveDashboardChartCandidate({...input,placement:{...placement,col_end:2}}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const pending=p.moveDashboardChartCandidate(input);input.placement.col_end=9;
+ assert.deepEqual(await pending,{status:"OK",data:{id:"d1",chart_id:"c1",placement}});
+ assert.deepEqual(await p.moveDashboardChartCandidate({...input,placement}),{status:"OUTCOME_UNKNOWN"});
+});
+
+test("private text chart creation validates input and emits only verified metadata",async()=>{
+ const fingerprint="a".repeat(64),id="b".repeat(32);
+ let calls=0;
+ const native={
+   status:async()=>({authenticated:true}),
+   identityBinding:async(_expected,current)=>({authenticated:true,current_user_read:true,identity_match:true,...(current===null?{binding:fingerprint}:{})}),
+   createTextChart:async(account,binding,input)=>{
+     calls++;assert.equal(account,"fixture");assert.equal(binding,fingerprint);
+     assert.deepEqual(input,{title:"Fixture text",text:"Line one\nLine two"});assert.ok(Object.isFrozen(input));
+     return {status:"OK",data:{id,title:calls===1?input.title:"other",text:"discard"}};
+   }
+ };
+ assert.equal(bindNativeIdentity({...native,createTextChart:undefined},"fixture").createTextChartCandidate,undefined);
+ const p=bindNativeIdentity(native,"fixture"),input={title:"Fixture text",text:"Line one\nLine two"};
+ assert.deepEqual(await p.createTextChartCandidate({...input,text:"<b>markup</b>"}),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ assert.deepEqual(await p.createTextChartCandidate(input),{status:"OK",data:{id,title:input.title}});
+ assert.deepEqual(await p.createTextChartCandidate(input),{status:"OUTCOME_UNKNOWN"});
 });

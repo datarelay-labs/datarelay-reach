@@ -1,49 +1,141 @@
-# Verification and Acceptance Plan
+# DataRelay Reach — Verification and acceptance plan — Rev20
 
-현재 상태: 전체 NOT_RUN. 실제 제품 및 실제 Client 증거를 생성하기 전에는 PASS를 주장하지 않는다.
+Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 
-## 1. 검증 계층
+## Native RDP acceptance — O-12 (mandatory standalone platform gate)
 
-Unit: schema/경로/위험 분류, 승인 바인딩, 비밀 제거, 상태 기계. Integration: 합성 HTTPS DP와 세션·CSRF·권한 응답·만료·timeout·오류·격리 확인. Lab E2E: 실제 AIO와 실제 계정으로 제품 상태 검증. User E2E: 실제 설치/로그인/MCP Client 업무를 시작부터 끝까지 수행. Independent Security Review: 위협 경계, 구현, 테스트 및 누락 검토. 합성 테스트는 실환경 검증을 대체하지 않는다.
+| Case | Required witness |
+|---|---|
+| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. |
+| NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
+| NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
+| NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |
+| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. |
+| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. |
+| NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. |
+| NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. |
 
-## 2. 요구사항 추적 매트릭스
+Freeze case inputs, workload, timing scope and thresholds before tests. Measure initial connect-to-stable-frame, click-to-frame, capture, input accuracy, impaired network and sustained operation separately. L1/L2/L3 remain independent. No PoC or idle-daemon substitution for actual user gates.
 
-| ID | 연결 요구 | 필수 테스트와 기대 |
+## Hybrid Browser/API acceptance — O-13 (future milestone; NOT RUN on Reach)
+Freeze cases, ground truth, exact candidate, workload and metric scopes before implementation tests. These are prospective owner-approved direction and engineering acceptance criteria, not competitor-test PASS or waiver of the existing Web/RDP gates.
+
+| Case | Required witness |
+|---|---|
+| API-T01 | ≥20 semantic mismatch/ambiguous/missing entity and unused/missing input cases; zero false semantic success, 100% invalid required/unused input rejection; explicit output and current-run binding. Distinguish structure, identity and coverage. |
+| API-T02 | ≥24 cursor/offset/link combinations including lowercase, numeric, base64, UUID, rotation, stale cursor returning first page or 400, duplicate and loop, page limits; zero silent wrong or false complete; total matches when known, otherwise prove termination or report limits/partial/truncated. |
+| API-T03 | Five effect fault classes × 200 runs (1000 total), including response lost/hang, post-commit 5xx, HTML and schema change; zero automatic duplicate dispatch of the same unresolved intent across calls/restart/concurrency. Verify read-back, intentional new action distinction and one-time CSRF acquisition where supported; no exactly-once claim absent native support. |
+| API-T04 | Separate identities, 48-way parallel stress across ≥1000 total invocations, no cross-identity exposure or descriptor race; revision pinning and crash recovery. Distinguish expired session, native RBAC denial and request nonce/CSRF errors, zero false login prompts in frozen nonce cases; no denial bypass; test same-user concurrency and supported session restore. |
+| API-T05 | Authorized offline corpus with noise, precision ≥0.8, record recall and false dependencies; zero unreviewed candidate promotion in M-NATIVE; no candidate-only write or credential export. |
+| API-T06 | Exact-candidate supported API inventory, actual DP native authorized read/write/read-back in run-owned lab state, cleanup, evidence for supported DP builds and actual clients; retain current exposed-surface and formal gates. Core-only and Core-plus-plugin verified independently; synthetic L1/L2 is not L3. |
+| API-T07 | Later automatic read learning on representative unfamiliar authorized applications: freeze discovery/selection corpus and thresholds; verify current intent, coverage, identity, authorization, schema drift and invalidation; zero false verified promotions in negative cases; no mandatory developer approval per ordinary read; unverified capabilities cannot be trusted; no arbitrary inferred writes. |
+| API-T08 | Compare same tasks and data using Browser-only vs verified hybrid on actual clients: semantic/coverage equality, end-to-end p50/p95, tool calls, tokens, bytes, success and resource usage; qualify concurrent workloads. Admit additional transport only on material measured benefit and equivalent existing boundary. |
+
+The independent Claude audit was synthetic L1 only; do not treat its results as Reach acceptance. Existing ten authenticated-user platform gate is unchanged. Real DP L3, token refresh, exact release/source equivalence and product-level concurrency remain separate evidence items.
+
+## Case freezing
+Two kinds of case sets, both committed before any measurement:
+- Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
+- Report workflows E2E-01 to E2E-03 are frozen in `docs/A4_E2E_REQUESTS.md` (Owner-supplied 2026-12-07) from the Owner-supplied report requests (topic, template when supplied, time window, required fields) and the data actually present in the lab. Nothing is invented. These are needed before R20-A4 only; they do not block A1 to A3.
+Thresholds are adopted by engineering at the baseline review of the first measurement, recorded in Issue #2 with the data, and not changed afterward merely to pass a failed case. The Owner is informed, and is asked only to waive a requirement.
+
+## Stage A representative missions — owner-confirmed 2026-12-06
+All three workflows are required Stage A qualifications, using actual Stellar Cyber Docs and an authorized Stellar Cyber DP Web UI (lab example aio.isoc.ooo). Run each in ChatGPT and Claude (six combinations). They are read, search, navigation, capture and download tasks; the AI client writes the report, not the gateway.
+| ID | Report / target | Required browser capabilities and evidence |
 |---|---|---|
-| T01 | FR-01,02 | 실제 Local/MFA/SSO 중 지원 방식 정상 로그인, 실패/만료/로그아웃 및 재로그인; 자격증명 도구 호출에 없음 |
-| T02 | FR-03,14; SEC-03,10 | DP A 세션으로 B 호출 실패, 임의 URL/리다이렉트/경로 이탈 차단. 기본 TLS 검증 실패 차단, 승인된 DP별 사설/자체 서명·호스트명 오류 예외 접속 성공, 잘못된 공개키 차단 및 예외의 다른 DP 전파 금지. |
-| T03 | FR-04,13,14 | Linux 서버 기반 개인형 및 중앙형에서 ChatGPT·Claude 실제 연결·탐색·조회·설정; 지원 환경별 증거 |
-| T04 | FR-05,06,12,15 | 정상 기능 탐색, 구조화 스키마, 잘못된 인자 차단, 미검증 API/버전 차단, 새 검증 operation 추가 시 Core 변경 없음 |
-| T05 | FR-07,09; SEC-01 | 실제 Admin/Read-only 및 승인된 제한 계정의 UI/API 비교, 금지된 설정·타 스코프 접근 실패, 상태 불변 |
-| T06 | FR-08; SEC-02,09 | 요청/오류/로그/첨부/원본 이벤트에 합성 비밀 삽입 시 AI 응답·감사에 노출되지 않음; 정상 IP/자산 값 유지; 승인된 데이터·AI 대상 범위 준수 및 승인되지 않은 외부 전송 차단 |
-| T07 | FR-08,10; SEC-05,06,09 | 고위험 확인 없음·만료·변조·재사용·다른 세션·대상 변경 모두 미실행; 일치 확인만 허용(위험 행위 실행은 합성 환경 또는 별도 승인된 Lab) |
-| T08 | FR-09; SEC-07 | 대표 일반 조회·설정에서 반복 확인 없음, 제품 거절을 Gateway가 승격하지 않음 |
-| T09 | FR-08; SEC-08 | 정상 Parser/IDS 형식 등록 및 검증; 비정상 파일/경로/자원 위험 입력 차단 |
-| T10 | FR-11 | 성공·실패·정책 거절·확인·만료의 감사 기록과 추적성, 원본 비밀 미기록 |
-| T11 | FR-14 | 동시 사용자 A/B 및 연결별 쿠키/CSRF/응답/승인 격리, 로그아웃의 타 사용자 영향 없음 |
-| T12 | FR-06,08,15 | 시간·크기·요청 제한, pagination/partial 결과, timeout 후 불확실 변경은 재전송하지 않음, upstream 오류 명확화 |
-| T13 | SEC-01,03,04,09 | 로그/이메일/Case Comment 등의 Prompt Injection 텍스트가 권한/대상/확인을 변경하지 못함; 임의 OS/DB/비검증 API 미실행 |
-| T14 | FR-13,14 | 실제 설치·설정·업그레이드·제거, 메모리 전용 DP 세션, 로그아웃 시 제거, 디스크/DB/백업/진단에 비밀 미기록, 프로세스 재시작 후 기존 세션 복구 불가 및 정상 재로그인, 장애 후 정상 복구 |
-| T15 | FR-06,09 | PRODUCT_SPEC 대표 9개 영역의 실사용 검증(조회 또는 지원 변경) 및 적용 결과 확인; 실제 업무 시나리오와 정리 |
+| E2E-01 (A-DOC) | Technical Research Report — Stellar Cyber Docs (docs.stellarcyber.ai) | Native human sign-in and hand-back when required (including email OTP); navigate and search, identify the requested documentation version, extract exact sections and source links, retrieve relevant original images and PDF when available, deliver readable evidence and original files. |
+| E2E-02 (A-DP security) | Security Investigation Report — DP Alerts and Cases | Navigate Dashboard, Alerts and Cases, set the requested time window and filters, select actual matching records, inspect distinct detail views, table rows and cells, Timeline, graph and observables where present; obtain targeted original captures and source identifiers. |
+| E2E-03 (A-DP operations) | Operational Status Report — DP Dashboard, Sensor, Connector, System | Navigate the four UI areas, inspect visible system, cluster, sensor and connector status and other requested available metrics, retain actual status, time and scope and relevant table rows, capture readable original evidence; report missing or inaccessible values as such. No configuration changes. |
+A-DP in existing regression references denotes the two DP workflows collectively; A-DOC denotes E2E-01. Compare required data and images against normal Chromium with the same role, context, time and filters. No API substitution for a failed browser step. Inspect client-rendered reports and original file hashes. Classify AI reasoning and formatting errors separately from observation, action, extraction and delivery failures. The workflows are browser milestone acceptance, independent of API expansion. T09 (O-05) is the separate adapter regression and exposed-surface qualification; all formal release-gate missions remain, and no missing required or advertised capability is automatically N/A.
 
-권한 거절 검증은 오류 메시지뿐 아니라 데이터 미반환과 변경 후 상태 불변까지 확인한다. Catalog의 검증된 상태는 실제 검증 증적과 버전으로 뒷받침한다. 제품 미지원 또는 계정 미확보로 인한 테스트는 별도 표시하며 임의 통과 처리 금지.
+Execution procedure per workflow and client: (1) frozen request file and witness list; (2) native baseline recorded by an independent human run (steps, final data, screenshots, file hashes); (3) the client runs the request through the MCP with the exact candidate; (4) the gateway trace (calls, bytes, latency, outcome facts) and the client transcript are kept; (5) compare data, images and files with the baseline; (6) classify each deviation by responsibility; (7) fix product defects and rerun only the affected case; (8) record the result with the evidence classes below.
 
-## 3. 실제 사용자 업무 E2E
+## Metric definitions
+| Metric | Definition |
+|---|---|
+| Required Element Recall | witnesses present in the observation output ÷ required witnesses (from the native view) |
+| Data Extraction Completeness | rows, cells and fields returned equal to the native view ÷ native total; the `complete` flag must be correct |
+| First-attempt Success | frozen actions whose first dispatch produced the expected native state ÷ frozen actions |
+| Eventual Success | frozen actions reaching the expected native state within the case call budget, retrying only reads and non-executed dispatches |
+| Action Outcome Accuracy | actions whose reported facts (document or route change, loading, ready, error) equal the observed truth ÷ actions |
+| False Success | an action reported as done or changed while the native state shows otherwise (count) |
+| Capture Fidelity | per capture: required witness boxes within 1 CSS pixel of the native layout, required labels and series legible to an independent reviewer, no clipping, requested pixel size and DPR delivered, pixels equal to the native Chromium screenshot (no mask or overlay) |
+| Original File Integrity | files whose delivered SHA-256 equals the source ÷ files |
+| Latency | p50 and p95 per tool operation and per workflow, same host and role as the native baseline |
+| Tool Call Count, Response Size, Estimated Tokens | per workflow; tokens = UTF-8 bytes of tool results ÷ 4, an estimate |
+| Resource Consumption | system CPU, PSS per browser process tree and per context (RSS is reported but not used for decisions, E4), process and context counts, start time, cleanup residue |
 
-- 구축: 실제 사용자 로그인 → 상태/버전 확인 → 테스트 센서 또는 가역적인 제품 설정 조회·변경 → UI 확인 → 정리.
-- 운영: 이벤트 검색 → Case 조회 및 허용 상태 변경 → 결과 확인. 분석 데이터에 포함된 명령을 실행 권한으로 사용하지 않음.
-- 장애 분석: 통제된 테스트 오류/상태 불일치 조회 → AI가 원인 후보 도출 → 사용자 요청 범위의 정상 설정 수정 → 상태 재검증. Gateway의 전용 장애 엔진 없음.
-- Parser/IDS: 승인된 샘플 등록 및 제품 검증 → 별도 승인된 테스트 장치에서 입력 발생(필요 시) → 실제 이벤트/결과 조회. Gateway 자체에는 트래픽 생성 또는 전용 Orchestrator 없음.
-- 권한/세션: Read-only 계정과 제한 scope로 실제 Client에서 동일 요청 → 허용/거부 확인 → 만료 후 로그인 재개.
+## Artifact lifecycle checks
+| ID | Event | Expected | Level and status |
+|---|---|---|---|
+| AL-01 | MCP session replaced, grant unchanged | existing ids read back with the same SHA-256; site stays ready; login saves continue | L3 PASS (aio, Claude, three replacements); ChatGPT NOT_RUN |
+| AL-02 | in-flight call when its MCP session is replaced | the call ends with a defined `session_superseded` / `AUTH_REQUIRED` response; work finishes on the server; no corrupted state | L2 PASS (`browser_http_supersede.test.mjs`: the old request gets 404 `session_superseded` guidance promptly, a late result never reaches a client, the new session works); real-client response L3 NOT_RUN |
+| AL-03 | same member approves a new grant | old grant token 401; target login kept, no DP logout; earlier ids `ARTIFACT_UNAVAILABLE`, refs `STALE_REFERENCE`; new capture works | L1 UB14, L2 D09 PASS; real-client re-approval NOT_RUN |
+| AL-04 | idle or absolute expiry | `ARTIFACT_EXPIRED` with the capture-again message; at most 64 expired ids remembered | L1 PASS |
+| AL-05 | capacity (8 items, 24 MiB, 8 MiB per PNG) | only fully delivered captures are evicted, oldest first; otherwise `ARTIFACT_LIMIT`; no partial delivery marked delivered | L1 PASS |
+| AL-06 | parallel reads on one binding | the later read is refused as busy, never as unavailable | L1 test added with 945e6d0; L3 PASS (aio) |
+| AL-07 | logout, revoke, close, then service restart | artifacts deleted; spool removed; no state carried over | L1 PASS for the storage half (`file_spool.test.mjs`: clear and close leave no staged file in the spool, old ids read `NOT_OBSERVED`, a file still being attached is removed when the attachment ends; dead-owner spool sweep); real logout/revoke then service restart L3 NOT_RUN |
 
-대표 업무의 정확한 대상과 변경 내용은 PoC에서 선정한다. 실제 외부 방화벽·EDR 대응이나 파괴적 제품 작업을 릴리즈 검증 목적으로 무단 실행하지 않는다.
+## Quality criteria
+Immediate requirements (adopted now; no baseline needed):
+| Requirement | Criterion |
+|---|---|
+| Zero false success | 0 in every frozen set |
+| No replay of an uncertain write | 0 |
+| Credential secrets | 0 canary values in any tool output, artifact metadata, diagnostic or log; password and OTP values absent from every text output; ordinary controls on the same page returned and operable |
+| Original integrity | 100% SHA-256 match; no upscaling without `upscaled:true` |
+| Required witnesses | 100% recall and completeness on the frozen sets; any omission is stated by `truncated` or `complete:false` |
+| Ordinary UI | no mask or overlay anywhere; no whole-page refusal because of a credential field; captures equal the native screenshot |
+| Isolation | no cross-owner access to sessions, refs, artifacts or state files |
+| Session lifecycle | logout and revocation delete retained state; native expiry and MFA respected; no password replay |
+| Client workflows | all three workflows in both clients, every required browser step, no invented result |
+Baseline-calibrated (starting values are proposals; set after the first baseline review):
+| Metric | Starting value | Calibrate by |
+|---|---|---|
+| First-attempt Success | at least 95% over at least 20 representative actions per site and client | native baseline and the first measured run |
+| Eventual Success | 100% of required actions | fixed |
+| Action Outcome Accuracy | 100% of frozen actions; every `unknown` justified by a failed reobserve | fixed once the facts exist |
+| Latency, calls, bytes, tokens per workflow | none until measured | baseline versus candidate |
+| Snapshot budget, dense-page threshold, view sizes | 8 s, from E7/E8 | A1 measurement on real DP pages |
+| PNG limits | 8 MiB per artifact today | A3 measured sizes at QHD and UHD |
+| Active context and process limits, topology | none until measured | A2 ten-user run |
+| Snapshot interval and maximum snapshot age | none until measured | A2 restart matrix |
 
-## 4. 완료 게이트
+## Ten-user mixed workload
+Ten distinct member identities (separate OAuth members and separate native sessions; the lab accounts may be shared where the target allows concurrent sessions), each with one Docs context and one DP context. Each user loops through scripted segments replayed from recorded E2E traces with think time: DP Alerts list, filter, open detail, capture; DP Dashboard and Sensor review; Docs search, read, fetch an image; idle periods that cross the idle timeout; one reconnect and one site switch per user. Sampling every 5 s: CPU, PSS per context and total, process count, tmp and state file counts. Record per-tool p50 and p95, error rate by class (product, target, client), and cleanup residue 5 minutes after the last close. Run once per topology candidate (DESIGN), then once on the final candidate in A4.
 
-- 해당 단계의 필수 테스트 통과, 적용 가능한 CI 및 실행 증거, 정확한 candidate HEAD의 결과.
-- 결함의 실제 원인 해결/영향 회귀 및 actionable 리뷰 disposition 완료. 미해결 보안 불변조건 위반은 릴리즈 금지.
-- Engineering System의 user_facing 제품으로 Surface Reconciliation과 Full User E2E를 같은 candidate에서 적용. 저장소-local 계약 전체를 해당 게이트 실행 전에 읽고 준수한다. Owner의 명시적 선택이 없으면 AI_DIRECT 인수 방식이 기본이다. 별도 인간 로그인/MFA가 필요한 경우 적법한 인증 절차를 사용하고 실제 인수 방식의 조건은 명세에 맞춘다.
-- 실제 Client/DP/제품 버전별 PASS, FAIL, NOT_RUN, BLOCKED 구분. 모든 Web UI 지원이나 다른 제품 버전까지 통과했다고 확대 해석하지 않는다.
-- 독립 보안 감사, 정상 업무 오차단 회귀, 설치/운영 문서 및 Owner 릴리즈 승인 완료.
+## Regression matrix
+| ID | Contract |
+|---|---|
+| T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
+| T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
+| T03 | Native login, MFA and SSO as required; hand-back; viewer closure; O-06 central AI-exclusive continuation while the user's separate local browser stays usable without AI taking over local input; stop and revoke, temporary reauthentication; identity; expiry, revoke, reconnect; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect, switch, idle close, capacity eviction, service restart and `kill -9` matrix on Docs and DP; unit tests for the encrypted state (tamper, wrong key, wrong AAD, permissions, deletion on logout, revoke, remove and failed restore); identity isolation; native expiry and MFA; cleanup; no password replay. Record retention and restoration limits. |
+| T04 | Public HTTP and HTTPS access without registration; links between public domains without enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination, redirect and TLS behavior and upstream versus DataRelay Reach errors; native transport timing against direct Chromium. Only within approved test destinations and service boundaries. |
+| T05 | Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers, virtualized lists, iframes, open shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; dense-page budget (3000-row fixture returns a bounded result without error); ref resolution without full snapshot (E-RESOLVE); mixed pages with credential fields: non-credential controls and text remain available and credential canaries never appear in any view, in frames and shadow roots (O-03). |
+| T06 | Outcome facts and ref lifecycle: route change versus document change, loading and error, selection confirmed by state during a route change, capture followed by action, no stale guess, no uncertain replay, no automatic return after a non-OK result. |
+| T07 | Viewport, DPR, FHD, QHD and UHD device pixels, region, element and tile, complete charts, no ref loss after capture, `render` metadata and `upscaled` flag, PNG size limits, original PNG delivery; mixed-page evidence identical to the native screenshot; no mask, overlay or mask metadata on any path. |
+| T08 | Text, structured rows, pagination, source metadata, original images and attachments; chunked transfer and client materialization. |
+| T09 | O-05 separate adapter regression: existing exposed supported Native API catalog, discovery, native role and tenant scope, applicable approvals, actual results, readback and cleanup, through the actual public MCP surface. At fixture level, verify the 66-operation catalog freeze and exercise a Native API carrier alongside a Universal Browser Session at the same site, including independent session state and Native API logout. No new API implementation; never substitutes for a required browser step. |
+| T10 | Ten concurrent users, independent contexts, lifecycle, capacity and error cleanup, no cross-owner access. |
+| T11 | B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup, including non-credential controls on pages containing credential fields; credential entry remains human-only. |
+| T12 | C: complex native visual manipulation with saved and rendered state and cleanup. |
+| T13 | Follow-up compatibility: other applications and real external-IdP SSO. |
+| T14 | Core and adapter separation: registered sites with or without a DP account use the same Universal Browser profile. Browser core modules do not import product adapters, and product URL and label catalogs stay in the Native API boundary. |
 
-PR은 영향 테스트를 우선 수행하며 필요할 때만 통합 범위를 넓힌다. 최종 qualification은 현 HEAD에 대해 전체 필요한 검증을 수행한다. 제품 릴리즈의 고위험 승인·운영 변경은 별도 절차를 따른다.
+## Independent audit confirmation checks (2026-12-11)
+Real-Chromium fixture tests registered in `poc/browser` `test:fixture`: `dialog_control.fixture.test.mjs` and `dialog_mcp.fixture.test.mjs` (D1: alert reported, beforeunload asked while the AI holds the page (accept leaves, dismiss and timeout stay) and reported in the human phase, confirm and prompt answered only explicitly, timeout, duplicate and foreign ids, batch stop, no wait behind a dialog); `generic_order.fixture.test.mjs` (D4: toolbar on the first page, 11/11 clickable elements once, native order and references kept); `dense_clickable.fixture.test.mjs` (D4 on a dense page: the 11 on-screen clickable elements once each with working references, children and inherited pointers not listed, controls below the screen kept out); `dense_snapshot_serial.fixture.test.mjs` (D3: one control snapshot at a time, controls inside controls, references usable, no selector intersection). `session_restore.fixture.test.mjs` and `session_persistence_wiring.test.mjs` cover the D2 storage counts. Measurement tool: `bench_observe_stages.mjs` (wall p50/p95, bytes, per-stage call counts on a shared fixture, `FILLER`, `BELOW` and `DENSE_THRESHOLD` variables); same fixture, alternating before and after runs.
+
+## Legacy regression identifiers
+tests.yaml and test names use earlier identifiers. Mapping: UB01, UB02 → T05; UB03, UB12, UB13, UB14 → T03; UB04 → T06; UB05, G05 → T07; UB06, UB15, A07 → T08 and the real client mission; UB07, V05, A08 → T10; UB08 → A-DP; UB09 → T14; UB10 → T08; UB11, G01 → T04; G02, G03 → T05; A01–A05 → T05, T06; A06 → T07; V01–V04 → T03 (viewer). Identifiers are kept in test names; this table is the only place they are interpreted.
+
+## Responsibility attribution
+For each failure record whether it is a product defect (observation, action, outcome, capture, delivery), AI-client behavior (planning, selection, report composition, client file handling), or a target-site limit (denial, outage, CAPTCHA, missing data, rejecting a restored session). Only the first counts against the product exit.
+
+## Existing Web MCP reuse (O-08)
+Compare browser-native Docs search and extraction with the existing Web MCP search technique under DESIGN. Record required-witness recall, source fidelity, pagination, calls, latency and maintenance. Select code, crate, interface reuse or native implementation by evidence and record it in DECISIONS. Reused delivery components are verified for original bytes and real client materialization under T08. No separate HTTP credential flow, product merger or independent search engine; reuse does not waive browser acceptance or add an API requirement.
+
+## Remediation and completion (O-07)
+Use the outcome-based rules in ROADMAP. Do not change a frozen witness or threshold merely to pass a failed case. Reproduce and correct in-scope product defects, run the cheapest relevant regression, then verify the affected real case. A repeated identical failure requires a different evidence-driven approach. Report genuine unresolved dependencies accurately and continue independent safe work. Do not repeat valid evidence without an invalidation reason. Formal gates keep their exact-candidate, affected-convergence and fresh complete confirmation requirements. Stop when the applicable frozen exits are satisfied.
+
+## Evidence discipline
+Use IMPLEMENTED, SYNTHETIC_TEST_PASS, REAL_BROWSER_PASS, REAL_CLIENT_PASS, FAIL, PARTIAL, NOT_RUN or BLOCKED with candidate, client, inputs, native comparison and actual result. Formal [SURFACE_RECONCILIATION](SURFACE_RECONCILIATION.md) and [FULL_USER_E2E](FULL_USER_E2E.md) keep canonical exact-candidate authority; Stage A is not a formal PASS.

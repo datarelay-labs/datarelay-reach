@@ -1,16 +1,63 @@
 // Shared deployment candidate: operator-owned, secret-free configuration.
 // No authentication fallback, product endpoint, public bind or dynamic code.
+import {isAbsolute,join} from "node:path";
+import {openSessionPersistence} from "../mcp/browser_mcp_server.mjs";
+import {createGrantStore} from "../mcp/oauth_grant_store.mjs";
 import {createServer} from "node:net";
-import {open,constants} from "node:fs/promises";
+import {access,open,statfs,constants} from "node:fs/promises";
+import {createRequire} from "node:module";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import {createRedirectPolicy} from "../mcp/redirect_policy.mjs";
 import {checkRustExecution} from "./native_execution.mjs";
 import {openNativeRuntime} from "./runtime_service.mjs";
+import {openPlaywrightRuntime} from "./playwright_controller.mjs";
+const run=promisify(execFile);
+const browserRequire=createRequire(new URL("../browser/package.json",import.meta.url));
 const fields=["version","mode","resource","redirects","port","maxSessions"];
 const MAX_BYTES=8192;
-function invalid(){const e=Error("Invalid deployment configuration");e.code="INVALID_DEPLOYMENT_CONFIG";return e;}
+function invalid(configKey){
+ const e=Error(configKey?"Invalid deployment configuration: "+configKey:"Invalid deployment configuration");
+ e.code="INVALID_DEPLOYMENT_CONFIG";
+ if(configKey)e.configKey=configKey;
+ return e;
+}
+function browserSetting(value,key,field){
+ try{
+   if(typeof value!=="string"||!value)throw invalid(key);
+   if(field==="locale")return Intl.getCanonicalLocales(value)[0];
+   if(/^[+-]/u.test(value))throw invalid(key);
+   new Intl.DateTimeFormat(undefined,{timeZone:value});
+   return value;
+ }catch{throw invalid(key);}
+}
+function parseBrowserSettings(raw){
+ const browserTimezoneId=Object.hasOwn(raw,"browserTimezoneId")?
+   browserSetting(raw.browserTimezoneId,"browserTimezoneId","timezoneId"):"Asia/Seoul";
+ const locale=Object.hasOwn(raw,"browserLocale")?{browserLocale:browserSetting(raw.browserLocale,"browserLocale","locale")}:{};
+ const members=Object.hasOwn(raw,"memberBrowserSettings")?raw.memberBrowserSettings:{};
+ if(!members||Object.getPrototypeOf(members)!==Object.prototype)throw invalid("memberBrowserSettings");
+ const memberBrowserSettings=Object.freeze(Object.fromEntries(Object.entries(members).map(([member,settings])=>{
+   if(!settings||Object.getPrototypeOf(settings)!==Object.prototype||
+      Object.keys(settings).some(key=>!["timezoneId","locale"].includes(key)))throw invalid("memberBrowserSettings");
+   return [member,Object.freeze(Object.fromEntries(Object.entries(settings).map(([key,value])=>
+     [key,browserSetting(value,"memberBrowserSettings."+key,key)])))];
+ })));
+ return {browserTimezoneId,...locale,memberBrowserSettings};
+}
+export function resolveMemberBrowserSettings(config,member){
+ const override=typeof member==="string"&&Object.hasOwn(config.memberBrowserSettings,member)?config.memberBrowserSettings[member]:{};
+ const locale=override.locale??config.browserLocale;
+ return {timezoneId:override.timezoneId??config.browserTimezoneId,...(locale===undefined?{}:{locale})};
+}
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>k!=="rustProfile"&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
- if((Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(["idleTtlMs","memberIdleTtlMs","siteIdleTtlMs"].some(key=>Object.hasOwn(raw,key)&&
+    (!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>2147483647))||
+    (Object.hasOwn(raw,"maxConnectionsPerMember")&&(!Number.isSafeInteger(raw.maxConnectionsPerMember)||raw.maxConnectionsPerMember<1||raw.maxConnectionsPerMember>20))||
+    (Object.hasOwn(raw,"maxActiveSitesPerService")&&(!Number.isSafeInteger(raw.maxActiveSitesPerService)||raw.maxActiveSitesPerService<1))||
+    (["maxSitesPerConnection","maxActiveSitesPerConnection"].some(key=>Object.hasOwn(raw,key)&&(!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>20)))||
+    (Object.hasOwn(raw,"rustProfile")&&!["debug","release"].includes(raw.rustProfile))||raw.version!==1||!["personal","central"].includes(raw.mode)||typeof raw.resource!=="string"||raw.resource.length>2048||
     !Number.isSafeInteger(raw.port)||raw.port<1024||raw.port>65535||
     !Number.isSafeInteger(raw.maxSessions)||raw.maxSessions<1||raw.maxSessions>20||
     (raw.mode==="personal"&&raw.maxSessions!==1))throw invalid();
@@ -19,7 +66,27 @@ export function validateDeploymentConfig(raw){
    if(u.href!==raw.resource||u.protocol!=="https:"||u.username||u.password||u.search||u.hash||/[?#]/u.test(raw.resource)||u.pathname!=="/mcp")throw invalid();
    createRedirectPolicy(raw.redirects);
  }catch{throw invalid();}
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{})});
+ const state=Object.hasOwn(raw,"sessionState")?raw.sessionState:{};
+ if(!state||Object.getPrototypeOf(state)!==Object.prototype||
+    Object.keys(state).some(key=>!["enabled","directory","maxAgeMs","periodicMs"].includes(key)))throw invalid();
+ const {enabled=false,directory,maxAgeMs=24*60*60*1000,periodicMs=60000}=state;
+ if(typeof enabled!=="boolean"||
+    (directory!==undefined&&(typeof directory!=="string"||!isAbsolute(directory)||/[\x00-\x1f\x7f]/u.test(directory)))||
+    ![maxAgeMs,periodicMs].every(ms=>Number.isSafeInteger(ms)&&ms>0&&ms<=2147483647))throw invalid();
+ // OAuth grants kept across a restart: off unless asked for, and only where there are members to keep them for.
+ const grants=Object.hasOwn(raw,"oauthGrants")?raw.oauthGrants:{};
+ if(!grants||Object.getPrototypeOf(grants)!==Object.prototype||Object.keys(grants).some(key=>!["enabled","directory"].includes(key)))throw invalid();
+ const {enabled:grantsEnabled=false,directory:grantsDirectory}=grants;
+ if(typeof grantsEnabled!=="boolean"||(grantsEnabled&&raw.mode!=="central")||
+    (grantsDirectory!==undefined&&(typeof grantsDirectory!=="string"||!isAbsolute(grantsDirectory)||/[\x00-\x1f\x7f]/u.test(grantsDirectory))))throw invalid();
+ const siteIdleTtlMs=raw.siteIdleTtlMs??raw.idleTtlMs;
+ const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
+ const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+   ...(Object.hasOwn(raw,"memberIdleTtlMs")?{memberIdleTtlMs:raw.memberIdleTtlMs}:{}),
+   ...(siteIdleTtlMs===undefined?{}:{siteIdleTtlMs}),
+   ...(Object.hasOwn(raw,"maxConnectionsPerMember")?{maxConnectionsPerMember:raw.maxConnectionsPerMember}:{}),
+   ...Object.fromEntries(["maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService"].filter(key=>Object.hasOwn(raw,key)).map(key=>[key,raw[key]]))});
 }
 export async function readDeploymentConfig(path){
  let file;
@@ -32,7 +99,7 @@ export async function readDeploymentConfig(path){
    while(size<buf.length){const {bytesRead}=await file.read(buf,size,buf.length-size,null);if(!bytesRead)break;size+=bytesRead;}
    if(size>MAX_BYTES)throw invalid();
    return validateDeploymentConfig(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,size))));
- }catch{throw invalid();}finally{await file?.close();}
+ }catch(error){throw error?.code==="INVALID_DEPLOYMENT_CONFIG"?error:invalid();}finally{await file?.close();}
 }
 async function checkPort(port){
  const server=createServer(socket=>socket.destroy());
@@ -54,4 +121,51 @@ export async function openConfiguredNativeRuntime(raw,{controller,onDiagnostic}=
  // The configured user-facing deployment uses the existing browser-only
  // connection consent. It never substitutes for the trusted native controller.
  return openNativeRuntime({resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,controller,onDiagnostic,rustProfile:c.rustProfile,browserConsent:true});
+}
+
+
+export async function playwrightDeploymentPreflight(raw){
+ const base=await deploymentPreflight(raw);
+ const [browser,tmpfs,openssl]=await Promise.all([
+   Promise.resolve().then(async()=>{
+     if(browserRequire("playwright/package.json").version!=="1.63.0")return false;
+     const browser=browserRequire("playwright").chromium;
+     await access(browser.executablePath(),constants.X_OK);
+     return true;
+   }).catch(()=>false),
+   statfs("/dev/shm").then(stat=>stat.type===0x01021994,()=>false),
+   run("openssl",["version"],{timeout:5000,maxBuffer:4096}).then(()=>true,()=>false)
+ ]);
+ return Object.freeze({...base,playwright_ready:browser,memory_profile_available:tmpfs,openssl_available:openssl,
+   prerequisites_ready:base.prerequisites_ready&&browser&&tmpfs&&openssl});
+}
+
+export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs,browserSettingsForMember}={}){
+ const c=validateDeploymentConfig(raw);
+ const parent=process.env.STATE_DIRECTORY||ownerChannel?.registryDirectory;
+ const persistence=c.sessionState.enabled?await openSessionPersistence({
+   ...c.sessionState,directory:c.sessionState.directory??(parent?join(parent,"session-state"):undefined),
+   registry:ownerChannel?.registry,memberIds:ownerChannel?.memberIds,onDiagnostic
+ }):null;
+ // Kept OAuth grants: a store that cannot be opened, or a channel that cannot vouch for a member, stops the start.
+ let grantStore=null;
+ if(c.oauthGrants.enabled){
+   const root=c.oauthGrants.directory??(parent?join(parent,"oauth"):undefined);
+   try{
+     if(typeof ownerChannel?.memberFingerprint!=="function")throw invalid();
+     grantStore=await createGrantStore({directory:root});
+   }catch{await persistence?.close?.();const e=Error("Invalid OAuth grant storage configuration");e.code="INVALID_OAUTH_GRANT_CONFIG";throw e;}
+ }
+ ownerChannel?.attachSessionPersistence?.(persistence);
+ return openPlaywrightRuntime({sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
+   // Site consent is exposed only by the central member channel.
+   ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
+     idleTtlMs:c.siteIdleTtlMs??ownerChannel?.idleTtlMs,
+     browserSettingsForMember:browserSettingsForMember??(member=>resolveMemberBrowserSettings(c,member))},
+   maxConnectionsPerMember:c.maxConnectionsPerMember,maxSitesPerConnection:c.maxSitesPerConnection,maxActiveSitesPerConnection:c.maxActiveSitesPerConnection,maxActiveSitesPerService:c.maxActiveSitesPerService,
+   onDiagnostic,browserOperationTimeoutMs,rustProfile:c.rustProfile,browserConsent:true,
+   // Human login plus MFA needs minutes; leave 30 s of the 5-minute approval for post-login verification.
+   approvalTimeoutMs:300000,nativeLoginWaitMs:Math.min(ownerChannel?.loginTtlMs??30000,270000),
+   // The pre-approval member sign-in window follows the human login window, never the 120 s approval click.
+   consentResumeTtlMs:Math.min(Math.max(ownerChannel?.loginTtlMs??600000,120000),900000)});
 }

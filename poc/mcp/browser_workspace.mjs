@@ -1,0 +1,765 @@
+import {createHash,randomUUID} from "node:crypto";
+import {bindingReadiness} from "./native_login_ready.mjs";
+import {storedSessionExpiry} from "../browser/session_state.mjs";
+import {canonicalSiteOrigin} from "./dp_target.mjs";
+
+export const memberConnectionProfile="member-only";
+const upstreamEnd=reason=>reason==="UPSTREAM_EXPIRED"||reason==="UPSTREAM_SIGNED_OUT";
+export const nativeSiteEndState=reason=>reason==="expired"||upstreamEnd(reason)?"closed_expired":reason==="idle"?"closed_idle":reason==="revoked"?"closed_revoked":"closed_error";
+
+// The gateway retains this registry across trusted replacement grants.
+export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,waitCleanup=cleanup=>cleanup,closedTtlMs=300000,siteLifecycle=false,registry=null,sessionPersistence=null,onDiagnostic=sessionPersistence?.onDiagnostic,siteOwners=new Map(),siteCapacity=null,prepareRegistered=null,preparePublic=null,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
+ const sites=new Map(),retired=new Map(),expired=new Set(),loginReasons=new Map();
+ let activating=Promise.resolve(),usage=0;
+ const activity=()=>siteCapacity?++siteCapacity.usage:++usage;
+ let suspended=false,adopting=false,epoch=0;
+ let closed=false,qualified=false,publicSite;
+ const store=registry&&sessionPersistence?.store;
+ const identity=site=>({member,siteId:site.id,origin:site.profile.origin});
+ const siteKey=id=>JSON.stringify([member,id]);
+ function claimSite(site){
+   if(!registry||!site.profile?.site_id)return true;
+   const key=siteKey(site.id);
+   if(siteOwners.has(key))return false;
+   site.claim={member,
+     evictable:()=>site.phase==="ai"&&!site.evicting&&!site.operations.size,
+     lastUsed:()=>site.lastUsed,
+     evict:()=>evictSite(site),
+     close:reason=>closeSite(site,reason),handoff:async()=>{
+     if(site.phase!=="ai")return site.cleanup?{clean:await site.cleanup}:null;
+     // If disk persistence is disabled, carry the snapshot only through this handoff.
+     const transfer=store?null:{state:null};
+     const clean=await closeSite(site,"closed_by_request",null,transfer);
+     return {clean,state:site.discardState?null:transfer?.state};
+   }};
+   siteOwners.set(key,site.claim);
+   return true;
+ }
+ function capacityPeers(){
+   if(!siteCapacity)return null;
+   const all=[...siteOwners.values()];
+   const own=all.filter(claim=>claim.member===member);
+   return own.length>=capacity?own:all.length>=siteCapacity.limit?all:null;
+ }
+ async function evictSite(site){
+   if(site.phase!=="ai"||site.evicting||site.operations.size)return false;
+   site.evicting=true;
+   try{
+     if(site.profile?.site_id){
+       if(!store&&siteCapacity)return false;
+       if(store&&!await snapshot(site,"close"))return false;
+     }
+     return site.phase==="ai"&&await waitCleanup(closeSite(site,"closed_idle","capacity"));
+   }finally{site.evicting=false;}
+ }
+ async function makeSiteRoom(peers){
+   const victim=peers.filter(claim=>claim.evictable()).sort((a,b)=>a.lastUsed()-b.lastUsed())[0];
+   return victim?await victim.evict():false;
+ }
+ const registeredSiteMatches=site=>site.profile?.site_id===site.id&&
+   registry?.select(member,site.id).site?.origin===site.profile.origin&&!registry.changing(member,site.id);
+ const registeredSite=site=>store&&registeredSiteMatches(site);
+ function note(site,outcome,reason){
+   try{onDiagnostic?.({kind:"session_state",outcome,site_id:site.id,...(reason?{reason}:{})});}catch{}
+ }
+ // What a stored sign-in looks like, as counts only (never a name or a value). A failed restore deletes the state, so this is the
+ // only record left of what was saved and loaded.
+ function noteShape(site,phase,state,extra){
+   try{
+     const cookies=Array.isArray(state?.cookies)?state.cookies:[];
+     const nowSeconds=Math.floor(now()/1000);
+     const lifetimes=cookies.filter(cookie=>Number.isFinite(cookie?.expires)&&cookie.expires>0).map(cookie=>Math.round(cookie.expires-nowSeconds));
+     const count=test=>cookies.filter(test).length;
+     const origins=Array.isArray(state?.origins)?state.origins:[];
+     sessionPersistence.onDiagnostic?.({kind:"session_state_shape",phase,site_id:site.id,...extra,
+       cookies:cookies.length,session_only:cookies.length-lifetimes.length,persistent:lifetimes.length,
+       http_only:count(cookie=>cookie?.httpOnly===true),secure:count(cookie=>cookie?.secure===true),
+       same_site_none:count(cookie=>cookie?.sameSite==="None"),same_site_lax:count(cookie=>cookie?.sameSite==="Lax"),
+       same_site_strict:count(cookie=>cookie?.sameSite==="Strict"),
+       ...(lifetimes.length?{earliest_expiry_s:Math.min(...lifetimes)}:{}),
+       origins:origins.length,local_storage_keys:origins.reduce((total,entry)=>total+(Array.isArray(entry?.localStorage)?entry.localStorage.length:0),0)});
+   }catch{}
+ }
+ function snapshot(site,trigger,binding){
+   if(!store||!site.profile?.site_id)return Promise.resolve(false);
+   const generation=site.generation;
+   const eligible=()=>!site.discardState&&!site.authRequired&&site.generation===generation&&
+     (site.phase==="ai"||trigger==="close"&&site.phase==="closing")&&registeredSite(site)&&!registry.changing(member,site.id);
+   const task=(site.snapshot??Promise.resolve()).then(async()=>{
+     if(!eligible())return false;
+     const handle=binding??await site.binding;
+     const state=await handle?.captureState?.();
+     if(!state||!eligible())return false;
+     // An application can refresh what it keeps in local storage without touching its cookies, so both parts decide whether a
+     // periodic save has anything new to write; comparing the cookies alone silently kept the older stored data. The native
+     // expiry below stays out of the comparison only because it is decided once per session and never extended; if it ever
+     // becomes extendable it has to join the comparison, or a periodic save would keep a stored expiry that has moved on.
+     const digest=createHash("sha256").update(JSON.stringify([state.cookies,state.origins,state.upstreamExpiresAt])).digest("hex");
+     if(trigger==="periodic"&&digest===site.digest)return false;
+     const nativeExpiresAt=handle.sessionExpiresAt?.();
+     if([nativeExpiresAt,state.upstreamExpiresAt].some(end=>Number.isFinite(end)&&end<=now()))return false;
+     await store.save({...identity(site),state:{...state,nativeExpiresAt}});
+     site.digest=digest;
+     if(trigger!=="periodic"){
+       note(site,trigger==="idle"?"SAVED_IDLE":trigger==="handback"?"SAVED_HANDBACK":"SAVED_CLOSE");
+       // Read after the save so that it can never hold the save back. A reading that fails adds nothing.
+       let usage=null;
+       try{usage=await handle.storageUsage?.();}catch{}
+       const counts=Object.fromEntries(["session_storage_keys","indexeddb_databases","indexeddb_records"]
+         .filter(key=>Number.isSafeInteger(usage?.[key])&&usage[key]>=0).map(key=>[key,usage[key]]));
+       noteShape(site,"saved",state,{trigger,...counts});
+     }
+     return true;
+   }).catch(()=>{note(site,"SAVE_FAILED");return false;});
+   site.snapshot=task;
+   return task;
+ }
+ async function markReady(site){
+   site.phase="ai";
+   site.handoff=false;
+   site.authRequired=false;
+   expired.delete(site.id);
+   loginReasons.delete(site.id);
+   if(!store||!site.profile?.site_id)return;
+   await snapshot(site,"handback");
+   if(site.phase!=="ai"||site.periodic)return;
+   site.periodic=setInterval(()=>{if(!site.snapshotPending){
+     site.snapshotPending=true;
+     void snapshot(site,"periodic").finally(()=>{site.snapshotPending=false;});
+   }},sessionPersistence.periodicMs);
+   site.periodic.unref();
+ }
+ async function loadSnapshot(site){
+   if(!registeredSite(site)||expired.has(site.id)||site.skipRestore)return null;
+   try{
+     let reason;
+     const result=await store.load({...identity(site),maxAgeMs:sessionPersistence.maxAgeMs,report:value=>{reason=value;}});
+     const expiry=result&&(Number.isFinite(result.state.nativeExpiresAt)&&result.state.nativeExpiresAt<=now()?
+       "NATIVE_EXPIRED":storedSessionExpiry(result.state,result.savedAt,now(),sessionPersistence.maxAgeMs));
+     if(expiry){
+       await store.remove(identity(site));
+       site.loginReason=expiry;
+       note(site,"NO_STATE",site.loginReason);
+       return null;
+     }
+     if(result?.state){
+       note(site,"LOADED");
+       noteShape(site,"loaded",result.state,{age_s:Math.max(0,Math.round((now()-result.savedAt)/1000)),
+         ...(Number.isSafeInteger(result.expiredCookiesDropped)?{expired_cookies_dropped:result.expiredCookiesDropped}:{})});
+     }else{
+       site.loginReason=reason??"ABSENT";
+       note(site,"NO_STATE",site.loginReason);
+     }
+     return result?.state??null;
+   }catch{site.loginReason="LOAD_FAILED";note(site,"LOAD_FAILED");return null;}
+ }
+ function bindingOptions(site,restoreState){
+   if(!site.profile?.site_id)return {};
+   return {
+     ...(store?{beforeIdleClose:binding=>snapshot(site,"idle",binding)}:{}),
+     ...(restoreState?{restoreState,onRestoreResult:async({outcome,reason})=>{
+       if(site.phase==="closing"||site.phase==="closed")return;
+       if(outcome==="RESTORED"){site.restored=true;note(site,"RESTORED");return;}
+       note(site,"RESTORE_FAILED",reason);
+       loginReasons.set(site.id,reason??"RESTORE_FAILED");
+       site.authRequired=true;
+       expired.add(site.id);
+       try{await store?.remove(identity(site));}
+       catch{note(site,"DELETE_FAILED");throw Error("Session state deletion failed");}
+     }}:{})
+   };
+ }
+ async function discard(site){
+   site.discardState=true;
+   await site.snapshot;
+   if(!store)return true;
+   try{await store.remove({member,siteId:site.id});return true;}
+   catch{note(site,"DELETE_FAILED");return false;}
+ }
+ function insert(profile,phase,binding,dispose){
+   const site={id:profile?.site_id??randomUUID(),profile,phase,binding,dispose,generation:0,lastUsed:activity(),operations:new Set(),pages:new Map(),controller:new AbortController()};
+   // Bindings without a native registry retain the original single-page route.
+   if(phase!=="pending")site.pages.set(randomUUID(),null);
+   sites.set(site.id,site);
+   if(binding)Promise.resolve(binding).then(value=>{
+     site.browserSettings=value?.browserSettings;
+     site.listPages=value?.listPages;
+     site.recoverablePages=value?.recoverablePages;
+     if(site.phase==="ai")void markReady(site);
+   },()=>{});
+   return site;
+ }
+ const status=site=>({site_id:site.id,origin:site.profile?.origin??null,phase:site.phase,
+   state:site.phase==="ai"?"ready":site.reason??site.phase,
+   ...site.browserSettings,
+   page_ids:site.phase==="ai"&&!suspended?[...pages(site).keys()]:[]});
+ function sweep(){for(const [id,entry] of retired)if(entry.expires<=now())retired.delete(id);}
+ // Why a working session ended, as a fixed vocabulary: the end of a session was otherwise invisible in the journal.
+ const closeOutcomes={closed_by_request:"CLOSED_BY_REQUEST",closed_idle:"CLOSED_IDLE",closed_expired:"CLOSED_EXPIRED",closed_revoked:"CLOSED_REVOKED",closed_logout:"CLOSED_LOGOUT",
+   closed_error:"CLOSED_ERROR",shutdown:"CLOSED_SHUTDOWN",disconnected:"CLOSED_DISCONNECTED"};
+ const closeOutcome=(reason,cause)=>cause==="capacity"?"CLOSED_CAPACITY":cause==="request_ttl"?"CLOSED_REQUEST_TTL":closeOutcomes[reason]??"CLOSED_OTHER";
+ const discardsState=reason=>["closed_revoked","closed_logout","closed_expired"].includes(reason);
+ function closeSite(site,reason="closed_error",cause=null,transfer=null){
+   site.reason??=reason;
+   if(registry&&site.reason==="closed_expired")expired.add(site.id);
+   if(site.profile?.site_id){
+     if(reason==="closed_logout")loginReasons.set(site.id,"LOGOUT");
+     if(reason==="closed_expired")loginReasons.set(site.id,upstreamEnd(cause)?cause:"NATIVE_EXPIRED");
+     if(reason==="closed_error"&&!site.cleanup&&!site.authRequired)loginReasons.set(site.id,cause??"CLOSED_ERROR");
+   }
+   // Replacement can retire the browser route while the registered sign-in remains reusable.
+   const drop=site.profile?.site_id&&discardsState(reason)&&cause!=="replacement";
+   const deletion=drop?discard(site):null;
+   if(site.cleanup)return deletion?Promise.all([site.cleanup,deletion]).then(results=>results.every(Boolean)):site.cleanup;
+   // A failure end carries the failing step as a fixed word (never error text); capacity and request TTL are outcomes of their own.
+   note(site,closeOutcome(reason,cause),cause==="capacity"?"EVICTED":upstreamEnd(cause)?cause:reason==="closed_error"&&typeof cause==="string"&&!["capacity","request_ttl"].includes(cause)?cause:undefined);
+   const save=cause!=="capacity"&&!!store&&site.profile?.site_id&&site.phase==="ai"&&["closed_by_request","closed_idle","shutdown","disconnected"].includes(reason)&&
+     !(reason==="closed_idle"&&site.idleCaptured);
+
+   site.phase="closing";
+   site.request=null;
+   delete site.loginUrl;
+   clearTimeout(site.timer);
+   clearInterval(site.periodic);
+   site.pages.clear();
+   // Set the cleanup promise before aborting. A binding can report its end during abort.
+   site.cleanup=Promise.resolve().then(async()=>{
+     if(save||transfer)await Promise.allSettled([...site.operations]);
+     const preserved=save&&await snapshot(site,"close");
+     const deleted=await deletion;
+     let binding;
+     try{binding=await site.binding;}
+     catch(e){if(e?.code==="NATIVE_CLEANUP_INCOMPLETE")return false;}
+     if(binding)try{
+       // An explicit close must not log out upstream if the final save failed.
+       if(transfer&&!site.discardState&&!site.authRequired&&registeredSiteMatches(site)){
+         try{
+           const state=await binding.captureState?.();
+           if(state&&!site.discardState)transfer.state={...state,nativeExpiresAt:binding.sessionExpiresAt?.()};
+         }catch{}
+       }
+       if((preserved||cause==="capacity"&&store||save&&reason==="closed_by_request"||transfer?.state)&&!site.discardState)binding.preserveSession?.();
+       if(site.dispose)await site.dispose(binding);
+       else await binding.dispose();
+     }catch{return false;}
+     site.phase="closed";
+     sites.delete(site.id);
+     const key=siteKey(site.id);
+     if(site.claim&&siteOwners.get(key)===site.claim)siteOwners.delete(key);
+     if(site===publicSite)publicSite=undefined;
+     if(!closed&&!site.publicContext){
+       sweep();
+       if(retired.size>=capacity*4)retired.delete(retired.keys().next().value);
+       retired.set(site.id,{status:status(site),expires:now()+closedTtlMs});
+     }
+     if(site.secondary)release();
+     return deleted!==false;
+   });
+   if(!save&&!transfer&&cause!=="capacity")site.controller.abort();
+   else void site.cleanup.finally(()=>site.controller.abort());
+   if(![...sites.values()].some(candidate=>candidate.phase==="ai"))onNoReady();
+   return site.cleanup;
+ }
+ function requestSite(profile=null,skipRestore=false,qualifyRequest=true){
+   if(closed||suspended||typeof member!=="string")return {status:"AUTH_REQUIRED"};
+   if(registry&&!profile?.site_id)return {status:"INVALID_INPUT"};
+   if(registry&&siteOwners.has(siteKey(profile.site_id)))return {status:"SITE_BUSY",site_id:profile.site_id};
+   const shared=!!(registry&&siteCapacity);
+   const secondary=!shared&&(!registry||[...sites.values()].some(site=>!site.secondary));
+   if((shared?capacityPeers()!==null:sites.size>=capacity)||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",
+     ...(registry?{active_sites:occupiedSites()}:{})};
+   if(qualifyRequest)qualified=true;
+   const site=insert(profile,"pending",null,null);
+   claimSite(site);
+   site.secondary=secondary;
+   site.skipRestore=skipRestore;
+   const ticket=randomUUID();
+   site.request={ticket,expires:now()+requestTtlMs};
+   site.timer=setTimeout(()=>void closeSite(site,undefined,"request_ttl"),requestTtlMs);
+   site.timer.unref();
+   const url=new URL("/native-login/site-add",resource);
+   url.searchParams.set("request",ticket);
+   if(registry)site.loginUrl=url.href;
+   return {status:"OK",site_id:site.id,url:url.href};
+ }
+ function pendingSite(confirmedMember,request){
+   if(closed||suspended||confirmedMember!==member||typeof request!=="string")return null;
+   const site=[...sites.values()].find(s=>s.request?.ticket===request);
+   if(!site)return null;
+   if(site.request.expires<=now()){void closeSite(site,undefined,"request_ttl");return null;}
+   return site;
+ }
+ // Batch 4 calls this only after trusted member sign-in and destination approval.
+ // The ticket is an intent, not authority to choose a target or to obtain browser control.
+ function beginSite({connection,member:confirmedMember,request,profile,prepare,loadedState}){
+   if(closed||suspended||connection!==owner||confirmedMember!==member||typeof request!=="string")return null;
+   const site=pendingSite(confirmedMember,request);
+   if(!site)return null;
+   if(registry&&(registry.changing(member,site.id)||!site.profile||site.profile.site_id!==profile.site_id||site.profile.origin!==profile.origin||site.profile.account!==profile.account||
+      registry.select(member,site.id).site?.origin!==profile.origin))return null;
+   const origin=new URL(profile.origin);
+   if(origin.protocol!=="https:"||origin.origin!==profile.origin||typeof prepare!=="function")throw Error("Trusted site profile required");
+   site.request=null;
+   delete site.loginUrl;
+   site.profile=Object.freeze({...profile});
+   site.phase="human_login";
+   site.binding=Promise.resolve().then(async()=>{
+     const saved=loadedState===undefined?await loadSnapshot(site):loadedState;
+     if(site.controller.signal.aborted)return null;
+     return prepare({profile:site.profile,signal:site.controller.signal,onEnded:reason=>void nativeEnded(site,reason),
+       ...bindingOptions(site,saved),verify:handBack=>result.verify(handBack)});
+   });
+   site.restoration=site.binding.then(binding=>{
+     site.browserSettings=binding?.browserSettings;
+     return site.restored?result.verify():undefined;
+   },()=>{});
+
+   site.binding.catch(()=>void closeSite(site,undefined,"binding_failed"));
+   const result=Object.freeze({site_id:site.id,binding:site.binding,restoration:site.restoration,cancel:()=>closeSite(site,undefined,"cancelled"),verify:async(handBack=null)=>{
+     if(closed||site.phase!=="human_login")return false;
+     site.phase="verifying";
+     try{
+       const binding=await site.binding;
+       site.listPages=binding?.listPages;
+       site.recoverablePages=binding?.recoverablePages;
+       if(site.phase!=="verifying")return false;
+       if(!binding||typeof binding.dispose!=="function"||(typeof binding.browserControlAvailable!=="function"&&(!registry||profile.generic!==false))){
+         void closeSite(site,undefined,"binding_unsupported");
+         return false;
+       }
+       if(handBack&&await handBack()!==true){void closeSite(site,undefined,"handback_refused");return false;}
+       const ready=await bindingReadiness(binding);
+       if(site.phase!=="verifying")return false;
+       if(ready===null){void closeSite(site,undefined,"readiness_unknown");return false;}
+       if(!ready){site.phase="human_login";return false;}
+       clearTimeout(site.timer);
+       if(!site.pages.size)site.pages.set(randomUUID(),null);
+       delete site.loginUrl;
+       site.lastUsed=activity();
+       await markReady(site);
+       return true;
+     }catch{void closeSite(site,undefined,"verify_error");return false;}
+   }});
+   return result;
+ }
+ function nativeEnded(site,reason){
+   if(sites.get(site.id)!==site)return null;
+   if(reason==="idle")site.idleCaptured=!!store;
+   return closeSite(site,nativeSiteEndState(reason),upstreamEnd(reason)?reason:null);
+ }
+ const restoredAuthNote="Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
+ function registeredStatus(record){
+   const site=sites.get(record.site_id);
+   const detail=site&&authStatus(site.id);
+   const active=!!site&&!["pending","closing","closed"].includes(site.phase);
+   // Three separate facts. A hand-over of an already signed-in session keeps auth_state "ready"; it only moves control.
+   const handoff=site?.handoff===true&&["human_login","verifying"].includes(site.phase);
+   const auth_state=detail?.state==="ready"||handoff?"ready":expired.has(record.site_id)?"expired":
+     detail&&["pending","human_login","verifying"].includes(detail.state)?"login_required":"none";
+   const session_state=active?"open":"none";
+   const control=site?.phase==="ai"?"ai":["human_login","verifying"].includes(site?.phase)?"human":"none";
+   const {site_id,alias,origin,kind}=record;
+   // "ready" for a restored session only means saved state loaded and no sign-in form appeared. It is not the application
+   // accepting the session, so say which of the two the AI is relying on.
+   const evidence=auth_state!=="ready"||!site?{}:site.restored===true?{auth_evidence:"restored_unverified",auth_note:restoredAuthNote}:
+     {auth_evidence:"signed_in_by_user"};
+   return {site_id,alias,origin,kind,auth_state,session_state,control,active,state:auth_state,...evidence,...site?.browserSettings,page_ids:detail?.page_ids??[],
+     ...(detail?.login_url?{login_url:detail.login_url}:{})};
+ }
+ function registeredList(){return registry.list(member).map(registeredStatus);}
+ function occupiedSites(){
+   return registeredList().filter(site=>sites.has(site.site_id)).map(({site_id,alias})=>({site_id,alias}));
+ }
+ function select(selector){
+   if(selector!==undefined){
+     const result=registry.select(member,selector);
+     if(result.candidates)return {status:result.status,candidates:result.candidates.map(({site_id,alias,origin})=>({site_id,alias,origin}))};
+     return result;
+   }
+   const records=registry.list(member);
+   return records.length===1?{status:"OK",site:records[0]}:{status:"SITE_REQUIRED"};
+ }
+ async function activateSite(id,reason,evict=true,handoffState=null){
+   if(closed||suspended)return {status:"AUTH_REQUIRED"};
+   if(registry.changing(member,id))return {status:"SITE_BUSY",site_id:id};
+   const record=registry.select(member,id).site;
+   if(!record||record.site_id!==id)return {status:"SITE_UNAVAILABLE"};
+   const requestedReason=reason==="expired"?"NATIVE_EXPIRED":reason==="redo"?"FORCE":undefined;
+   const site=sites.get(id);
+   const held=siteOwners.get(siteKey(id));
+   if(held&&held!==site?.claim){
+     const handoff=await waitCleanup(held.handoff());
+     if(!handoff?.clean||siteOwners.has(siteKey(id)))return {status:"SITE_BUSY",site_id:id};
+     return activateSite(id,reason,evict,reason?null:handoff.state);
+   }
+   if(store&&reason==="expired"){
+     if(site)site.authRequired=true;
+     await site?.snapshot;
+     try{await store.remove({member,siteId:id});}
+     catch{note({id},"DELETE_FAILED");return {status:"OUTCOME_UNKNOWN",site_id:id};}
+     expired.add(id);
+     loginReasons.set(id,"NATIVE_EXPIRED");
+   }
+   if(site){
+     if(site.phase==="closing")return await waitCleanup(site.cleanup)?activateSite(id,reason):{status:"OUTCOME_UNKNOWN",site_id:id};
+     if(reason&&site.phase==="ai"){
+       if(reason==="expired")expired.add(id);
+       const auth=await reauthenticate(id,{loginReason:requestedReason});
+       if(auth?.reauthentication_unavailable){
+         expired.delete(id);
+         return {status:"REAUTH_UNAVAILABLE",site_id:id};
+       }
+       if(sites.get(id)?.phase==="closing"||!sites.has(id))return activateSite(id);
+     }
+     const current=sites.get(id);
+     if(current)current.lastUsed=activity();
+     return {status:"OK",...registeredStatus(record)};
+   }
+   const peers=capacityPeers();
+   if(peers){
+     if(!evict||!await makeSiteRoom(peers))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     return activateSite(id,reason,evict,handoffState);
+   }
+   if(!siteCapacity&&sites.size>=capacity){
+     if(!evict)return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     const idle=[...sites.values()].filter(candidate=>candidate.phase==="ai"&&!candidate.operations.size)
+       .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
+     if(!idle||!await evictSite(idle))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+     return activateSite(id,reason,evict,handoffState);
+   }
+   const requested=requestSite(record,!!reason,false);
+   if(requested.status!=="OK")return requested;
+   const pending=sites.get(id);
+   pending.loading=true;
+   const saved=prepareRegistered&&(handoffState??(store&&!reason?await loadSnapshot(pending):null));
+   pending.loading=false;
+   if(closed||suspended||pending.phase!=="pending")return {status:"AUTH_REQUIRED"};
+   if(registry.changing(member,id)||registry.select(member,id).site?.origin!==record.origin){
+     await closeSite(pending);
+     return {status:"SITE_UNAVAILABLE"};
+   }
+   if(!saved)qualified=true;
+   if(saved){
+     let profile;
+     try{profile=await registry.prepare(record);}catch{await closeSite(pending,undefined,"profile_unavailable");return {status:"SITE_UNAVAILABLE"};}
+     const opened=beginSite({connection:owner,member,request:pending.request?.ticket,profile,loadedState:saved,
+       prepare:options=>prepareRegistered({...options,owner:member,onViewer:url=>{if(pending.phase==="human_login")pending.loginUrl=url;}})});
+     if(opened){
+       try{await opened.binding;await pending.restoration;}catch{}
+       if(pending.phase==="ai")return {status:"OK",...registeredStatus(record)};
+       if(pending.authRequired&&pending.loginUrl){
+         note(pending,"LOGIN_REQUIRED",loginReasons.get(id));
+         return {status:"AUTH_REQUIRED",...registeredStatus(record)};
+       }
+       if(!await closeSite(pending,undefined,"restore_not_ready"))return {status:"OUTCOME_UNKNOWN",site_id:id};
+       const next=await activateSite(id,"restore_fallback");
+       return pending.authRequired&&next.status==="OK"?{...next,status:"AUTH_REQUIRED"}:next;
+     }
+   }
+   if(!saved){
+     const unavailable=pending.loginReason==="ABSENT"?undefined:pending.loginReason;
+     note(pending,"LOGIN_REQUIRED",requestedReason??unavailable??loginReasons.get(id)??"ABSENT");
+   }
+   return {status:"OK",...registeredStatus(record)};
+ }
+ function registeredOrigin(origin){
+   return registry.list(member).find(site=>site.origin===origin)?.site_id??null;
+ }
+ async function openPublic(){
+   if(closed||suspended)return {status:"AUTH_REQUIRED"};
+   if(publicSite?.phase==="ai")return {status:"OK",id:publicSite.id};
+   if(publicSite&&!await waitCleanup(publicSite.cleanup))return {status:"OUTCOME_UNKNOWN"};
+   if(!siteCapacity&&sites.size>=capacity){
+     const idle=[...sites.values()].filter(site=>site.phase==="ai"&&!site.operations.size)
+       .sort((left,right)=>left.lastUsed-right.lastUsed)[0];
+     if(!idle||!await evictSite(idle))return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+   }
+   if(closed||suspended)return {status:"AUTH_REQUIRED"};
+   const secondary=!siteCapacity&&[...sites.values()].some(site=>!site.secondary);
+   if((!siteCapacity&&sites.size>=capacity)||secondary&&!reserve())return {status:"LIMIT_EXCEEDED",active_sites:occupiedSites()};
+   qualified=true;
+   const site=publicSite=insert(null,"opening",null,null);
+   site.publicContext=true;
+   site.secondary=secondary;
+   site.binding=Promise.resolve().then(()=>preparePublic({member,signal:site.controller.signal,registeredOrigin,
+     onEnded:reason=>void nativeEnded(site,reason)}));
+   try{
+     const binding=await site.binding;
+     if(closed||suspended||site.phase!=="opening")return {status:"ROUTE_UNAVAILABLE"};
+     site.browserSettings=binding.browserSettings;
+     site.listPages=binding.listPages;
+     site.recoverablePages=binding.recoverablePages;
+     await markReady(site);
+     return {status:"OK",id:site.id};
+   }catch{
+     void closeSite(site,undefined,"open_failed");
+     return {status:"BROWSER_UNAVAILABLE"};
+   }
+ }
+ function activate(id,reason){
+   const task=activating.then(()=>activateSite(id,reason));
+   activating=task.catch(()=>{});
+   return task;
+ }
+ function pages(site){
+   return site.listPages?new Map(site.listPages().map(({id,ui})=>[id,ui])):site.pages;
+ }
+ function suspend(){
+   if(closed||suspended)return false;
+   suspended=true;
+   epoch++;
+   for(const site of sites.values())if(site.phase!=="ai"||site.publicContext)void closeSite(site,"closed_revoked","replacement");
+   return true;
+ }
+ async function adopt({owner:next,member:confirmedMember,matches,stillMatches=()=>true,waitCleanup=cleanup=>cleanup}){
+   if(closed||!suspended||adopting||confirmedMember!==member||typeof member!=="string"||!member)return false;
+   adopting=true;
+   const generation=++epoch;
+   owner=next;
+   const current=()=>!closed&&suspended&&epoch===generation;
+   const results=await Promise.all([...sites.values()].filter(site=>site.phase==="ai").map(async site=>{
+     try{
+       const binding=await site.binding;
+       await Promise.allSettled([...site.operations]);
+       const match=await matches(site);
+       if(!current()||site.phase!=="ai")return false;
+       if(match&&await bindingReadiness(binding)===true&&current()&&site.phase==="ai"&&stillMatches(site)&&
+          (typeof binding.clearClientState!=="function"||binding.clearClientState()===true))return true;
+       if(current())await waitCleanup(closeSite(site,match&&stillMatches(site)?"closed_error":"closed_revoked",match&&stillMatches(site)?"adopt_not_ready":"replacement"));
+     }catch{if(current())await waitCleanup(closeSite(site,undefined,"adopt_error"));}
+     return false;
+   }));
+   adopting=false;
+   if(!current())return false;
+   if(!results.some(Boolean)||![...sites.values()].some(site=>site.phase==="ai"))return false;
+   suspended=false;
+   return true;
+ }
+ function authStatus(id){
+   if(closed||suspended)return null;
+   sweep();
+   const site=sites.get(id);
+   if(!site)return retired.get(id)?.status??null;
+   const state=status(site);
+   return {...state,...(site.loginUrl?{login_url:site.loginUrl}:{}),
+     ...(site.phase==="ai"&&state.page_ids.length===0&&site.recoverablePages?.().length?
+       {browser_control_available:false,action:"NAVIGATE_TO_APPROVED_SITE"}:{})};
+ }
+ async function reauthenticate(id,{handoff=false,loginReason="NATIVE_EXPIRED"}={}){
+   const site=sites.get(id);
+   if(closed||suspended||site?.phase!=="ai"||site.evicting)return authStatus(id);
+   site.phase="human_login";
+   site.handoff=handoff;
+   const generation=++site.generation;
+   const current=phase=>!closed&&!suspended&&site.generation===generation&&site.phase===phase;
+   try{
+     await Promise.allSettled([...site.operations,site.snapshot]);
+     if(!current("human_login"))return authStatus(id);
+     const binding=await site.binding;
+     if(!current("human_login"))return authStatus(id);
+     if(typeof binding.reauthenticate!=="function"){
+       site.phase="ai";
+       return {...authStatus(id),reauthentication_unavailable:true};
+     }
+     const link=await binding.reauthenticate(async handBack=>{
+       if(!current("human_login"))return false;
+       site.phase="verifying";
+       delete site.loginUrl;
+       try{
+         if(await handBack()===true&&await bindingReadiness(binding)===true&&current("verifying")){
+           // A person who signed in again replaces the restored state; handing control over and back proves no sign-in.
+           if(!handoff)site.restored=false;
+           await markReady(site);
+           return true;
+         }
+       }catch{}
+       if(current("verifying"))void closeSite(site,undefined,"reauth_handback_failed");
+       return false;
+     });
+     if(current("human_login")){
+       const target=new URL(link);
+       if(target.origin!==new URL(resource).origin||!/^\/native-login\/[a-f0-9-]{36}\/$/u.test(target.pathname)||target.search||target.hash||target.username||target.password)
+         throw Error("Invalid trusted login link");
+       site.loginUrl=target.href;
+       if(!handoff)note(site,"LOGIN_REQUIRED",loginReason);
+     }
+   }catch(error){
+     // A hand-over that never started (a browser action is still running) must not cost the person their session.
+     if(handoff&&current("human_login")&&error?.message==="Native reauthentication unavailable"){
+       site.generation++;site.handoff=false;site.phase="ai";delete site.loginUrl;
+       return {...authStatus(id),handoff_unavailable:true};
+     }
+     if(current("human_login"))void closeSite(site,undefined,"reauth_failed");
+   }
+   return authStatus(id);
+ }
+ // The AI asks the person to take over this site's browser: the same session, page and sign-in, nothing re-created.
+ async function requestControl(id){
+   const record=registry.select(member,id).site;
+   const site=sites.get(id);
+   if(closed||suspended||record?.site_id!==id||!site||!["ai","human_login","verifying"].includes(site.phase))
+     return {status:"SESSION_REQUIRED",site_id:id};
+   if(site.phase==="ai"){
+     const outcome=await reauthenticate(id,{handoff:true});
+     if(outcome?.reauthentication_unavailable)return {status:"CONTROL_UNAVAILABLE",site_id:id};
+     if(outcome?.handoff_unavailable)return {status:"BUSY",site_id:id};
+     if(sites.get(id)!==site||site.phase==="ai"||site.phase==="closing")return {status:"SESSION_REQUIRED",site_id:id};
+   }
+   return {status:"OK",...registeredStatus(record)};
+ }
+ // `ended` tells whether the MCP session that made the call has closed by now. A client that reconnects supersedes its old
+ // session and the call still running on it is refused as AUTH_REQUIRED when it completes; that says the session ended, not that
+ // the site's sign-in did, so it must not stop the site's later saves (a stale saved state would no longer restore).
+ function track(route,call,ended=()=>false){
+   if(!live(route))return null;
+   route.site.lastUsed=activity();
+   const task=Promise.resolve().then(async()=>{
+     if(!live(route))return null;
+     const result=await call();
+     if(store&&result?.isError&&!ended()){
+       try{
+         const body=JSON.parse(result.content.find(item=>item.type==="text")?.text);
+         if(body.status==="AUTH_REQUIRED")
+           route.site.authRequired=true;
+       }catch{}
+     }
+     return result;
+   });
+   route.site.operations.add(task);
+   return task.finally(()=>route.site.operations.delete(task));
+ }
+ function live({site,page,ui,recovering=false,generation=site.generation,ownerEpoch=epoch}){
+   if(closed||suspended||site.evicting||ownerEpoch!==epoch||generation!==site.generation||sites.get(site.id)!==site||site.phase!=="ai")return false;
+   if(registry&&site.profile?.site_id&&(registry.changing(member,site.id)||registry.select(member,site.id).site?.origin!==site.profile.origin))return false;
+   if(page===undefined)return true;
+   const available=pages(site);
+   return (available.has(page)&&available.get(page)===ui)||
+     recovering&&site.recoverablePages?.().some(entry=>entry.id===page&&entry.ui===ui)===true;
+ }
+ function resolve(siteId,pageId,pageScoped,allowRecovery=false){
+   if(closed||suspended)return null;
+   const eligible=[...sites.values()].filter(s=>s.phase==="ai");
+   const site=siteId===undefined?(pageId!==undefined?
+     eligible.find(site=>pages(site).has(pageId)||allowRecovery&&site.recoverablePages?.().some(entry=>entry.id===pageId)):
+     eligible.length===1?eligible[0]:null):sites.get(siteId);
+   if(site?.phase!=="ai")return null;
+   const route={site,generation:site.generation,ownerEpoch:epoch};
+   if(!pageScoped)return pageId===undefined?route:null;
+   const available=pages(site);
+   const page=pageId===undefined&&available.size===1?available.keys().next().value:pageId;
+   if(available.has(page))return {...route,page,ui:available.get(page)};
+   if(!allowRecovery||pageId===undefined&&available.size!==0)return null;
+   const recoverable=site.recoverablePages?.()??[];
+   const target=pageId===undefined&&recoverable.length===1?recoverable[0]:recoverable.find(entry=>entry.id===pageId);
+   return target?{...route,page:target.id,ui:target.ui,recovering:true}:null;
+ }
+ return Object.freeze({
+   markReady,nativeEnded,
+   ...(registry&&preparePublic?{publicContext:Object.freeze({
+     open:()=>{
+       const task=activating.then(openPublic);
+       activating=task.catch(()=>{});
+       return task;
+     },
+     registeredOrigin,
+     disconnect:()=>publicSite?waitCleanup(closeSite(publicSite,"disconnected")):true,
+     status:()=>publicSite?{context_id:publicSite.id,...publicSite.browserSettings,state:status(publicSite).state,page_ids:status(publicSite).page_ids}:{state:"idle",page_ids:[]}
+   })}:{}),
+   discardBindingState:site=>store&&site.profile?.site_id?discard(site):Promise.resolve(true),
+   primaryOptions:async site=>{
+     if(registry&&site.profile?.site_id){
+       const held=siteOwners.get(siteKey(site.id));
+       const handoff=held?await waitCleanup(held.handoff()):null;
+       if(held&&!handoff?.clean)throw Error("Site binding is busy");
+       while(!site.controller.signal.aborted){
+         const peers=capacityPeers();
+         if(!peers)break;
+         if(!await makeSiteRoom(peers))throw Error("Site binding capacity reached");
+       }
+       if(site.controller.signal.aborted||!claimSite(site))throw Error("Site binding is busy");
+       return bindingOptions(site,handoff?.state??await loadSnapshot(site));
+     }
+     return bindingOptions(site,await loadSnapshot(site));
+   },
+   addPrimary:(profile,binding,dispose,phase)=>insert(profile,phase,binding,dispose),
+   requestSite,beginSite,resolve,
+   ...(registry?{registered:Object.freeze({list:registeredList,select,activate,
+     // Site registration can prepare sign-in without closing another working session.
+     prepare:id=>{
+       const task=activating.then(()=>activateSite(id,undefined,false));
+       activating=task.catch(()=>{});
+       return task;
+     },status:id=>{
+     const record=registry.select(member,id).site;
+     return record?.site_id===id?registeredStatus(record):null;
+   },add:(entries,current)=>registry.add(member,entries,current),
+   requestControl,
+   loginLink:id=>new URL("/native-login/site-add?site_id="+encodeURIComponent(id),resource).href,
+   // The same origin (and DP account) is one registration: naming a site again reuses it and its working session.
+   find:entry=>{
+     if(!entry||typeof entry.origin!=="string")return null;
+     const kind=entry.account!==undefined?"dp":"generic";
+     if(entry.kind!==undefined&&entry.kind!==kind)return null;
+     let origin;
+     try{origin=canonicalSiteOrigin(kind==="dp"&&/^[^\s/?#@\\:]+(?::\d{1,5})?$/u.test(entry.origin)?"https://"+entry.origin:entry.origin);}catch{return null;}
+     return registry.list(member).find(site=>site.origin===origin&&site.kind===kind&&(kind==="generic"||site.account===entry.account)&&
+       (entry.alias===undefined||site.alias===entry.alias))??null;
+   },
+   change:async(selector,patch,options)=>{
+     const result=await registry.change(member,selector,patch,options);
+     if(result.status==="OK"&&patch===null){expired.delete(result.site_id);loginReasons.delete(result.site_id);}
+     return result;
+   },
+   close:(id,reason="closed_revoked")=>{
+     const closeRegistered=()=>{
+       expired.delete(id);
+       if(sites.has(id))return closeSite(sites.get(id),reason);
+       if(reason==="closed_logout")loginReasons.set(id,"LOGOUT");
+       return store&&discardsState(reason)?discard({id}):true;
+     };
+     const held=siteOwners.get(siteKey(id));
+     if(held&&held!==sites.get(id)?.claim&&discardsState(reason))return held.close(reason);
+     if(sites.has(id)&&!sites.get(id).loading)return closeRegistered();
+     // Order a close behind an activation that is still loading its snapshot.
+     const task=activating.then(closeRegistered);
+     activating=task.catch(()=>{});
+     return task;
+   },
+   viewer:(id,url)=>{const site=sites.get(id);if(site?.phase==="human_login")site.loginUrl=url;},
+   ticket:(confirmedMember,request)=>pendingSite(confirmedMember,request)?.profile})}:{}),
+   hasRequest:(member,request)=>pendingSite(member,request)!==null,
+   declineRequest:(member,request)=>{
+     const site=pendingSite(member,request);
+     return site?closeSite(site):null;
+   },
+   // Manual registration for bindings without a native registry.
+   addPage:(id,ui)=>{
+     const site=sites.get(id);
+     if(closed||site?.phase!=="ai")return null;
+     const page=randomUUID();
+     site.pages.set(page,ui);
+     return page;
+   },
+   removePage:(id,page)=>sites.get(id)?.pages.delete(page)??false,
+   qualify:()=>{qualified=true;},qualified:()=>qualified,
+   siteLifecycle,canRestore:!!store,
+   access:()=>{const generation=epoch;return ()=>(!registry||!closed)&&!suspended&&epoch===generation;},
+   live,track,suspend,adopt,authStatus,reauthenticate,
+   hasReadySite:()=>[...sites.values()].some(site=>site.phase==="ai"),
+   list:()=>{sweep();return [...sites.values()].map(status).concat([...retired.values()].map(entry=>entry.status));},
+   closeBinding:(site,reason)=>sites.get(site.id)===site?closeSite(site,reason):null,
+   closeSite:(id,reason)=>{
+     sweep();
+     return sites.has(id)?closeSite(sites.get(id),reason):
+       store&&["closed_logout","closed_revoked"].includes(reason)&&registry.select(member,id).site?.site_id===id?
+         discard({id}):retired.has(id)?Promise.resolve(true):null;
+   },
+   close:(reason="shutdown")=>{
+     closed=true;
+     retired.clear();
+     loginReasons.clear();
+     const cleanup=Promise.all([...sites.values()].map(site=>closeSite(site,store?reason:"closed_revoked")));
+     return cleanup.then(results=>results.every(Boolean));
+   }
+ });
+}

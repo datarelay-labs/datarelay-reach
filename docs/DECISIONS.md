@@ -1,60 +1,67 @@
-# Owner Decisions and PoC-dependent Decisions
+# DataRelay Reach — Current decisions — Rev20
 
-상태: D01~D06 CONFIRMED | 2026-11-29 (KST) | D06 추가 확정; D01 2026-11-30 Public으로 개정
+Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
-## 1. 확정된 Owner 결정
+## O-12 — Owner-confirmed direct Native RDP replacement
+2026-12-12: IronRDP is the sole RDP engine. Direct replacement, no interim provider or fallback. Earlier optional-provider/default-Guacamole proposal is superseded. No further engine-selection approval required; production/release and credential/permission changes remain separately governed. Open engineering choices are bounded IPC, worker lifecycle, viewer/NLA hand-back, reconnect and measured performance. M-RUST stays deferred.
 
-| ID | 확정 사항 | 적용 범위 |
+## O-13 — Owner-approved Hybrid Browser/API architecture
+2026-12-12: accept the combined ChatGPT PoC and Claude independent audit direction (Issue #2 comments [7628066647](https://github.com/datarelay-labs/datarelay-reach/issues/2#issuecomment-7628066647), [7641321489](https://github.com/datarelay-labs/datarelay-reach/issues/2#issuecomment-7641321489)). Browser → IronRDP → H07/M-NATIVE → M-API-DISCOVERY → M-ADAPTIVE-ACCESS; M-RUST remains deferred. Use existing Reach authenticated in-page transport and typed operations first. No competitor binary/runtime embedding; Vercel agent-browser (Apache-2.0), mtbun/api-anything (MIT; not the unrelated npm namesake), Browserbase browser-to-api (MIT), OpenWeb (MIT) are MODIFY/reference-only; Tencent BrowserSkill (MIT) REJECT as dependency, ADOPT Intent WAL pattern; Unbrowse (Apache-2.0 at 9a91e1d9) REJECT for incompatible sharing/credential model, not source availability. Offline candidate generation during M-NATIVE must not become permanent human approval for each ordinary read in the later automatic discovery phase. Initial in-page execution is not a permanent prohibition on separately justified Direct HTTP. No arbitrary inferred writes, blind retries or new authentication/permission policy. Evidence is synthetic L1 only; no DP L3 or integrated performance claim. See DESIGN and TEST_PLAN. No separate engine-selection/research approval required for the accepted direction; later units follow roadmap gates and existing effect approvals.
+
+## O-14 — Retire legacy product-specific Web browser
+Owner explicitly directed removal of the initial DP-specific browser remnants while preserving the DP Native API. Source audit at c8edfc35f7af681fa2ff838764da4414ab4f9c01 found dp_browser_surfaces.mjs (fixed routes and locators), dp_browser_tools.mjs (mixed legacy UI and API-backed tools), reviewed_binding.mjs and the optional reviewed profile in the launcher, plus product hooks in navigation/session and schema selection. The public API catalog is gated on non-universal policy; split this coupling before removing UI. DP account metadata and DP Native API identity proof are not proof of a second UI engine. Preserve stored registrations and authorized sessions; no automatic identity/permission migration or service restart. The existing generic composition has adapter-free tests, but their existence does not establish deletion of legacy code. Mandatory source cleanup and qualification in ROADMAP O-14; no further design approval needed for this scope.
+
+## Engineering dispositions
+| Decision | Disposition |
+|---|---|
+| D01 / D05 / D08 | Browser-native search and content access first. Reuse proven code, design and interfaces of the existing Web MCP selectively after source inspection and the A2 comparison (O-08); no independent crawler or index; existing verified API adapters stay optional for browser use, with separate regression and actual exposed-surface qualification (O-05). Source inspection result (DESIGN, Web MCP decision table): contract reuse for pagination and file delivery, no crate dependency, MadCap parser ported only if the A2 comparison requires it. |
+| D02 / D10 | A→B→C order. The owner-confirmed E2E-01 Technical Research Report (Docs), E2E-02 Security Investigation Report (DP Alert/Case) and E2E-03 Operational Status Report (DP Dashboard/Sensor/Connector/System) are the first representative qualification; other applications and real external SSO are follow-up. |
+| D03 | The AI client alone plans, analyzes and writes reports. Reports demonstrate that supplied evidence is sufficient, not an internal report feature. |
+| D04 / D07 | Semantic access, visual preview, geometry and native pointer and keyboard, with adaptive views and explicit outcome facts. No internal inference engine, no AI-supplied script execution. |
+| D06 | Registry, native session state, live context and connector are separate. Public HTTP and HTTPS browsing, including cross-domain links, needs no per-site registration; private-network access remains subject to existing service network and authorization boundaries (O-02 confirmed). Native authentication only; no password replay; reuse or restore a valid session where the target allows; encrypted at-rest session persistence on the service host is permitted by O-04. |
+| D09 | Ten concurrent users. Process and context topology, registration limit and active limits are derived from measurement. |
+| Ordinary UI | Faithful and visible; no masking of rendered content, duplicate RBAC, speculative protection work or repeated approvals (owner scope reset 2026-12-08, O-09). Captures and previews are the browser's own rendering. Password and one-time-code values are not placed in text outputs (a browser shows them obscured). Actual sign-in and credential entry remain human-only; native authorization and existing applicable confirmations remain. |
+
+## Owner decisions — confirmed
+| ID | Decision | Stage or disposition |
 |---|---|---|
-| D01 | `isoc-labs/stellar-cyber-isoc-mcp` Public 저장소 유지 (2026-11-30 Owner 승인) | 기존 `isoc-authenticated-web-mcp` 유지. 공개 가능 코드와 문서만 반영. 인증 비밀, 고객 데이터, 제조사 기밀 및 공개 미승인 제품 내부 자료는 공개 금지. |
-| D02 | Linux 서버 우선 | 개인 설치형 초기 지원 환경. macOS/Windows는 후속 요구사항에 따라 검토. 실제 AI Client 접속 transport는 PoC에서 검증. |
-| D03 | 기존 AT Secu AIO 7.0.0 | 최초 Technical PoC. Lab 데이터, 정상 로그인 및 가역적인 테스트 변경만 포함. 실제 계정·빌드·테스트 범위는 실행 전 확인. |
-| D04 | Lab 및 승인된 고객 환경 | PoC는 Lab 데이터만 사용. 고객 환경에서 데이터 처리 및 외부 AI 사용은 회사·고객의 승인 범위 준수. 개별 고객 승인이나 제품 배포 권한을 이 결정으로 대체하지 않음. |
-| D05 | 메모리 기반 세션 | 개인형·중앙형 모두 DP 로그인 세션과 인증 비밀을 영속 저장하지 않음. 프로세스 재시작 시 정상 재로그인. 비밀 없는 설정 및 감사 메타데이터의 보관과 구분. |
-| D06 | 사설/자체 서명 DP 인증서 허용 | Owner 요청으로 승인된 DP의 인증서 신뢰 체인 및 호스트명 오류를 접속 차단 사유에서 제외한다. 기본 검증은 유지하고 DP별 예외를 적용한다. SEC-10 참조. |
+| O-01 (resolved 2026-12-06) | Three representative E2E workflows (E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status), each run in ChatGPT and Claude. The concrete report requests, templates where supplied, time windows and required fields are supplied by the Owner and frozen before the A4 measurement; engineering never invents them. They do not block A1 to A3. | Needed before R20-A4 only |
+| O-02 (resolved) | Public HTTP and HTTPS sites and ordinary cross-domain links without per-site registration or domain-by-domain approval; native sign-in only when needed; private-network websites follow existing service reachability and authorization; reuse valid sessions of registered sites. Runtime remains subject to existing service and platform boundaries and applicable review. | A2 PC1 execution approved 2026-12-07 |
+| O-03 (resolved; capture part superseded by O-09) | Ordinary authorized pages remain observable, operable and capturable even when a password or OTP field exists. Password and OTP values are never placed in text outputs; actual sign-in remains human-only through native login and hand-back, and login-page recognition routes to native login. Captures and previews are the unmodified browser rendering: no mask, overlay, mask metadata or isolation-based refusal. No new sensitivity engine or additional permission policy. | A1 observation, A3 capture, B ordinary forms |
+| O-04 (resolved) | Encrypted at-rest native session state on the service host is permitted to enable valid-session reuse across reconnect, site switch, idle or process close and service restart. Native expiry, MFA and conditional access remain authoritative; logout and revocation invalidate retained state. No password storage, automated credential replay or artificial session extension. | A2; mechanism selected below |
+| O-05 (resolved) | Browser is the mandatory product path; existing supported Native API adapters remain optional accelerators with separate regression and exposed-surface verification. No new product-specific API development, completeness target or Dynamic API Discovery in initial scope. Formal Surface Reconciliation and Full User E2E remain mandatory for release; a missing required or advertised capability is a finding, not an automatic N/A. | Confirmed |
+| O-06 (resolved) | Central hosted browser; temporary human-only native login and hand-back; AI-exclusive delegated context thereafter, independent of the user's local browser and input devices. No routine co-browsing or Control Manager. Stop, revoke and temporary human authentication kept. | Verify in A2 and Stage A |
+| O-07 (resolved) | Outcome-based completion: no fixed attempt ceiling; a changed approach after an identical failure; bounded experiments; escalation only for a verified dependency or a genuine boundary; stop once the required exit is met. Formal gate convergence unchanged. | ROADMAP governs exits |
+| O-09 (owner directive 2026-12-08) | Product scope reset. The product is a Universal AI Browser MCP Gateway: it lets an external AI use websites as an ordinary browser does and delivers the rendered screen and original files exactly. Website authentication and RBAC are the target's; interpretation, analysis and reports are the external AI's. All masking of ordinary content, inputs and screenshots (capture and preview masking, mask regions and overlay, `masked` and `masked_regions` metadata, mask settings, schema, descriptions, tests) is removed, not disabled. Only the Native Login authentication boundary, MCP authentication, session ownership and user isolation remain. No self-judged data classification, content filtering or business-level permission logic is added. | Executed in Issue #2 under the existing Rev20 Work Packet |
+| O-10 (owner decisions 2026-12-08 20:18 KST) | (1) Observe and act refusal is scoped: an ordinary page is never refused because one frame cannot be read or proven. A frame that is unreadable, stalled, navigating, detached or churning is left out of what is read and projected, and a pointer into it is stale; the main document must still be proven, and credential values and cross-user isolation are unchanged. (2) O-05 stays. The DP Native API remains an optional layer for future Stellar Cyber Sensor, ATH, system-setting and operations automation; the Universal Browser and the Native API are independent layers; no new Native API feature is built now. (3) Clipboard: no access across users. Each binding owns its own Chromium process and Chromium keeps one clipboard per process, so ordinary Control/Meta + c, x, v chords are allowed inside a binding; a topology guard test fails if a binding ever attaches to or shares a browser process. No clipboard product, history or management feature. |
+| O-08 (resolved) | Claude and Codex choose among shared dependency, selective code reuse, design and interface reuse, and native implementation by evidence. Preserve browser-native human authentication; no forced product merger, standalone search engine or API expansion. | A2 comparison, A3 delivery; no further Owner decision |
 
-Owner가 D01~D05를 확정하고 D06을 추가 승인하였다. 2026-11-29 Owner 재확인: 실제 설치 환경의 다수가 자체 서명 인증서를 사용하므로 D06은 개인형·중앙형의 필수 인수 조건이며 정상 CA 인증서만 지원하는 후보는 완료로 간주하지 않는다. 이 결정은 구현 언어, 구체적인 접속 방식, 고객별 승인, 감사 보존 기간, 운영 배포를 확정한 것이 아니다. 제품 계정 비밀번호 및 OTP는 신뢰된 로그인 인터페이스에서만 처리한다.
-
-2026-11-30: Owner는 D01을 Public 유지로 변경했다. 이 결정은 다른 보안 요구, 제품 데이터 공개 권한 또는 운영 배포 권한을 변경하지 않는다.
-
-## 2. PoC로 결정하고 ADR은 필요한 경우에만 작성
-
-| ID | 결정 | 판단 증거 |
+## Engineering decisions taken from evidence (2026-12-06)
+Taken from source reading and the bounded fixture experiments in DESIGN. They are the plan, not a verified product result; each is verified in the stage shown, and a contrary measurement on the real target reopens it.
+| Decision | Basis | Verified in |
 |---|---|---|
-| E01 | Rust 재사용 vs 최소 독립 구현 | 기존 Rust 인증·세션·MCP 구성과 실제 DP 인증 적합성, 테스트/유지 비용 |
-| E02 | 정상 Local/MFA/SSO 로그인 UX | 실제 제품 흐름 및 세션 유지 가능성, 사용자 비밀 비노출 |
-| E03 | MCP SDK/transport 및 접속 인증 | 실제 ChatGPT/Claude 연결 및 안전한 개인형·중앙형 접근 가능성 |
-| E04 | Catalog의 정확한 스키마 및 버전 관리 | 실제 API 계약 차이와 검증 절차, 고정/동적 tool 방식의 사용성 |
-| E05 | 사용자 확인 방식 및 위험 조건 | 실제 Client 연결에서 신뢰된 확인 채널, 테스트된 작업 범위 바인딩 |
-| E06 | 메모리 세션/감사 구현 및 제한값 | D05 메모리 전용 원칙, 감사 보존 기간(30일 제안, 미확정), 실제 환경·응답량·장애 복구 실측 |
-| E07 | 후속 제품 버전 지원 | 초기 7.0.0 검증 후 실제 7.1 등 테스트 가능 여부와 호환 차이. 검증하지 않은 버전 지원 선언 금지 |
-| E08 | 중앙형 배포 호스트/주소/접속 인증 | Phase 4 전 사용자 수, 네트워크, 승인 범위 및 배포 보안 경계 확인. 기존 Web MCP 서비스 변경은 자동으로 포함하지 않음 |
+| Session persistence mechanism: encrypted Playwright `storageState` (AES-256-GCM, `node:crypto`, key file in the 0700 state directory, AAD binds member, site and origin). A disk-backed profile is not the primary mechanism. | A profile lost the session cookie on restart while `storageState` restored it (E5); no new dependency; deletion is one file. | A2 restart matrix on Docs and DP |
+| Initial process topology: keep one process per binding for A1 and A2 persistence; multiple contexts per process only if the ten-user experiment shows a need. | E4: PSS, not RSS, is the budget; one process with ten contexts used about 60% of the PSS; pinned-certificate sites need their own process. | A2 ten-user run |
+| Registry persistence: adopt the uncommitted per-member JSON store; add `schema_version`. | Existing code and nine tests; no second registry. | R20-0, A2 |
+| Capture: no method chosen until the A3 experiment; the current viewport-resize path is kept only for an explicit layout width. | Reflow and ref loss measured on a fixture (E2/E3); real DP unmeasured. | A3 |
+| Ref resolution without a full snapshot, snapshot budget and DOM extractors for dense pages. | E7–E9. | A1 |
+| Web MCP reuse: contract reuse for pagination and file delivery; no Rust crate dependency; MadCap parser ported only on measured need. | Toolchain, edition and dependency mismatch with `poc/rust-core`; delivery already equivalent. | A2 comparison |
+| Frozen-set thresholds are adopted by engineering at the baseline review, recorded in Issue #2, and not Owner-adopted. | O-07; Owner informed, asked only to waive a requirement. | A1 baseline |
 
-초기 범위 추가 및 정책 완화는 Owner 결정 없이 실시하지 않는다. 기술 선택은 실제 결과로 확정하되 제품 의도와 보안/운영 경계가 달라지는 경우 Owner에게 필요한 최소 결정을 요청한다.
+## Genuine remaining dependencies
+| Item | Owner or environment action | Needed before |
+|---|---|---|
+| Report request content for E2E-01 to E2E-03 (topic, template if any, time window, required fields), per O-01 | Supplied by the Owner 2026-12-07; frozen in `docs/A4_E2E_REQUESTS.md` | R20-A4 |
+| Human native sign-in on Docs (email OTP) and on DP for the real runs and the restart matrix | Owner or a delegated human at the viewer | A1 real cases, A2 |
+| Authority for any runtime, service-setting, permission or admission change (public destination class, state directory and key, deployment) | Separate Owner approval and applicable review | A2 deployment |
+| Owner command to start implementation | Required; none given | all stages |
 
-## Development deployment clarification (2026-11-29)
-
-Owner selected `dp.isoc.ooo` and DEV DR Atlas for development before
-production, and configured its DNS. Separate public HTTPS certificate and
-development ingress are approved; existing MCP endpoints remain separate.
-D06 and D05 remain unchanged. Electron 45.5.0 native verification is the
-current proven runtime candidate, not a final production stack decision.
-The former SSH/noVNC single-operator development trial is retired by
-Owner direction. No product user SSH/VNC/terminal commands or terminal
-enrollment code. Browser-based trusted login/OTP and connection approval
-are the intended user experience; exact architecture remains E02/E03.
-The reusable SDK OAuth, native TLS verifier, API/session components and
-historical evidence remain. Synthetic consent is a test fixture only.
-No production approval or general public enrollment.
-
-## D07 — Owner-directed Rust performance boundary (2026-11-29)
-
-Rust is the default implementation language for performance-sensitive server
-core: MCP transport/concurrency, bounded request/response processing, large
-JSON filtering, catalog/schema processing and session resource lifecycle.
-Existing JavaScript SDK/browser PoC remains the behavioral reference, and
-JavaScript/TypeScript remains appropriate for native browser integration and
-web UI. Python/shell remain development and verification tooling. No blanket
-rewrite, additional service, credential/session export, or policy relaxation.
-Exact Rust SDK, async runtime, interface and toolchain are still evidence-led
-choices; this decision supersedes only the earlier language deferral in E01.
+## Decisions to settle from evidence
+- Capture technique that avoids reflow and the PNG size limit (A3).
+- Process and context topology, per-user and global active limits, memory and latency budgets (A2).
+- Snapshot interval and maximum snapshot age (A2 restart matrix); dense-page threshold and snapshot budget (A1).
+- Minimal MCP tool and schema additions after inspecting the exposed surface; tab tool only if the workflows need it.
+- Docs search method: browser-native versus MadCap index parsing, measured (A2).
+- Login-page recognition threshold K (A1, A2).
+- Frozen case sets and thresholds in TEST_PLAN.
+- Broader application and SSO selection, commercial deployment and pricing: later.

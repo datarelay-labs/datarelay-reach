@@ -1,68 +1,72 @@
-# Product Specification
+# DataRelay Reach — Product specification — Rev20
 
-상태: 제품 요구사항 v1.0 확정. 독립 트랙별 구현 진행 중; 실제 제품 인수는 미완료. Tool 이름/transport 등 계약 후보는 DESIGN을 참조하며 PoC 이후 확정한다.
+Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the standalone Web/Native RDP (IronRDP-only) platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 
-## 1. 기능 요구사항
-
-| ID | 요구사항 | 관찰 가능한 성공 조건 |
+| ID | Requirement | Observable behavior |
 |---|---|---|
-| FR-01 | 사용자 정상 로그인 | 제품의 정상 Local 로그인과 지원 MFA/SSO 절차 사용; 자격증명을 AI 도구 인자로 받지 않음 |
-| FR-02 | 세션 생명주기 | 로그인 상태·만료·로그아웃 처리; DP 세션은 메모리 전용, 프로세스 재시작 시 재로그인; 무단 자동 재인증 없음 |
-| FR-03 | DP 바인딩 | 작업 세션 하나에 검증된 DP 하나, 요청으로 다른 DP 선택 불가 |
-| FR-04 | MCP Client 연결 | ChatGPT와 Claude에서 탐색 및 호출이 가능, 배포별 호환 방식 검증 |
-| FR-05 | API 탐색 | 지원 기능, 제품 버전, 검증 상태, 위험, 입력·출력 계약 확인 가능 |
-| FR-06 | 공통 실행 | 검증된 operation ID 및 구조화 파라미터로만 조회/변경; API Key 미필수 |
-| FR-07 | Native Authorization | 제품의 RBAC, privilege, user/tenant/org scope 결과를 그대로 준수; 권한 상승 없음 |
-| FR-08 | 보안 보호 | SECURITY의 deny/confirm/allow 정책, 비밀 마스킹, TLS, 입력 제한 |
-| FR-09 | 정상 업무 비차단 | 일반 조회·설정은 추가 반복 확인 없이 수행; 제품 거절은 그대로 표시 |
-| FR-10 | 고위험 확인 | 사용자에게 대상·작업·영향을 제시하고 확인된 작업만 실행 |
-| FR-11 | 감사 | 성공/거절/실패/만료/확인 결과를 비밀정보 없는 작업 메타데이터로 기록 |
-| FR-12 | 확장 | 기존 adapter와 검증된 Catalog 항목 추가로 신규 operation 제공 |
-| FR-13 | 개인 설치 | Linux 서버 우선 지원; 최소 설정·로그인·연결·로그아웃 제공. 다른 OS는 초기 필수 범위 아님 |
-| FR-14 | 중앙 서비스 | 사용자/연결/DP별 메모리 세션 격리, 최소 서비스 인증, 동시 사용 및 감사 |
-| FR-15 | 제품 버전 호환 | 실제 버전 및 계약 확인; 지원 미확인 버전/operation에는 명시적 오류 |
+| FR-01 | Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. O-03: ordinary authorized pages with credential fields remain usable; actual credential input and values are excluded from AI access. |
+| FR-02 | Session lifecycle | Reuse valid independent site sessions across reconnect and switch; preserve and restore supported native state after idle/process close and service restart via encrypted at-rest profile/session persistence (O-04). Request native human reauthentication when required; explicit logout/revocation invalidates retained state. No password replay or artificial lifetime extension. |
+| FR-03 | Workspace | One connector, independently authenticated sites, explicit stable target/tab handles, correct identity. |
+| FR-04 | Client compatibility | Actual ChatGPT and Claude discovery, invocation and result consumption. |
+| FR-05 | API optimization | Preserve existing supported verified adapters as optional acceleration, with separate regression and exposed-surface verification (O-05). No new product-specific API development or completeness target in initial scope; dynamic discovery later. |
+| FR-06 | Browser execution | Native navigation and interaction first, no product API prerequisite. |
+| FR-07 | Native authorization | Target authentication/RBAC and actual denial authoritative. |
+| FR-08 | Service boundary | Existing user/session/credential/artifact isolation and authorized destinations; see SECURITY. |
+| FR-09 | Ordinary operation | No extra repeated approval or invented product policy for ordinary authorized work. |
+| FR-10 | Consequential action | Existing applicable user authorization/confirmation and native readback. |
+| FR-11 | Diagnostics | Operation status, context, timing and meaningful failure metadata without authentication secrets. |
+| FR-12 | Extensibility | New website needs no product-specific browser core changes. |
+| FR-13 | Delivery | Central Linux first; personal installation later. |
+| FR-14 | Capacity | Ten concurrent users with representative mixed workload; measure resource usage. |
+| FR-15 | Compatibility | Browser not gated by API catalog or build version; optional API reports unsupported cases. |
+| FR-16 | Hybrid navigation | DOM/ARIA/text, visible roles/state/geometry, native element and coordinate interaction, menus/tabs/popups/modals/scroll, readiness. Interaction classes: click, hover, select, text input, scroll (A); typing, key chords, upload (B); double and context click, drag and drop, coordinate input, sliders (C). Outcome reported as separate facts: dispatched, route or document changed, loading, ready, native error, unknown. |
+| FR-17 | Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible with CSS viewport, device pixel ratio and resolution controlled separately, correct layout/state, complete readable charts/labels, explicit PNG size limits; the unmodified browser rendering with no masking or overlay of any content, and no whole-page refusal because a credential field exists on an ordinary authorized page; password and OTP values are not placed in text outputs (O-03). |
+| FR-18 | Artifact delivery | Original bytes, MIME, filename, size/dimensions/hash, scoped retrieval; real client materialization and embedding. |
+| FR-19 | Adaptive observation | Overview, interactive, content/region/element, delta with fallback, visual preview, bounded batch; avoid unnecessary full snapshots. |
+| FR-20 | Files | Native downloads and uploads (including ordinary chooser/drop where supported), ordered chunking, hash, lifetime and ownership; no file-type/product adapter prerequisite. |
+| FR-21 | Delegation | O-06: central hosted AI-exclusive context after native hand-back, independent of the user's local browser/input; no permanent co-browsing or separate Control Manager; stop/revoke and temporary human reauthentication when needed. |
+| FR-22 | Native compatibility | Chromium transport/rendering, normal app and legitimate IdP/resource behavior within existing service boundaries; distinguish upstream errors. |
+| FR-23 | Representative qualification | Three owner-confirmed workflows (E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status) in real clients, A→B→C; exact-candidate measured gates. |
+| FR-24 | Multi-site registry | Batch add, list, alias, edit, delete; distinct same-URL accounts when needed; persist across restart, separate from active context. |
+| FR-25 | Public access | Connect without selecting a site; open user-requested public HTTP and HTTPS destinations and follow links to other public domains without per-site registration or additional domain approval (O-02 confirmed); private-network access follows existing service network and authorization scope; native sign-in only when required; reuse valid registered-site sessions. |
+| FR-26 | Content extraction | Page/region text, original images/attachments, structured tables, filters and pagination with completeness/limitations and source context. |
 
-## 2. 대표 제품 기능 (검증 후보, 실제 API와 안전한 테스트 대상은 PoC에서 결정)
+## Hybrid Browser/API requirements — O-13 (approved target; not implemented)
+The standalone Web/IronRDP gate is independent of API expansion. Phase 3 H07/M-NATIVE uses reviewed typed Stellar Cyber operations. Phase 4 M-API-DISCOVERY extends this contract to automatically learned authorized read capabilities; Phase 5 M-ADAPTIVE-ACCESS optimizes selection and performance. The external AI plans and reasons; Reach validates and executes deterministic contracts.
 
-| 영역 | 조회 후보 | 변경 후보 / 실행 원칙 |
+| ID | Requirement | Observable behavior |
 |---|---|---|
-| System | 시스템 상태, 버전, 구성 | 가역적인 일반 설정 한 건; 초기화/업그레이드는 확인 |
-| Sensor | 상태, 프로파일 | 승인된 테스트 센서 설정 변경 및 복구 |
-| Connector | 목록, 연결 상태 | 테스트 커넥터 비밀 입력은 별도 신뢰 UI; 외부 대응은 확인 |
-| Data | Enrichment 목록, 수집 상태 | 테스트 Enrichment 항목의 정상 등록·수정·정리 |
-| Detection | 탐지 정책 조회 | 국소 테스트 정책 변경; 광범위 중단은 확인 |
-| Event Search | 시간·필터·페이지 기반 검색 | 조회 전용; 로그 내 문자열은 데이터로 취급 |
-| Case | 목록·상세·상태 | 테스트 Case 상태/코멘트 변경 |
-| Parser | 목록·검증 결과 | 제품 형식의 승인된 샘플 등록; 기본 안전 검증 및 테스트 환경 적용 |
-| IDS Rule | 목록·상태 | 테스트 룰 등록·검증; 광범위 탐지 저하는 확인 |
-| Report | 지원 기능 탐색 | 제품 내 보고서 생성; 승인되지 않은 외부 전송 금지 |
+| API-FR-01 | Explicit operation contract | Validate input types, required/used parameters, explicit output and dependency binding from current execution. No stale recorded entity ID defaults; reject missing/unused inputs and ambiguous selection. |
+| API-FR-02 | Semantic result | Separate transport, schema, intent/entity identity and collection coverage; no success for wrong entity or unverified completeness. |
+| API-FR-03 | Bounded pagination | Declarative cursor/offset/link/termination; current cursor, deduplication, loop and limits; return collected count, known total and explicit incomplete/truncated status. |
+| API-FR-04 | Write outcome | Persist intent before dispatch; preserve UNKNOWN across calls/restart, no automatic resend of same unresolved intent; verify target read-back or reconcile explicitly. Existing ordinary-task authorization unchanged. |
+| API-FR-05 | Identity and revision | Bound current member/site/account/session; immutable descriptor revisions with atomic publication, no credential storage in descriptors, no cross-identity leakage or race. |
+| API-FR-06 | Native auth outcome | Distinguish confirmed expired session from permission denial, nonce/CSRF failure and unknown; use existing authorized session health evidence, stop on denial, no bypass. |
+| API-FR-07 | Candidate inference | During M-NATIVE, offline development-only inference from authorized browser traffic; noise/correlation not proof; curated supported operations. During M-API-DISCOVERY, automatically discover/validate/promote eligible read capabilities with provenance and lifecycle; no manual developer review required for every ordinary read. Unverified candidates are not executable trusted operations; unknowns remain explicit or use normal UI. |
+| API-FR-08 | Adaptive execution | Initially authenticated in-page API plus normal Browser UI; screenshot/UI-only functions use native browser. No standalone direct HTTP tier initially. Future transport only with measured benefit and unchanged authorization/session/egress contract. |
+| API-FR-09 | Compatibility | One MCP, optional product plugin, no separate auth/vault/internal LLM, no competitor runtime dependency; Core remains usable with zero plugins. Existing operations, original artifact fidelity and target RBAC preserved. |
 
-각 변경 시나리오에는 변경 전/후 제품 상태와 원복 또는 정리 방법을 기록한다. 실제로 구현된 API만 지원 목록에 표시한다. 전체 라우트 수를 기능 지원 수로 계산하지 않는다.
+Acceptance: TEST_PLAN O-13. Automatic discovery is a later capability, not blanket permission to infer or execute mutations. No product/API support claim until exact-candidate qualification.
 
-## 3. 사용자 여정
+## User journey
+Connect once; browse public pages or select registered authenticated site. Batch-register expected apps and perform individual native authentication where needed. Use existing valid sessions, open/close active contexts as resources require, preserve registration and supported native profile state. Return context, result and original evidence to AI. AI authors the report.
 
-### 최초 연결
-최종 사용자는 일반 웹 브라우저와 MCP Client만 사용한다. SSH/VNC/터미널 및 터미널 승인 코드를 요구하지 않는다. 인증서 예외는 관리자가 검증한 DP별 설정으로 유지한다.
-사용자가 Gateway 설정에서 승인된 대상 DP를 선택 → 신뢰된 로그인 인터페이스에서 제품 계정 인증 및 필요 시 MFA/SSO → Gateway가 세션을 보관 → 사용자 MCP Client 연결 → AI는 로그인 상태와 지원 기능만 조회한다. 인증 URL 또는 사용자용 안전한 로그인 안내 외의 인증정보는 모델로 전달하지 않는다. 중앙 서비스의 접속 인증과 DP 로그인은 별개의 권한 경계이다.
+## Staged validation
+A: the three report workflows in TEST_PLAN: Docs search/read/source/illustration/PDF; DP Alerts/Cases/detail/timeline/observables/search/filter/capture; and DP Dashboard/Sensor/Connector/System operational status. B: reversible ordinary lab input/upload/configuration and readback. C: complex visual manipulation such as supported dashboard widgets/layout. Existing supported Native API operations retain separate regression and actual exposed-surface qualification, not a browser prerequisite. Stage A completion does not waive mandatory formal release gates; no API expansion is needed merely to qualify the browser. No guaranteed compatibility for every website, or permanent authentication.
 
-### 일상 운영
-AI가 Catalog에서 기능을 검색하고 파라미터를 확인 → 대상 DP의 Native 권한으로 요청 실행 → 구조화 결과/페이지/오류 반환 → AI가 다음 작업을 결정. 정상 작업은 Gateway의 독립 RBAC나 반복 승인으로 제한하지 않는다. 계정 권한 변경·만료 시 오래된 권한 캐시로 접근을 허용하지 않는다.
+## Native RDP functional requirements (O-12; target, not implemented)
 
-### 고위험 작업
-Gateway는 사용자에게 실제 실행 대상·행위·범위·예상 영향을 표시한다. 사용자가 신뢰된 확인 채널에서 명시적으로 승인하면 해당 작업만 실행한다. AI가 자체 생성한 승인 문자열, 로그·이메일 내용, 다른 작업의 확인은 효력이 없다. 확인이 만료·거절되면 미실행 상태를 명확히 반환한다.
+| ID | Requirement | Observable behavior |
+|---|---|---|
+| RDP-FR-01 | Native target access | Register/select authorized Windows RDP endpoint; approved transport including DataRelay Link where applicable; no Chromium, Guacamole or guacd in RDP execution. |
+| RDP-FR-02 | Authentication | Human-only NLA/native credentials; Windows native permissions; no secret export to AI/logs. |
+| RDP-FR-03 | Control | Same-session explicit hand-back, human takeover and stop/revoke; exclusive input ownership; no local-device takeover. |
+| RDP-FR-04 | Interaction | Mouse/click/double-click/drag/scroll, keyboard/chords, Unicode and supported IME; truthful result, no uncertain-write replay. |
+| RDP-FR-05 | Display | True FHD/QHD and dynamic resolution where supported; faithful framebuffer, no DPR substitute, masking or overlays. |
+| RDP-FR-06 | Evidence | Original PNG, resolution, source/session context, time, size and SHA-256; scoped retention, chunked delivery, report embedding in both clients. |
+| RDP-FR-07 | Lifecycle | Member/target isolation, bounded resource cleanup, disconnect/reconnect, supported continuity; explicit AUTH_REQUIRED when needed, no password replay. |
+| RDP-FR-08 | Transport | Strict TLS/NLA and verified endpoint identity; untrusted/changed certificates rejected according to existing trust policy. |
+| RDP-FR-09 | Client and scale | Single MCP and shared identity/registry/artifacts; actual ChatGPT and Claude, ten authenticated concurrent users. |
+| RDP-FR-10 | Replacement | No Guacamole-specific runtime, config, dependency, fallback or obsolete dedicated tests/docs in target. Preserve generic Web and historical evidence. |
 
-### 만료·연결 해제
-401 또는 실제 제품의 로그인 만료 응답을 구분하고 재로그인을 안내한다. 403 등 접근 거절과 네트워크 오류를 혼동하지 않는다. 로그아웃은 Gateway 보관 세션을 무효화하고 가능할 경우 제품의 정상 로그아웃도 수행한다. 제품 로그아웃 실패 시 로컬 제거 여부와 원격 무효화 실패를 구분한다. Gateway 재시작 후 세션 복구 없이 정상 재로그인을 요구하며 제품의 원격 세션 폐기 여부를 추정하지 않는다.
-
-## 4. 비기능 요구사항
-
-- 명확성: 조회 결과의 버전, 대상, 페이지/부분 결과, 실패 원인을 표시. 응답 절단을 완전 조회로 표시하지 않음.
-- 정확성: API 스키마/세션 상태 검증, 변경 결과는 필요 시 별도 상태 조회로 확인. 전송 타임아웃 후 변경 성공 여부가 불명확하면 자동 재전송 금지.
-- 보안: SECURITY가 필수 계약. 사용자 데이터 최소화 및 원본 이벤트의 분석 가치 유지. Lab 및 승인된 고객 환경만 사용하며 외부 AI 전달은 해당 데이터 처리 승인 범위에 한정한다.
-- 성능: 적절한 연결 재사용, 시간 제한, 동시 요청/응답 크기 제한. 구체적 기본값은 실측 및 Owner 정책으로 확정하며 임의 SLA는 설정하지 않는다.
-- 설치 및 운영: 실제 설치·업그레이드·로그아웃·제거 문서 제공, 비밀정보가 포함되지 않는 진단, 불필요한 영속 상태 최소화.
-- 확장성: 하나의 API 등록 절차, 비호환 버전은 명시적 오류; 제품 전체 API 노출을 완료 조건으로 삼지 않는다.
-
-## 5. 우선순위와 적용 상태
-
-FR-01~03,06~07,15는 PoC의 핵심 검증 대상. Phase 2에서 FR-01~13,15의 개인형 기반 구현, Phase 3에서 대표 기능 확대, Phase 4에서 FR-14 구현, Phase 5에서 실제 인수. 구현과 실제 인수 상태는 ROADMAP 및 ACTIVE Work Packet에서 별도 관리한다. 검증 전 후보를 실제 인수 완료로 간주하지 않는다.
+RDP is a native desktop/visual surface, not a DOM browser. No invented semantic controls or business readback; report frame changes or unknown. AI owns reasoning and report authoring.

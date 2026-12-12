@@ -30,7 +30,7 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
          onsessioninitialized:id=>entries.set(id,{owner,transport,server})});
        // Same read Gateway and MCP handlers as the native browser proof;
        // this transport test binds synthetic adapters only.
-       const {server,gateway}=createReadMcpServer({
+       const {server,gateway}=await createReadMcpServer({
          status:async()=>({authenticated:owner.dpActive}),
          compareVisibleIdentifier:async()=>({authenticated:owner.dpActive,current_user_read:owner.dpActive})
        },{name:"isoc-http-synthetic-poc"});

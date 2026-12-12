@@ -1,148 +1,25 @@
-# Linux deployment candidates (personal and central)
+# DataRelay Reach — Central Linux deployment — Rev20
 
-Both deployment modes share the existing native runtime and Rust execution
-backend. Copy the appropriate example to an operator-managed regular JSON file,
-and replace the fictional HTTPS MCP resource, registered client callback
-templates and loopback port with approved configuration. Personal mode requires
-one session; central mode allows up to 20 independent sessions (candidate bound,
-not a production sizing recommendation). No credentials or native sessions
-belong in this file.
+Current selected runtime: direct Playwright/Chromium and existing Rust core. Central hosted first; ten-user target is a measured product goal, not a default config guarantee. No production/release authorization.
 
-Run the prerequisites check from the repository root:
-
+## Prepare development runtime
+From repository root:
 ```sh
-node poc/cert-verify/deployment_preflight.mjs deploy/personal.example.json
-node poc/cert-verify/deployment_preflight.mjs deploy/central.example.json
+deploy/prepare-playwright-runtime.sh release
+node poc/cert-verify/deployment_preflight.mjs --playwright deploy/central.example.json
 ```
+Preflight checks locked dependencies/browser, Linux tmpfs, OpenSSL, config, Rust binary and listener. Exit 0 prerequisites only, 1 unavailable, 2 invalid config. Example config uses a fictional callback; set approved actual values only via authorized operator. Development endpoint https://dp.isoc.ooo/mcp, example loopback port 18548 in deploy/dev/dp.example.json. Check current runtime/config and occupancy before changes; do not disrupt another service.
 
-It validates bounded configuration, the configured fixed Rust binary and
-point-in-time loopback port availability. It does not change another service,
-configure ingress, authenticate, or install anything. Exit 0 means only those
-prerequisites passed; exit 1 means an unavailable prerequisite; exit 2 means
-invalid configuration. The port probe briefly binds loopback and releases it;
-actual startup must still handle bind failure. Use a nonconflicting port and
-coordinate ingress separately.
-
-The trusted server assembly can call `openConfiguredNativeRuntime` with the
-validated configuration and an actual trusted login controller. The configured
-assembly enables the existing browser connection-consent page; it cannot
-combine that page with a custom consent router. Connection approval is not
-product authentication. Missing or unready controllers remain a hard startup failure. No default controller,
-synthetic login fallback, public deployment, user client installation or
-production approval is implied. Native product login and live client acceptance
-remain outstanding.
-
-## Dedicated development ingress candidate
-
-The repository's deploy/dev/dp.isoc.ooo.conf and deploy/dev/dp.example.json
-now use a dedicated loopback port, 18548. The previously designated port
-18545 is occupied by the separate Web MCP staging service; do not stop,
-reconfigure or route traffic to that service for this project. Port 18548
-is a development candidate, not a permanent reservation.
-
-Run the existing preflight on the development example, replace its
-fictional callback with the approved client callback, and start the trusted
-native runtime only when its login controller is available. Require the
-exact resource/issuer and anonymous denial health checks on that backend
-before applying the development ingress configuration. Recheck port
-availability at startup. Do not install this configuration or reload any
-live ingress merely because preflight passes. No production deployment
-or authentication setting change is authorized by this example.
-
-## Prepare the server-side development runtime
-
-From a dedicated, non-root Linux x64 build checkout:
-
+## Member and service operation
+Use deploy/isoc-mcp-playwright.service.example and configured service-readable PLAYWRIGHT_BROWSERS_PATH; preserve existing systemd and destination/TLS settings.
 ```sh
-bash deploy/prepare-runtime.sh --offline
-# Optional backend-only build and smoke when Electron cannot run on this host.
-bash deploy/prepare-runtime.sh --offline --build-only
-```
-
-The optional offline mode requires previously cached locked dependencies
-and the pinned Electron runtime. Without that flag, preparation can fetch
-the pinned archive and dependency packages. The script reuses the existing
-Electron version/archive checks, installs the locked server SDK dependencies
-with lifecycle scripts disabled, and builds the fixed Rust execution binary
-with Cargo's locked dependency graph and optimized release profile. The build
-places the executable at `poc/rust-core/target/release/native_execution`
-and exercises the inherited-stream protocol with an anonymous local fixture.
-The example configurations select this artifact via `"rustProfile":"release"`.
-Existing configurations without `rustProfile` continue to select the debug
-artifact. Preflight reports the selected profile, and a missing optimized
-binary causes startup to fail for that profile.
-
-Use a dedicated build checkout. Preparation uses the pinned Electron cache and
-the locked server dependencies in that checkout. The checkout is the private
-Linux candidate layout. Preparation starts no listener and requires no
-end-user installation. Distribution packaging and product acceptance remain
-separate gates.
-
-## Running transport health and shutdown
-
-After an authorized operator starts the configured native runtime, run:
-
-```sh
+node poc/cert-verify/members_cli.mjs --members-file /etc/isoc-mcp/members.json list
+node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
 node poc/cert-verify/deployment_health_cli.mjs /path/to/operator-config.json
 ```
+Membership add/rotate/remove and reload are existing operator-controlled functions; inspect CLI help/source and require applicable approval for authorization changes. Do not put invitation, passwords or native secrets in logs/config shared with AI. Existing service destination/TLS policy is authoritative, including approved private network/certificate handling. No automatic new authorization or ingress changes.
 
-The probe makes three bounded, anonymous requests to the configured loopback
-port: protected-resource metadata, issuer metadata and anonymous MCP denial.
-It checks the exact expected HTTPS resource/issuer and OAuth routes, not merely
-TCP connectivity. Exit 0 means transport contract PASS; exit 1 means transport
-not qualified; exit 2 means invalid configuration. It never follows redirects,
-sends credentials, emits upstream bodies, or claims authenticated DP readiness.
+Health CLI verifies exact anonymous transport metadata and denial; exit 0 transport only, not native login or real client PASS. Check actual revision, listener, process and cleanup. Graceful shutdown must acknowledge resources; incomplete cleanup is failure. Deploy authorized dev candidate only when safe/idle, confirm actual health and real affected workflows. Registered sites/native profile persistence are Rev20 target capabilities, not current deployment promises; select storage and lifecycle after feasibility.
 
-The trusted in-process runtime handle also provides `health()` with
-RUNNING/STOPPING/STOPPED/STOP_INCOMPLETE/STOP_FAILED lifecycle state. Shutdown is idempotent.
-STOPPED requires the listener to close, transport and native reservations to be
-cleared, and the trusted controller to acknowledge cleanup. Incomplete cleanup
-returns an explicit failure; only aggregate counts are exposed to the operator.
-This is not proof of remote DP logout. No new public health route
-or user tool is installed.
-
-## Private product read observations
-
-The trusted lab operator can use `verifyReadCandidates` from
-`poc/cert-verify/read_acceptance.mjs` with a dedicated, already authenticated
-native binding and explicit `labConfirmed: true`. It runs the fixed reviewed
-read candidates sequentially, records only sanitized status categories, and
-stops on lost or uncertain native identity. It does not obtain credentials,
-allocate a session, expose a public tool, prove role/scope behavior, or replace
-the actual integrated acceptance gate. The operator retains responsibility for
-closing the dedicated native binding. No automated login or product write is
-performed.
-
-## Private upload preparation candidate
-
-`prepareUpload` in `poc/mcp/upload_intake.mjs` prepares only in-memory
-multipart artifacts. The legacy parser candidate uses a JSON/CONF pair and
-the reviewed tenant, parser name and version form fields. The IDS candidate
-uses one text rules file. The local per-file limit is 1 MiB, not a claim
-about product limits. The manifest binds exact filenames, bytes and metadata
-with SHA-256. The returned handle can build the fixed multipart form for the
-same digest and discard its retained buffer copies on disposal; already
-created Blob/form objects remain the caller's responsibility.
-
-Format checks do not establish parser or IDS grammar validity, safe code
-execution, target tenant authorization, product-side validation or human
-approval. Do not dispatch these forms until the corresponding verified
-native operation, product validation, authorization and required approval
-are established. No network request, upload, executable catalog exposure
-or product-side validation is performed by this module.
-
-## Private structured event search candidate
-
-The trusted native adapter accepts `inspectInventoryCandidate("event.search",
-{start, end, limit, offset, min_score})` with integer epoch-millisecond start
-and end, a nonfuture window up to one hour, 1–50 rows, offset plus limit at
-most 500, and optional numeric minimum score (0–100). These are conservative
-candidate limits, not verified product limits. The request uses the existing
-fixed event route and code-defined query template; no arbitrary DSL, index,
-tenant selector or scroll. Pagination is explicitly not snapshot-consistent.
-Actual score mapping, backend resource bounds, native scope and response
-contract still require live product acceptance. Not registered as an MCP tool.
-The private read observation batch also exercises this operation with a fixed
-15-minute window, 20-row limit, zero offset and minimum score 70. It records
-only the outcome category; an empty result is not proof of filter correctness.
-All fourteen candidates remain subject to authenticated product acceptance.
+## Native RDP deployment target (O-12; not implemented)
+Final deployment adds a pinned reproducible IronRDP worker, strict TLS/NLA, scoped transport, member/target isolation and bounded cleanup. RDP requires no Chromium, Guacamole or guacd. Remove legacy RDP-specific configuration/dependencies in replacement candidate; retain Chromium for Web. Register actual build/preflight/health/cleanup commands once implemented. No production/release approval implied.

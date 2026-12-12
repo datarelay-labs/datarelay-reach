@@ -1,15 +1,22 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {connect as connectSocket} from "node:net";
+import {once} from "node:events";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {openPrivateHttp} from "./private_http.mjs";
 test("reusable HTTP boundary validates each request and disposes isolated binding",{timeout:15000},async()=>{
  const keys=[randomUUID(),randomUUID(),randomUUID()],active=new Set(keys);
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
+ const id=randomUUID(),uri="isoc-artifact://capture/"+id;
  let creates=0,disposes=0;
  const h=await openPrivateHttp({maxSessions:2,authorize:async token=>active.has(token)?"owner-"+keys.indexOf(token):null,
    createBinding:async owner=>{creates++;return {proof:{status:async()=>({authenticated:owner==="owner-0"}),
-      compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{disposes++;}};}});
+      compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},
+      readArtifact:async requested=>owner==="owner-0"&&requested===id?
+        {status:"OK",data:{metadata:{id,mime_type:"image/png",bytes:png.length},bytes:Buffer.from(png)}}:{status:"NOT_OBSERVED"},
+      dispose:async()=>{disposes++;}};}});
  const url=new URL(h.url),clients=[];
  async function connect(key){
    const c=new Client({name:"test",version:"0.0.1"}),t=new StreamableHTTPClientTransport(url,{requestInit:{headers:{Authorization:"Bearer "+key}}});
@@ -27,12 +34,17 @@ test("reusable HTTP boundary validates each request and disposes isolated bindin
    assert.equal(creates,2);
    assert.equal(JSON.parse((await a.c.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,true);
    assert.equal(JSON.parse((await b.c.callTool({name:"auth_status",arguments:{}})).content[0].text).authenticated,false);
+   assert.deepEqual((await a.c.readResource({uri})).contents,[{uri,mimeType:"image/png",blob:png.toString("base64")}]);
+   await assert.rejects(b.c.readResource({uri}),/Artifact unavailable/);
+   const read={jsonrpc:"2.0",id:2,method:"resources/read",params:{uri}};
+   await request(keys[1],a.t.sessionId,read,404);
    await request(null,a.t.sessionId,list,401);
    await request(keys[1],a.t.sessionId,list,404);
-   await request(keys[0],null,init,409);
+   // A second initialize for the same connection now supersedes its session (see protocol_compat.test.mjs).
    await request(keys[2],null,init,429);
    await request(keys[0],a.t.sessionId,{...list,extra:"x".repeat(65536)},413);
    active.delete(keys[0]);await request(keys[0],a.t.sessionId,list,401);
+   await request(keys[0],a.t.sessionId,read,401);
    active.add(keys[0]);
    const ended=a.t.sessionId;await a.t.terminateSession();
    await request(keys[0],ended,list,404);
@@ -194,4 +206,65 @@ test("revocation during post-factory and SDK initialization reauthorization cann
   try{await ready;await h.revokeOwner("fixture-a");const r=await pending;assert.equal(r.headers.has("mcp-session-id"),false);assert.ok(r.status>=400);await r.body.cancel();assert.equal(disposals,1);release();await new Promise(r=>setImmediate(r));assert.equal(created,1);assert.equal(disposals,1);}
   finally{release?.();await h.close();}
  }
+});
+
+test("the trusted router receives only OAuth paths and the native-login subtree",async()=>{
+ const seen=[];
+ const h=await openPrivateHttp({authorize:async()=>null,createBinding:async()=>({dispose:async()=>{}}),
+   authRouter:(req,res)=>{seen.push(req.url.split("?")[0]);res.statusCode=200;res.end("trusted");}});
+ try{
+   const base=new URL(h.url).origin;
+   const status=async path=>{const r=await fetch(base+path);await r.body.cancel();return r.status;};
+   assert.equal(await status("/native-login/owner/"),200);
+   assert.equal(await status("/native-login/11111111-2222-3333-4444-555555555555/frame"),200);
+   assert.equal(await status("/authorize"),200);
+   for(const path of ["/native-login","/native-login-evil/x","/other","/native-login%2f../x"])assert.equal(await status(path),404,path);
+   assert.deepEqual(seen,["/native-login/owner/","/native-login/11111111-2222-3333-4444-555555555555/frame","/authorize"]);
+ }finally{await h.close();}
+});
+
+
+test("reset during an incomplete MCP POST logs its transport stage without request material",{timeout:5000},async()=>{
+ let authorizeSeen,bodyClosed;
+ const authorized=new Promise(resolve=>{authorizeSeen=resolve;});
+ const observed=new Promise(resolve=>{bodyClosed=resolve;});
+ const h=await openPrivateHttp({authorize:async()=>{authorizeSeen();return "owner";},
+   createBinding:async()=>assert.fail("partial request must never allocate"),
+   onReject:event=>{if(event.kind==="mcp_transport"&&event.phase==="body")bodyClosed(event);}});
+ const url=new URL(h.url),socket=connectSocket({host:url.hostname,port:Number(url.port)});
+ try{
+   await once(socket,"connect");
+   socket.write("POST /mcp HTTP/1.1\r\nHost: "+url.host+"\r\nAuthorization: Bearer fixture-private\r\n"+
+     "Content-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"token\":\"fixture-private");
+   await authorized;
+   socket.resetAndDestroy();
+   const {ms,...event}=await observed;
+   assert.ok(Number.isInteger(ms)&&ms>=0);
+   assert.deepEqual(event,{kind:"mcp_transport",phase:"body",reason:"response_incomplete",method:"POST",headers_sent:false},"the log says what kind of request the client abandoned and whether any answer had started");
+ }finally{socket.destroy();await h.close();}
+});
+
+test("C05 a client that disconnects while its previous session is being replaced never allocates a replacement binding",{timeout:8000},async()=>{
+ let created=0,releaseDispose,disposeStarted;
+ const started=new Promise(resolve=>{disposeStarted=resolve;});
+ const h=await openPrivateHttp({maxSessions:2,authorize:async()=>"owner-a",
+   createBinding:async()=>{
+     const n=++created;
+     return {proof:{status:async()=>({authenticated:false}),compareVisibleIdentifier:async()=>null},
+       dispose:async()=>{if(n===1){disposeStarted();await new Promise(resolve=>{releaseDispose=resolve;});}}};
+   }});
+ const headers={Authorization:"Bearer fixture",Accept:"application/json, text/event-stream","Content-Type":"application/json"};
+ const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"fixture",version:"1"}}});
+ try{
+   const first=await fetch(h.url,{method:"POST",headers,body});
+   assert.equal(first.status,200);await first.body.cancel();assert.equal(created,1);
+   const abort=new AbortController();
+   const second=fetch(h.url,{method:"POST",headers,body,signal:abort.signal}).then(r=>r.status,()=>"aborted");
+   await started;abort.abort();assert.equal(await second,"aborted");
+   await new Promise(resolve=>setTimeout(resolve,50));
+   releaseDispose();
+   await new Promise(resolve=>setTimeout(resolve,150));
+   assert.equal(created,1,"a client that is already gone must not cause a replacement allocation");
+   assert.equal(h.cleanupStatus().pending_allocations,0);
+ }finally{releaseDispose?.();await h.close();}
 });

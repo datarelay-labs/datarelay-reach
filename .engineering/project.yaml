@@ -9,7 +9,7 @@ engineering_system:
   merge_gate_status: "unknown"
 
 project:
-  name: "stellar-cyber-isoc-mcp"
+  name: "datarelay-reach"
   type: "generic"
   maturity: "development"
   user_facing: true

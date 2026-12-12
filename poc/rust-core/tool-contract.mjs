@@ -16,7 +16,7 @@ const sequences=[
 async function run(seq){
  let mode=seq.initial?"active":"anonymous",logoutCalls=0;
  const proof={status:async()=>mode==="invalid"?{}:{authenticated:mode==="active"},compareVisibleIdentifier:async()=>({authenticated:mode==="active",current_user_read:mode==="active"})};
- const {server}=createReadMcpServer(proof,{initiallyAuthenticated:seq.initial,logoutCurrent:async()=>{logoutCalls++;mode="anonymous";return {native_logout_verified:seq.logout_verified!==false,post_logout_read_denied:seq.logout_verified!==false};}});
+ const {server}=await createReadMcpServer(proof,{initiallyAuthenticated:seq.initial,logoutCurrent:async()=>{logoutCalls++;mode="anonymous";return {native_logout_verified:seq.logout_verified!==false,post_logout_read_denied:seq.logout_verified!==false};}});
  const [c,s]=InMemoryTransport.createLinkedPair();const client=new Client({name:"contract-fixture",version:"1"});
  try{await server.connect(s);await client.connect(c);const tools=(await client.listTools()).tools.map(({name,description,inputSchema})=>({name,description,inputSchema}));
   const results=[];for(const step of seq.steps){if(step.mode){mode=step.mode;continue;}const r=await client.callTool({name:step.tool,arguments:step.args});const v=JSON.parse(r.content[0].text);assert.equal(r.isError===true,v.status!=="OK");results.push(v);}
