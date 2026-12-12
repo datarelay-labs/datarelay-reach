@@ -1622,3 +1622,36 @@ test("D6 capture records the sanitized source url and a clean bounded title from
  assert.deepEqual(stored.at(-1),{url:origin+"/report",url_redacted:true,title:"Public page"});
  assert.equal(JSON.stringify(stored).includes("canary"),false);
 });
+
+test("generic navigation reports a committed redirect or query normalisation instead of a failure",async()=>{
+ const origin="https://fixture.invalid";
+ let current=origin+"/home",landing=null;
+ const page={url:()=>current,goto:async address=>{current=landing??address;return {ok:()=>true,status:()=>200};}};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
+  {policyProfile:"universal",effectGate:createEffectGate()});
+ // Same document with the query parameters in another order: no redirect to report.
+ landing=origin+"/cases?b=2&a=1";
+ const reordered=await ui.navigate({surface:"page",path:"/cases?a=1&b=2"});
+ assert.equal(reordered.status,"OK");
+ assert.equal(reordered.data.redirected,undefined);
+ // The application adds its own default filter to the address it was given.
+ landing=origin+"/cases?filter=default";
+ const added=await ui.navigate({surface:"page",path:"/cases"});
+ assert.equal(added.status,"OK");
+ assert.equal(added.data.surface,"page");
+ assert.equal(added.data.redirected,true);
+ assert.equal(added.data.url_after,origin+"/cases?filter=default");
+ // A route redirect inside the site is also a committed document.
+ landing=origin+"/landing";
+ const moved=await ui.navigate({surface:"page",path:"/"});
+ assert.deepEqual([moved.status,moved.data.redirected,moved.data.url_after],["OK",true,origin+"/landing"]);
+ // Leaving the site is still refused and reports where the page is.
+ landing="https://other.invalid/refused";
+ const foreign=await ui.navigate({surface:"page",path:"/cases"});
+ assert.equal(foreign.status,"SURFACE_NOT_OBSERVED");
+ assert.equal(foreign.data.url_after,"https://other.invalid/refused");
+ // An address with a path that the client did not ask for is not silently the requested page in ready().
+ landing=origin+"/landing";
+ await ui.navigate({surface:"page",path:"/"});
+ assert.deepEqual(await ui.ready({target:{surface:"page",path:"/"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED"});
+});

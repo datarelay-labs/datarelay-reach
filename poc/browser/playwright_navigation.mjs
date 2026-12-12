@@ -254,6 +254,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return !product||approvedPage(url.pathname+url.search)?{surface:"page"}:null;
   }
   const location=()=>scope()?.surface??null;
+  // Two addresses name the same document when only the order of the query parameters differs.
+  function sameAddress(left,right){
+    try{
+      const a=new URL(left),b=new URL(right);
+      const key=url=>[...url.searchParams].map(([name,value])=>name+"="+value).sort().join("&");
+      return a.origin===b.origin&&a.pathname===b.pathname&&a.hash===b.hash&&key(a)===key(b);
+    }catch{return false;}
+  }
   function targetIsCurrent(target){
     const shown=scope();
     if(!shown)return false;
@@ -1372,9 +1380,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if([401,403].includes(response?.status()))return {status:"FORBIDDEN"};
       if(response&&response.status()>=500)return {status:"UPSTREAM_ERROR"};
       const fragmentNavigation=publicContext&&response===null&&page.url()===destination.href&&!!destination.hash;
-      if(response?.ok()!==true&&!fragmentNavigation||!(publicContext?scope():targetIsCurrent(parameters))||(exactAddress&&page.url()!==destination.href))
+      // A web application may normalise the query or redirect the document it was asked for. The page it
+      // landed on is still inside the authorized site, so the committed document is reported together with
+      // its actual address; the caller decides whether that is the page it wanted.
+      const followed=!publicContext&&!exactAddress&&pageTarget(parameters)&&response?.ok()===true&&!!scope();
+      if(response?.ok()!==true&&!fragmentNavigation||!(publicContext?scope():followed||targetIsCurrent(parameters))||(exactAddress&&page.url()!==destination.href))
         return {status:"SURFACE_NOT_OBSERVED",...failureFacts};
-      return {status:"OK",data:{...scope(),...outcomeFacts,...(publicContext&&response?{http_status:response.status()}:{})}};
+      const redirected=followed&&!sameAddress(page.url(),destination.href);
+      return {status:"OK",data:{...scope(),...outcomeFacts,...(redirected?{redirected:true,url_after:reportedUrl(page.url())}:{}),...(publicContext&&response?{http_status:response.status()}:{})}};
     }catch(error){
       if(publicContext){
         const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));
