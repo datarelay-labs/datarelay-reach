@@ -185,7 +185,9 @@ async function run(config,out){
             if(resultError(operation,result[operation]))continue;
             try{assertEquivalent(operation,expected[operation],result[operation]);}
             catch(error){
-              console.error(name, error.message);
+              const got=result[operation],data=got?.data??{};
+              console.error(name,error.message.slice(0,300),JSON.stringify({status:got?.status,truncated:data.truncated,reason:data.reason,
+                items:data.items?.length,state:data.state,render:data.render,scope:data.scope}));
               memberSamples.get(operation).error="EQUIVALENCE_MISMATCH";
             }
           }
