@@ -53,7 +53,7 @@ Supersedes optional-provider evaluation and BR06 deferral. Directly replace the 
 Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md. Unequal timing, resolution and memory scopes, small samples and competing-client activity limit quantitative claims. No legacy-only RDP input/resize/capture enhancement; fix common Web defects only when independently reproduced. Retain historical Git evidence. No production deployment or release implied.
 
 ## O-13 — Approved Hybrid Browser/API roadmap (2026-12-12)
-Current execution remains the sole main implementer's existing Rev20 Web work, then O-12 IronRDP NR0–NR4 and standalone platform acceptance NR5. Do not start API expansion before that gate, create another implementation lane or reopen engine selection. Existing Native API regression and actual exposed-surface verification continue separately. Owner-approved follow-up order: Phase 3 H07/M-NATIVE → Phase 4 M-API-DISCOVERY → Phase 5 M-ADAPTIVE-ACCESS; M-RUST remains deferred, not a dependency.
+(2026-12-14: superseded by the Execution strategy section above.) Current execution remains the sole main implementer's existing Rev20 Web work, then O-12 IronRDP NR0–NR4 and standalone platform acceptance NR5. Do not start API expansion before that gate, create another implementation lane or reopen engine selection. Existing Native API regression and actual exposed-surface verification continue separately. Owner-approved follow-up order: Phase 3 H07/M-NATIVE → Phase 4 M-API-DISCOVERY → Phase 5 M-ADAPTIVE-ACCESS; M-RUST remains deferred, not a dependency.
 
 | Unit | Work | Exit |
 |---|---|---|
@@ -242,6 +242,12 @@ Source: `/home/aella/reach-e2e-reports/20261213-candidate-0af8a87-claude/RESULTS
 - A defect found outside the frozen set after a stage passes is recorded for a later stage unless it breaks a stage invariant: zero false success, no masking of rendered content, credential secrets never placed in text outputs, byte-identical originals, session and artifact isolation.
 - A research experiment stops when its question has adequate evidence; a stage closes only when its required exit and applicable verification are satisfied. Stop unnecessary hardening and duplicate regression after verified closure; defer unrelated enhancements.
 - Formal Surface Reconciliation and Full User E2E keep their own exact-candidate convergence rules and are neither run by A1–A4 nor replaced by them.
+
+## Execution strategy (Owner directive 2026-12-14 07:50 KST; supersedes the chunk-by-chunk cadence below)
+
+O-16's target, scope and final quality bars are unchanged. What changes is how the work is cut and verified. The component interfaces are frozen first in [RUST_TARGET_ARCHITECTURE.md](RUST_TARGET_ARCHITECTURE.md); Rust replacement targets are implemented as large, independently integrable components (Gateway, Session and Lease Manager, Worker Supervisor, Resource Scheduler, Artifact/File Engine, Network Proxy, Binary IPC, State Storage, IronRDP data plane); Claude and Codex own different components in parallel; JavaScript stays for Chromium, Playwright, DOM and the Browser Worker, whose duplicate calls and Observation structure are redesigned at the root. Legacy Node code that a Rust component replaces gets no further improvement or tuning; only critical user-harming defects are fixed. Performance measurement and tuning happen after the architecture is integrated.
+
+The remaining small chunks are regrouped into six milestones (MS-0 to MS-6 in the architecture document: interface freeze, Core kernel, worker plane, gateway, Browser Worker completion, IronRDP data plane, integration and acceptance). Completed chunks C49 to C55 and the Rust Core prototype are preserved and count toward them. Verification: compile and static checks, the component's core unit tests, interface and contract tests and authentication, authorization and session-isolation tests while building; full regression, independent audit, real-site E2E, load and soak tests and detailed tuning at integration milestones; CI once per milestone push; dev deploys only at integration milestones or when Owner testing needs one. No test is deleted and no acceptance bar is relaxed, and the scope is not reduced.
 
 ## O-16 — Integrated architecture and final roadmap (owner decision 2026-12-13)
 
