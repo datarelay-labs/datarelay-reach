@@ -1,0 +1,19 @@
+# SA-01 live sample audit — 2026-12-13
+Method: authorized existing Reach MCP public browser navigated HF Dataset Viewer rows HTTP endpoint, parsed complete visible JSON response. This is actual published row retrieval/structural inspection, not original parquet download or file hash validation. No third-party rows mirrored here; record only derived observations. Revision not pinned; preliminary nonrandom first-row sample.
+| Dataset/config | Rows inspected | Result |
+|---|---:|---|
+| Traces 10K/default/train | 1 | HTTP 200, complete JSON, 14 features, 8,985 train rows reported |
+| WitFoo/attack_reports/train | 5 | HTTP 200, complete JSON, 51,371 total, 6 fields |
+| SOC-AgentBench/default/train | 1 | HTTP 200, complete JSON, 84 train episodes reported |
+| WitFoo/signals/train | 0 | 3-row request returned upstream HTTP 501 |
+| GUIDE/Kaggle | 0 | Research release schema only; terms/download pending |
+## Traces row 0
+Synthetic defense-evasion episode: declared 15 messages agrees with parsed trace length; 6 tool calls, 2 evidence objects, model conclusion and constructed malicious label agree. Tool flow: surrounding events, technique lookup, rule lookup, asset context, related alert lookup, risk assessment. Important quality findings: one event shown in a claimed +/-30 minute lookup is more than an hour before the initial alert; query scope must be independently verified. Final report assigns high confidence and escalates despite medium calculated risk; risk and confidence are different, but rationale/calibration must be checked. The observed changes are defense evasion evidence, not proof of subsequent payload execution. Do not treat success=true as successful compromise. Translate investigation purposes, not synthetic function names, to Reach observations.
+## WitFoo rows 0–4
+All five sampled reports have report_source=template, identical suspicion score 0.25 and roughly 1.1–1.3k characters. Fields: incident_id, report_text, report_source, mo_name, suspicion_score, duplicate_incident_ids. No literal timeline/evidence headings detected in this tiny sample; this does not establish the absence of embedded facts. Do not treat template reports as independently adjudicated incident narratives. Need join to signals and graph, verify disposition provenance and sample diverse scores. Signals endpoint HTTP 501 blocks raw linkage inspection in this run.
+## SOC-AgentBench row 0
+Synthetic easy backup-related false-positive scenario. Fourteen features separate initial_alert/log_corpus/asset_inventory/user_directory/ioc_enrichment (observable) from hidden_ground_truth/gold_evidence/gold_timeline/expected_response (evaluator-only). JSON-encoded nested objects require parsing. Never give hidden fields to analyst agent. A scenario named false-positive does not substitute for our own BP vs FP definitions. Group split by scenario and check duplicates with Traces.
+## Remaining acceptance
+7 unique published rows inspected (1+5+1); not representative. Original bytes, pinned revisions, file SHA256, 100–300 rows/source, full incident group linkage, DFIR 20–30 case review and independent analyst validation pending. Container DNS curl error 6 and web rows inaccessible; Reach public rows worked for 3 configs. Do not claim SA-01 complete. Next: licensed sample acquisition and stratified audit, including failed traces and benign examples.
+## SA-04 preflight
+Existing Reach site_list and auth_status read-only checks returned both approved test environments registered, auth_state=none, session_state=none, authenticated=false. No current case page; actual product/version/fields, case access and captures remain unverified. No login/session mutation, case data collection or source state change performed. Request/reuse sign-in via supported flow when entering SA-04; do not bypass authentication. No actual customer evidence stored.
