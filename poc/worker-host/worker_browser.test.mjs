@@ -7,8 +7,6 @@ import {monitorEventLoopDelay} from "node:perf_hooks";
 import test from "node:test";
 import {browserProcessTable,workerProfileName} from "../browser/browser_runtime_cleanup.mjs";
 import {denseObservationHtml} from "../browser/observe_fixture_page.mjs";
-import {createBrowserMcpServer} from "../mcp/browser_mcp_server.mjs";
-import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 import {openWorkerBinding} from "./binding_proxy.mjs";
 import {BrowserWorkerSupervisor} from "./supervisor.mjs";
@@ -126,6 +124,9 @@ test("C52 Core p99 and SIGKILL mid-navigation with peer continuity",{skip,timeou
  const {config,url,registry,hung}=await fixture(t);
  const before=await profiles();
  const a=worker(t,config),b=worker(t,config);
+ // Loaded here, after the opt-in skip, because the MCP SDK is only installed with poc/mcp.
+ const {createBrowserMcpServer}=await import("../mcp/browser_mcp_server.mjs");
+ const {createBrowserWorkspace}=await import("../mcp/browser_workspace.mjs");
  const workspaces=[a,b].map(({supervisor},index)=>createBrowserWorkspace({
    owner:"fixture-grant-"+index,member:"fixture-member-"+index,resource:"https://fixture.test/mcp",registry,
    preparePublic:args=>openWorkerBinding({...config,...args,onClosed:args.onEnded},supervisor)
