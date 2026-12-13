@@ -13,7 +13,7 @@ const defaultResolve=createDpTargetPolicy().resolveDestination;
 const MAX_AUTHORITIES=64;
 const MAX_SOCKETS=256;
 
-export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCertificateException=true,resolveDestination=defaultResolve,publicContext=false,onDiagnostic}){
+export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCertificateException=true,resolveDestination=defaultResolve,resolveDial,publicContext=false,onDiagnostic}){
  const target=publicContext?null:settings(origin,pin);
  const app=target&&new URL(target.origin),appPort=app&&Number(app.port||443);
  if(!publicContext&&(!appPort||(connectAddress!==undefined&&!net.isIP(connectAddress))))throw Error("Invalid TLS destination");
@@ -67,6 +67,13 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
    // The caller already admitted the app origin; an IP-literal app needs no second answer.
    if(entry===appEntry&&(connectAddress||net.isIP(entry.hostname)))return connectAddress??entry.hostname;
    if(!publicContext&&performance.now()<entry.resolvedUntil)return entry.address;
+   if(publicContext&&resolveDial){
+     try{
+       const address=await resolveDial(entry.hostname,entry.port);
+       return Array.isArray(address)?address.length>0&&address.length<=16&&address.every(ip=>net.isIP(ip))?address:null:
+         typeof address==="string"&&net.isIP(address)?address:null;
+     }catch{return null;}
+   }
    if(!entry.pending){
      // Keep stalled resolver calls bounded by the authority cap. A late answer
      // must never initiate a connection after the waiting client times out.

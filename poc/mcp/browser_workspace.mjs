@@ -647,12 +647,15 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      const binding=await site.binding;
      if(closed||suspended||site.phase!=="opening")return {status:"ROUTE_UNAVAILABLE"};
      site.browserSettings=binding.browserSettings;
+     site.browserBackend=binding.browserBackend;
      site.listPages=binding.listPages;
      site.recoverablePages=binding.recoverablePages;
      await markReady(site);
      return {status:"OK",id:site.id};
-   }catch{
+   }catch(error){
      void closeSite(site,undefined,"open_failed");
+     if(error?.code==="PUBLIC_WORKER_OUTCOME_UNKNOWN")
+       return {status:"OUTCOME_UNKNOWN",data:{outcome_facts:{dispatched:"unknown"}}};
      return {status:"BROWSER_UNAVAILABLE"};
    }
  }

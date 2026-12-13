@@ -121,14 +121,14 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
   }
 }
 
-export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
        (typeof account!=="string"||!account||account.length>256||/[\s/\x00-\x1f\x7f]/u.test(account)||typeof createSessionAuth!=="function"))||
      ![revokeHuman,closeBrowser,captureAllowed,beforeLogout,onClosed,onHumanAuthentication,onControlVerified,requestFailures].every(fn=>typeof fn==="function")||
-     !duration(loginTtlMs)||(sessionTtlMs===null?(!registeredSite&&!duration(idleTtlMs)):!duration(sessionTtlMs))||
+     !duration(loginTtlMs)||(sessionTtlMs===null?(!registeredSite&&!workerOwned&&!duration(idleTtlMs)):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
@@ -435,7 +435,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     const verify=tabs?async()=>({authenticated:phase==="AI"&&
       (candidate.isClosed()||publicContext||onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,browserSettings,registeredSite,publicContext,registeredOrigin,publicNavigation:()=>publicNavigation(candidate),effectGate,requestFailures,onDiagnostic,siteMatcher,
+     {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,browserSettings,registeredSite,publicContext,registeredOrigin,checkRegisteredOrigin,publicNavigation:()=>publicNavigation(candidate),effectGate,requestFailures,onDiagnostic,siteMatcher,
      navigationRecoverable:()=>navigationRecoverable(candidate),
      downloadBrowserOriginal:spool&&context?downloadBrowserOriginal:null,
      openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===pageId):null});
@@ -637,11 +637,11 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     page.once("close",browserClosed);
     page.once("crash",browserClosed);
   }
-  if(publicContext){
+  if(publicContext&&!workerOwned){
     absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
     if(idleTtlMs===null)deadline(sessionTtlMs??Infinity);
     else touch();
-  }else deadline(loginTtlMs);
+  }else if(!publicContext)deadline(loginTtlMs);
   return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{

@@ -59,7 +59,7 @@ export async function openSessionPersistence({directory,registry,memberIds,maxAg
      {code:"INVALID_SESSION_STATE_CONFIG"});
  }
 }
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null,desktop=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,browserBackend="inproc",executeNativeOperation=null,browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null,desktop=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -332,7 +332,9 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          // binding is invalidated so the bearer is revoked and the slot is freed by the normal terminal cleanup.
          const ui=pageUi??browserUi;
          const operation=Promise.resolve().then(()=>browserTool.operation==="snapshot"&&emptyArgs(args)?
-           ui.snapshot():ui[browserTool.operation](args));
+           ui.snapshot():browserBackend==="worker"?
+             ui[browserTool.operation](args,{signal:context.signal,deadlineMs:Math.max(1,browserOperationTimeoutMs-1100)}):
+             ui[browserTool.operation](args));
          result=await withOperationDeadline(operation);
          if(result===operationExpired){
            invalidateOperation();
@@ -342,7 +344,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
              browserTool.operation==="dialog"&&args.action==="status";
            deadlineEffect=readOnly?"none":"unknown";
            operation.then(late=>{if(Buffer.isBuffer(late?.image))late.image.fill(0);},()=>{});
-         }else if(!canUseBinding()){
+         }else if(!canUseBinding()&&!(browserBackend==="worker"&&result.status==="OUTCOME_UNKNOWN")){
            if(Buffer.isBuffer(result.image))result.image.fill(0);
            result={status:"AUTH_REQUIRED"};
          }
@@ -438,7 +440,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    createSiteServer(binding,site){
      const controlAvailable=binding.browserControlAvailable??(async()=>await bindingReadiness(binding)===true);
      return createBrowserMcpServer(binding.proof,{
-       browserUi:binding.ui,readArtifact:binding.readArtifact??null,
+       browserUi:binding.ui,browserBackend:binding.browserBackend,readArtifact:binding.readArtifact??null,
        executeNativeOperation:binding.executeNativeOperation??null,
        browserControlAvailable:controlAvailable,navigationRecoverable:binding.navigationRecoverable,browserOperationTimeoutMs,
        logoutBrowser:()=>workspace.closeBinding(site,"closed_logout"),
@@ -643,7 +645,8 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    const result=await track(route,()=>target.callTool({params:{name,arguments:input}},context,route.ui));
    if(!result)return toolResult({status:"ROUTE_UNAVAILABLE"});
    const payload=JSON.parse(result.content.find(item=>item.type==="text")?.text??"null");
-   if(!stillLive(route)&&!returnedPageClosure(result,route,payload))return toolResult({status:"ROUTE_UNAVAILABLE"});
+   const workerLoss=route.site.browserBackend==="worker"&&payload?.status==="OUTCOME_UNKNOWN"&&active()&&!closed;
+   if(!stillLive(route)&&!workerLoss&&!returnedPageClosure(result,route,payload))return toolResult({status:"ROUTE_UNAVAILABLE"});
    if(payload?.registered_site_id){
      const id=payload.registered_site_id;
      if(!active()||closed)return toolResult({status:"AUTH_REQUIRED"});

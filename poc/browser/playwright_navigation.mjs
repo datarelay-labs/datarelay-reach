@@ -160,7 +160,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
@@ -371,7 +371,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         await dialogs.quiesce();
       }
       if(publicContext){
-        const current=publicWebUrl(page.url()),site=current&&registeredOrigin(current.origin);
+        const current=publicWebUrl(page.url());
+        const site=current&&(checkRegisteredOrigin&&!allowNavigationRecovery?
+          await checkRegisteredOrigin(current.origin):registeredOrigin(current.origin));
+        if(current&&site===false&&checkRegisteredOrigin&&!allowNavigationRecovery)
+          return {status:"FORBIDDEN",reason:"destination_not_permitted"};
         if(site&&!allowNavigationRecovery)return {status:"AUTH_REQUIRED",registered_site_id:site};
         publicNavigation();
       }
@@ -397,6 +401,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(publicContext){
         const outcome=publicNavigation();
         if(outcome)return outcome;
+        if(checkRegisteredOrigin&&!allowNavigationRecovery){
+          const current=publicWebUrl(page.url());
+          if(current){
+            const site=await checkRegisteredOrigin(current.origin);
+            if(site===false)return {status:"FORBIDDEN",reason:"destination_not_permitted"};
+            if(site)return {status:"AUTH_REQUIRED",registered_site_id:site};
+          }
+        }
       }
       // The page is stopped behind the dialog: reading it for downloads, new pages or a sign-in form would only stall, and
       // a check that cannot read the page closes the call. Only the dialog's own text is returned; the session was checked
@@ -1555,7 +1567,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{
       const destination=publicContext?publicWebUrl(path):new URL(path,origin);
       if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
-      const registered=publicContext&&registeredOrigin(destination.origin);
+      const registered=publicContext&&(checkRegisteredOrigin?
+        await checkRegisteredOrigin(destination.origin):registeredOrigin(destination.origin));
+      if(checkRegisteredOrigin&&registered===false)return {status:"FORBIDDEN",reason:"destination_not_permitted"};
       if(registered)return {status:"AUTH_REQUIRED",registered_site_id:registered,registered_url:destination.href};
       const start=expect?performance.now():null;
       const mark=await beginOutcome(expect);
@@ -1569,7 +1583,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(publicContext){
         const denied=publicNavigation();
         if(denied)return {...denied,...failureFacts};
-        const landed=publicWebUrl(page.url()),site=landed&&registeredOrigin(landed.origin);
+        const landed=publicWebUrl(page.url()),site=landed&&(checkRegisteredOrigin?
+          await checkRegisteredOrigin(landed.origin):registeredOrigin(landed.origin));
+        if(landed&&checkRegisteredOrigin&&site===false)return {status:"FORBIDDEN",reason:"destination_not_permitted",...failureFacts};
         if(site)return {status:"AUTH_REQUIRED",registered_site_id:site,...failureFacts};
         if(response?.status()===401)return {status:"AUTH_REQUIRED",reason:"site_registration_required",...failureFacts};
         if(response&&!response.ok())return {status:response.status()===403?"FORBIDDEN":"UPSTREAM_ERROR",

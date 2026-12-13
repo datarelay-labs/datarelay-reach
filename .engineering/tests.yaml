@@ -348,3 +348,25 @@ scenarios:
       - "upstream login resource failure is distinguished from native readiness in the owner-only viewer; no automatic retry or premature hand-back"
       - "tenant configuration verifies saved IDS networks, Private IP and Custom Geo, AD interval and log source parser routing with exact write permits and unauthorized-state checks"
     release_gate: false
+
+  - id: POC-WORKER-HOST-001
+    cost: cheap
+    estimated_seconds: 5
+    timeout_seconds: 120
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker process and opt-in Chromium fixtures
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/worker_host.test.mjs poc/worker-host/worker_browser.test.mjs
+    invariants:
+      - v1 negotiation, credit, deadlines, cancellation and exactly-once settlement over stdio
+      - Per-member failure isolation, parked decision expiry and process-before-profile reaping
+      - WORKER_REAL_BROWSER=1 exercises Chromium parity, worker loss, cleanup and Core event-loop delay
+    release_gate: false

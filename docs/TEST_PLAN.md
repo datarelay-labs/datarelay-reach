@@ -72,6 +72,33 @@ These checks exercise the spool handle as control metadata under NR-T05 and the 
 | `poc/worker-protocol/boundary_inventory.test.mjs` | Every allocator input and exposed return member, including conditional members, has exactly one inventory row. Added inputs and return members, stale names and duplicates fail the check. No listener or browser launch. |
 | `POC-WORKER-BOUNDARY-001` | Shared affected-test workflow runs the source-only Node inventory check. |
 
+### C52 Public Browser Worker host (A1-2b)
+
+| Test | Required witness |
+|---|---|
+| `POC-WORKER-HOST-001` | Fake worker exercises stdio negotiation, deadlines, cancellation, credit exhaustion, loss evidence, peer continuity, environment allow-list and reaping order. Parked decision checks exercise expiry, generation, replay and unknown correlations. The MCP workspace regression verifies client-visible dispatch evidence after worker loss. |
+| `worker_browser.test.mjs` parity | Chromium through the public worker and in-process paths returns matching navigation and observe shapes, matching credential-safe projection and matching denied destination and registered origin decisions. An observation crosses the out-of-line result path. |
+| `worker_browser.test.mjs` fault and p99 | Kill a worker while a fixture navigation is pending. The client receives `OUTCOME_UNKNOWN` with unknown dispatch, the peer keeps navigating and scoped processes and marked directories are gone after close. Core event-loop p99 stays below 50 ms with two concurrent members. |
+
+Run from the repository root on a Linux host with sandboxed Chromium and loopback. The Chromium rows are pending host verification.
+
+```sh
+node --test poc/worker-host/worker_host.test.mjs
+WORKER_REAL_BROWSER=1 node --test poc/worker-host/worker_browser.test.mjs
+WORKER_REAL_BROWSER=1 node --test --test-name-pattern='Core p99' poc/worker-host/worker_browser.test.mjs
+```
+
+For the subsequent 1/5/10-member comparison, record the existing equivalent-function baseline on the same Linux host. The full benchmark includes actions and original artifact delivery. A worker-backed run of that workload requires those operations in a later slice.
+
+```sh
+c52_results="$PWD/c52-equivalent-results"
+for members in 1 5 10; do
+  for mode in reach raw raw-shared; do
+    npm --prefix poc/browser run bench:equivalent -- --mode "$mode" --members "$members" --out "$c52_results" --json
+  done
+done
+```
+
 Hardware sizing is re-derived from A0 measurements with wall time recorded; the audit's fixture figures (about 4.2 cores average, peak PSS 1.24 GiB, 71 processes, 2,254 FD at ten members and no think time) are lower bounds only.
 
 ### C47 equivalent-function benchmark (ARCH-02 and ARCH-04, NOT RUN)

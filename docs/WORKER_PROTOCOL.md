@@ -78,6 +78,12 @@ For a fatal protocol error, send ERROR then GOODBYE when the write half permits 
 
 Never automatically replay a dispatched request. The same rule applies after a deadline, cancellation or worker loss.
 
+## Public Browser Worker capability
+
+The `public-browser` capability uses `open`, `navigate`, `observe` and `close` REQUESTs. Open reports browser settings and scoped page IDs. Navigate and observe select a page ID and supply the existing browser operation arguments. Close uses `phase:"snapshot"` followed by `phase:"dispose"`. A public snapshot has no persisted browser state. Projected JSON that exceeds the control frame uses a generation-owned result spool handle.
+
+The worker sends `decision_required` EVENTs containing `kind`, `target`, `correlation` and `expires`. A destination target contains hostname and port. A registered-origin target contains an origin. Core evaluates its current policy and sends a `decision` REQUEST with the correlation and the policy value before expiry. The EVENT envelope has ID zero and the REQUEST has its own monotonic envelope ID. The worker binds the correlation to the parked check and generation, consumes it once, and denies on expiry, cancellation or stream loss. Destination values are validated numeric addresses or denial. Registry values are a current registration ID or a successful lookup with no registration. An unavailable registry decision fails closed.
+
 ## Mapping from the existing RDP worker protocol
 
 This mapping describes a future migration. Application arguments, result vocabularies and credential handling retain their current semantics.

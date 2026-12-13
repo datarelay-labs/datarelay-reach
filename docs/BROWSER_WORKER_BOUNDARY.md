@@ -13,6 +13,10 @@ C→W means Core to worker and W→C means worker to Core. For methods supplied 
 | input | `connectAddress` | C→W | plain data | once per binding | approved numeric endpoint | B:22,132; C:57,126; P:68 | data snapshot at open |
 | input | `nativeCertificateException` | C→W | plain data | once per binding | narrowly scoped TLS exception | B:22,132; C:58,126 | data snapshot at open |
 | input | `resolveDestination` | W→C | closure | per uncached authority resolution or new public dial, with concurrent lookup coalescing | network permission and DNS-to-dial integrity | B:22,132; P:67–101; C:81; `mcp/member_channel.mjs:310` | must stay in Core as a decision needing a round trip. v1 can park the dial and send an EVENT, then receive a Core REQUEST carrying the decision for that dial. Prefer Core-owned egress so the approved addresses go directly to the dialer. |
+| input | `resolveDial` | W→C | closure | per public dial | numeric dial admission | B, P | Worker-only parked decision for the exact hostname and port. |
+| input | `checkRegisteredOrigin` | W→C | closure | per public document admission and projection | fresh registered-origin lookup | B, N | Worker-only asynchronous form of the Core registry lookup. |
+| input | `workerOwned` | W local | boolean | once per binding | worker profile and lifetime | B, S | Worker-only setup uses the marked tmpfs directory and Core timer. |
+| input | `onWorkerPages` | W→C | closure | on page registry changes | scoped routing | B | Reports current page IDs without exposing browser objects. |
 | input | `account` | C→W | plain data | once per binding | Native API identity metadata | B:22,28,234; C:54–57,126 | cannot be split yet. Generic Web receives no account. Native API needs an approved identity-proof boundary. |
 | input | `generic` | C→W | plain data | once per binding | selects Web vs Native API | B:22,28,171,234; C:56,80 | data snapshot at open |
 | input | `registeredSite` | C→W | plain data | once per binding | registered-site lifecycle | B:22,26,234; C:58,125 | data snapshot at open |

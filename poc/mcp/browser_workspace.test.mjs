@@ -1,5 +1,7 @@
 import {errorContract} from "./error_contract.mjs";
 import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
@@ -7,6 +9,8 @@ import {AjvJsonSchemaValidator} from "@modelcontextprotocol/sdk/validation/ajv";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {openWorkerBinding} from "../worker-host/binding_proxy.mjs";
+import {BrowserWorkerSupervisor} from "../worker-host/supervisor.mjs";
 
 function fakeBinding(label){
  const revision=randomUUID(),ref=randomUUID(),id=randomUUID(),uri="isoc-artifact://capture/"+id;
@@ -711,4 +715,30 @@ test("C24 a routed action returns dispatch evidence after its popup disappears",
  assert.equal(result.data.outcome_facts.dispatched,true);
  assert.deepEqual(result.data.page_ids,[receipt.id]);
  assert.equal((await api.call("browser_observe",{page_id:popup.id,view:"compact"})).status,"ROUTE_UNAVAILABLE");
+});
+
+test("C52 workspace preserves unknown-outcome dispatch evidence from a lost worker", {timeout:10000}, async t=>{
+ let child;
+ const dispatched=Promise.withResolvers();
+ const worker=fileURLToPath(new URL("../worker-host/fake_worker.mjs",import.meta.url));
+ const supervisor=new BrowserWorkerSupervisor({worker,sweep:async()=>[],
+   spawnWorker:(...args)=>(child=spawn(...args)),onDiagnostic:dispatched.resolve});
+ const workspace=createBrowserWorkspace({
+   owner:"grant",member:"member",resource:"https://fixture.test/mcp",
+   registry:{list:()=>[],select:()=>({status:"SITE_UNAVAILABLE"}),changing:()=>false},
+   preparePublic:args=>openWorkerBinding({...args,onClosed:args.onEnded},supervisor)
+ });
+ t.after(()=>workspace.close());
+ t.after(()=>supervisor.close());
+ const {handlers}=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>false});
+ const open=async url=>JSON.parse((await handlers.callTool({
+   params:{name:"browser_navigate",arguments:{url}}
+ },{})).content[0].text);
+ const task=open("https://fixture.test/hang");
+ await dispatched.promise;
+ child.kill("SIGKILL");
+ const result=await task;
+ assert.equal(result.status,"OUTCOME_UNKNOWN");
+ assert.equal(result.data.outcome_facts.dispatched,"unknown");
+ assert.ok(!JSON.stringify(result).includes("partial"));
 });

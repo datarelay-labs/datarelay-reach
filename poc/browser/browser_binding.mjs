@@ -19,9 +19,10 @@ import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
 import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,workerOwned=false,onWorkerPages,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
   restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
+ if(workerOwned&&!publicContext)throw Error("Invalid browser allocation");
  const target=publicContext?{origin:null}:settings(origin,pin);
  if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||
@@ -103,7 +104,10 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    gate.close();
    lifecycle.abort();
    closeResult=(async()=>{
-     try{await human?.close?.();}
+     try{
+       if(workerOwned)await proxy?.close();
+       await human?.close?.();
+     }
      finally{
        try{await context?.close();}
        catch(error){
@@ -128,8 +132,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  loginNote=note;
  try{
    requireActive();
-   if(universal)spool=await createFileSpool();
-   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,publicContext,onDiagnostic:noteRequest}):
+   if(universal)spool=await createFileSpool(workerOwned?process.env.TMPDIR:undefined);
+   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,publicContext,onDiagnostic:noteRequest}):
      await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,onLoginResourceError:markLoginFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
@@ -143,7 +147,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    const browserProxy=publicContext?{server:proxy.proxy.server,bypass:"<-loopback>"}:proxy.proxy;
    const launchOptions={headless,chromiumSandbox:true,proxy:browserProxy,
      handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,
-     args:[...proxy.args],timeout:15000};
+     args:[...proxy.args,...(workerOwned?["--disable-crashpad-for-testing","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]:[])],timeout:15000};
    const contextOptions={serviceWorkers:"block",acceptDownloads:universal,timezoneId,...(locale===undefined?{}:{locale})};
    if(spool)launchOptions.downloadsPath=spool.downloads;
    if(publicContext){
@@ -213,15 +217,21 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        });
        session.on("Page.frameNavigated",({frame})=>{if(!frame.parentId)mainFrameId=frame.id;});
        await session.send("Page.enable");
-       session.on("Fetch.requestPaused",({requestId,request,resourceType,frameId})=>{
+       session.on("Fetch.requestPaused",async ({requestId,request,resourceType,frameId})=>{
          const url=publicWebUrl(request.url);
-         const site=url&&resourceType==="Document"&&frameId===mainFrameId&&registeredOrigin(url.origin);
+         const mainDocument=resourceType==="Document"&&frameId===mainFrameId;
+         let site=null;
+         if(url&&mainDocument){
+           if(checkRegisteredOrigin)try{site=await checkRegisteredOrigin(url.origin);}catch{site=false;}
+           else site=registeredOrigin(url.origin);
+         }
+         const unavailable=!!checkRegisteredOrigin&&site===false;
          const invalid=/^https?:/iu.test(request.url)&&!url;
-         if(resourceType==="Document"&&frameId===mainFrameId&&(site||invalid))
+         if(resourceType==="Document"&&frameId===mainFrameId&&(site||invalid||unavailable))
            publicNavigation.set(candidate,site?{status:"AUTH_REQUIRED",registered_site_id:site,
              ...(request.method==="GET"?{registered_url:url.href}:{})}:
-             {status:"INVALID_INPUT",reason:"destination_not_permitted"});
-         const refuse=site||invalid;
+             {status:unavailable?"FORBIDDEN":"INVALID_INPUT",reason:"destination_not_permitted"});
+         const refuse=site||invalid||unavailable;
          void session.send(refuse?"Fetch.failRequest":"Fetch.continueRequest",
            {requestId,...(refuse?{errorReason:"BlockedByClient"}:{})}).catch(()=>{});
        });
@@ -230,7 +240,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      context.on("page",candidate=>void installPublicAdmission(candidate).catch(()=>{}));
      await installPublicAdmission(page);
    }
-   binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,
+   binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,checkRegisteredOrigin,workerOwned,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
@@ -249,7 +259,17 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
        mode="VERIFYING";
        return true;
      },closeBrowser});
-   if(publicContext)return binding;
+   if(publicContext){
+     if(workerOwned&&onWorkerPages){
+       let pending=false;
+       tabs.subscribe(()=>{
+         if(pending)return;
+         pending=true;
+         queueMicrotask(()=>{pending=false;onWorkerPages(binding.listPages().map(({id})=>id));});
+       });
+     }
+     return binding;
+   }
    const contentLoaded=()=>{
      if(!siteMatcher.contains(page.url()))return;
      page.off("domcontentloaded",contentLoaded);

@@ -7,7 +7,7 @@ import {memberConnectionProfile} from "../mcp/browser_workspace.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,desktopLoginRouter,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,browserSettingsForMember=()=>({})}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,desktopLoginRouter,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,selectPublicBrowserBackend=()=>"inproc",openPublicWorker,browserSettingsForMember=()=>({})}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -77,8 +77,10 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      registry,attachWorkingSites,prepareRegistered,revokeSessionState,
      ...(registry?{preparePublic:({member,signal,registeredOrigin,onEnded})=>{
        if(closed||signal.aborted)throw Error("Native browser admission unavailable");
-       return openBinding({...browserSettingsForMember(member),publicContext:true,generic:true,signal,registeredOrigin,
-         resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??(sessionTtlMs===null?4*60*60*1000:null),onDiagnostic,onClosed:onEnded});
+       const browserBackend=selectPublicBrowserBackend(member);
+       const config={...browserSettingsForMember(member),publicContext:true,generic:true,signal,registeredOrigin,
+         resolveDestination,loginTtlMs,sessionTtlMs,idleTtlMs:idleTtlMs??(sessionTtlMs===null?4*60*60*1000:null),onDiagnostic,onClosed:onEnded};
+       return browserBackend==="worker"?openPublicWorker({...config,member}):openBinding(config);
      }}:{}),
      siteConsentRouter:sites=>siteConsent({sites,prepare:prepareRegistered,...(typeof onDiagnostic==="function"?{diagnose:onDiagnostic}:{})})
    }:{}),
