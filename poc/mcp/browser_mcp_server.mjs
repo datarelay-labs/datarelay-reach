@@ -681,7 +681,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(added.status!=="OK")return toolResult(added);
      const id=added.sites[0].site_id;
      // Naming an origin never closes another working session to make room; the result lists them instead.
-     const result=force===true?await registered.activate(id,"redo"):await registered.prepare(id);
+     const result=await registered.prepare(id,force===true?"redo":undefined);
      return toolResult(result.status==="OK"?signInState(id,result):{...result,site_id:id});
    }
    const kind=browserRoute(name);

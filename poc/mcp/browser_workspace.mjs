@@ -519,7 +519,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
        }
        if(sites.get(id)!==site||site.phase==="closing")return {status:"VIEWER_UNAVAILABLE",site_id:id};
      }
-     if(site.phase==="closing")return await waitCleanup(site.cleanup)?activateSite(id,reason):{status:"OUTCOME_UNKNOWN",site_id:id};
+     if(site.phase==="closing")return await waitCleanup(site.cleanup)?activateSite(id,reason,evict):{status:"OUTCOME_UNKNOWN",site_id:id};
      if(reason&&site.phase==="ai"){
        const auth=await reauthenticate(id,{loginReason:requestedReason,dropSaved});
        if(auth?.deletion_failed)return {status:"OUTCOME_UNKNOWN",site_id:id};
@@ -528,7 +528,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
          expired.delete(id);
          return {status:"REAUTH_UNAVAILABLE",site_id:id};
        }
-       if(sites.get(id)?.phase==="closing"||!sites.has(id))return activateSite(id);
+       if(sites.get(id)?.phase==="closing"||!sites.has(id))return activateSite(id,undefined,evict);
      }
      const current=sites.get(id);
      if(current)current.lastUsed=activity();
@@ -590,7 +590,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
          return {status:"AUTH_REQUIRED",...registeredStatus(record)};
        }
        if(!await closeSite(pending,undefined,"restore_not_ready"))return {status:"OUTCOME_UNKNOWN",site_id:id};
-       const next=await activateSite(id,"restore_fallback");
+       const next=await activateSite(id,"restore_fallback",evict);
        return pending.authRequired&&next.status==="OK"?{...next,status:"AUTH_REQUIRED"}:next;
      }
    }
@@ -600,8 +600,30 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    }
    return {status:"OK",...registeredStatus(record)};
  }
+ function findRegistration(entry){
+   if(!entry||typeof entry.origin!=="string"||
+      Object.keys(entry).some(key=>!["kind","origin","alias","account"].includes(key)))return null;
+   const kind=entry.account!==undefined?"dp":entry.kind;
+   if(entry.kind!==undefined&&entry.kind!==kind||
+      kind!==undefined&&kind!=="generic"&&(kind!=="dp"||entry.account===undefined))return null;
+   let origin;
+   try{origin=canonicalSiteOrigin(kind==="dp"&&/^[^\s/?#@\\:]+(?::\d{1,5})?$/u.test(entry.origin)?"https://"+entry.origin:entry.origin);}catch{return null;}
+   const matches=registry.list(member).filter(site=>site.origin===origin&&
+     (kind===undefined||site.kind===kind&&(kind==="generic"||site.account===entry.account))&&
+     (entry.alias===undefined||site.alias===entry.alias));
+   if(kind!==undefined||matches.length<2)return matches[0]??null;
+
+   // Check for a saved sign-in without loading or pruning it during lookup.
+   const hasSignIn=record=>{
+     const id=record.site_id;
+     return registeredStatus(record).auth_state==="ready"||claims(id).some(claim=>claim.workspace!==workspace&&claim.open())||
+       !expired.has(id)&&(parked.has(id)||store?.exists?.({member,siteId:id})===true);
+   };
+   return matches.map(record=>({record,signIn:Number(hasSignIn(record))}))
+     .sort((a,b)=>b.signIn-a.signIn||(a.record.created??"").localeCompare(b.record.created??""))[0].record;
+ }
  function registeredOrigin(origin){
-   return registry.list(member).find(site=>site.origin===origin)?.site_id??null;
+   return findRegistration({origin})?.site_id??null;
  }
  async function openPublic(){
    if(closed||suspended)return {status:"AUTH_REQUIRED"};
@@ -851,8 +873,8 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
    requestSite,beginSite,resolve,
    ...(registry?{registered:Object.freeze({list:registeredList,select,activate,
      // Site registration can prepare sign-in without closing another working session.
-     prepare:id=>{
-       const task=activating.then(()=>activateSite(id,undefined,false));
+     prepare:(id,reason)=>{
+       const task=activating.then(()=>activateSite(id,reason,false));
        activating=task.catch(()=>{});
        return task;
      },status:id=>{
@@ -867,16 +889,7 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      return link.href;
    },
    linkScope,
-   // The same origin (and DP account) is one registration: naming a site again reuses it and its working session.
-   find:entry=>{
-     if(!entry||typeof entry.origin!=="string")return null;
-     const kind=entry.account!==undefined?"dp":"generic";
-     if(entry.kind!==undefined&&entry.kind!==kind)return null;
-     let origin;
-     try{origin=canonicalSiteOrigin(kind==="dp"&&/^[^\s/?#@\\:]+(?::\d{1,5})?$/u.test(entry.origin)?"https://"+entry.origin:entry.origin);}catch{return null;}
-     return registry.list(member).find(site=>site.origin===origin&&site.kind===kind&&(kind==="generic"||site.account===entry.account)&&
-       (entry.alias===undefined||site.alias===entry.alias))??null;
-   },
+   find:findRegistration,
    change:async(selector,patch,options)=>{
      const result=await registry.change(member,selector,patch,options);
      if(result.status==="OK"&&patch===null){expired.delete(result.site_id);loginReasons.delete(result.site_id);}

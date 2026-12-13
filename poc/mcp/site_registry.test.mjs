@@ -6,8 +6,9 @@ import {test} from "node:test";
 import {Readable} from "node:stream";
 import {createMemberChannel,hashInvitation} from "./member_channel.mjs";
 import {createDpTargetPolicy} from "./dp_target.mjs";
-import {createSiteRegistry} from "./site_registry.mjs";
+import {createSiteRegistry,registeredSiteLimit} from "./site_registry.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createSessionStateStore} from "../browser/session_state.mjs";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 
 const entry=(name,alias=name)=>({kind:"generic",origin:"https://"+name+".example",alias});
@@ -77,6 +78,96 @@ test("a refused site_add leaves a ready site, its sign-in state and its tools un
  assert.equal((await call("site_list")).sites.find(site=>site.alias==="one").auth_state,"ready");
  // With two registered sites a call must name its site; the first one is still signed in and answers.
  assert.equal((await call("browser_snapshot",{site_id:"one"})).data.label,"one");
+});
+
+function memberTools(t,registry,options={}){
+ const workspace=createBrowserWorkspace({owner:"grant",member:"alice",resource:"https://service.example/mcp",registry,...options});
+ t.after(()=>workspace.close());
+ const {handlers}=createBrowserMcpServer(null,{workspace,browserControlAvailable:()=>true});
+ const call=async(name,args)=>JSON.parse((await handlers.callTool({params:{name,arguments:args}},{})).content[0].text);
+ return {workspace,call};
+}
+
+test("origin-only tools reuse a member's DP registration at the registry limit without another pending slot",async t=>{
+ const {registry}=await fixture(t);
+ const origin="https://app.example";
+ const [dp]=(await registry.add("alice",[{origin,account:"alice-account"}])).sites;
+ const [other]=(await registry.add("bob",[{origin}])).sites;
+ await registry.add("alice",Array.from({length:registeredSiteLimit-1},(_,i)=>entry("other-"+i)));
+ const before=registry.list("alice");
+ const {workspace,call}=memberTools(t,registry,{capacity:1});
+ const first=await call("site_add",{origin:origin+"/"});
+ assert.equal(first.status,"OK");
+ assert.equal(first.site_id,dp.site_id);
+ assert.equal(first.kind,"dp");
+ const pending=workspace.list();
+ assert.equal(pending.length,1);
+ assert.equal(pending[0].phase,"pending");
+ const again=await call("site_login",{origin});
+ assert.equal(again.status,"OK");
+ assert.equal(again.site_id,dp.site_id);
+ assert.deepEqual(workspace.list(),pending);
+ assert.equal((await call("site_add",{origin:"https://unknown.example"})).status,"LIMIT_EXCEEDED");
+ assert.equal(await workspace.registered.close(dp.site_id,"closed_by_request"),true);
+ const unrelated=before[1];
+ let disposed=false;
+ workspace.addPrimary(unrelated,Promise.resolve({dispose:async()=>{disposed=true;}}),null,"ai");
+ const beforeForce=workspace.list();
+ const forced=await call("site_login",{origin,force:true});
+ assert.equal(forced.status,"LIMIT_EXCEEDED");
+ assert.equal(forced.site_id,dp.site_id);
+ assert.equal(disposed,false);
+ assert.deepEqual(workspace.list(),beforeForce);
+ assert.deepEqual(registry.list("alice"),before);
+ const bob=memberTools(t,registry,{member:"bob"});
+ assert.equal((await bob.call("site_login",{origin})).site_id,other.site_id);
+ assert.deepEqual(registry.list("bob"),[other]);
+});
+
+test("explicit kind and account retain registration matching and policy",async t=>{
+ const {registry}=await fixture(t);
+ const origin="https://app.example",dpOrigin="https://dp.example";
+ const [generic,dp]=(await registry.add("alice",[{origin},{origin:dpOrigin,account:"alice-account"}])).sites;
+ const {call}=memberTools(t,registry,{capacity:4});
+ const addedDp=await call("site_login",{origin,account:"alice-account"});
+ assert.equal(addedDp.status,"OK");
+ assert.equal(addedDp.kind,"dp");
+ assert.notEqual(addedDp.site_id,generic.site_id);
+ const addedGeneric=await call("site_add",{origin:dpOrigin,kind:"generic"});
+ assert.equal(addedGeneric.status,"OK");
+ assert.equal(addedGeneric.kind,"generic");
+ assert.notEqual(addedGeneric.site_id,dp.site_id);
+ assert.equal((await call("site_login",{origin,kind:"dp",account:"alice-account"})).site_id,addedDp.site_id);
+ assert.equal((await call("site_add",{origin:dpOrigin,kind:"generic"})).site_id,addedGeneric.site_id);
+ assert.equal((await call("site_add",{origin:"https://unknown.example"})).status,"OK");
+ assert.deepEqual(registry.list("alice").slice(0,2),[generic,dp]);
+ assert.equal(registry.list("alice").length,5);
+});
+
+test("duplicate origins prefer a working or saved sign-in, then the oldest registration",async t=>{
+ const {options,directory}=await fixture(t);
+ let clock=0;
+ const registry=createSiteRegistry({...options,clock:()=>++clock});
+ const origin="https://app.example";
+ const [oldest,newer]=(await registry.add("alice",[{origin},{origin,account:"alice-account"}])).sites;
+ const store=await createSessionStateStore({directory:join(directory,"sessions")});
+ const {workspace,call}=memberTools(t,registry,{preparePublic:()=>{},sessionPersistence:{store}});
+ assert.equal(workspace.publicContext.registeredOrigin(origin),oldest.site_id);
+ assert.equal((await call("site_add",{origin})).site_id,oldest.site_id);
+ assert.equal(await workspace.registered.close(oldest.site_id,"closed_by_request"),true);
+ const key={member:"alice",siteId:newer.site_id,origin};
+ await store.save({...key,state:{cookies:[],origins:[{origin,localStorage:[{name:"fixture",value:"saved"}]}]}});
+ assert.equal(workspace.publicContext.registeredOrigin(origin),newer.site_id);
+ assert.equal(workspace.registered.find({origin}).site_id,newer.site_id);
+ assert.equal(workspace.registered.find({origin,alias:"different"}),null);
+ assert.ok(await store.exists(key));
+ await store.remove(key);
+ const binding={dispose:async()=>{}};
+ workspace.addPrimary(newer,Promise.resolve(binding),null,"ai");
+ assert.equal(workspace.publicContext.registeredOrigin(origin),newer.site_id);
+ assert.equal((await call("site_login",{origin})).site_id,newer.site_id);
+ assert.equal(registry.select("alice","app.example").status,"AMBIGUOUS_SITE");
+ assert.deepEqual(registry.list("alice"),[oldest,newer]);
 });
 
 test("unknown and other members cannot list, select, change or delete a member's sites",async t=>{

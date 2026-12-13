@@ -2,7 +2,8 @@
 // AES-256-GCM with node:crypto; the member, site and origin are authenticated data, so a blob cannot be moved
 // to another site or member. Contains no password: only what the browser itself holds after native sign-in.
 import {createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import {chmod, mkdir, open, readFile, readdir, rename, rm, stat} from "node:fs/promises";
+import {statSync} from "node:fs";
+import {chmod, mkdir, open, readFile, readdir, rename, rm} from "node:fs/promises";
 import {join, resolve} from "node:path";
 
 const VERSION=1,NONCE=12,TAG=16,KEY=32;
@@ -145,9 +146,9 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
   }
   return removed;
  }
- async function exists({member,siteId}){
+ function exists({member,siteId}){
   checkIdentity(member,siteId,"-");
-  try{return (await stat(location(member,siteId))).isFile();}catch{return false;}
+  try{return statSync(location(member,siteId)).isFile();}catch{return false;}
  }
  return Object.freeze({save,load,remove,removeMember,sweep,exists,directory:root});
 }
