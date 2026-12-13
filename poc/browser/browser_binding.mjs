@@ -234,7 +234,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
-     spool,downloadResponses,context,tabs,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
+     spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
          humanVerified=verified===true;

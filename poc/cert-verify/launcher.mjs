@@ -126,6 +126,25 @@ export function diagnosticLogger(write){
     write(JSON.stringify({event:"oauth_state",outcome:event.outcome,grants:safeNumber(event.grants)>=0?event.grants:undefined}));
    return;
   }
+  if(event?.kind==="fill_rich_mismatch"){
+   const record={event:"fill_rich_mismatch"};
+   for(const key of ["lines_read","lines_asked","blank_lines_read","blank_lines_asked","hidden_nodes","zero_width",
+    "nbsp","text_content_length_delta","lines_length_delta","first_diff_line","child_blocks","br_count"])
+    if(Number.isSafeInteger(event[key]))record[key]=event[key];
+   for(const key of ["leading_blank","trailing_blank"])
+    if(typeof event[key]==="boolean")record[key]=event[key];
+   if(["missing","extra","spaces","case","other"].includes(event.first_diff_kind))record.first_diff_kind=event.first_diff_kind;
+   write(JSON.stringify(record));
+   return;
+  }
+  if(event?.kind==="settle_ceiling_pending"){
+   const record={event:"settle_ceiling_pending"};
+   for(const key of ["total","document","xhr","fetch","script","stylesheet","image","font","other","age_lt_1s","age_1_5s",
+    "age_5_15s","same_origin","cross_origin","started_after_dispatch","started_before_dispatch","ceiling_ms","page_quiet_ms"])
+    if(Number.isSafeInteger(event[key]))record[key]=event[key];
+   write(JSON.stringify(record));
+   return;
+  }
   if(event?.kind==="browser_observation"){
    if(event.reason==="projection_failed")write(JSON.stringify({event:event.kind,reason:event.reason}));
    return;

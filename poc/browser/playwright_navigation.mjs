@@ -158,7 +158,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
@@ -235,7 +235,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,!!transfer,
     {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
-  const networkTracker=createOutcomeTracker(page,{mainDocumentResponse});
+  const diagnostic=event=>{
+    recordBrowserDiagnostic(page,event);
+    try{onDiagnostic?.(event);}catch{}
+  };
+  const networkTracker=createOutcomeTracker(page,{mainDocumentResponse,onDiagnostic:diagnostic});
   const tracker=typeof page.on==="function"?networkTracker:null;
   const pageClosed=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});
   // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
@@ -1043,6 +1047,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             if(node.isContentEditable){
               const spaces=text=>text.replace(/\u00a0/g," ");
               const plain=text=>spaces(text).replace(/\r\n/g,"\n");
+              let hiddenNodes=0,childBlocks=0;
               function lines(root){
                 const out=[];
                 let cur=null;
@@ -1055,9 +1060,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                       cur+=child.data;
                     }else if(child.nodeType===1){
                       const style=getComputedStyle(child);
-                      if(child.hidden||style.display==="none"||style.visibility==="hidden")continue;
+                      if(child.hidden||style.display==="none"||style.visibility==="hidden"){
+                        hiddenNodes++;
+                        continue;
+                      }
                       if(child.nodeName==="BR"){open();close();continue;}
                       const block=!style.display.startsWith("inline");
+                      if(block&&node===root)childBlocks++;
                       if(block)close();
                       walk(child);
                       if(block)close();
@@ -1069,15 +1078,44 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                 return out;
               }
               const exactText=spaces(node.textContent)===spaces(expected);
-              const now=plain(lines(node).join("\n")),wanted=plain(expected);
+              const readLines=lines(node);
+              const now=plain(readLines.join("\n")),wanted=plain(expected);
               const blank=now.trim()==="";
               // Hidden-only text cannot confirm a visible fill.
               const match=now===wanted||exactText&&(!blank||wanted==="");
-              return {rich:true,match,state:match?"same":blank?"emptied":"changed"};
+              const result={rich:true,match,state:match?"same":blank?"emptied":"changed"};
+              if(match)return result;
+              try{
+                const read=readLines.length?now.split("\n"):[],asked=wanted.split("\n");
+                let first=0;
+                while(first<read.length&&first<asked.length&&read[first]===asked[first])first++;
+                const actual=read[first],desired=asked[first];
+                let kind="other";
+                if(actual===undefined&&desired!==undefined)kind="missing";
+                else if(desired===undefined&&actual!==undefined)kind="extra";
+                else if(actual!==undefined&&desired!==undefined){
+                  if(actual.replace(/[ \t]/gu,"")===desired.replace(/[ \t]/gu,""))kind="spaces";
+                  else if(actual.toLowerCase()===desired.toLowerCase())kind="case";
+                }
+                const clampDelta=delta=>Math.max(-999,Math.min(999,delta));
+                const content=node.textContent;
+                return {...result,shape:{
+                  lines_read:read.length,lines_asked:asked.length,
+                  leading_blank:read[0]===""&&asked[0]!=="",trailing_blank:read.at(-1)===""&&asked.at(-1)!=="",
+                  blank_lines_read:read.filter(line=>line==="").length,blank_lines_asked:asked.filter(line=>line==="").length,
+                  hidden_nodes:Math.min(99,hiddenNodes),zero_width:Math.min(99,(content.match(/[\u200B\u200C\u200D\u2060\uFEFF]/gu)??[]).length),
+                  nbsp:Math.min(999,(content.match(/\u00A0/gu)??[]).length),
+                  text_content_length_delta:clampDelta(plain(content).length-wanted.length),
+                  lines_length_delta:clampDelta(now.length-wanted.length),
+                  first_diff_line:actual===undefined&&desired===undefined?-1:Math.min(999,first),first_diff_kind:kind,
+                  child_blocks:Math.min(99,childBlocks),br_count:Math.min(99,node.querySelectorAll?.("br").length??0)
+                }};
+              }catch{return result;}
             }
             const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
             return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
           },input.text).catch(()=>null);
+          if(filled?.rich&&filled.match===false&&filled.shape)diagnostic({...filled.shape,kind:"fill_rich_mismatch"});
           if(!filled?.match||!await stillCurrent())return unverified({...input.expect&&facts,...(filled?
             {value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}:{value_confirmed:"unknown"})});
         }
@@ -1280,7 +1318,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           })),credentialFields);
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
         const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
-        let results,regions,witnessesReady,reached,rendering,appData,pending;
+        let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity;
         trackCause=trackSettleCause();
         for(;;){
           if(page.isClosed?.())return pageClosed();
@@ -1330,7 +1368,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                  !addressed&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
               if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
               // A replacement at the same requested address needs its own readiness and witness sample.
-              if(sampledNavigation===navigation)break;
+              if(sampledNavigation===navigation){
+                hitCeiling=remaining<=0&&!(met&&(!needsWitness||witnessesReady));
+                ceilingActivity=signals?.activity;
+                break;
+              }
               trackCause("settle_content");
               if(performance.now()>=until)return changed;
               continue;
@@ -1366,6 +1408,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const data={...scope(),state,reached_level:reached,pending,witnesses_confirmed:confirmed,witnesses_required:results.length,
           busy_regions:regions,...(state==="READY"?{}:{reason}),elapsed_ms:Math.ceil(performance.now()-started),
           witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)};
+        if(hitCeiling)tracker?.recordCeilingPending(until-started,ceilingActivity);
         if(state!=="READY"){
           const blocked=blockedRequests();
           const failures=requestFailures();

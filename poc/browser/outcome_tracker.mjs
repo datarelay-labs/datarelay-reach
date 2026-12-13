@@ -5,6 +5,7 @@ import {credentialSelector} from "./page_extract.mjs";
 // dom_changed (mutations were seen), loading (settle evidence is still pending).
 // A same-document History API change fires framenavigated but does not change performance.timeOrigin, so the
 // time origin identifies a document change independently of the address.
+const diagnosticTypes=new Set(["document","xhr","fetch","script","stylesheet","image","font"]);
 const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
 const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key].count;
 const state={count:0,last:performance.now()};const stamp=()=>{state.count+=1;state.last=performance.now();};
@@ -69,7 +70,7 @@ const readReadiness=mark=>`(async()=>{
    before.count===end.count}};
 })()`;
 
-export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null}={}){
+export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null,onDiagnostic=null}={}){
  const pending=new Map();
  let lastAppCompletion=null;
  // Preserve the explicit quiet override and the fallback for dispatches whose effects have yet to appear.
@@ -138,7 +139,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  // Frames that asked for a new document and have not committed it yet. framenavigated also fires for History API and
  // hash changes, which keep the document and its requests, so only a frame in this set abandons its requests.
  const navigating=new WeakMap(),order=new WeakMap();
- let sequence=0;
+ let sequence=0,lastDispatchSequence;
  const navigationFrame=request=>{
   try{if(request.isNavigationRequest?.()===true)return request.frame();}catch{}
   return null;
@@ -214,6 +215,27 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   for(const started of pending.values())if(started>=cutoff)count++;
   return count;
  };
+ // The diagnostic uses the same stale cutoff as inFlight and never waits for another sample.
+ function recordCeilingPending(maxMs,activity,dispatchSequence=lastDispatchSequence){
+  if(!onDiagnostic||page.isClosed?.())return;
+  const at=now(),cutoff=at-staleRequestMs;
+  const origin=requestOrigin(page);
+  const quiet=activity?.idle>=0?at-(activity.lastMutation??at-activity.idle):-1;
+  const event={kind:"settle_ceiling_pending",total:0,document:0,xhr:0,fetch:0,script:0,stylesheet:0,image:0,font:0,other:0,
+   age_lt_1s:0,age_1_5s:0,age_5_15s:0,same_origin:0,cross_origin:0,
+   started_after_dispatch:0,started_before_dispatch:0,ceiling_ms:Math.round(maxMs),
+   page_quiet_ms:quiet>=0?Math.floor(quiet):-1};
+  for(const [request,started] of pending){
+   if(started<cutoff)continue;
+   const type=request.resourceType(),age=at-started;
+   event.total++;
+   event[diagnosticTypes.has(type)?type:"other"]++;
+   event[age<1000?"age_lt_1s":age<5000?"age_1_5s":"age_5_15s"]++;
+   event[origin&&origin!=="null"&&requestOrigin(request)===origin?"same_origin":"cross_origin"]++;
+   event[(order.get(request)??0)>dispatchSequence?"started_after_dispatch":"started_before_dispatch"]++;
+  }
+  if(event.total)try{onDiagnostic(event);}catch{}
+ }
  const probe=async()=>{
   try{return await page.evaluate(read);}catch{return null;}
  };
@@ -287,14 +309,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   const began=now(),observationStart=performance.now(),deadline=settleDeadline(mark,observationStart,maxMs);
   const trackCause=trackSettleCause();
   const watchExpected=watchesExpected(mark);
-  let value=null,stillBusy=true,quietSince=null,unmet=unmetAtDispatch(mark),expected=false;
+  let ceiling=false,value=null,stillBusy=true,quietSince=null,unmet=unmetAtDispatch(mark),expected=false;
   try{
    for(;;){
     const sampleStart=performance.now();
     const remaining=deadline-sampleStart;
-    if(page.isClosed?.()||(watchExpected||maxMs>0)&&remaining<=0)break;
+    if(page.isClosed?.()||(ceiling=(watchExpected||maxMs>0)&&remaining<=0))break;
     const signals=await readiness({since:mark.startedAt,mark,frames:maxMs>0,maxMs:maxMs>0?remaining:undefined});
-    if(watchExpected&&!signals.activity&&performance.now()>=deadline)break;
+    if(watchExpected&&!signals.activity&&(ceiling=performance.now()>=deadline))break;
     if(signals.activity)value=signals.activity;
     const changedDocument=signals.activity&&mark.origin!==null&&value.origin!==mark.origin;
     const changedRoute=page.url()!==mark.url;
@@ -339,7 +361,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     trackCause(requests?"settle_requests":requestQuietLeft>0?"settle_request_quiet":
      !stable||signals.navigation?"settle_content":deferredLeft>0?"settle_deferred":
      mutationQuietLeft>0||confirmLeft>0?"settle_quiet":"settle_witness");
-    if(page.isClosed?.()||!maxMs||performance.now()>=deadline)break;
+    if(page.isClosed?.()||!maxMs||(ceiling=performance.now()>=deadline))break;
     // A live renderer supplies the next frame pair. During a context replacement,
     // resume at the next lifecycle event. Explicit quiet checks can also wake at expiry.
     if(!hasFrames||watchExpected&&!signals.surface)await waitForProbe(signals.revision,deadline-performance.now());
@@ -352,7 +374,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   const documentChanged=!unreadable&&mark.origin!==null&&value.origin!==mark.origin;
   const sameDocument=!unreadable&&mark.origin!==null&&value.origin===mark.origin;
   const response=mainDocumentResponse(value?.documentUrl);
-  return {
+  const facts={
    dispatched:true,
    ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
@@ -365,13 +387,15 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    url_after:url,
    waited_ms:now()-mark.startedAt
   };
+  if(ceiling)recordCeilingPending(maxMs,value,mark.requestSequence);
+  return facts;
  }
 
  async function settleDestination(mark,{matches,rewritten=()=>false,maxMs,dispatchMs,waitForReady=false}){
   const deadline=settleDeadline(mark,performance.now(),maxMs);
   const trackCause=trackSettleCause();
   const watchExpected=watchesExpected(mark);
-  let url,readinessState,activity,activityAddress,activityRoute,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
+  let ceiling=false,url,readinessState,activity,activityAddress,activityRoute,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
   const recordUrl=address=>{
    if(address!==mark.url&&urlMs===null)urlMs=Math.max(0,(lastRoute?.url===address?lastRoute.at:now())-mark.startedAt);
   };
@@ -384,9 +408,9 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     if(!watchExpected&&lastDownloadAt>=mark.startedAt&&url===mark.url&&!navigating.has(page.mainFrame?.()))break;
     const sampledRoute=lastRoute;
     const sampled=remaining?await readiness({since:-Infinity,maxMs:remaining}):null;
-    if(watchExpected&&(!sampled?.activity&&performance.now()>=deadline))break;
+    if(watchExpected&&!sampled?.activity&&(ceiling=performance.now()>=deadline))break;
     readinessState=sampled;
-    if(!readinessState)break;
+    if(!readinessState){ceiling=remaining===0;break;}
     if(readinessState.activity){
      activity=readinessState.activity;
      activityAddress=activity.address??url;
@@ -427,7 +451,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     const requestQuiet=readinessState.readinessQuietFor<fallbackQuietMs;
     trackCause(destinationSettled?"settle_witness":readinessState.requests?"settle_requests":
      requestQuiet?"settle_request_quiet":contentPending?"settle_content":quietLeft>0?"settle_quiet":"settle_witness");
-    if(page.isClosed?.()||left<=0)break;
+    if(page.isClosed?.()||(ceiling=left<=0))break;
     // During the remaining quiet window, lifecycle and request events can invalidate the sample.
     if(!watchExpected&&!canMeetExpectation(mark)&&contentReady(readinessState)&&quietLeft>0&&(matched||url!==mark.url))
      await waitForChange(readinessState.revision,Math.min(left,quietLeft));
@@ -438,7 +462,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
      await waitForChange(readinessState.revision,left);
     else if(readinessState.surface?.framesAvailable===false)
      await waitForProbe(readinessState.revision,left);
-   }while(performance.now()<deadline);
+    ceiling=!(performance.now()<deadline);
+   }while(!ceiling);
   }finally{trackCause();}
   let lastUrl=page.url();
   if(!activity||activityAddress!==lastUrl||activityRoute!==lastRoute){
@@ -469,9 +494,11 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,url_after:lastUrl,waited_ms:now()-mark.startedAt
   };
-  return {facts,outcome:facts.page_closed?"outcome_unverified":expected&&!(facts.http_status>=400)?"expected_result":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
+  const result={facts,outcome:facts.page_closed?"outcome_unverified":expected&&!(facts.http_status>=400)?"expected_result":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
     pending,ready,dispatched:true,failed:facts.http_status>=400,rewritten:rewritten(lastUrl)}),
    phase_ms:{dispatch:dispatchMs,url_change:urlMs,ready:ready&&matches(lastUrl)?now()-mark.startedAt:null}};
+  if(ceiling)recordCeilingPending(maxMs,activity,mark.requestSequence);
+  return result;
  }
 
  function dispose(){
@@ -492,7 +519,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  async function settleNetwork(maxMs,mark){
   const deadline=performance.now()+maxMs;
   const began=now();
-  let unmet=mark?.expect?.witnesses;
+  let unmet=mark?.expect?.witnesses,activity;
   const result=(quiet,expected=false)=>mark?{...expectationFacts(expected,unmet),waited_ms:now()-mark.startedAt}:quiet;
   for(;;){
    // This diagnostic wait has no effect evidence. Keep its original request-quiet interval.
@@ -500,9 +527,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    const busy=inFlight()>0;
    if(!mark&&!busy&&quietLeft<=0)return true;
    const remaining=deadline-performance.now();
-   if(page.isClosed?.()||remaining<=0)return result(false);
+   if(page.isClosed?.()||remaining<=0){
+    const ended=result(false);
+    if(remaining<=0)recordCeilingPending(maxMs,activity,mark?.requestSequence);
+    return ended;
+   }
    if(mark?.expect?.absent?.every(Boolean)){
     const signals=await readiness({since:mark.startedAt,mark,maxMs:remaining});
+    activity=signals.activity??activity;
     unmet=await unmetExpected(mark,signals,deadline);
     if(unmet.length===0&&expectedStable(signals)&&changedSince(mark,signals))return result(false,true);
     if(!busy&&quietLeft<=0)return result(true);
@@ -526,8 +558,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    for(const child of children)child.off("framenavigated",changed);
   };
  }
- return Object.freeze({watchPopupNavigations,begin,settle,settleDestination,settleNetwork,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
+ return Object.freeze({watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
   eventRevision:()=>revision,
   waitForProbe,invalidate,
-  dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;invalidate();}},dispose});
+  dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;lastDispatchSequence=mark.requestSequence;invalidate();}},dispose});
 }

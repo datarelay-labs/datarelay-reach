@@ -125,6 +125,8 @@ The fixed phase names are `http_receive`, `authorize`, `session_lookup`, `body_p
 
 The journal also reports the first applicable settle cause in this order: `settle_requests` for in-flight requests, `settle_request_quiet` for the request quiet window, `settle_content` for document or rendering readiness, `settle_deferred` for deferred effects, `settle_quiet` for mutation quiet or quiet confirmation, and `settle_witness` for a result witness. These durations divide the sampled intervals within `page_settle` and `ready_wait`. Each interval contributes to one cause, and the cause timings appear only in server diagnostics.
 
+C36 adds two server journal events. `fill_rich_mismatch` records line counts, blank-line and character counts, length differences, and the first differing line category when rich-text confirmation fails. `settle_ceiling_pending` records the type, age, origin relationship, and dispatch timing of requests still counted at a wait deadline, along with the wait limit and DOM quiet time when available. Fill confirmation, wait decisions, and client results are unchanged.
+
 ```sh
 node poc/mcp/tools/summarize-call-timing.mjs gateway.journal
 ```
