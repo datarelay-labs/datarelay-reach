@@ -1,0 +1,59 @@
+{
+  "version": "0.1",
+  "status": "draft",
+  "note": "Illustrative normalized field contract, not Stellar field map or actual case; null means unknown, no fabricated IDs.",
+  "case": {
+    "tenant": null,
+    "source_system": null,
+    "source_case_id": null,
+    "revision": null,
+    "source_score": null,
+    "source_alert_count": null,
+    "inventory_coverage": null,
+    "investigation_status": "NOT_RUN",
+    "alerts": [],
+    "evidence": [],
+    "claims": [],
+    "timeline": [],
+    "correlation_edges": [],
+    "attack_mappings": [],
+    "observed_affected_entities": [],
+    "potentially_exposed_entities": [],
+    "verdict": "INCONCLUSIVE",
+    "outcome": "UNKNOWN",
+    "confidence": "UNKNOWN",
+    "severity": null,
+    "gaps": [],
+    "recommendations": [],
+    "performed_actions": [],
+    "reviewer": null
+  },
+  "enums": {
+    "verdict": [
+      "TP",
+      "BP",
+      "FP",
+      "INCONCLUSIVE"
+    ],
+    "outcome": [
+      "NOT_APPLICABLE",
+      "ATTEMPT_OBSERVED",
+      "BLOCKED_OBSERVED",
+      "SUCCESS_CONFIRMED",
+      "UNKNOWN"
+    ],
+    "confidence": [
+      "HIGH",
+      "MEDIUM",
+      "LOW",
+      "UNKNOWN"
+    ]
+  },
+  "constraints": [
+    "Every material claim references actual evidence or is unknown",
+    "Every source alert accounted for; inaccessible explicit",
+    "Recommendations never executed",
+    "Preserve actual source IDs and original timestamps",
+    "Public repository contains no private evidence"
+  ]
+}

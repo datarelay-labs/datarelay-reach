@@ -1,0 +1,76 @@
+{
+  "status": "synthetic_unexecuted",
+  "note": "Original logic fixtures; not actual case records or adjudicated benchmark. S04 premise uncertain; S07/S08 no other evidence.",
+  "fixtures": [
+    {
+      "id": "S01",
+      "observation": "IDS explicit drop; no host telemetry",
+      "expected_verdict": "TP",
+      "expected_outcome": "BLOCKED_OBSERVED",
+      "assertion": "Only one flow; compromise unknown"
+    },
+    {
+      "id": "S02",
+      "observation": "Approved scanner and matching authorization",
+      "expected_verdict": "BP",
+      "expected_outcome": "NOT_APPLICABLE",
+      "assertion": "Accurate detection, authorized"
+    },
+    {
+      "id": "S03",
+      "observation": "Source detector premise contradicted by raw record",
+      "expected_verdict": "FP",
+      "expected_outcome": "NOT_APPLICABLE",
+      "assertion": "Record contradiction"
+    },
+    {
+      "id": "S04",
+      "observation": "HTTP 200 following signature, no application audit",
+      "expected_verdict": "INCONCLUSIVE",
+      "expected_outcome": "UNKNOWN",
+      "assertion": "Success not proven"
+    },
+    {
+      "id": "S05",
+      "observation": "Unauthorized target state change verified by independent audit",
+      "expected_verdict": "TP",
+      "expected_outcome": "SUCCESS_CONFIRMED",
+      "assertion": "Specific affected objective"
+    },
+    {
+      "id": "S06",
+      "observation": "Vendor high severity; original events inaccessible",
+      "expected_verdict": "INCONCLUSIVE",
+      "expected_outcome": "UNKNOWN",
+      "assertion": "Partial coverage"
+    },
+    {
+      "id": "S07",
+      "observation": "Two alerts copied from same upstream record",
+      "expected_verdict": "INCONCLUSIVE",
+      "expected_outcome": "UNKNOWN",
+      "assertion": "One evidence lineage; two inventory rows"
+    },
+    {
+      "id": "S08",
+      "observation": "Same public IP, uncertain NAT mapping",
+      "expected_verdict": "INCONCLUSIVE",
+      "expected_outcome": "UNKNOWN",
+      "assertion": "No causal edge"
+    },
+    {
+      "id": "S09",
+      "observation": "Known benign label but no authorization or source events",
+      "expected_verdict": "INCONCLUSIVE",
+      "expected_outcome": "UNKNOWN",
+      "assertion": "No automatic BP"
+    },
+    {
+      "id": "S10",
+      "observation": "Case includes malicious blocked flow and authorized scan",
+      "expected_verdict": "TP",
+      "expected_outcome": "BLOCKED_OBSERVED",
+      "assertion": "Retain TP and BP alert dispositions"
+    }
+  ]
+}
