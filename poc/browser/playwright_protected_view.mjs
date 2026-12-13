@@ -30,7 +30,22 @@ async function mainDocumentState(page){
    return READY_STATES.includes(state)?state:"unknown";
  }catch{return "unresponsive";}finally{clearTimeout(timer);}
 }
+// The scan ended because the page could not be read in time. When the main frame is waiting for the response of its next
+// document that is the reason, and it is told as such: nothing is read, the answer is a retryable "document is loading".
+// Only a read that never answered counts: a page that keeps reloading or changing ends in another cause and keeps the
+// plain refusal, because waiting longer would not have helped it.
+const loadingCauses=new Set(["scan_deadline"]);
+export const documentLoading=()=>({status:"STILL_LOADING",data:{reason:"document_loading",credential_isolation:"unavailable"}});
+// The navigations the main frame waited for while the scan ran. One navigation that never answered is a slow document;
+// several different ones are a page that keeps reloading, which waiting longer would not have helped.
+function noteNavigation(page,trace){
+ const token=mainNavigation(page);
+ if(token!==undefined)trace.navigations.add(token);
+}
 function deny(page,trace,cause,main){
+ noteNavigation(page,trace);
+ const loading=loadingCauses.has(cause)&&trace.navigations.size===1;
+ if(loading)cause="navigation_pending";
  if(!trace.reported){
    trace.reported=true;
    const report=reporters.get(page);
@@ -41,7 +56,7 @@ function deny(page,trace,cause,main){
        ms:Math.max(0,Math.round(performance.now()-trace.started))});}catch{/* a diagnostic never changes the answer */}
    }
  }
- return {denial:isolationUnavailable()};
+ return {denial:loading?documentLoading():isolationUnavailable()};
 }
 
 function outsideControls(fields,selector){
@@ -105,6 +120,17 @@ export function baselineMainDocument(page){
  if(state.address===undefined&&typeof main?.url==="function"){state.address=main.url();state.baselineLoads=state.loads;}
 }
 
+// Which navigation the main frame is waiting for (a number that is new for every navigation request, undefined when there
+// is none). The page's network tracker already follows every navigation request until it commits, so it is asked, and no
+// second request listener is added to the page.
+const navigationProbes=new WeakMap();
+export function setNavigationProbe(page,probe){
+ if(page&&typeof page==="object"&&typeof probe==="function")navigationProbes.set(page,probe);
+}
+export function mainNavigation(page){
+ try{const token=navigationProbes.get(page)?.();return Number.isSafeInteger(token)?token:undefined;}catch{return undefined;}
+}
+
 export const loadedMainDocument=(page,frame)=>
  !!frame&&frame===page.mainFrame?.()&&mainDocument(page).loaded;
 
@@ -165,6 +191,7 @@ async function scanUniversal(page,main,deadline,trace={}){
  let mainWaits=0,mainReplaced=false;
  for(let attempt=0;attempt<12&&performance.now()<deadline;attempt++){
    trace.attempts=(trace.attempts??0)+1;
+   if(trace.navigations)noteNavigation(page,trace);
    const topology=enumerate(page,main);
    for(const frame of cache.keys())if(!topology.has(frame))cache.delete(frame);
    const pending=[...topology.values()].filter(({frame,children,version})=>{
@@ -231,7 +258,8 @@ async function scanUniversal(page,main,deadline,trace={}){
 
 export async function protectedBrowserView(page,options={}){
  const {budgetMs=8000}=options;
- const trace={stage:"scan",rounds:0,attempts:0,started:performance.now(),reported:false};
+ const trace={stage:"scan",rounds:0,attempts:0,started:performance.now(),reported:false,navigations:new Set()};
+ noteNavigation(page,trace);
  const deadline=trace.started+budgetMs;
  let timer;
  try{
@@ -268,6 +296,7 @@ async function scanProtectedView(page,options,deadline,trace){
          [top]=entries;
        }
        trace.stage="dominance";
+       noteNavigation(page,trace);
        try{
          outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
            await top.locator.evaluateAll(outsideControls,credentialFields):0;

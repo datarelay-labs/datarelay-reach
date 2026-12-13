@@ -103,7 +103,7 @@ export async function readRoster(path,options){
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
-const isolationCauses=["scan_deadline","scan_unsettled","rescan_unsettled","outside_invalid","tree_unproven","scan_error"];
+const isolationCauses=["navigation_pending","scan_deadline","scan_unsettled","rescan_unsettled","outside_invalid","tree_unproven","scan_error"];
 const isolationStages=["scan","rescan","dominance"];
 const isolationMainStates=["loading","interactive","complete","unresponsive","unknown"];
 // The asking MCP client as a short fixed-alphabet label; anything else is dropped.

@@ -9,6 +9,7 @@ export function browserOutcomeReason(tool,status,reason){
  if(["BROWSER_UNAVAILABLE","OUTCOME_UNVERIFIED"].includes(status)&&reason==="page_closed")return reason;
  if(status==="OBSERVATION_FAILED"&&reason==="projection_failed")return reason;
  if(status==="OUTCOME_UNVERIFIED"&&reason==="credential_isolation_unavailable")return reason;
+ if(["OUTCOME_UNVERIFIED","STILL_LOADING"].includes(status)&&reason==="document_loading")return reason;
  if(status==="STALE_REFERENCE"&&staleReasons.has(reason))return reason;
  if(tool==="browser_ready"&&["OK","SURFACE_NOT_OBSERVED","EFFECT_BLOCKED"].includes(status)&&
     readinessReasons.has(reason))return reason;

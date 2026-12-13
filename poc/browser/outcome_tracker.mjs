@@ -558,7 +558,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    for(const child of children)child.off("framenavigated",changed);
   };
  }
- return Object.freeze({watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
+ return Object.freeze({mainNavigation:()=>navigating.get(page.mainFrame?.()),watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
   eventRevision:()=>revision,
   waitForProbe,invalidate,
   dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;lastDispatchSequence=mark.requestSequence;invalidate();}},dispose});

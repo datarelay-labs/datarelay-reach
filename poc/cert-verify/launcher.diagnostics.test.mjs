@@ -38,3 +38,12 @@ test("journal allowlists isolation_denied to fixed cause and stage words and sma
  assert.deepEqual(entries.shift(),{event:"isolation_denied",cause:"scan_error",stage:"scan"});
  assert.deepEqual(entries,[]);
 });
+
+test("journal accepts the navigation_pending cause and nothing outside the fixed vocabulary",()=>{
+ const entries=[];
+ const log=diagnosticLogger(line=>entries.push(JSON.parse(line)));
+ log({kind:"isolation_denied",cause:"navigation_pending",stage:"scan",main:"unresponsive",rounds:0,attempts:1,frames:1,ms:8002});
+ assert.deepEqual(entries.shift(),{event:"isolation_denied",cause:"navigation_pending",stage:"scan",main:"unresponsive",rounds:0,attempts:1,frames:1,ms:8002});
+ log({kind:"isolation_denied",cause:"navigation pending"});
+ assert.deepEqual(entries.shift(),{event:"isolation_denied"});
+});
