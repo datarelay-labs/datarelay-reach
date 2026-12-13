@@ -64,7 +64,9 @@ pub fn connection_request() -> Vec<u8> {
 pub fn accept_confirm(bytes: &[u8]) -> Result<SecurityProtocol, Failure> {
     match decode::<X224<ConnectionConfirm>>(bytes) {
         Ok(X224(ConnectionConfirm::Response { protocol, .. }))
-            if protocol.intersects(SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX) =>
+            if protocol.intersects(
+                SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX,
+            ) =>
         {
             Ok(protocol)
         }
@@ -74,7 +76,10 @@ pub fn accept_confirm(bytes: &[u8]) -> Result<SecurityProtocol, Failure> {
 
 async fn read_confirm(stream: &mut TcpStream) -> Result<Vec<u8>, Failure> {
     let mut header = [0u8; 4];
-    stream.read_exact(&mut header).await.map_err(|_| Failure::ProtocolRejected)?;
+    stream
+        .read_exact(&mut header)
+        .await
+        .map_err(|_| Failure::ProtocolRejected)?;
     // TPKT: version 3, reserved, big-endian total length including the header.
     let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
     if header[0] != 3 || !(11..=MAX_CONFIRM_BYTES).contains(&length) {
@@ -82,7 +87,10 @@ async fn read_confirm(stream: &mut TcpStream) -> Result<Vec<u8>, Failure> {
     }
     let mut packet = header.to_vec();
     packet.resize(length, 0);
-    stream.read_exact(&mut packet[4..]).await.map_err(|_| Failure::ProtocolRejected)?;
+    stream
+        .read_exact(&mut packet[4..])
+        .await
+        .map_err(|_| Failure::ProtocolRejected)?;
     Ok(packet)
 }
 
@@ -203,29 +211,52 @@ mod tests {
             .output()
             .expect("run mktemp");
         assert!(directory.status.success());
-        let directory = TestDirectory(PathBuf::from(String::from_utf8(directory.stdout).unwrap().trim()));
+        let directory = TestDirectory(PathBuf::from(
+            String::from_utf8(directory.stdout).unwrap().trim(),
+        ));
         let generated = Command::new("openssl")
             .current_dir(&directory.0)
             .args([
-                "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-nodes", "-days", "1", "-subj", "/CN=rdp-fixture",
-                "-addext", "subjectAltName=IP:127.0.0.1",
-                "-keyout", "key.pem", "-out", "cert.pem",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=rdp-fixture",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-keyout",
+                "key.pem",
+                "-out",
+                "cert.pem",
             ])
             .output()
             .expect("run openssl");
-        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
         let leaf = CertificateDer::from_pem_file(directory.0.join("cert.pem")).unwrap();
         let key = PrivateKeyDer::from_pem_file(directory.0.join("key.pem")).unwrap();
         let pin = sha256_hex(leaf.as_ref());
         let config = ServerConfig::builder()
             .with_no_client_auth()
-            .with_single_cert(vec![leaf], key).unwrap();
+            .with_single_cert(vec![leaf], key)
+            .unwrap();
         (TlsAcceptor::from(Arc::new(config)), pin)
     }
 
     fn test_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
     }
 
     async fn accept_request(listener: TcpListener) -> TcpStream {
@@ -244,13 +275,23 @@ mod tests {
             let (acceptor, actual_pin) = tls_fixture();
             let server = tokio::spawn(async move {
                 let mut stream = accept_request(listener).await;
-                stream.write_all(&confirm(SecurityProtocol::HYBRID)).await.unwrap();
+                stream
+                    .write_all(&confirm(SecurityProtocol::HYBRID))
+                    .await
+                    .unwrap();
                 acceptor.accept(stream).await.is_ok()
             });
             let pin = if matches { actual_pin } else { "0".repeat(64) };
-            let expected = if matches { Ok(()) } else { Err(Failure::CertificateMismatch) };
+            let expected = if matches {
+                Ok(())
+            } else {
+                Err(Failure::CertificateMismatch)
+            };
             assert_eq!(verify_endpoint("127.0.0.1", port, &pin).await, expected);
-            assert_eq!(timeout(STEP_TIMEOUT, server).await.unwrap().unwrap(), matches);
+            assert_eq!(
+                timeout(STEP_TIMEOUT, server).await.unwrap().unwrap(),
+                matches
+            );
         });
     }
 
@@ -271,7 +312,10 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let server = tokio::spawn(async move {
                 let mut stream = accept_request(listener).await;
-                stream.write_all(&confirm(SecurityProtocol::empty())).await.unwrap();
+                stream
+                    .write_all(&confirm(SecurityProtocol::empty()))
+                    .await
+                    .unwrap();
                 assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             });
             assert_eq!(
@@ -292,7 +336,13 @@ mod tests {
                 assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             });
             assert_eq!(
-                verify_endpoint_with_timeout("127.0.0.1", port, &"0".repeat(64), Duration::from_millis(100)).await,
+                verify_endpoint_with_timeout(
+                    "127.0.0.1",
+                    port,
+                    &"0".repeat(64),
+                    Duration::from_millis(100)
+                )
+                .await,
                 Err(Failure::ConnectTimeout)
             );
             timeout(STEP_TIMEOUT, server).await.unwrap().unwrap();
@@ -307,7 +357,10 @@ mod tests {
             decoded.0.protocol,
             SecurityProtocol::SSL | SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
         );
-        assert!(decoded.0.nego_data.is_none(), "no cookie, so no user name leaves the worker");
+        assert!(
+            decoded.0.nego_data.is_none(),
+            "no cookie, so no user name leaves the worker"
+        );
     }
 
     fn confirm(protocol: SecurityProtocol) -> Vec<u8> {
@@ -320,16 +373,28 @@ mod tests {
 
     #[test]
     fn a_confirm_must_select_tls() {
-        assert_eq!(accept_confirm(&confirm(SecurityProtocol::HYBRID)), Ok(SecurityProtocol::HYBRID));
-        assert_eq!(accept_confirm(&confirm(SecurityProtocol::SSL)), Ok(SecurityProtocol::SSL));
+        assert_eq!(
+            accept_confirm(&confirm(SecurityProtocol::HYBRID)),
+            Ok(SecurityProtocol::HYBRID)
+        );
+        assert_eq!(
+            accept_confirm(&confirm(SecurityProtocol::SSL)),
+            Ok(SecurityProtocol::SSL)
+        );
         // Standard RDP security (protocol 0) has no TLS and must be refused.
-        assert_eq!(accept_confirm(&confirm(SecurityProtocol::empty())), Err(Failure::ProtocolRejected));
+        assert_eq!(
+            accept_confirm(&confirm(SecurityProtocol::empty())),
+            Err(Failure::ProtocolRejected)
+        );
         let failure = encode_vec(&X224(ConnectionConfirm::Failure {
             code: ironrdp::pdu::nego::FailureCode::HYBRID_REQUIRED_BY_SERVER,
         }))
         .unwrap();
         assert_eq!(accept_confirm(&failure), Err(Failure::ProtocolRejected));
-        assert_eq!(accept_confirm(b"\x03\x00\x00\x0bgarbage"), Err(Failure::ProtocolRejected));
+        assert_eq!(
+            accept_confirm(b"\x03\x00\x00\x0bgarbage"),
+            Err(Failure::ProtocolRejected)
+        );
     }
 
     #[test]
@@ -351,7 +416,11 @@ mod tests {
     #[test]
     fn a_closed_port_is_a_connect_failure() {
         // Bind and drop to get a local port that is very likely closed.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         assert_eq!(
             verify_endpoint_blocking("127.0.0.1", port, &"a".repeat(64)),
             Err(Failure::ConnectFailed)

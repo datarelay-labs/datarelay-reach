@@ -46,10 +46,12 @@ function frames() {
 test("the first worker frame opens the session and inputs settle in order against the real supervisor socket", async t => {
   const supervisor = await setup(t);
   const seen = frames();
-  const {session} = await openRdpSession({supervisor, member: "m", target: "t", onFrame: seen.onFrame});
+  const {session, handle} = await openRdpSession({supervisor, member: "m", target: "t", onFrame: seen.onFrame});
+  handle.send({type: "capture", format: "png"});
   await seen.next(1);
   assert.equal(seen.received[0].width, 4);
-  assert.equal(seen.received[0].pixels.length, 32);
+  assert.equal(seen.received[0].spool.mediaType, "image/png");
+  assert.equal(Object.hasOwn(seen.received[0], "pixels"), false);
   assert.equal(session.snapshot().ready, true);
 
   const first = session.submit({actor: "ai", epoch: 0, message: text("one")});
@@ -64,6 +66,7 @@ test("control moves to the human, a late AI result is consumed, and the human's 
   const supervisor = await setup(t);
   const seen = frames();
   const {session, handle} = await openRdpSession({supervisor, member: "m", target: "t", onFrame: seen.onFrame});
+  handle.send({type: "capture", format: "png"});
   await seen.next(1);
   const ai = session.submit({actor: "ai", epoch: 0, message: text("FAIL")});
   session.requestHuman();
@@ -77,7 +80,8 @@ test("control moves to the human, a late AI result is consumed, and the human's 
 test("stopping the worker closes the session with the supervisor's reason and refuses later input", async t => {
   const supervisor = await setup(t);
   const seen = frames();
-  const {session} = await openRdpSession({supervisor, member: "m", target: "t", onFrame: seen.onFrame});
+  const {session, handle} = await openRdpSession({supervisor, member: "m", target: "t", onFrame: seen.onFrame});
+  handle.send({type: "capture", format: "png"});
   await seen.next(1);
   await supervisor.stop("m", "t");
   await new Promise(resolve => setImmediate(resolve));
@@ -96,6 +100,7 @@ test("worker input, frames, control, capacity and closure stay within the member
   const endpoints = await Promise.all([first, second, third].map(async identity => {
     const seen = frames();
     const opened = await openRdpSession({supervisor, ...identity, onFrame: seen.onFrame});
+    opened.handle.send({type: "capture", format: "png"});
     await seen.next(1);
     return {...opened, seen};
   }));
@@ -141,13 +146,17 @@ test("worker input, frames, control, capacity and closure stay within the member
   assert.deepEqual(logs.map(log => log.mock.callCount()), [0, 0, 0, 0, 0]);
 });
 
-test("frames sent right after hello wait for the subscriber and are delivered in order", async t => {
+test("capture replies before subscription wait in the backlog in request order", async t => {
   const supervisor = await setup(t);
   const handle = await supervisor.start("m", "t");
+  handle.send({type: "capture", format: "png"});
+  handle.send({type: "capture", format: "png"});
   await new Promise(resolve => setTimeout(resolve, 100));
   const received = [];
-  handle.subscribe(frame => received.push(frame.kind));
-  assert.deepEqual(received, ["control", "binary"]);
+  handle.subscribe(frame => received.push(frame));
+  assert.deepEqual(received.map(({kind, value}) => [kind, value.spool.id]), [
+    ["control", "0000000000000001"], ["control", "0000000000000002"]
+  ]);
 });
 
 test("a worker that talks without end before anyone subscribes is closed", async t => {

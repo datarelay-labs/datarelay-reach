@@ -1,5 +1,7 @@
 mod connect;
 mod engine;
+mod spool;
+mod wire;
 mod worker;
 
 use serde::{Deserialize, Serialize};
@@ -8,9 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{env, fs::File, io, net::IpAddr, process::ExitCode};
 use zeroize::Zeroizing;
 
-const VERSION: u8 = 1;
-const CONTROL: u8 = 1;
-const MAX_CONTROL_BYTES: usize = 4096;
 const SECRET: u8 = 3;
 const MAX_SECRET_BYTES: usize = 2048;
 
@@ -208,6 +207,7 @@ enum Command {
     },
     Capture {
         format: CaptureFormat,
+        revision: Option<u64>,
     },
 }
 
@@ -256,25 +256,11 @@ enum CaptureFormat {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Reply {
-    Hello {
-        version: u8,
-        #[serde(rename = "buildSha256")]
-        build_sha256: String,
-    },
     Status {
         state: WorkerState,
     },
     Error {
         code: ErrorCode,
-    },
-    Frame {
-        width: u16,
-        height: u16,
-        format: &'static str,
-        #[serde(rename = "capturedAt")]
-        captured_at: String,
-        bytes: usize,
-        revision: u64,
     },
     InputResult {
         code: &'static str,
@@ -313,27 +299,51 @@ fn valid_key(key: &str) -> bool {
     let function = key
         .strip_prefix('F')
         .and_then(|rest| rest.parse::<u8>().ok())
-        .is_some_and(|number| (1..=12).contains(&number) && !key[1..].starts_with('0') && bytes.len() <= 3);
+        .is_some_and(|number| {
+            (1..=12).contains(&number) && !key[1..].starts_with('0') && bytes.len() <= 3
+        });
     letter("Key", b'A', b'Z')
         || letter("Digit", b'0', b'9')
         || function
         || matches!(
             key,
-            "Enter" | "Tab" | "Escape" | "Backspace" | "Delete" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
-                | "AltLeft" | "AltRight" | "ControlLeft" | "ControlRight" | "MetaLeft" | "MetaRight" | "ShiftLeft" | "ShiftRight"
+            "Enter"
+                | "Tab"
+                | "Escape"
+                | "Backspace"
+                | "Delete"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "AltLeft"
+                | "AltRight"
+                | "ControlLeft"
+                | "ControlRight"
+                | "MetaLeft"
+                | "MetaRight"
+                | "ShiftLeft"
+                | "ShiftRight"
         )
 }
 
 /// Mirrors the Node wire codec: the worker must refuse what the supervisor would never send.
 fn valid_input(command: &Command) -> bool {
     match command {
-        Command::InputPointer { action, x, y, button, delta } => {
+        Command::InputPointer {
+            action,
+            x,
+            y,
+            button,
+            delta,
+        } => {
             *x <= 8191
                 && *y <= 8191
                 && match action {
                     PointerAction::Move => button.is_none() && delta.is_none(),
                     PointerAction::Wheel => {
-                        button.is_none() && delta.is_some_and(|d| (-256..=255).contains(&d) && d != 0)
+                        button.is_none()
+                            && delta.is_some_and(|d| (-256..=255).contains(&d) && d != 0)
                     }
                     _ => button.is_some() && delta.is_none(),
                 }
@@ -348,7 +358,7 @@ fn valid_input(command: &Command) -> bool {
         Command::Resize { width, height } => {
             (640..=3840).contains(width) && width % 2 == 0 && (480..=2160).contains(height)
         }
-        Command::Capture { .. } => true,
+        Command::Capture { revision, .. } => revision.is_none_or(|id| (1..=1 << 53).contains(&id)),
         _ => false,
     }
 }
@@ -357,8 +367,16 @@ fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let socket_path = args
         .next()
-        .filter(|_| args.next().is_none())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+
+    if args.next().is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // The supervisor provisions this directory beside the private socket.
+    let directory = std::path::Path::new(&socket_path)
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .join("frames");
 
     // Hash the running executable inode even if its installation path was replaced.
     let mut executable = File::open("/proc/self/exe")?;
@@ -372,6 +390,7 @@ fn run() -> io::Result<()> {
             tokio::net::UnixStream::connect(socket_path).await?,
             format!("{:x}", digest.finalize()),
             engine::IronRdp,
+            directory,
         )
         .await
     })
@@ -407,10 +426,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    pub(crate) const CONTROL: u8 = 1;
     // The blanket implementation is unambiguous only while the type has no formatter.
     macro_rules! assert_no_formatter {
         ($type:ty, $formatter:path) => {{
-            trait Probe<T> { fn probe() {} }
+            trait Probe<T> {
+                fn probe() {}
+            }
             impl<T> Probe<()> for T {}
             impl<T: $formatter> Probe<u8> for T {}
             let _ = <$type as Probe<_>>::probe;
@@ -430,6 +452,14 @@ mod tests {
                 .next()
                 .unwrap(),
             include_str!("worker.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+            include_str!("wire.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+            include_str!("spool.rs")
                 .split("#[cfg(test)]")
                 .next()
                 .unwrap(),
@@ -621,22 +651,7 @@ mod tests {
 
     #[test]
     fn secret_is_only_accepted_once_after_auth_required() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-        async fn send(stream: &mut DuplexStream, kind: u8, body: &[u8]) {
-            stream.write_u32((body.len() + 1) as u32).await.unwrap();
-            stream.write_u8(kind).await.unwrap();
-            stream.write_all(body).await.unwrap();
-        }
-
-        async fn receive(stream: &mut DuplexStream) -> serde_json::Value {
-            let length = stream.read_u32().await.unwrap();
-            let kind = stream.read_u8().await.unwrap();
-            let mut body = vec![0; length as usize - 1];
-            stream.read_exact(&mut body).await.unwrap();
-            assert_eq!(kind, CONTROL);
-            serde_json::from_slice(&body).unwrap()
-        }
-
+        use crate::worker::tests::{Client, reply as receive, send};
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -650,11 +665,12 @@ mod tests {
             "oversized",
             "second",
         ] {
-            let (mut client, worker) = tokio::io::duplex(4096);
+            let (client, worker) = tokio::io::duplex(4096);
+            let mut client = Client::new(client);
             let (reader, writer) = tokio::io::split(worker);
             let task = tokio::spawn(worker::serve_halves(reader, writer, "a".repeat(64),
-                worker::tests::FakeEngine { verify_failure: scenario == "connect-failed", ..Default::default() }));
-            assert_eq!(receive(&mut client).await["type"], "hello");
+                worker::tests::FakeEngine { verify_failure: scenario == "connect-failed", ..Default::default() }, client.worker_spool()));
+            client.hello().await;
             if scenario != "idle" {
                 let connect = serde_json::json!({"type": "connect", "host": "rdp.example.test",
                     "port": 3389, "certificateSha256": "a".repeat(64)});
@@ -685,7 +701,7 @@ mod tests {
                 send(&mut client, SECRET, &payload).await;
             }
             assert_eq!(receive(&mut client).await["code"], "BAD_FRAME", "{scenario}");
-            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            if scenario == "oversized" { client.fatal_secret().await; } else { client.end().await; }
             task.await.unwrap().unwrap();
         }
         }).await.unwrap() });
@@ -697,31 +713,76 @@ mod tests {
 
     #[test]
     fn pointer_matches_the_wire_codec() {
-        assert!(accepted(r#"{"type":"input_pointer","action":"move","x":0,"y":8191}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"move","x":0,"y":8192}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"move","x":1,"y":1,"button":"left"}"#));
-        assert!(accepted(r#"{"type":"input_pointer","action":"click","x":1,"y":1,"button":"left"}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"click","x":1,"y":1}"#));
-        assert!(accepted(r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":-256}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":0}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":256}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"drag","x":1,"y":1}"#));
-        assert!(!accepted(r#"{"type":"input_pointer","action":"move","x":-1,"y":1}"#));
-        assert!(serde_json::from_str::<Command>(r#"{"type":"input_pointer","action":"move","x":1,"y":1,"extra":1}"#).is_err());
+        assert!(accepted(
+            r#"{"type":"input_pointer","action":"move","x":0,"y":8191}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"move","x":0,"y":8192}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"move","x":1,"y":1,"button":"left"}"#
+        ));
+        assert!(accepted(
+            r#"{"type":"input_pointer","action":"click","x":1,"y":1,"button":"left"}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"click","x":1,"y":1}"#
+        ));
+        assert!(accepted(
+            r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":-256}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":0}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"wheel","x":1,"y":1,"delta":256}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"drag","x":1,"y":1}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_pointer","action":"move","x":-1,"y":1}"#
+        ));
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"type":"input_pointer","action":"move","x":1,"y":1,"extra":1}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn key_and_modifiers_match_the_wire_codec() {
-        assert!(accepted(r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Alt","Shift"]}"#));
-        assert!(accepted(r#"{"type":"input_key","action":"down","key":"F12","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"down","key":"F13","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"down","key":"F01","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"down","key":"Keya","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"down","key":"Digit10","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"down","key":"Space","modifiers":[]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Shift","Alt"]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Alt","Alt"]}"#));
-        assert!(!accepted(r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Super"]}"#));
+        assert!(accepted(
+            r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Alt","Shift"]}"#
+        ));
+        assert!(accepted(
+            r#"{"type":"input_key","action":"down","key":"F12","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"down","key":"F13","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"down","key":"F01","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"down","key":"Keya","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"down","key":"Digit10","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"down","key":"Space","modifiers":[]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Shift","Alt"]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Alt","Alt"]}"#
+        ));
+        assert!(!accepted(
+            r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Super"]}"#
+        ));
     }
 
     #[test]
@@ -729,8 +790,14 @@ mod tests {
         assert!(accepted(r#"{"type":"input_text","text":"안녕 x"}"#));
         assert!(!accepted(r#"{"type":"input_text","text":""}"#));
         assert!(!accepted(r#"{"type":"input_text","text":"a\nb"}"#));
-        assert!(accepted(&format!(r#"{{"type":"input_text","text":"{}"}}"#, "a".repeat(512))));
-        assert!(!accepted(&format!(r#"{{"type":"input_text","text":"{}"}}"#, "a".repeat(513))));
+        assert!(accepted(&format!(
+            r#"{{"type":"input_text","text":"{}"}}"#,
+            "a".repeat(512)
+        )));
+        assert!(!accepted(&format!(
+            r#"{{"type":"input_text","text":"{}"}}"#,
+            "a".repeat(513)
+        )));
         assert!(accepted(r#"{"type":"resize","width":640,"height":480}"#));
         assert!(!accepted(r#"{"type":"resize","width":641,"height":480}"#));
         assert!(!accepted(r#"{"type":"resize","width":640,"height":479}"#));

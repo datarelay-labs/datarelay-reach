@@ -12,8 +12,8 @@ const WORKER_CLOSE_REASONS = new Set([
 ]);
 
 /**
- * One RDP session (member, target). The worker wire has no input IDs: input results come back in the order the
- * inputs were sent, so the session keeps a FIFO of sent IDs. An input that was already settled as UNKNOWN (control
+ * One RDP session (member, target). The channel supplies input results in submission order, and the session
+ * keeps a FIFO of its local input IDs. An input that was already settled as UNKNOWN (control
  * transfer) stays in the FIFO until its late result arrives, so that result is consumed and never mis-assigned.
  */
 export function createRdpSession({channel, gate = createControlGate(), onEvent}) {

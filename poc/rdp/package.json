@@ -2,6 +2,7 @@
   "name": "reach-rdp-worker",
   "private": true,
   "scripts": {
-    "test": "node --test rdp_worker_protocol.test.mjs rdp_worker_supervisor.test.mjs rdp_frame_evidence.test.mjs rdp_evidence_registry.test.mjs rdp_control_gate.test.mjs rdp_session.test.mjs rdp_session_link.test.mjs rdp_target.test.mjs rdp_credentials.test.mjs"
+    "test": "node --test rdp_worker_protocol.test.mjs rdp_worker_supervisor.test.mjs rdp_frame_evidence.test.mjs rdp_evidence_registry.test.mjs rdp_control_gate.test.mjs rdp_session.test.mjs rdp_session_link.test.mjs rdp_target.test.mjs rdp_credentials.test.mjs rdp_v1.test.mjs",
+    "test:memory": "node --test rdp_worker_protocol.test.mjs rdp_frame_evidence.test.mjs rdp_evidence_registry.test.mjs rdp_control_gate.test.mjs rdp_session.test.mjs rdp_target.test.mjs rdp_credentials.test.mjs rdp_v1.test.mjs"
   }
 }

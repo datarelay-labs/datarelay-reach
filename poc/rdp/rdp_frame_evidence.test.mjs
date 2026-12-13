@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {createHash, randomBytes} from "node:crypto";
 import {test} from "node:test";
 import {crc32, inflateSync} from "node:zlib";
-import {describeFrame, encodeFramePng} from "./rdp_frame_evidence.mjs";
+import {describeFrame, encodeFramePng} from "./fixtures/frame_png.mjs";
 
 function paeth(left, above, upperLeft) {
   const estimate = left + above - upperLeft;

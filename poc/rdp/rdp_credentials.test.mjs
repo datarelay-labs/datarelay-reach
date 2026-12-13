@@ -5,6 +5,7 @@ import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {serveSecretFixture} from "./fake_worker.mjs";
+import {FrameDecoder} from "../worker-protocol/codec.mjs";
 import * as protocol from "./rdp_worker_protocol.mjs";
 import {createRdpWorkerSupervisor} from "./rdp_worker_supervisor.mjs";
 import {openRdpSession} from "./rdp_session_link.mjs";
@@ -21,7 +22,8 @@ test("SECRET round trips UTF-8 and JSON escapes at the field boundaries", () => 
   assert.deepEqual(JSON.parse(frame.subarray(5)), value);
   assert.deepEqual(JSON.parse(protocol.encodeSecret({...value, domain: ""}).subarray(5)),
     {...value, domain: ""});
-  assert.throws(() => protocol.createDecoder(assert.fail).push(frame), fixed("BAD_KIND"));
+  const decoder = new FrameDecoder();
+  assert.throws(() => decoder.feed(frame, assert.fail), fixed("BAD_MAGIC"));
   assert.throws(() => protocol.validateControl({type: "secret", ...value}), fixed("BAD_CONTROL"));
   protocol.wipe(frame);
   assert.ok(zeroed(frame));
@@ -88,6 +90,8 @@ async function setup(t, mode, observe = false) {
           node.emit("error", error);
         }
       });
+      node.end = () => queueMicrotask(() => { node.emit("end"); child.emit("close"); });
+      worker.end = () => {};
       worker.write = bytes => {
         output.push(bytes.toString("utf8"));
         setImmediate(() => {
@@ -98,7 +102,7 @@ async function setup(t, mode, observe = false) {
       queueMicrotask(() => {
         accept(node);
         serveSecretFixture(worker, mode);
-        worker.write(protocol.encodeControl({type: "hello", version: protocol.VERSION, buildSha256: digest}));
+
       });
       return child;
     }

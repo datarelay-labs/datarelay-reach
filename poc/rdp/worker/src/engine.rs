@@ -371,6 +371,7 @@ impl Engine for IronRdp {
             reactivation_deadline: None,
             image: new_image(result.desktop_size)?,
             revision: 1,
+            damage: None,
         })
     }
 }
@@ -438,6 +439,7 @@ pub(crate) struct Desktop {
     reactivation_deadline: Option<tokio::time::Instant>,
     image: DecodedImage,
     revision: u64,
+    damage: Option<[u16; 4]>,
 }
 
 pub(crate) enum Packet {
@@ -491,6 +493,7 @@ impl Desktop {
                     self.image = new_image(desktop_size)?;
                 }
                 bump_revision(&mut self.revision)?;
+                self.damage = None;
                 self.reactivation = None;
                 self.reactivation_deadline = None;
             }
@@ -541,10 +544,21 @@ impl Session for Desktop {
             .stage
             .process(&mut self.image, action, &bytes, self.wire.last_read_at())
             .map_err(|_| classify(Failure::Protocol))?;
+        let mut damage: Option<[u16; 4]> = None;
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(bytes) => self.write(&bytes).await?,
-                ActiveStageOutput::GraphicsUpdate(_) => bump_revision(&mut self.revision)?,
+                ActiveStageOutput::GraphicsUpdate(rect) => {
+                    bump_revision(&mut self.revision)?;
+                    let [left, top, right, bottom] =
+                        damage.unwrap_or([rect.left, rect.top, rect.right, rect.bottom]);
+                    damage = Some([
+                        left.min(rect.left),
+                        top.min(rect.top),
+                        right.max(rect.right),
+                        bottom.max(rect.bottom),
+                    ]);
+                }
                 ActiveStageOutput::DeactivateAll => {
                     self.reactivation = Some(self.activation.create());
                     self.reactivation_deadline = Some(tokio::time::Instant::now() + STEP_TIMEOUT);
@@ -554,6 +568,12 @@ impl Session for Desktop {
                 }
                 _ => {}
             }
+        }
+        if let Some([left, top, right, bottom]) = damage {
+            let right = right.min(self.image.width().saturating_sub(1));
+            let bottom = bottom.min(self.image.height().saturating_sub(1));
+            self.damage = (left <= right && top <= bottom)
+                .then(|| [left, top, right - left + 1, bottom - top + 1]);
         }
         // Pointer updates and transient damage rectangles are not retained.
         self.stage.take_damage_regions();
@@ -566,6 +586,9 @@ impl Session for Desktop {
             height: self.image.height(),
             revision: self.revision,
             pixels: self.image.data(),
+            damage: self
+                .damage
+                .unwrap_or([0, 0, self.image.width(), self.image.height()]),
         })
     }
 

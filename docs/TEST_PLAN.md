@@ -10,8 +10,8 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 | NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
 | NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
 | NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |
-| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. |
-| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. Capture witnesses check the revision against the corresponding raw pixels and reject an oversized frame. |
+| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. C54 fixture evidence checks handle-only replies, PNG hash and length verification, binding-local storage, byte-identical chunk reconstruction and spool cleanup. Real-client report rendering remains an acceptance witness. |
+| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. C54 preserves the capture assertions by decoding the worker-spooled PNG inside Rust tests and matching the revision, damage and fixture pixels. Oversized input is refused. |
 | NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. |
 | NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. |
 
@@ -45,7 +45,7 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | ARCH-04 | Ten-member mixed workload CPU-seconds against the 92.42 baseline | −50% |
 | ARCH-05 | Node worker event-loop delay, ten members (NOT RUN). C46 adds bounded journal samples and socket-free sampler, config, sanitization and shutdown checks. | p99 ≤ 50 ms |
 | ARCH-06 | Rust Core scheduler delay | p99 ≤ 10 ms |
-| ARCH-07 | RDP capture: raw frame bytes through Node; UHD high-entropy capture; SHA-256 of the artifact | 0 bytes; passes; 100% match |
+| ARCH-07 | RDP capture: raw frame bytes through Node; UHD high-entropy capture; SHA-256 of the artifact. C54 in-memory witness requires a metadata-and-handle-only Node API and rejects inline capture pixels; live capture remains pending. | 0 bytes; passes; 100% match |
 | ARCH-08 | Navigation accuracy; False Success; uncertain-write replay; cross-user mix-up | ≥ 99%; 0; 0; 0 |
 | ARCH-09 | Worker `kill -9` and crash injection: effect on other members; recovery | none; ≤ 10 s |
 | ARCH-10 | 1, 5 and 10 members, 24 h mixed Web and RDP soak: leaks of memory, FD and processes; abnormal session ends | none; 0 |
@@ -65,6 +65,13 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | `POC-WORKER-PROTOCOL-001` | Shared affected-test workflow runs the Node suite, locked Rust suite and byte comparison. |
 
 These checks exercise the spool handle as control metadata under NR-T05 and the request lifecycle used by ARCH-07 through ARCH-09. Integrated original-byte delivery, worker migration, and process fault isolation remain NOT RUN.
+### C54 IronRDP v1 and frame spool (A3-1)
+
+| Test | Required witness |
+|---|---|
+| `POC-RDP-V1-001` | In-memory supervisor and Rust worker tests for the v1 handshake, bounded frames, deadline and cancellation outcomes, one-use credentials, revision and damage, atomic spool publication, corrupt and stale handles, and original-byte artifact delivery. Raw frame bytes through Node: 0 at the tested API. |
+| Host follow-up | Run the Unix-socket and TCP loopback suites, then the existing Native Login against the authorized Windows development target. Measure live UHD high-entropy capture and the ten-member workload separately. |
+
 ### C51 Browser Worker boundary inventory (A1-2 step 1)
 
 | Test | Required witness |

@@ -12,7 +12,8 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {serveSecretFixture} from "../rdp/fake_worker.mjs";
 import {createRdpWorkerSupervisor} from "../rdp/rdp_worker_supervisor.mjs";
-import {encodeControl,VERSION,SECRET} from "../rdp/rdp_worker_protocol.mjs";
+import {Kind} from "../worker-protocol/codec.mjs";
+import {SECRET} from "../rdp/rdp_worker_protocol.mjs";
 import {diagnosticLogger,startServiceLauncher} from "../cert-verify/launcher.mjs";
 import {createDesktopTargets,parseDesktopRuntime} from "./desktop_targets.mjs";
 import {createDesktopManager} from "./desktop_manager.mjs";
@@ -77,10 +78,12 @@ async function fixture(t,mode,rows=[target,{...target,alias:"Private",members:["
       node.write=(bytes,done)=>setImmediate(()=>{
         if(node.destroyed){done?.(Error("CLOSED"));return;}
         if(bytes[4]===SECRET) submissions++;
-        else contacts++;
+        else if(bytes[5]===Kind.REQUEST) contacts++;
         try {worker.emit("data",Buffer.from(bytes));done?.();}
         catch(error){output.push(String(error));done?.(error);node.emit("error",error);}
       });
+      node.end=()=>queueMicrotask(()=>{node.emit("end");child.emit("close");});
+      worker.end=()=>{};
       worker.write=bytes=>{
         output.push(bytes.toString("utf8"));
         setImmediate(()=>{if(!node.destroyed)node.emit("data",bytes);});
@@ -89,7 +92,7 @@ async function fixture(t,mode,rows=[target,{...target,alias:"Private",members:["
       queueMicrotask(()=>{
         accept(node);
         serveSecretFixture(worker,mode);
-        worker.write(encodeControl({type:"hello",version:VERSION,buildSha256:pin}));
+
       });
       return child;
     }

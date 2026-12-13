@@ -1,18 +1,31 @@
 import assert from "node:assert/strict";
 import {createHash, randomBytes} from "node:crypto";
-import {mkdtemp, readdir, rm} from "node:fs/promises";
+import {mkdtemp, readdir, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {createFileSpool, fileChunk, fileLimits} from "../browser/file_spool.mjs";
 import {captureArtifactLimits, createSessionArtifacts} from "../browser/session_artifacts.mjs";
 import {registerRdpFrame} from "./rdp_evidence_registry.mjs";
-import {encodeFramePng} from "./rdp_frame_evidence.mjs";
+import {bindFrameSpool} from "./rdp_frame_spool.mjs";
+import {encodeFramePng} from "./fixtures/frame_png.mjs";
 
 const origin = "https://fixture.invalid";
 const surface = "rdp-test-session";
 const capturedAt = "2025-01-02T03:04:05.000Z";
 const smallFrame = {width: 1, height: 1, revision: 27, format: "bgra", pixels: Buffer.from([1, 2, 3, 0])};
+
+async function capture(t, frame = smallFrame, png = encodeFramePng(frame)) {
+  const directory = await mkdtemp(join(tmpdir(), "rdp-frame-"));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const id = "0000000000000001";
+  const handle = {width: frame.width, height: frame.height, revision: frame.revision,
+    format: "png", capturedAt, spool: {id, ownerGeneration: "1", mediaType: "image/png",
+      byteLength: String(png.length), sha256: createHash("sha256").update(png).digest("hex")}};
+  await writeFile(join(directory, id), png, {mode: 0o600});
+  bindFrameSpool(handle, directory, 1n);
+  return handle;
+}
 
 function store(t, options = {}) {
   const artifacts = createSessionArtifacts({origin, verify: async () => ({authenticated: true}), ...options});
@@ -32,7 +45,7 @@ function verifyEvidence(result, metadata, png, frame, delivery) {
 
 test("registers the exact PNG in binding-scoped viewable capture storage", async t => {
   const artifacts = store(t);
-  const result = registerRdpFrame({artifacts, frame: smallFrame, capturedAt, surface});
+  const result = await registerRdpFrame({artifacts, frame: await capture(t), capturedAt, surface});
   const saved = await artifacts.read(result.artifact_id, {limit: captureArtifactLimits.maxBytes});
   assert.equal(saved.status, "OK");
   const png = encodeFramePng(smallFrame);
@@ -40,7 +53,7 @@ test("registers the exact PNG in binding-scoped viewable capture storage", async
   assert.match(saved.data.metadata.uri, /^isoc-artifact:\/\/capture\//);
   verifyEvidence(result, saved.data.metadata, png, smallFrame, "capture");
   const peer = store(t);
-  const peerResult = registerRdpFrame({artifacts: peer, frame: smallFrame, capturedAt, surface});
+  const peerResult = await registerRdpFrame({artifacts: peer, frame: await capture(t), capturedAt, surface});
   assert.deepEqual(await peer.read(result.artifact_id), {status: "NOT_OBSERVED"});
   assert.deepEqual(await peer.attachments([result.artifact_id]), {status: "NOT_OBSERVED"});
   assert.deepEqual((await peer.list()).data.artifacts.map(({id}) => id), [peerResult.artifact_id]);
@@ -55,20 +68,20 @@ test("rejects invalid frame input before storing evidence", async t => {
     null, {...smallFrame, revision: undefined}, {...smallFrame, width: 2}, {...smallFrame, height: 0},
     {...smallFrame, format: "rgb"}, {...smallFrame, pixels: [1, 2, 3, 4]}
   ]) {
-    assert.deepEqual(registerRdpFrame({artifacts, frame}), {status: "BAD_FRAME"});
+    assert.deepEqual(await registerRdpFrame({artifacts, frame}), {status: "BAD_FRAME"});
   }
-  assert.deepEqual(registerRdpFrame({artifacts, frame: smallFrame, capturedAt: "invalid"}), {status: "BAD_FRAME"});
+  assert.deepEqual(await registerRdpFrame({artifacts, frame: smallFrame, capturedAt: "invalid"}), {status: "BAD_FRAME"});
   assert.deepEqual((await artifacts.list()).data.artifacts, []);
 });
 
-test("returns capture quota denials unchanged", t => {
+test("returns capture quota denials unchanged", async t => {
   const artifacts = store(t);
-  const input = {artifacts, frame: smallFrame};
-  for (let i = 0; i < captureArtifactLimits.maxItems; i++) assert.equal(registerRdpFrame(input).status, "OK");
-  assert.deepEqual(registerRdpFrame(input), {status: "ARTIFACT_LIMIT"});
+  const register = async () => registerRdpFrame({artifacts, frame: await capture(t)});
+  for (let i = 0; i < captureArtifactLimits.maxItems; i++) assert.equal((await register()).status, "OK");
+  assert.deepEqual(await register(), {status: "ARTIFACT_LIMIT"});
 });
 
-test("spools a PNG above the capture limit, preserving its metadata and every chunk", async () => {
+test("spools a PNG above the capture limit, preserving its metadata and every chunk", async t => {
   const root = await mkdtemp(join(tmpdir(), "rdp-evidence-"));
   try {
     const spool = await createFileSpool(root);
@@ -83,7 +96,7 @@ test("spools a PNG above the capture limit, preserving its metadata and every ch
       const frame = {width: 3840, height: 2160, revision: 28, format: "rgba"};
       const png = encodeFramePng({...frame, pixels});
       assert.ok(png.length > captureArtifactLimits.maxBytes);
-      const result = registerRdpFrame({artifacts, frame, pixels, capturedAt, surface});
+      const result = await registerRdpFrame({artifacts, frame: await capture(t, frame, png), capturedAt, surface});
       assert.equal(result.status, "OK");
       const [metadata] = (await artifacts.list()).data.artifacts;
       assert.equal(metadata.kind, "download");
@@ -98,7 +111,7 @@ test("spools a PNG above the capture limit, preserving its metadata and every ch
       }
       assert.deepEqual(await limited.read(result.artifact_id), {status: "NOT_OBSERVED"});
       limited.clear();
-      assert.deepEqual(registerRdpFrame({artifacts: limited, frame, pixels}), {status: "ARTIFACT_LIMIT"});
+      assert.deepEqual(await registerRdpFrame({artifacts: limited, frame: await capture(t, frame, png)}), {status: "ARTIFACT_LIMIT"});
       // The encoder's 4K pixel limit keeps valid frames below 64 MiB. Exercise the
       // default hard ceiling directly at the store boundary with an oversized buffer.
       assert.deepEqual(artifacts.storeRdpEvidence(Buffer.alloc(limits.file + 1), surface, result),

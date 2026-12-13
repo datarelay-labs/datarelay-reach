@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createDecoder, encodeBinary, encodeControl, encodeFrame, MAX_CONTROL_BYTES, MAX_FRAME_BYTES} from "./rdp_worker_protocol.mjs";
+import {createDecoder, encodeBinary, encodeControl, encodeFrame, MAX_CONTROL_BYTES, MAX_FRAME_BYTES} from "./fixtures/legacy_protocol.mjs";
 
 const connect = {type: "connect", host: "rdp.example.test", port: 3389, certificateSha256: "a".repeat(64)};
 function frame(kind, payload) {

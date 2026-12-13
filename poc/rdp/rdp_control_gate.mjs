@@ -1,4 +1,4 @@
-import {encodeControl} from "./rdp_worker_protocol.mjs";
+import {validateControl as validateWireControl} from "./rdp_worker_protocol.mjs";
 
 const INPUT_TYPES = new Set(["input_pointer", "input_key", "input_text"]);
 const reject = reason => ({ok: false, code: "REJECTED", reason});
@@ -7,11 +7,11 @@ function fail(code) {
   throw Object.assign(new Error(code), {code});
 }
 
-// encodeControl calls the protocol's private validator. Discard the encoded bytes.
+// Check the same application vocabulary as the wire adapter.
 function validateControl(message, types) {
   try {
     if (!types.has(message?.type)) return false;
-    encodeControl(message);
+    validateWireControl(message);
     return true;
   } catch {
     return false;

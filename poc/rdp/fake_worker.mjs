@@ -1,23 +1,102 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {EventEmitter} from "node:events";
+import {writeFileSync, renameSync} from "node:fs";
 import {createConnection} from "node:net";
+import {dirname, join} from "node:path";
 import {pathToFileURL} from "node:url";
-import {createDecoder, encodeControl, encodeFrame, encodeSecret, SECRET, VERSION, wipe} from "./rdp_worker_protocol.mjs";
+import {Kind, MAX_PAYLOAD} from "../worker-protocol/codec.mjs";
+import {channel, clock, credit} from "../worker-host/channel.mjs";
+import {encodeFramePng} from "./fixtures/frame_png.mjs";
+import {encodeSecret, SECRET, wipe} from "./rdp_worker_protocol.mjs";
+
+const errors = {
+  "auth-failed": "AUTH_FAILED", restricted: "ACCOUNT_RESTRICTED", limit: "SESSION_LIMIT",
+  "server-disconnect": "DISCONNECTED_BY_SERVER", cancelled: "CANCELLED", timeout: "CONNECT_TIMEOUT",
+  failed: "CONNECT_FAILED", pin: "CERTIFICATE_MISMATCH", protocol: "PROTOCOL_REJECTED",
+  unimplemented: "NOT_IMPLEMENTED", "echo-marker": "AUTH_FAILED"
+};
 
 export function serveSecretFixture(socket, mode) {
-  const errors = {
-    "auth-failed": "AUTH_FAILED", restricted: "ACCOUNT_RESTRICTED", limit: "SESSION_LIMIT",
-    "server-disconnect": "DISCONNECTED_BY_SERVER", cancelled: "CANCELLED", timeout: "CONNECT_TIMEOUT",
-    failed: "CONNECT_FAILED", pin: "CERTIFICATE_MISMATCH", protocol: "PROTOCOL_REJECTED", unimplemented: "NOT_IMPLEMENTED", "echo-marker": "AUTH_FAILED"
-  };
-  const reply = value => socket.write(encodeControl(value));
+  return serveFakeWorker(socket, `secret:${mode}`);
+}
+
+export function serveFakeWorker(socket, mode, path) {
   let requested = false;
   let received = false;
+  let generation;
+  let held;
   let pending = Buffer.alloc(0);
-  const control = createDecoder(({kind, value}) => {
-    assert.ok(kind === "control" && value.type === "connect" && !requested, "unexpected control");
-    requested = true;
-    reply({type: "status", state: "auth_required"});
-  });
+  const input = new EventEmitter();
+  const status = state => wire.send(Kind.EVENT, {event: "status", data: {state}});
+  const error = code => wire.send(Kind.EVENT, {event: "error", data: {code}});
+  const wire = channel(input, socket, {loss() {}, receive(frame, release) {
+    const {kind, payload, id} = frame;
+    if (kind === Kind.HELLO) {
+      assert.equal(payload.workerKind, "rdp");
+      assert.deepEqual(payload.versions, [1]);
+      generation = frame.generation;
+      wire.establish(payload);
+      wire.send(Kind.HELLO_ACK, {
+        accepted: true, version: 1, workerKind: "rdp", capabilities: ["rdp-control"],
+        credit, maxPayload: MAX_PAYLOAD, clock,
+        buildSha256: (mode === "wrong-build" ? "b" : "a").repeat(64)
+      });
+      if (mode === "flood") for (let count = 0; count < 10; count++) status("idle");
+      return;
+    }
+    if (kind === Kind.GOODBYE) {
+      if (mode === "ignore-term") return;
+      wire.send(Kind.GOODBYE);
+      wire.end();
+      return;
+    }
+    if (kind === Kind.CANCEL) {
+      if (id === held) {
+        held = undefined;
+        wire.send(Kind.RESPONSE, {status: "CANCELLED"}, id);
+      }
+      return;
+    }
+    assert.equal(kind, Kind.REQUEST);
+    const {operation, args} = payload;
+    const reply = payload => wire.send(Kind.RESPONSE, payload, id);
+    if (operation === "connect") {
+      assert.equal(requested, false, "unexpected control");
+      requested = true;
+      const code = mode.split(":")[1];
+      if (mode.startsWith("secret:") || code === "auth_required") reply({status: "OK", result: {state: "auth_required"}});
+      else if (code === "exit" || code === "exit-nonzero") process.exit(code === "exit" ? 0 : 7);
+      else if (code === "bad-status") reply({status: "OK", result: {state: "PRIVATE-WIRE-MARKER"}});
+      else if (code === "bad-error") reply({status: "PRIVATE-WIRE-MARKER"});
+      else if (code === "auth-exit" || code === "auth-duplicate") {
+        reply({status: "OK", result: {state: "auth_required"}});
+        if (code === "auth-exit") wire.end();
+        else error("CONNECT_TIMEOUT");
+      } else if (code === "hold") held = id;
+      else reply({status: code});
+    } else if (operation === "capture" && args.revision !== undefined && args.revision !== 1) {
+      reply({status: "NOT_READY"});
+    } else if (operation === "capture" && ["echo", "bad-capture"].includes(mode)) {
+      const width = 4, height = 2;
+      const png = encodeFramePng({width, height, format: "rgba", pixels: Buffer.alloc(32, 7)});
+      const name = id.toString(16).padStart(16, "0");
+      const file = join(dirname(path), "frames", name);
+      writeFileSync(file + ".partial", png, {flag: "wx", mode: 0o600});
+      renameSync(file + ".partial", file);
+      const result = {width, height, format: "png", capturedAt: "2026-12-12T00:00:00.000Z",
+        revision: 1, damage: {x: 0, y: 0, width, height}};
+      if (mode === "bad-capture") result.pixels = "invalid";
+      reply({status: "OK", result, spool: {id: name, mediaType: "image/png",
+        ownerGeneration: String(generation), byteLength: String(png.length),
+        sha256: createHash("sha256").update(png).digest("hex")}});
+    } else if (operation.startsWith("input_") && mode === "echo") {
+      reply({status: args.text === "FAIL" ? "UNKNOWN" : "DELIVERED"});
+    } else {
+      reply({status: "NOT_READY"});
+    }
+    release();
+  }});
   socket.on("data", chunk => {
     const joined = Buffer.concat([pending, chunk]);
     wipe(pending);
@@ -25,16 +104,19 @@ export function serveSecretFixture(socket, mode) {
     let offset = 0;
     try {
       while (joined.length - offset >= 5) {
-        const length = joined.readUInt32BE(offset) + 4;
-        assert.ok(length >= 6 && length <= 4101, "invalid fixture frame size");
-        if (joined.length - offset < length) break;
-        const frame = joined.subarray(offset, offset + length);
+        const head = joined.subarray(offset);
+        const control = head.subarray(0, 4).equals(Buffer.from("WIPC"));
+        if (control && head.length < 36) break;
+        const length = control ? head.readUInt32BE(32) + 36 : head.readUInt32BE() + 4;
+        assert.ok(control ? length <= 4132 : length >= 6 && length <= 2048, "invalid fixture frame size");
+        if (head.length < length) break;
+        const frame = head.subarray(0, length);
         offset += length;
-        if (frame[4] !== SECRET) {
-          control.push(frame);
+        if (control) {
+          input.emit("data", frame);
           continue;
         }
-        assert.ok(requested && !received, "unexpected secret");
+        assert.ok(frame[4] === SECRET && requested && !received, "unexpected secret");
         received = true;
         let canonical;
         try {
@@ -45,10 +127,11 @@ export function serveSecretFixture(socket, mode) {
         } finally {
           if (canonical) wipe(canonical);
         }
-        if (mode === "hold") continue;
-        reply({type: "status", state: "authenticating"});
-        if (mode === "ok" || mode === "second-secret") reply({type: "status", state: "active"});
-        else reply({type: "error", code: errors[mode]});
+        const outcome = mode.slice("secret:".length);
+        if (outcome === "hold") continue;
+        status("authenticating");
+        if (outcome === "ok" || outcome === "second-secret") status("active");
+        else error(errors[outcome]);
       }
       pending = Buffer.from(joined.subarray(offset));
     } finally {
@@ -59,65 +142,11 @@ export function serveSecretFixture(socket, mode) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  run();
-}
-
-function run() {
   const [, , mode, path, ...rest] = process.argv;
   assert.deepEqual(rest, []);
   assert.deepEqual(Object.keys(process.env), []);
   if (mode === "ignore-term") process.on("SIGTERM", () => {});
-  const socket = createConnection(path, () => {
-    if (mode === "silent") return;
-    const buildSha256 = (mode === "wrong-build" ? "b" : "a").repeat(64);
-    socket.write(encodeControl({type: "hello", version: VERSION, buildSha256}));
-    if (mode.startsWith("secret:")) serveSecretFixture(socket, mode.slice("secret:".length));
-    if (mode === "flood") {
-      for (let count = 0; count < 10; count++) {
-        socket.write(encodeControl({type: "status", state: "idle"}));
-      }
-    }
-    if (mode.startsWith("connect:")) {
-      const code = mode.slice("connect:".length);
-      const decoder = createDecoder(({kind, value}) => {
-        if (kind === "control" && value.type === "connect") {
-          if (code === "hold") return;
-          if (code === "exit" || code === "exit-nonzero") {
-            process.exit(code === "exit" ? 0 : 7);
-          } else if (code === "bad-status" || code === "bad-error") {
-            const invalid = code === "bad-status"
-              ? {type: "status", state: "PRIVATE-WIRE-MARKER"}
-              : {type: "error", code: "PRIVATE-WIRE-MARKER"};
-            const payload = Buffer.from(JSON.stringify(invalid));
-            const header = Buffer.alloc(5);
-            header.writeUInt32BE(payload.length + 1);
-            header[4] = 1;
-            socket.write(Buffer.concat([header, payload]));
-          } else {
-            const reply = encodeControl({type: "status", state: "auth_required"});
-            if (code === "auth-exit") socket.end(reply);
-            else if (code === "auth-duplicate") {
-              socket.write(Buffer.concat([reply, encodeControl({type: "error", code: "CONNECT_TIMEOUT"})]));
-            } else socket.write(code === "auth_required" ? reply : encodeControl({type: "error", code}));
-          }
-        }
-      });
-      socket.on("data", chunk => decoder.push(chunk));
-    }
-    if (mode === "echo") {
-      // A connected worker: announce a 4x2 framebuffer, then answer inputs in order. Text "FAIL" is answered UNKNOWN.
-      const capturedAt = "2026-12-12T00:00:00.000Z";
-      const frame = () => encodeFrame({type: "frame", width: 4, height: 2, format: "rgba", capturedAt, bytes: 32, revision: 1}, Buffer.alloc(32, 7));
-      socket.write(frame());
-      const decoder = createDecoder(({kind, value}) => {
-        if (kind !== "control") return;
-        if (value.type === "capture") socket.write(frame());
-        else if (value.type === "input_text" && value.text === "FAIL") socket.write(encodeControl({type: "input_result", code: "UNKNOWN"}));
-        else if (value.type.startsWith("input_")) socket.write(encodeControl({type: "input_result", code: "DELIVERED"}));
-        else if (value.type === "shutdown") socket.end();
-      });
-      socket.on("data", chunk => decoder.push(chunk));
-    }
-  });
+  const socket = createConnection(path);
+  if (mode !== "silent") serveFakeWorker(socket, mode, path);
   if (mode === "ignore-term") setInterval(() => {}, 60_000);
 }

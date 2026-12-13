@@ -1,17 +1,26 @@
 use super::*;
+use crate::{
+    spool::{self, Spool},
+    wire::{self, Incoming, Packet, Request, Wire},
+};
+use serde_json::{Value, json};
 use std::{
     future::{Future, poll_fn},
+    path::PathBuf,
+    sync::Arc,
     task::Poll,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite},
     net::UnixStream,
-    sync::mpsc,
+    sync::{Semaphore, mpsc},
     time::timeout,
 };
+use worker_protocol::Kind;
 
-pub(crate) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REVISION: u64 = 1 << 53;
 
 pub(crate) struct Target {
@@ -40,6 +49,7 @@ pub(crate) struct Frame<'a> {
     pub height: u16,
     pub revision: u64,
     pub pixels: &'a [u8],
+    pub damage: [u16; 4],
 }
 
 pub(crate) fn bump_revision(revision: &mut u64) -> Result<(), ErrorCode> {
@@ -50,59 +60,28 @@ pub(crate) fn bump_revision(revision: &mut u64) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-enum Message {
-    Control(Command),
-    Secret(Zeroizing<Vec<u8>>),
-    Invalid(ErrorCode),
-}
-
-async fn read_message(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Message>> {
-    let mut length = [0; 4];
-    if reader.read(&mut length[..1]).await? == 0 {
-        return Ok(None);
-    }
-    reader.read_exact(&mut length[1..]).await?;
-    let size = u32::from_be_bytes(length) as usize;
-    let invalid = |code| Ok(Some(Message::Invalid(code)));
-    if !(2..=1 + MAX_CONTROL_BYTES).contains(&size) {
-        return invalid(ErrorCode::BadFrame);
-    }
-    let kind = reader.read_u8().await?;
-    match kind {
-        SECRET if size + 4 <= MAX_SECRET_BYTES => {
-            let mut payload = Zeroizing::new(vec![0; size - 1]);
-            if reader.read_exact(&mut payload).await.is_err() {
-                return invalid(ErrorCode::BadFrame);
-            }
-            Ok(Some(Message::Secret(payload)))
-        }
-
-        CONTROL => {
-            let mut payload = Zeroizing::new([0; MAX_CONTROL_BYTES]);
-            let payload = &mut payload[..size - 1];
-            reader.read_exact(payload).await?;
-            Ok(Some(match serde_json::from_slice::<Command>(payload) {
-                Ok(command) => Message::Control(command),
-                Err(_) => Message::Invalid(ErrorCode::BadControl),
-            }))
-        }
-        _ => invalid(ErrorCode::BadFrame),
-    }
-}
-
 struct Control<W> {
-    rx: mpsc::Receiver<Message>,
-    writer: W,
+    wire: Wire<W>,
+    request: Option<Request>,
+    spool: Spool,
+    draining: bool,
+    encoder: Arc<Semaphore>,
 }
 
-async fn write_packet(
-    writer: &mut (impl AsyncWrite + Unpin),
-    kind: u8,
-    bytes: &[u8],
-) -> io::Result<()> {
-    writer.write_u32((bytes.len() + 1) as u32).await?;
-    writer.write_u8(kind).await?;
-    writer.write_all(bytes).await
+fn decode_request(payload: Value) -> Option<Command> {
+    if payload.as_object()?.len() != 2 {
+        return None;
+    }
+    let operation = payload["operation"].as_str()?;
+    let mut args = payload["args"].as_object()?.clone();
+    if operation == "shutdown" || args.insert("type".into(), json!(operation)).is_some() {
+        return None;
+    }
+    let command = serde_json::from_value(Value::Object(args)).ok()?;
+    if matches!(command, Command::Capture { .. }) && !valid_input(&command) {
+        return None;
+    }
+    Some(command)
 }
 
 fn timestamp() -> io::Result<String> {
@@ -131,13 +110,67 @@ fn timestamp() -> io::Result<String> {
 }
 
 impl<W: AsyncWrite + Unpin> Control<W> {
+    async fn terminal(
+        &mut self,
+        status: &str,
+        result: Option<Value>,
+        spool: Option<Value>,
+    ) -> io::Result<()> {
+        let request = self.request.take().ok_or(io::ErrorKind::InvalidData)?;
+        let late = request.expired();
+        let mut payload = json!({"status": if late { "DEADLINE_EXCEEDED" } else { status }});
+        if late {
+            if spool.is_some() {
+                self.spool.discard(request.id);
+            }
+        } else {
+            if let Some(result) = result {
+                payload["result"] = result;
+            }
+            if let Some(spool) = spool {
+                payload["spool"] = spool;
+                if !self.wire.fits(&payload) {
+                    self.spool.discard(request.id);
+                    payload = json!({"status":"BAD_FRAME"});
+                }
+            }
+        }
+        self.wire.send(Kind::Response, request.id, payload).await
+    }
+
     async fn reply(&mut self, reply: Reply) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&reply)?;
-        timeout(
-            connect::STEP_TIMEOUT,
-            write_packet(&mut self.writer, CONTROL, &bytes),
-        )
-        .await?
+        match reply {
+            Reply::Status { state } if self.request.is_some() => {
+                self.terminal("OK", Some(json!({"state":state})), None)
+                    .await
+            }
+            Reply::Error { code } if self.request.is_some() => {
+                let status = serde_json::to_value(code)?;
+                self.terminal(status.as_str().unwrap(), None, None).await
+            }
+            Reply::InputResult { code, reason } => {
+                self.terminal(code, reason.map(|reason| json!({"reason":reason})), None)
+                    .await
+            }
+            Reply::Status { state } => {
+                self.wire
+                    .send(
+                        Kind::Event,
+                        0,
+                        json!({"event":"status","data":{"state":state}}),
+                    )
+                    .await
+            }
+            Reply::Error { code } => {
+                self.wire
+                    .send(
+                        Kind::Event,
+                        0,
+                        json!({"event":"error","data":{"code":code}}),
+                    )
+                    .await
+            }
+        }
     }
 
     async fn error(&mut self, code: ErrorCode) -> io::Result<()> {
@@ -148,34 +181,112 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         self.reply(Reply::Status { state }).await
     }
 
-    async fn capture(&mut self, frame: Option<Frame<'_>>) -> io::Result<()> {
-        let Some(frame) = frame else {
-            return self.error(ErrorCode::NotReady).await;
+    async fn capture(
+        &mut self,
+        frame: Option<Frame<'_>>,
+        wanted_revision: Option<u64>,
+    ) -> io::Result<bool> {
+        let Some(frame) =
+            frame.filter(|frame| wanted_revision.is_none_or(|revision| revision == frame.revision))
+        else {
+            self.error(ErrorCode::NotReady).await?;
+            return Ok(false);
         };
-        if frame.pixels.len() >= MAX_FRAME_BYTES {
-            return self.error(ErrorCode::BadFrame).await;
+        let request = self.request.ok_or(io::ErrorKind::InvalidData)?;
+        let Ok(permit) = self.encoder.clone().try_acquire_owned() else {
+            self.terminal("BUSY", None, None).await?;
+            return Ok(false);
+        };
+        if !spool::valid_dimensions(&frame) {
+            self.error(ErrorCode::BadFrame).await?;
+            return Ok(false);
         }
-        self.reply(Reply::Frame {
-            width: frame.width,
-            height: frame.height,
-            format: "rgba",
-            captured_at: timestamp()?,
-            bytes: frame.pixels.len(),
-            revision: frame.revision,
-        })
-        .await?;
-        // The session loop owns the image exclusively until the binary frame has been sent.
-        timeout(
-            connect::STEP_TIMEOUT,
-            write_packet(&mut self.writer, 2, frame.pixels),
-        )
-        .await?
+        let captured_at = timestamp()?;
+        let Frame {
+            width,
+            height,
+            revision,
+            damage,
+            pixels,
+        } = frame;
+        let pixels = pixels.to_vec();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            spool::encode_png(
+                &Frame {
+                    width,
+                    height,
+                    revision,
+                    damage,
+                    pixels: &pixels,
+                },
+                || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired(),
+            )
+        });
+        let outcome = self
+            .pending(WorkerState::Active, async {
+                job.await
+                    .map_err(|_| ErrorCode::BadFrame)?
+                    .map_err(|_| ErrorCode::BadFrame)
+            })
+            .await;
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        match outcome? {
+            Pending::Settled(Ok(png)) if !request.expired() => {
+                let spool = match self.spool.publish(request.id, self.wire.generation, png) {
+                    Ok(handle) => handle,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        self.terminal("BUSY", None, None).await?;
+                        return Ok(self.draining);
+                    }
+                    Err(_) => {
+                        self.error(ErrorCode::BadFrame).await?;
+                        return Ok(self.draining);
+                    }
+                };
+                let [x, y, damage_width, damage_height] = damage;
+                let result = json!({
+                    "width":width, "height":height, "format":"png",
+                    "capturedAt":captured_at, "revision":revision,
+                    "damage":{"x":x,"y":y,"width":damage_width,"height":damage_height},
+                });
+                self.terminal("OK", Some(result), Some(spool)).await?;
+            }
+            Pending::Settled(Ok(_)) | Pending::Expired => {
+                self.terminal("DEADLINE_EXCEEDED", None, None).await?
+            }
+            Pending::Stop(ErrorCode::BadFrame) => {
+                self.error(ErrorCode::BadFrame).await?;
+                return Ok(true);
+            }
+            Pending::Settled(Err(code)) | Pending::Stop(code) => self.error(code).await?,
+            Pending::Disconnect(disconnect) => {
+                self.cancel_for_disconnect(disconnect).await?;
+                return Ok(true);
+            }
+            Pending::Eof => return Ok(true),
+        }
+        Ok(self.draining)
+    }
+
+    async fn admit(&mut self, request: Request, payload: Value) -> io::Result<Option<Command>> {
+        self.request = Some(request);
+        if request.expired() {
+            self.terminal("DEADLINE_EXCEEDED", None, None).await?;
+        } else if let Some(command) = decode_request(payload) {
+            return Ok(Some(command));
+        } else {
+            self.error(ErrorCode::BadControl).await?;
+        }
+        Ok(None)
     }
 
     async fn ordinary(&mut self, command: Command, state: WorkerState) -> io::Result<()> {
         match command {
             Command::Status {} => self.status(state).await,
-            Command::Capture { .. } => self.capture(None).await,
+            Command::Capture { .. } => self.error(ErrorCode::NotReady).await,
             Command::Resize { .. } if valid_input(&command) => {
                 self.error(ErrorCode::NotImplemented).await
             }
@@ -197,30 +308,68 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         }
     }
 
+    async fn cancel_for_disconnect(&mut self, disconnect: Request) -> io::Result<()> {
+        self.error(engine::classify(engine::Failure::Cancelled))
+            .await?;
+        self.request = Some(disconnect);
+        self.status(WorkerState::Disconnected).await
+    }
+
     async fn pending<T>(
         &mut self,
         state: WorkerState,
         operation: impl Future<Output = Result<T, ErrorCode>>,
     ) -> io::Result<Pending<T>> {
-        let mut operation = std::pin::pin!(operation);
-        loop {
-            match race(self.rx.recv(), operation.as_mut()).await {
-                Race::Right(result) => return Ok(Pending::Settled(result)),
-                Race::Left(None) => return Ok(Pending::Eof),
-                Race::Left(Some(Message::Invalid(code))) => return Ok(Pending::Stop(code)),
-                Race::Left(Some(Message::Secret(_))) => {
-                    return Ok(Pending::Stop(ErrorCode::BadFrame));
+        let original = self.request.take();
+        let operation = async {
+            if let Some(request) = original.filter(|request| request.deadline != 0) {
+                match timeout(
+                    Duration::from_millis(request.deadline.saturating_sub(wire::now())),
+                    operation,
+                )
+                .await
+                {
+                    Ok(result) => Pending::Settled(result),
+                    Err(_) => Pending::Expired,
                 }
-                Race::Left(Some(Message::Control(
-                    Command::Disconnect {} | Command::Shutdown {},
-                ))) => {
-                    return Ok(Pending::Stop(engine::classify(engine::Failure::Cancelled)));
-                }
-                Race::Left(Some(Message::Control(command))) => {
-                    self.ordinary(command, state).await?
-                }
+            } else {
+                Pending::Settled(operation.await)
             }
-        }
+        };
+        let mut operation = std::pin::pin!(operation);
+        let outcome = loop {
+            if original.is_some_and(Request::expired) {
+                break Pending::Expired;
+            }
+            self.wire.replenish().await?;
+            match race(self.wire.next_packet(), operation.as_mut()).await {
+                Race::Right(result) => break result,
+                Race::Left(packet) => match self.wire.process(packet).await? {
+                    None => break Pending::Eof,
+                    Some(Incoming::InvalidSecret | Incoming::Secret(_)) => {
+                        break Pending::Stop(ErrorCode::BadFrame);
+                    }
+                    Some(Incoming::Cancel(id))
+                        if original.is_some_and(|request| request.id == id) =>
+                    {
+                        break Pending::Stop(ErrorCode::Cancelled);
+                    }
+                    Some(Incoming::Cancel(_) | Incoming::Progress) => {}
+                    Some(Incoming::Goodbye) => self.draining = true,
+                    Some(Incoming::Request(request, payload)) => {
+                        if let Some(command) = self.admit(request, payload).await? {
+                            if matches!(command, Command::Disconnect {}) {
+                                self.request = None;
+                                break Pending::Disconnect(request);
+                            }
+                            self.ordinary(command, state).await?;
+                        }
+                    }
+                },
+            }
+        };
+        self.request = original;
+        Ok(outcome)
     }
 }
 
@@ -228,6 +377,8 @@ enum Pending<T> {
     Settled(Result<T, ErrorCode>),
     Stop(ErrorCode),
     Eof,
+    Expired,
+    Disconnect(Request),
 }
 
 enum Race<A, B> {
@@ -253,30 +404,35 @@ async fn active(
 ) -> io::Result<()> {
     control.status(WorkerState::Active).await?;
     loop {
-        match race(control.rx.recv(), session.read()).await {
-            Race::Left(None) => {
-                session.close().await;
-                return Ok(());
-            }
-            Race::Left(Some(Message::Invalid(code))) => {
-                session.close().await;
-                return control.error(code).await;
-            }
-            Race::Left(Some(Message::Secret(_))) => {
-                session.close().await;
-                return control.error(ErrorCode::BadFrame).await;
-            }
-            Race::Left(Some(Message::Control(Command::Disconnect {} | Command::Shutdown {}))) => {
-                session.close().await;
-                drop(session);
-                return control.status(WorkerState::Disconnected).await;
-            }
-            Race::Left(Some(Message::Control(Command::Capture { .. }))) => {
-                control.capture(session.frame()).await?;
-            }
-            Race::Left(Some(Message::Control(command))) => {
-                control.ordinary(command, WorkerState::Active).await?
-            }
+        control.wire.replenish().await?;
+        match race(control.wire.next_packet(), session.read()).await {
+            Race::Left(packet) => match control.wire.process(packet).await? {
+                None | Some(Incoming::Goodbye) => {
+                    session.close().await;
+                    return Ok(());
+                }
+                Some(Incoming::Secret(_) | Incoming::InvalidSecret) => {
+                    session.close().await;
+                    return control.error(ErrorCode::BadFrame).await;
+                }
+                Some(Incoming::Cancel(_) | Incoming::Progress) => {}
+                Some(Incoming::Request(request, payload)) => {
+                    match control.admit(request, payload).await? {
+                        Some(Command::Disconnect {}) => {
+                            session.close().await;
+                            return control.status(WorkerState::Disconnected).await;
+                        }
+                        Some(Command::Capture { revision, .. }) => {
+                            if control.capture(session.frame(), revision).await? {
+                                session.close().await;
+                                return Ok(());
+                            }
+                        }
+                        Some(command) => control.ordinary(command, WorkerState::Active).await?,
+                        None => {}
+                    }
+                }
+            },
             Race::Right(packet) => {
                 let outcome = match packet {
                     Ok(packet) => session.process(packet).await,
@@ -292,22 +448,17 @@ async fn active(
 }
 
 async fn dispatch(
-    mut control: Control<impl AsyncWrite + Unpin>,
-    build_sha256: String,
+    control: &mut Control<impl AsyncWrite + Unpin>,
     engine: impl Engine,
 ) -> io::Result<()> {
-    control
-        .reply(Reply::Hello {
-            version: VERSION,
-            build_sha256,
-        })
-        .await?;
     let mut target = None;
     let mut state = WorkerState::Idle;
-    while let Some(message) = control.rx.recv().await {
-        match message {
-            Message::Invalid(code) => return control.error(code).await,
-            Message::Secret(payload) => {
+    while !control.draining {
+        match control.wire.recv().await? {
+            None | Some(Incoming::Goodbye) => break,
+            Some(Incoming::Cancel(_) | Incoming::Progress) => {}
+            Some(Incoming::InvalidSecret) => return control.error(ErrorCode::BadFrame).await,
+            Some(Incoming::Secret(payload)) => {
                 let Some(target) = target.take() else {
                     return control.error(ErrorCode::BadFrame).await;
                 };
@@ -316,51 +467,71 @@ async fn dispatch(
                 };
                 drop(payload);
                 control.status(WorkerState::Authenticating).await?;
-                // Every path from here returns. Dependency-owned credential copies die with this process.
+                // Dependency-owned credential copies die with this process.
                 return match control
                     .pending(WorkerState::Authenticating, engine.connect(target, secret))
                     .await?
                 {
-                    Pending::Settled(Ok(session)) => active(&mut control, session).await,
+                    Pending::Settled(Ok(mut session)) if control.draining => {
+                        session.close().await;
+                        Ok(())
+                    }
+                    Pending::Settled(Ok(session)) => active(control, session).await,
                     Pending::Settled(Err(code)) | Pending::Stop(code) => control.error(code).await,
+                    Pending::Disconnect(request) => control.cancel_for_disconnect(request).await,
                     Pending::Eof => Ok(()),
+                    Pending::Expired => unreachable!("credential exchange has the engine timeout"),
                 };
             }
-            Message::Control(Command::Connect {
-                host,
-                port,
-                certificate_sha256,
-            }) if valid_host(&host) && port != 0 && valid_digest(&certificate_sha256) => {
-                target = None;
-                let candidate = Target {
-                    host,
-                    port,
-                    pin: certificate_sha256,
-                };
-                match control
-                    .pending(WorkerState::Idle, engine.verify(&candidate))
-                    .await?
-                {
-                    Pending::Settled(Ok(())) => {
-                        target = Some(candidate);
-                        state = WorkerState::AuthRequired;
+            Some(Incoming::Request(request, payload)) => {
+                match control.admit(request, payload).await? {
+                    Some(Command::Connect {
+                        host,
+                        port,
+                        certificate_sha256,
+                    }) if valid_host(&host) && port != 0 && valid_digest(&certificate_sha256) => {
+                        target = None;
+                        let candidate = Target {
+                            host,
+                            port,
+                            pin: certificate_sha256,
+                        };
+                        match control
+                            .pending(WorkerState::Idle, engine.verify(&candidate))
+                            .await?
+                        {
+                            Pending::Settled(Ok(())) if !request.expired() => {
+                                target = Some(candidate);
+                                state = WorkerState::AuthRequired;
+                                control.status(state).await?;
+                            }
+                            Pending::Settled(Ok(())) | Pending::Expired => {
+                                control.terminal("DEADLINE_EXCEEDED", None, None).await?;
+                            }
+                            Pending::Settled(Err(code)) => {
+                                state = WorkerState::Disconnected;
+                                control.error(code).await?;
+                            }
+                            Pending::Stop(ErrorCode::Cancelled) => {
+                                state = WorkerState::Idle;
+                                control.error(ErrorCode::Cancelled).await?;
+                            }
+                            Pending::Stop(code) => return control.error(code).await,
+                            Pending::Disconnect(request) => {
+                                return control.cancel_for_disconnect(request).await;
+                            }
+                            Pending::Eof => return Ok(()),
+                        }
+                    }
+                    Some(Command::Disconnect {}) => {
+                        target = None;
+                        state = WorkerState::Disconnected;
                         control.status(state).await?;
                     }
-                    Pending::Settled(Err(code)) => {
-                        state = WorkerState::Disconnected;
-                        control.error(code).await?;
-                    }
-                    Pending::Stop(code) => return control.error(code).await,
-                    Pending::Eof => return Ok(()),
+                    Some(command) => control.ordinary(command, state).await?,
+                    None => {}
                 }
             }
-            Message::Control(Command::Disconnect {}) => {
-                target = None;
-                state = WorkerState::Disconnected;
-                control.status(state).await?;
-            }
-            Message::Control(Command::Shutdown {}) => return Ok(()),
-            Message::Control(command) => control.ordinary(command, state).await?,
         }
     }
     Ok(())
@@ -370,9 +541,10 @@ pub(crate) async fn serve(
     stream: UnixStream,
     build_sha256: String,
     engine: impl Engine,
+    directory: PathBuf,
 ) -> io::Result<()> {
     let (reader, writer) = stream.into_split();
-    serve_halves(reader, writer, build_sha256, engine).await
+    serve_halves(reader, writer, build_sha256, engine, Spool::new(directory)?).await
 }
 
 pub(crate) async fn serve_halves(
@@ -380,20 +552,32 @@ pub(crate) async fn serve_halves(
     writer: impl AsyncWrite + Unpin,
     build_sha256: String,
     engine: impl Engine,
+    spool: Spool,
 ) -> io::Result<()> {
-    let (tx, rx) = mpsc::channel(2);
+    let (tx, rx) = mpsc::channel(16);
     let reader_task = tokio::spawn(async move {
-        while let Ok(Some(message)) = read_message(&mut reader).await {
-            let terminal = matches!(
-                message,
-                Message::Invalid(_) | Message::Control(Command::Shutdown {})
-            );
-            if tx.send(message).await.is_err() || terminal {
+        while let Ok(Some(packet)) = wire::read(&mut reader).await {
+            let terminal = matches!(packet, Packet::Fatal(_) | Packet::InvalidSecret);
+            if tx.send(packet).await.is_err() || terminal {
                 break;
             }
         }
     });
-    let result = dispatch(Control { rx, writer }, build_sha256, engine).await;
+    let mut control = Control {
+        wire: Wire::new(rx, writer),
+        request: None,
+        spool,
+        draining: false,
+        encoder: Arc::new(Semaphore::new(1)),
+    };
+    let result = async {
+        if control.wire.hello(build_sha256).await? {
+            dispatch(&mut control, engine).await?;
+            control.wire.drain().await?;
+        }
+        Ok(())
+    }
+    .await;
     reader_task.abort();
     let _ = reader_task.await;
     result
@@ -402,17 +586,18 @@ pub(crate) async fn serve_halves(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::tests::CONTROL;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::{Mutex, Notify};
 
     #[test]
     fn secret_wire_container_has_no_formatter() {
-        crate::tests::assert_no_formatter!(Message, std::fmt::Debug);
-        crate::tests::assert_no_formatter!(Message, std::fmt::Display);
+        crate::tests::assert_no_formatter!(Packet, std::fmt::Debug);
+        crate::tests::assert_no_formatter!(Packet, std::fmt::Display);
     }
 
     #[derive(Default)]
@@ -520,6 +705,7 @@ pub(crate) mod tests {
                 height: 1,
                 revision: self.revision,
                 pixels: self.oversized.as_deref().unwrap_or(&self.pixel),
+                damage: [0, 0, 1, 1],
             })
         }
         async fn close(&mut self) {
@@ -534,32 +720,148 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    async fn receive(stream: &mut tokio::io::DuplexStream) -> (u8, Vec<u8>) {
-        let length = stream.read_u32().await.unwrap();
-        let kind = stream.read_u8().await.unwrap();
-        let mut bytes = vec![0; length as usize - 1];
-        stream.read_exact(&mut bytes).await.unwrap();
-        (kind, bytes)
+    pub(crate) struct Client {
+        stream: DuplexStream,
+        id: u64,
+        pub spool: tempfile::TempDir,
     }
 
-    async fn reply(stream: &mut tokio::io::DuplexStream) -> serde_json::Value {
-        let (kind, bytes) = receive(stream).await;
-        assert_eq!(kind, CONTROL);
-        serde_json::from_slice(&bytes).unwrap()
+    impl Client {
+        pub fn new(stream: DuplexStream) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let spool = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(spool.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self {
+                stream,
+                id: 0,
+                spool,
+            }
+        }
+
+        pub fn worker_spool(&self) -> Spool {
+            Spool::new(self.spool.path().to_path_buf()).unwrap()
+        }
+
+        pub async fn wire(&mut self, kind: Kind, id: u64, deadline: u64, payload: Value) {
+            let header = worker_protocol::Header {
+                version: 1,
+                kind: kind as u8,
+                flags: 0,
+                id,
+                generation: 1,
+                deadline,
+            };
+            let bytes =
+                worker_protocol::encode_frame(header, &serde_json::to_vec(&payload).unwrap())
+                    .unwrap();
+            self.stream.write_all(&bytes).await.unwrap();
+        }
+
+        pub async fn hello(&mut self) {
+            self.hello_with_credit(wire::credit_payload(64, 64 * 4132))
+                .await;
+        }
+
+        async fn hello_with_credit(&mut self, credit: Value) {
+            self.wire(
+                Kind::Hello,
+                0,
+                0,
+                json!({"versions":[1],"workerKind":"rdp",
+                "capabilities":["rdp-control"],"clock":"monotonic-ms","maxPayload":4096,
+                "credit":credit}),
+            )
+            .await;
+            let (header, payload) = self.frame().await;
+            assert_eq!(header.kind, Kind::HelloAck as u8);
+            assert_eq!(header.generation, 1);
+            assert_eq!(payload["accepted"], true);
+            assert_eq!(payload["workerKind"], "rdp");
+            assert_eq!(payload["version"], 1);
+            assert_eq!(payload["buildSha256"], "a".repeat(64));
+        }
+
+        async fn frame(&mut self) -> (worker_protocol::Header, Value) {
+            loop {
+                match wire::read(&mut self.stream).await.unwrap() {
+                    Some(Packet::Frame(header, _, _)) if header.kind == Kind::Credit as u8 => {}
+                    Some(Packet::Frame(header, payload, _)) => return (header, payload),
+                    _ => panic!("expected v1 control"),
+                }
+            }
+        }
+
+        pub async fn fatal_secret(&mut self) {
+            assert_eq!(self.frame().await.0.kind, Kind::Goodbye as u8);
+            assert_eq!(self.stream.read(&mut [0]).await.unwrap(), 0);
+        }
+        pub async fn end(&mut self) {
+            let (header, payload) = self.frame().await;
+            assert_eq!(header.kind, Kind::Goodbye as u8);
+            assert_eq!(payload, json!({}));
+            self.wire(Kind::Goodbye, 0, 0, json!({})).await;
+            self.stream.shutdown().await.unwrap();
+            assert_eq!(self.stream.read(&mut [0]).await.unwrap(), 0);
+        }
     }
 
-    async fn send(stream: &mut tokio::io::DuplexStream, kind: u8, bytes: &[u8]) {
-        stream.write_u32((bytes.len() + 1) as u32).await.unwrap();
-        stream.write_u8(kind).await.unwrap();
-        stream.write_all(bytes).await.unwrap();
+    pub(crate) async fn reply(client: &mut Client) -> Value {
+        let (header, mut payload) = client.frame().await;
+        match header.kind {
+            kind if kind == Kind::Event as u8 => {
+                assert_eq!(header.id, 0);
+                serde_json::Value::take(&mut payload["data"])
+            }
+            kind if kind == Kind::Response as u8 => {
+                assert!(header.id > 0 && header.id <= client.id);
+                if payload["status"] == "OK" {
+                    let mut result = payload["result"].take();
+                    if let Some(spool) = payload.get("spool") {
+                        result["spool"] = spool.clone();
+                    }
+                    result
+                } else {
+                    json!({"code":payload["status"]})
+                }
+            }
+            _ => panic!("expected RESPONSE or EVENT"),
+        }
     }
 
-    async fn connect_command(client: &mut tokio::io::DuplexStream) {
+    pub(crate) async fn send(client: &mut Client, kind: u8, bytes: &[u8]) {
+        if kind == SECRET {
+            client
+                .stream
+                .write_u32((bytes.len() + 1) as u32)
+                .await
+                .unwrap();
+            client.stream.write_u8(kind).await.unwrap();
+            client.stream.write_all(bytes).await.unwrap();
+            return;
+        }
+        let mut args: serde_json::Map<String, Value> = serde_json::from_slice(bytes).unwrap();
+        let operation = args.remove("type").unwrap();
+        if operation == "shutdown" {
+            client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+        } else {
+            client.id += 1;
+            client
+                .wire(
+                    Kind::Request,
+                    client.id,
+                    0,
+                    json!({"operation":operation,"args":args}),
+                )
+                .await;
+        }
+    }
+
+    async fn connect_command(client: &mut Client) {
         send(client, CONTROL, br#"{"type":"connect","host":"192.0.2.1","port":3389,"certificateSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).await;
     }
 
-    async fn login(client: &mut tokio::io::DuplexStream) {
-        assert_eq!(reply(client).await["type"], "hello");
+    async fn login(client: &mut Client) {
+        client.hello().await;
         connect_command(client).await;
         assert_eq!(reply(client).await["state"], "auth_required");
         send(
@@ -576,7 +878,8 @@ pub(crate) mod tests {
         runtime().block_on(async {
             timeout(Duration::from_secs(3), async {
                 for end in ["disconnect", "server", "shutdown", "eof"] {
-                    let (mut client, worker) = tokio::io::duplex(4096);
+                    let (client, worker) = tokio::io::duplex(4096);
+                    let mut client = Client::new(client);
                     let (reader, writer) = tokio::io::split(worker);
                     let (tx, rx) = mpsc::channel(2);
                     let closed = Arc::new(AtomicUsize::new(0));
@@ -591,6 +894,7 @@ pub(crate) mod tests {
                             graceful_closes: graceful_closes.clone(),
                             ..Default::default()
                         },
+                        client.worker_spool(),
                     ));
                     login(&mut client).await;
                     assert_eq!(reply(&mut client).await["state"], "active");
@@ -606,14 +910,28 @@ pub(crate) mod tests {
                         )
                         .await;
                         let meta = reply(&mut client).await;
-                        assert_eq!(meta["type"], "frame");
                         assert_eq!(meta["width"], 1);
                         assert_eq!(meta["height"], 1);
-                        assert_eq!(meta["format"], "rgba");
-                        assert_eq!(meta["bytes"], 4);
+                        assert_eq!(meta["format"], "png");
+                        assert_eq!(meta["damage"], json!({"x":0,"y":0,"width":1,"height":1}));
+                        let handle = &meta["spool"];
+                        assert_eq!(handle["ownerGeneration"], "1");
+                        assert_eq!(handle["mediaType"], "image/png");
+                        let png =
+                            std::fs::read(client.spool.path().join(handle["id"].as_str().unwrap()))
+                                .unwrap();
+                        assert_eq!(handle["byteLength"], png.len().to_string());
+                        assert_eq!(handle["sha256"], format!("{:x}", Sha256::digest(&png)));
+                        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+                        use std::io::Read;
+                        let size = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+                        let mut scanline = Vec::new();
+                        flate2::read::ZlibDecoder::new(&png[41..41 + size])
+                            .read_to_end(&mut scanline)
+                            .unwrap();
+                        assert_eq!(scanline, [0, value, value, value, value]);
                         assert_eq!(meta["revision"], revision);
                         assert_eq!(meta["capturedAt"].as_str().unwrap().len(), 24);
-                        assert_eq!(receive(&mut client).await, (2, vec![value; 4]));
                     }
                     tx.send(FakePacket::Oversized).await.unwrap();
                     tokio::task::yield_now().await;
@@ -635,13 +953,25 @@ pub(crate) mod tests {
                         }
                         "shutdown" => {
                             send(&mut client, CONTROL, br#"{"type":"shutdown"}"#).await;
-                            assert_eq!(reply(&mut client).await["state"], "disconnected");
                         }
-                        "eof" => client.shutdown().await.unwrap(),
+                        "eof" => client.stream.shutdown().await.unwrap(),
                         _ => unreachable!(),
                     }
-                    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+                    if end == "eof" {
+                        while let Some(Packet::Frame(header, _, _)) =
+                            wire::read(&mut client.stream).await.unwrap()
+                        {
+                            assert_eq!(header.kind, Kind::Credit as u8);
+                        }
+                    } else if end == "shutdown" {
+                        assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                        client.stream.shutdown().await.unwrap();
+                        assert_eq!(client.stream.read(&mut [0]).await.unwrap(), 0);
+                    } else {
+                        client.end().await;
+                    }
                     task.await.unwrap().unwrap();
+                    assert_eq!(std::fs::read_dir(client.spool.path()).unwrap().count(), 0);
                     assert_eq!(closed.load(Ordering::SeqCst), 1);
                     assert_eq!(
                         graceful_closes.load(Ordering::SeqCst),
@@ -659,7 +989,8 @@ pub(crate) mod tests {
         runtime().block_on(async {
             timeout(Duration::from_secs(3), async {
                 for phase in [Phase::Verify, Phase::Tls, Phase::Credssp, Phase::Finalize] {
-                    let (mut client, worker) = tokio::io::duplex(4096);
+                    let (client, worker) = tokio::io::duplex(4096);
+                    let mut client = Client::new(client);
                     let (reader, writer) = tokio::io::split(worker);
                     let verify_pause = phase == Phase::Verify;
                     let entered = Arc::new(Notify::new());
@@ -674,9 +1005,10 @@ pub(crate) mod tests {
                             closed: closed.clone(),
                             ..Default::default()
                         },
+                        client.worker_spool(),
                     ));
                     if verify_pause {
-                        assert_eq!(reply(&mut client).await["type"], "hello");
+                        client.hello().await;
                         connect_command(&mut client).await;
                     } else {
                         login(&mut client).await;
@@ -691,7 +1023,8 @@ pub(crate) mod tests {
                     assert_eq!(reply(&mut client).await["code"], "NOT_READY");
                     send(&mut client, CONTROL, br#"{"type":"disconnect"}"#).await;
                     assert_eq!(reply(&mut client).await["code"], "CANCELLED");
-                    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+                    assert_eq!(reply(&mut client).await["state"], "disconnected");
+                    client.end().await;
                     task.await.unwrap().unwrap();
                     assert_eq!(closed.load(Ordering::SeqCst), usize::from(!verify_pause));
                 }
@@ -701,10 +1034,138 @@ pub(crate) mod tests {
         });
     }
     #[test]
+    fn zero_credit_queues_the_terminal_and_goodbye_drains_after_refill() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(3), async {
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine::default(),
+                    client.worker_spool(),
+                ));
+                client.hello_with_credit(wire::credit_payload(0, 0)).await;
+                client
+                    .wire(Kind::Request, 1, 0, json!({"operation":"status","args":{}}))
+                    .await;
+                client.wire(Kind::Ping, 0, 0, json!({"nonce":"42"})).await;
+                let (header, payload) = client.frame().await;
+                assert_eq!(header.kind, Kind::Pong as u8);
+                assert_eq!(payload, json!({"nonce":"42"}));
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                client
+                    .wire(Kind::Credit, 0, 0, wire::credit_payload(1, 4096))
+                    .await;
+                let (header, payload) = client.frame().await;
+                assert_eq!((header.kind, header.id), (Kind::Response as u8, 1));
+                assert_eq!(payload, json!({"status":"OK","result":{"state":"idle"}}));
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap()
+        });
+    }
+
+    #[test]
+    fn cancellation_expiry_and_duplicate_requests_have_distinct_outcomes() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(3), async {
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let entered = Arc::new(Notify::new());
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        stop_at: Some(Phase::Verify),
+                        entered: entered.clone(),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                client.hello().await;
+                client.wire(Kind::Cancel, 1, 0, json!({})).await;
+                client
+                    .wire(
+                        Kind::Request,
+                        1,
+                        wire::now(),
+                        json!({"operation":"status","args":{}}),
+                    )
+                    .await;
+                let (header, payload) = client.frame().await;
+                assert_eq!(header.id, 1);
+                assert_eq!(payload, json!({"status":"DEADLINE_EXCEEDED"}));
+                client
+                    .wire(
+                        Kind::Request,
+                        2,
+                        0,
+                        json!({"operation":"connect","args":{
+                            "host":"192.0.2.1","port":3389,"certificateSha256":"a".repeat(64)
+                        }}),
+                    )
+                    .await;
+                entered.notified().await;
+                client.wire(Kind::Cancel, 2, 0, json!({})).await;
+                let (header, payload) = client.frame().await;
+                assert_eq!(header.id, 2);
+                assert_eq!(payload, json!({"status":"CANCELLED"}));
+                client
+                    .wire(Kind::Request, 3, 0, json!({"operation":"status","args":{}}))
+                    .await;
+                assert_eq!(client.frame().await.1["result"]["state"], "idle");
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine::default(),
+                    client.worker_spool(),
+                ));
+                client.hello().await;
+                for _ in 0..2 {
+                    client
+                        .wire(Kind::Request, 1, 0, json!({"operation":"status","args":{}}))
+                        .await;
+                }
+                let (header, payload) = client.frame().await;
+                assert_eq!(header.id, 1);
+                assert_eq!(payload["result"]["state"], "idle");
+                let (header, payload) = client.frame().await;
+                assert_eq!((header.kind, header.id), (Kind::Error as u8, 0));
+                assert_eq!(
+                    payload["code"],
+                    worker_protocol::ErrorCode::DUPLICATE_REQUEST as u16
+                );
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap()
+        });
+    }
+
+    #[test]
     fn failed_authentication_exits_instead_of_allowing_a_fresh_connect() {
         runtime().block_on(async {
             timeout(Duration::from_secs(3), async {
-                let (mut client, worker) = tokio::io::duplex(4096);
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
                 let (reader, writer) = tokio::io::split(worker);
                 let task = tokio::spawn(serve_halves(
                     reader,
@@ -714,10 +1175,11 @@ pub(crate) mod tests {
                         auth_failure: Some(ErrorCode::AuthFailed),
                         ..Default::default()
                     },
+                    client.worker_spool(),
                 ));
                 login(&mut client).await;
                 assert_eq!(reply(&mut client).await["code"], "AUTH_FAILED");
-                assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+                client.end().await;
                 task.await.unwrap().unwrap();
             })
             .await

@@ -414,3 +414,37 @@ scenarios:
       - Comparisons require matching source, runtime, host and workload
       - Two members complete the benchmark workload through the C52 fake worker without Chromium or loopback
     release_gate: false
+
+  - id: POC-RDP-V1-001
+    cost: medium
+    estimated_seconds: 120
+    timeout_seconds: 600
+    agent_default: true
+    scope: unit
+    name: IronRDP worker v1 and frame spool
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: >-
+      npm --prefix poc/rdp run test:memory &&
+      node --test poc/mcp/desktop.test.mjs &&
+      cd poc/rdp/worker &&
+      cargo test --locked -- --skip connect::tests::a_closed_port_is_a_connect_failure
+      --skip connect::tests::a_server_that_is_not_rdp_is_rejected_without_tls
+      --skip connect::tests::silent_server_times_out_during_negotiation
+      --skip connect::tests::standard_rdp_confirm_is_rejected_before_tls
+      --skip connect::tests::tls_leaf_matching_the_pin_is_accepted
+      --skip connect::tests::tls_leaf_mismatching_the_pin_is_rejected &&
+      cargo fmt --check &&
+      cargo clippy --locked -- -D warnings
+    invariants:
+      - "v1 capture responses expose generation-owned PNG handles and metadata with zero raw pixel bytes"
+      - "Rust captures preserve framebuffer revision, damage and original PNG bytes with bounded atomic publication"
+      - "bad handles and corrupt or partial files cannot register artifacts"
+      - "credential bounds, one-use delivery, fixed outcomes and wiping remain covered"
+    release_gate: false

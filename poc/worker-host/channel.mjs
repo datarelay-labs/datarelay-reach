@@ -19,7 +19,7 @@ export function channel(input,output,{generation,receive,loss}){
  let ended=false, ready=false, endRequested=false, stale=0n, maxPayload=MAX_PAYLOAD;
  incoming.grant(BigInt(credit.frames),BigInt(credit.bytes));
  function write(bytes){
-   requireProtocol(output.writableLength<512*1024,"CREDIT_VIOLATION");
+   requireProtocol((output.writableLength??0)<512*1024,"CREDIT_VIOLATION");
    output.write(bytes);
  }
  function send(kind,payload={},id=0n,deadline=0n,onSent){
@@ -73,7 +73,7 @@ export function channel(input,output,{generation,receive,loss}){
    ended=true;
    queue.length=0;
    output.end();
-   loss();
+   loss(error);
  }
  function frame(message,size,ignored=false){
    if(ended)return;

@@ -9,16 +9,20 @@ publish = false
 panic = "abort"
 
 [dependencies]
+worker-protocol = { path = "../../worker-protocol-rs" }
+crc32fast = "=1.5.6"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "=0.2.191"
 ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "svc", "dvc", "displaycontrol"] }
 ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false }
 ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["rustls-ring"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10.9"
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "io-util", "sync"] }
-x509-cert = { version = "0.3.1", default-features = false, features = ["std"] }
-zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["raw_value"] }
+sha2 = "=0.10.9"
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "net", "time", "io-util", "sync"] }
+x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tempfile = "=3.27.0"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }

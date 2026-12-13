@@ -1,0 +1,274 @@
+use crate::worker::Frame;
+use flate2::{Compression, write::ZlibEncoder};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::PathBuf,
+};
+
+pub(crate) const MAX_CAPTURE_BYTES: usize = 40 * 1024 * 1024;
+const MAX_HANDLES: usize = 8;
+
+pub(crate) struct EncodedCapture {
+    png: Vec<u8>,
+    sha256: String,
+}
+
+pub(crate) struct Spool {
+    directory: PathBuf,
+    handles: BTreeSet<u64>,
+}
+
+impl Spool {
+    pub fn new(directory: PathBuf) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(&directory)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0o700 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Self {
+            directory,
+            handles: BTreeSet::new(),
+        })
+    }
+
+    fn path(&self, id: u64) -> PathBuf {
+        self.directory.join(format!("{id:016x}"))
+    }
+
+    pub fn discard(&mut self, id: u64) {
+        if self.handles.remove(&id) {
+            let _ = fs::remove_file(self.path(id));
+        }
+    }
+
+    pub fn publish(
+        &mut self,
+        id: u64,
+        generation: u64,
+        capture: EncodedCapture,
+    ) -> io::Result<Value> {
+        let directory = &self.directory;
+        self.handles
+            .retain(|id| directory.join(format!("{id:016x}")).exists());
+        if self.handles.len() >= MAX_HANDLES {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let path = self.path(id);
+        if self.handles.contains(&id) || path.exists() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+
+        let EncodedCapture { png, sha256 } = capture;
+        let temporary = path.with_extension("partial");
+        let mut file = OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let published = (|| {
+            file.write_all(&png)?;
+            drop(file);
+            fs::rename(&temporary, &path)
+        })();
+        if let Err(error) = published {
+            let _ = fs::remove_file(temporary);
+            return Err(error);
+        }
+        self.handles.insert(id);
+        Ok(json!({
+            "id": format!("{id:016x}"), "byteLength": png.len().to_string(),
+            "sha256": sha256, "mediaType": "image/png",
+            "ownerGeneration": generation.to_string(),
+        }))
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        for id in &self.handles {
+            let _ = fs::remove_file(self.path(*id));
+        }
+    }
+}
+
+fn png_chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = png.len();
+    png.extend_from_slice(kind);
+    png.extend_from_slice(data);
+    let crc = crc32fast::hash(&png[start..]);
+    png.extend_from_slice(&crc.to_be_bytes());
+}
+
+pub(crate) fn valid_dimensions(frame: &Frame<'_>) -> bool {
+    (1..=3840).contains(&frame.width)
+        && (1..=2160).contains(&frame.height)
+        && frame.pixels.len() == usize::from(frame.width) * usize::from(frame.height) * 4
+}
+
+pub(crate) fn encode_png(
+    frame: &Frame<'_>,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<EncodedCapture> {
+    if !valid_dimensions(frame) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let (width, height) = (frame.width, frame.height);
+    let stride = usize::from(width) * 4;
+    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for row in frame.pixels.chunks_exact(stride) {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        compressed.write_all(&[0])?;
+        compressed.write_all(row)?;
+    }
+    let data = compressed.finish()?;
+    if data.len() + 57 > MAX_CAPTURE_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut header = [0; 13];
+    header[..4].copy_from_slice(&u32::from(width).to_be_bytes());
+    header[4..8].copy_from_slice(&u32::from(height).to_be_bytes());
+    header[8..10].copy_from_slice(&[8, 6]);
+    let mut png = Vec::with_capacity(data.len() + 57);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png_chunk(&mut png, b"IHDR", &header);
+    png_chunk(&mut png, b"IDAT", &data);
+    png_chunk(&mut png, b"IEND", &[]);
+    let sha256 = format!("{:x}", Sha256::digest(&png));
+    Ok(EncodedCapture { png, sha256 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> EncodedCapture {
+        encode_png(
+            &Frame {
+                width: 1,
+                height: 1,
+                revision: 1,
+                damage: [0, 0, 1, 1],
+                pixels: &[11, 22, 33, 0],
+            },
+            || false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn spool_rejects_duplicates_and_a_full_window_and_reaps_on_generation_change() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut first = Spool::new(directory.path().to_owned()).unwrap();
+        let handle = first.publish(1, 7, image()).unwrap();
+        let path = directory.path().join(handle["id"].as_str().unwrap());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            first.publish(1, 7, image()).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let original = fs::read(&path).unwrap();
+        assert_eq!(handle["sha256"], format!("{:x}", Sha256::digest(original)));
+        for id in 2..=MAX_HANDLES as u64 {
+            first.publish(id, 7, image()).unwrap();
+        }
+        assert_eq!(
+            first.publish(100, 7, image()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), MAX_HANDLES);
+        fs::remove_file(&path).unwrap();
+        first.publish(100, 7, image()).unwrap();
+        drop(first);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+        let mut replacement = Spool::new(directory.path().to_owned()).unwrap();
+        let handle = replacement.publish(1, 8, image()).unwrap();
+        assert_eq!(handle["ownerGeneration"], "8");
+    }
+
+    #[test]
+    fn png_rejects_truncated_and_oversized_pixel_buffers() {
+        for pixels in [&[1, 2, 3][..], &[1, 2, 3, 4, 5][..]] {
+            let frame = Frame {
+                width: 1,
+                height: 1,
+                revision: 1,
+                damage: [0, 0, 1, 1],
+                pixels,
+            };
+            assert!(encode_png(&frame, || false).is_err());
+        }
+        let frame = Frame {
+            width: 3841,
+            height: 2160,
+            revision: 1,
+            damage: [0, 0, 1, 1],
+            pixels: &[],
+        };
+        assert!(encode_png(&frame, || false).is_err());
+    }
+
+    #[test]
+    fn high_entropy_uhd_png_round_trips_without_a_control_frame_size_limit() {
+        use std::io::Read;
+        let (width, height) = (3840u16, 2160u16);
+        let stride = usize::from(width) * 4;
+        let mut pixels = vec![0; stride * usize::from(height)];
+        let mut seed = 0x4466_aa22_5500_77bbu64;
+        for chunk in pixels.chunks_exact_mut(8) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            chunk.copy_from_slice(&seed.to_le_bytes());
+        }
+        let frame = Frame {
+            width,
+            height,
+            revision: 23,
+            damage: [0, 0, width, height],
+            pixels: &pixels,
+        };
+        let capture = encode_png(&frame, || false).unwrap();
+        assert!((32 * 1024 * 1024 - 1024 * 1024..=MAX_CAPTURE_BYTES).contains(&capture.png.len()));
+        assert_eq!(
+            capture.sha256,
+            format!("{:x}", Sha256::digest(&capture.png))
+        );
+        let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
+        let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+        let mut row = vec![0; stride + 1];
+        for original in pixels.chunks_exact(stride) {
+            decoded.read_exact(&mut row).unwrap();
+            assert_eq!(row[0], 0);
+            assert_eq!(&row[1..], original);
+        }
+        assert_eq!(decoded.read(&mut row).unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_publication_does_not_touch_an_existing_partial_file() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut spool = Spool::new(directory.path().to_owned()).unwrap();
+        let final_path = spool.path(1);
+        let partial = final_path.with_extension("partial");
+        fs::write(&partial, b"incomplete").unwrap();
+        assert_eq!(
+            spool.publish(1, 1, image()).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(!final_path.exists());
+        assert_eq!(fs::read(partial).unwrap(), b"incomplete");
+    }
+}
