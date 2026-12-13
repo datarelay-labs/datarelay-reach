@@ -265,6 +265,31 @@ scenarios:
       - "no public listener or actual authenticated DP integration"
     release_gate: false
 
+  - id: POC-WORKER-PROTOCOL-001
+    cost: cheap
+    estimated_seconds: 20
+    timeout_seconds: 180
+    agent_default: true
+    scope: unit
+    name: Worker protocol v1 Node and Rust conformance
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: >-
+      node --test poc/worker-protocol/codec.test.mjs &&
+      cargo test --locked --manifest-path poc/worker-protocol-rs/Cargo.toml &&
+      node poc/worker-protocol/cross_check.mjs
+    invariants:
+      - "both codecs apply shared wire, control payload and request lifecycle vectors"
+      - "oversized lengths are rejected before buffering a payload and valid frames survive split and coalesced input"
+      - "the two no-socket reference encoders produce identical bytes and rejection codes"
+    release_gate: false
+
   - id: POC-BROWSER-POLICY-PR-001
     cost: medium
     estimated_seconds: 100

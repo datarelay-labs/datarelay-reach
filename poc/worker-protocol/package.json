@@ -1,0 +1,8 @@
+{
+  "name": "worker-protocol-reference",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test codec.test.mjs"
+  }
+}

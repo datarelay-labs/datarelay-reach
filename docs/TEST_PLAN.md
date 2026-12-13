@@ -55,6 +55,17 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | ARCH-14 | G-CORE: CPU and memory, fault isolation, state-machine consistency, scheduling, secret lifetime, copy and IPC cost, maintainability, deployment, growth, debt | decision recorded with the comparison; owner informed if it favours stopping or shrinking |
 | ARCH-15 | Spool policy: memory and disk placement, per-binding and global quotas, cleanup, restart | no unbounded RAM residency; originals byte-identical |
 
+### C49 Worker protocol v1 conformance (A1-1)
+
+| Test | Required witness |
+|---|---|
+| `poc/worker-protocol/codec.test.mjs` | All 149 shared cases (115 frame and 34 sequence vectors). Every split point, one byte at a time, fixed-seed chunking with a maximum payload, bounded buffering under oversized declarations, optional-frame accounting and the request capacity bound. |
+| `poc/worker-protocol-rs/tests/conformance.rs` | Same 149 cases and incremental, memory-bound, accounting and request capacity checks under `cargo test --locked`. |
+| `poc/worker-protocol/cross_check.mjs` | Both encoders match wire hex or expected rejection for every encode case in the shared files. |
+| `POC-WORKER-PROTOCOL-001` | Shared affected-test workflow runs the Node suite, locked Rust suite and byte comparison. |
+
+These checks exercise the spool handle as control metadata under NR-T05 and the request lifecycle used by ARCH-07 through ARCH-09. Integrated original-byte delivery, worker migration, and process fault isolation remain NOT RUN.
+
 Hardware sizing is re-derived from A0 measurements with wall time recorded; the audit's fixture figures (about 4.2 cores average, peak PSS 1.24 GiB, 71 processes, 2,254 FD at ten members and no think time) are lower bounds only.
 
 ### C47 equivalent-function benchmark (ARCH-02 and ARCH-04, NOT RUN)
