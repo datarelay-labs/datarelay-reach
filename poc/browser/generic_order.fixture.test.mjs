@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {denseOrigin,denseObservationHtml,toolbarNames,rowActionNames} from "./observe_fixture_page.mjs";
 
@@ -65,13 +66,19 @@ test("D4 a clickable element keeps working as a reference after it moved in the 
  });
 });
 
-test("D4 a page that fits on one page lists the toolbar before the actions under the controls",{timeout:120000},async()=>{
- await withFixture({filler:200,natives:84},async({ui})=>{
+test("D4 a page that fits on one page lists the toolbar before the actions under the controls",{timeout:120000},async t=>{
+ await withFixture({filler:200,natives:84},async({page,ui})=>{
   const pages=await observeAll(ui);
   assert.equal(pages.length,1);
   const order=pages[0].items.filter(generic).map(labelOf);
   assert.deepEqual(order.slice(0,4).sort(),[...toolbarNames].sort());
   assert.deepEqual(order.slice(4).sort(),[...rowActionNames].sort());
   assert.equal(pages[0].items.length,84+wanted.length);
+  await page.evaluate(()=>{
+   for(let index=0;index<400;index++)document.body.append(document.createElement("span"));
+  });
+  const dense=createBrowserNavigation(page,denseOrigin,async()=>({authenticated:true}),
+   {effectGate:createEffectGate(),denseNodeThreshold:500,snapshotBudgetMs:30000});
+  await assertDenseParity(t,page,dense);
  });
 });

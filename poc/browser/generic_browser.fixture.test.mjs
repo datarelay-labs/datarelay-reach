@@ -1,3 +1,4 @@
+import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {errorContract} from "../mcp/error_contract.mjs";
 import {waitForSettledViewer} from "./viewer_settle.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
@@ -1697,6 +1698,7 @@ test("UB01 dense and virtualized tables stay readable through the universal bind
        assert.ok(observed.data.counts.dom_nodes>6000);
        t.diagnostic(JSON.stringify({view,dom_nodes:observed.data.counts.dom_nodes,snapshot_ms:observed.data.snapshot_ms}));
      }
+     await assertDenseParity(t,viewer.page,ui);
      const overview=await ui.observe({view:"overview"});
      assert.equal(overview.status,"OK");
      assert.equal(overview.data.counts.tables,1);

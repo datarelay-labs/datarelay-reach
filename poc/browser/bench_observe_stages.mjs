@@ -26,6 +26,7 @@ function classify(kind,args){
  let label;
  if(kind==="ariaSnapshotJSON")label="ax_snapshot";
  else if(kind==="elementHandle")label="handle_resolution";
+ else if(fn==="denseViewportProjection"||kind==="getProperties")label="viewport_batch";
  else if(fn==="credentialGeometry")label="credential_geometry";
  else if(kind==="count"||/playwright_protected_view\.mjs/u.test(new Error().stack??""))label="credential_scan";
  else if(kind==="handleEvaluate"||/playwright_semantics\.mjs/u.test(new Error().stack??""))label="element_reads";
@@ -57,6 +58,11 @@ try{
  const pagePrototype=Object.getPrototypeOf(page);
  const handle=await page.evaluateHandle(()=>document.body);
  const handlePrototype=Object.getPrototypeOf(handle);
+ const array=await page.evaluateHandle(()=>[]);
+ const arrayPrototype=Object.getPrototypeOf(array);
+ await array.dispose();
+ wrap(arrayPrototype,"getProperties");
+ wrap(pagePrototype,"evaluateHandle");
  for(const name of ["ariaSnapshotJSON","elementHandle","evaluateAll","evaluate","count"])if(typeof locatorPrototype[name]==="function")wrap(locatorPrototype,name);
  for(const name of ["evaluate","evaluateAll"])if(typeof framePrototype[name]==="function")wrap(framePrototype,name);
  if(typeof pagePrototype.ariaSnapshotJSON==="function")wrap(pagePrototype,"ariaSnapshotJSON");

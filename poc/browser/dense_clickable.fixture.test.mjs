@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {denseOrigin,denseObservationHtml,toolbarNames,rowActionNames} from "./observe_fixture_page.mjs";
 
@@ -24,7 +25,7 @@ async function withDensePage(html,body){
  }finally{await browser.close();}
 }
 
-test("a dense page lists the clickable elements that are on the screen, once each, with working references",{timeout:120000},async()=>{
+test("a dense page lists the clickable elements that are on the screen, once each, with working references",{timeout:120000},async t=>{
  await withDensePage(denseObservationHtml({filler:6000,natives:30,below:10}),async({page,ui})=>{
   assert.ok(await page.evaluate(()=>document.querySelectorAll("*").length)>6000,"the fixture must take the dense path");
   const observed=await ui.observe({view:"interactive"});
@@ -41,24 +42,26 @@ test("a dense page lists the clickable elements that are on the screen, once eac
   for(const name of toolbarNames)assert.ok(labels.indexOf(name)<labels.indexOf("Action 0"),name+" comes first");
   const toolbar=observed.data.items.find(item=>labelOf(item)===toolbarNames[0]);
   assert.equal((await ui.inspect_ref({revision:observed.data.revision,ref:toolbar.ref})).status,"OK");
+  await assertDenseParity(t,page,ui);
  });
 });
 
-test("a dense page does not list the children of a clickable element or an element that only inherits the pointer",{timeout:120000},async()=>{
+test("a dense page does not list the children of a clickable element or an element that only inherits the pointer",{timeout:120000},async t=>{
  const html=denseObservationHtml({filler:6000,natives:3})
   .replace("<span></span>",'<div style="position:absolute;top:300px;left:8px;cursor:pointer;border:1px solid #888;padding:6px">Outer target <span>inner label</span> <b>bold part</b></div>'+
    '<p style="position:absolute;top:360px;left:8px">Plain text with no action</p><span></span>');
- await withDensePage(html,async({ui})=>{
+ await withDensePage(html,async({page,ui})=>{
   const observed=await ui.observe({view:"interactive"});
   assert.equal(observed.status,"OK");
   const clickable=observed.data.items.filter(generic).map(labelOf);
   assert.equal(clickable.filter(label=>/Outer target/.test(String(label))).length,1,"the outer element once: "+JSON.stringify(clickable));
   assert.ok(!clickable.some(label=>label==="inner label"||label==="bold part"),"its children are not separate targets: "+JSON.stringify(clickable));
   assert.ok(!clickable.some(label=>/Plain text/.test(String(label))),"text without a pointer is not a target");
+  await assertDenseParity(t,page,ui);
  });
 });
 
-test("a dense page lists the same clickable elements as an ordinary page with the same markup",{timeout:120000},async()=>{
+test("a dense page lists the same clickable elements as an ordinary page with the same markup",{timeout:120000},async t=>{
  // The two paths must agree on what is a target: a wrapper around a native control, a link, a card with several inner parts.
  const markup='<div style="position:absolute;top:20px;left:8px;cursor:pointer;border:1px solid #888;padding:6px"><button type="button">Inner button</button></div>'+
   '<div style="position:absolute;top:80px;left:8px;cursor:pointer;border:1px solid #888;padding:6px">Card <b>title</b> <i>meta</i></div>'+
@@ -67,11 +70,12 @@ test("a dense page lists the same clickable elements as an ordinary page with th
  const html=filler=>"<!doctype html><meta charset=utf-8><body style=\"margin:0;font:13px sans-serif\">"+markup+"<span></span>".repeat(filler)+"</body>";
  const seen={};
  for(const [label,filler] of [["ordinary",100],["dense",6500]]){
-  await withDensePage(html(filler),async({ui})=>{
+  await withDensePage(html(filler),async({page,ui})=>{
    const observed=await ui.observe({view:"interactive"});
    assert.equal(observed.status,"OK");
    seen[label]=observed.data.items.map(item=>item.role+":"+(labelOf(item)??"")).sort();
    assert.equal(observed.data.reason==="viewport_scope",label==="dense");
+   if(label==="dense")await assertDenseParity(t,page,ui);
   });
  }
  assert.deepEqual(seen.dense,seen.ordinary,"dense "+JSON.stringify(seen.dense)+" ordinary "+JSON.stringify(seen.ordinary));

@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 
 // R20 real DP case page: 6,874 DOM nodes, 49 controls in view. An interactive observation spent the whole
@@ -35,10 +36,14 @@ test("dense interactive projection resolves each control's selector at most twic
    const inView=observed.data.items.filter(item=>item.name?.startsWith("In view "));
    assert.equal(inView.length,CONTROLS);
    assert.ok(inView.every(item=>item.ref),"every in-view control carries a reference");
+   assert.equal(calls.ariaSnapshotJSON,0,"plain controls need no AX snapshots");
+   assert.equal(calls.elementHandle,0,"plain control pins come from the array");
+   assert.ok(calls.evaluate<=10,"only observation-wide locator reads are allowed for plain controls");
    // The behaviour is unchanged: a reference from the dense projection still resolves and still goes stale.
    const {revision}=observed.data;
    assert.equal((await ui.inspect_ref({revision,ref:inView[0].ref})).status,"OK");
    const resolutions=calls.evaluate+calls.elementHandle+calls.ariaSnapshotJSON;
    assert.ok(resolutions<=2*CONTROLS+10,"selector resolutions during projection: "+JSON.stringify(calls));
+   await assertDenseParity(t,page,ui);
  }finally{await browser.close();}
 });

@@ -104,6 +104,7 @@ scenarios:
       - "linux"
     command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture && npm run test:cli:fixture"
     invariants:
+      - "dense_batch.fixture.test.mjs and dense observation fixtures compare batch and serial AX items and protect credential values"
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
       - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"

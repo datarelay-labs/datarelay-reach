@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {denseOrigin,denseObservationHtml} from "./observe_fixture_page.mjs";
 
@@ -58,7 +59,9 @@ test("D3 the dense projection takes one control snapshot at a time",{timeout:120
   try{
    const pages=await observeAll(navigation(tab));
    assert.equal(pages[0].reason,"viewport_scope","the fixture must take the dense path");
-   assert.ok(watch.seen.calls>20,"calls: "+watch.seen.calls);
+   // Six role=group wrappers and eleven generic pointer targets require AX.
+   // The 60 native controls and twelve nested buttons/links are projected in page.
+   assert.equal(watch.seen.calls,17,"only fallback rows take control snapshots");
    assert.equal(watch.seen.most,1,"a snapshot that overlaps another one takes its references away");
   }finally{watch.stop();}
  });
@@ -94,7 +97,12 @@ test("D3 a control's handle is found by its reference and checked against its se
  await withPage(async tab=>{
   const prototype=Object.getPrototypeOf(tab.locator("html"));
   const original=prototype.and;
-  let intersections=0;
+  const originalHandle=prototype.elementHandle;
+  let intersections=0,referenceResolutions=0;
+  prototype.elementHandle=function(...args){
+   if(this.toString().includes("aria-ref="))referenceResolutions++;
+   return originalHandle.apply(this,args);
+  };
   prototype.and=function(...args){intersections++;return original.apply(this,args);};
   try{
    const pages=await observeAll(navigation(tab));
@@ -104,6 +112,11 @@ test("D3 a control's handle is found by its reference and checked against its se
    for(const prefix of ["Inner button ","Inner link "])
     for(let index=0;index<6;index++)assert.equal(names.filter(name=>name===prefix+index).length,1,prefix+index);
    assert.equal(intersections,0,"selector intersections: "+intersections);
-  }finally{prototype.and=original;}
+   assert.ok(referenceResolutions>=11,"fallback handles are resolved by reference");
+  }finally{prototype.and=original;prototype.elementHandle=originalHandle;}
  });
+});
+
+test("dense AX parity for controls inside controls",{timeout:120000},async t=>{
+ await withPage(tab=>assertDenseParity(t,tab,navigation(tab)));
 });

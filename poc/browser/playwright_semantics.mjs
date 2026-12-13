@@ -283,9 +283,15 @@ const viewportHint="use browser_scroll and observe interactive again; use browse
 const viewportCandidates='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
  '[role], [tabindex], [onclick], [contenteditable]:not([contenteditable=false])';
 
-function viewportControlSelectors(_root,{selector,credentials,scanLimit,targetLimit,budgetMs}){
+// Playwright serializes this function into the document. Only model cases where both
+// the accessible name and the snapshot's text/role shape can be determined locally.
+function denseViewportProjection(root,args){
+ // Page.evaluateHandle supplies just the argument object. A locator can also
+ // supply its document root as the first argument.
+ const {selector,credentials,scanLimit,targetLimit,budgetMs,prior,mixed,valueLimit}=args??root;
+ const documentRoot=args?root:document.documentElement;
  const until=performance.now()+budgetMs;
- const walker=document.createTreeWalker(document.body??document.documentElement,NodeFilter.SHOW_ELEMENT);
+ const walker=document.createTreeWalker(document.body??documentRoot,NodeFilter.SHOW_ELEMENT);
  const indices=new WeakMap(),siblingProgress=new WeakMap();
  function index(node){
    if(!indices.has(node)){
@@ -309,7 +315,7 @@ function viewportControlSelectors(_root,{selector,credentials,scanLimit,targetLi
    const parent=node.parentElement;
    return !parent||getComputedStyle(parent).cursor!=="pointer";
  }
- const selectors=[],disclosed=[];
+ const candidates=[],disclosed=[];
  const expandedPanels=new Set([...document.querySelectorAll('[aria-expanded="true"][aria-controls]')]
    .flatMap(node=>node.getAttribute("aria-controls").trim().split(/\s+/u)));
  for(let i=0;i<scanLimit&&disclosed.length<targetLimit&&performance.now()<until;i++){
@@ -326,7 +332,7 @@ function viewportControlSelectors(_root,{selector,credentials,scanLimit,targetLi
        revealed=expandedPanels.has(ancestor.id);
    }
    if(box.width<=0||box.height<=0||!revealed&&(box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0))continue;
-   if(!revealed&&selectors.length>=targetLimit)continue;
+   if(!revealed&&candidates.length>=targetLimit)continue;
    if(!node.checkVisibility({visibilityProperty:true}))continue;
    // The locator snapshot walks its whole subtree before applying depth.
    const descendants=document.createTreeWalker(node,NodeFilter.SHOW_ALL);
@@ -338,9 +344,186 @@ function viewportControlSelectors(_root,{selector,credentials,scanLimit,targetLi
    let ancestor=node;
    for(;ancestor?.parentElement&&path.length<48;ancestor=ancestor.parentElement)
      path.push(":nth-child("+index(ancestor)+")");
-   if(ancestor===document.documentElement)(revealed?disclosed:selectors).push(":root > "+path.reverse().join(" > "));
+   if(ancestor===documentRoot)(revealed?disclosed:candidates).push({node,box,selector:":root > "+path.reverse().join(" > ")});
  }
- return [...disclosed,...selectors].slice(0,targetLimit);
+ const normalize=text=>text.replace(/[\u200b\u00ad]/gu,"").trim().replace(/\s+/gu," ");
+ const referenceAttributes=["aria-labelledby","aria-describedby","aria-owns"];
+ const hasReferences=node=>referenceAttributes.some(attribute=>node.hasAttribute(attribute));
+ const credentialDependency=root=>{
+   const seen=new Set();
+   const pending=[root];
+   while(pending.length){
+     const element=pending.pop();
+     if(seen.has(element))continue;
+     seen.add(element);
+     // Bound traversal of externally referenced subtrees as well as the candidate.
+     if(seen.size>512||element.closest(credentials)||element.shadowRoot||element.matches("slot, iframe, frame"))return true;
+     if(element.childElementCount>512)return true;
+     for(const child of element.children)pending.push(child);
+     for(const label of element.labels??[])pending.push(label);
+     for(const attribute of referenceAttributes){
+       for(const id of (element.getAttribute(attribute)??"").split(/\s+/u)){
+         const dependency=id&&element.getRootNode().getElementById(id);
+         if(dependency)pending.push(dependency);
+       }
+     }
+   }
+   return false;
+ };
+ function plainText(element,omitted=null){
+   const style=getComputedStyle(element);
+   if(element.shadowRoot||element.assignedSlot||
+      element.matches(credentials+', [hidden], [inert], [aria-hidden], [contenteditable], [data-secret]')||
+      hasReferences(element)||style.content!=="normal"||style.display.includes("list-item")||
+      !element.checkVisibility({visibilityProperty:true,opacityProperty:true,contentVisibilityAuto:true}))return null;
+   for(const pseudo of ["::before","::after"]){
+     if(!["none","normal"].includes(getComputedStyle(element,pseudo).content))return null;
+   }
+   let text="";
+   for(const child of element.childNodes){
+     if(child===omitted){
+       if(getComputedStyle(child).display!=="inline")text+=" ";
+     }else if(child.nodeType===Node.TEXT_NODE){
+       text+=child.nodeValue;
+     }else if(child.nodeType===Node.ELEMENT_NODE){
+       // Single-text inline spans are flattened by the AI snapshot. Other
+       // descendants can contribute separate AX nodes or change whitespace.
+       if(!child.matches("span")||child.matches("[role],[aria-label],[title],[tabindex]")||
+          child.childNodes.length!==1||child.firstChild.nodeType!==Node.TEXT_NODE||
+          getComputedStyle(child).display!=="inline")return null;
+       const part=plainText(child);
+       if(part===null)return null;
+       text+=part;
+     }
+   }
+   return text;
+ }
+ function project(element,rect){
+   if(hasReferences(element))return {fallback:"aria_reference"};
+   const tag=element.localName;
+   const explicit=element.getAttribute("role");
+   const nativeRoles={button:"button",textarea:"textbox",select:element.multiple||element.size>1?"listbox":"combobox"};
+   const inputRoles={text:"textbox",email:"textbox",tel:"textbox",url:"textbox",search:"searchbox",
+     number:"spinbutton",range:"slider",checkbox:"checkbox",radio:"radio"};
+   const role=explicit??(tag==="a"?element.hasAttribute("href")&&"link":
+     tag==="input"?(!element.hasAttribute("list")&&inputRoles[element.type]):nativeRoles[tag]??(tag==="img"&&"img"));
+   const supportedExplicit=role==="img"&&tag==="img"||
+     ["button","link","tab","menuitem"].includes(role)&&["a","button","div","span"].includes(tag);
+   if(!role||explicit&&!supportedExplicit)return {fallback:"role"};
+   const box={x:Math.round(rect.x),y:Math.round(rect.y),width:Math.round(rect.width),height:Math.round(rect.height)};
+   if(!box.width||!box.height||getComputedStyle(element).pointerEvents==="none")
+     return {fallback:"unreferenced_geometry"};
+   let ariaDisabled;
+   for(let node=element;node;node=node.parentElement){
+     if(node.shadowRoot||node.assignedSlot||node.matches(credentials+', [hidden], [inert], [aria-hidden], [contenteditable]'))
+       return {fallback:"ancestry"};
+     const disabled=node.getAttribute("aria-disabled")?.toLowerCase();
+     if(ariaDisabled===undefined&&(disabled==="true"||disabled==="false"))ariaDisabled=disabled==="true";
+   }
+   const form=["textbox","searchbox","combobox","spinbutton","slider"].includes(role);
+   const nativeField=["input","textarea","select"].includes(tag);
+   const ariaLabel=element.getAttribute("aria-label")??"";
+   const explicitName=normalize(ariaLabel);
+   let rawName=explicitName,content="",labels=[];
+   if(nativeField){
+     if(!explicitName){
+       labels=Array.from(element.labels??[],label=>{
+         const text=plainText(label,element);
+         return text===null?null:{text,hint:Array.from(label.childNodes,child=>
+           child===element||child.nodeType===Node.COMMENT_NODE?"":child.textContent).join(" ")};
+       });
+       if(labels.some(label=>label===null))return {fallback:"complex_label"};
+       rawName=normalize(labels.map(label=>label.text).join(" "));
+     }
+     // For non-form input roles the old projection can expose snapshot text.
+     // Those supported here are checkbox and radio, whose value is omitted by AX.
+     if(tag==="select"&&(role==="listbox"||!Array.from(element.children).every(option=>
+       option.matches("option:not([role])")&&!option.childElementCount)))return {fallback:"select_structure"};
+   }else if(role==="img"){
+     rawName ||= normalize(element.getAttribute("alt")??"");
+   }else{
+     if(!explicitName&&(element.labels?.length||element.hasAttribute("title")&&tag==="button"))
+       return {fallback:"native_name"};
+     const text=plainText(element);
+     if(text===null)return {fallback:"complex_content"};
+     content=normalize(text);
+     rawName ||= content;
+   }
+   if(!rawName||rawName.length>512)return {fallback:"missing_or_long_name"};
+   if((role==="checkbox"||role==="radio")&&plainText(element)!=="")
+     return {fallback:"complex_content"};
+   const node={role,name:rawName,box};
+   if(content&&content!==rawName)node.text=content;
+   if(role!=="img"&&(ariaDisabled||element.matches(":disabled")))node.disabled=true;
+   if(element.closest("fieldset[disabled]")&&!node.disabled)return {fallback:"disabled_fieldset"};
+   if(["button","checkbox","combobox","link","menuitem","tab"].includes(role)&&
+      element.getAttribute("aria-expanded")==="true")node.expanded=true;
+   if(role==="button"){
+     const pressed=element.getAttribute("aria-pressed");
+     if(pressed==="true"||pressed==="mixed")node.pressed=pressed==="true"?true:pressed;
+   }
+   if(role==="tab"&&element.getAttribute("aria-selected")?.toLowerCase()==="true")node.selected=true;
+   if(["checkbox","radio"].includes(role)&&(element.checked||element.indeterminate))
+     node.checked=element.indeterminate?"mixed":true;
+   if(form||role==="checkbox"){
+     const invalid=element.getAttribute("aria-invalid");
+     if(invalid?.trim()&&invalid.toLowerCase()!=="false"&&!["grammar","spelling"].includes(invalid))node.invalid=true;
+   }
+   // Only the candidate's ordinary form value is read, after checking the
+   // credential boundary. Labels and other descendants are text-only reads.
+   let field=null;
+   if(form){
+     const ordinaryValue=element.value;
+     const value=tag==="select"?Array.from(element.selectedOptions).slice(0,valueLimit)
+       .map(option=>option.label.slice(0,valueLimit)).join(", "):ordinaryValue;
+     const current=ordinaryValue.trim();
+     const explicitLabels=[ariaLabel,element.getAttribute("placeholder"),...labels.map(label=>label.hint)]
+       .map(text=>text?.replace(/\s+/gu," ").trim()).filter(Boolean);
+     const expected=rawName.replace(/\s+/gu," ").trim();
+     // readControl checks each individual label and its exact spacing.
+     if(!explicitName&&labels.length!==1||explicitName&&ariaLabel.replace(/\s+/gu," ").trim()!==expected)
+       return {fallback:"label_normalization"};
+     field={name:(!current||!expected.includes(current))&&explicitLabels.includes(expected),value:value.slice(0,valueLimit)};
+   }
+   const identity={tag,...(role==="link"?{href:element.href,documentId:performance.timeOrigin}:{})};
+   if(role==="link")node.url=element.getAttribute("href");
+   return {node,field,identity,detail:{safeName:true}};
+ }
+ const previous=new Map(prior.map(({element,key})=>[element,key]));
+ const rows=[],elements=[];
+ const guardDependencies=mixed||document.querySelector(credentials)!==null;
+ for(const {node,box,selector} of [...disclosed,...candidates].slice(0,targetLimit)){
+   if(guardDependencies&&credentialDependency(node))continue;
+   const projected=project(node,box);
+   rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
+   elements.push(node);
+ }
+ return [rows,...elements];
+}
+async function readDenseViewport(page,args,timeout){
+ let timer,expired=false;
+ const read=async()=>{
+   const array=await page.evaluateHandle(denseViewportProjection,args);
+   let properties,transferred=false;
+   try{
+     properties=await array.getProperties();
+     const rows=await properties.get("0").jsonValue();
+     if(expired)return null;
+     const viewport=rows.map((row,index)=>({...row,handle:properties.get(String(index+1)).asElement()}));
+     transferred=true;
+     return viewport;
+   }finally{
+     void Promise.allSettled([
+       array.dispose(),
+       ...Array.from(properties??[],([key,handle])=>!transferred||key==="0"?handle.dispose():null)
+     ]);
+   }
+ };
+ try{
+   return await Promise.race([read(),new Promise(resolve=>{
+     timer=setTimeout(()=>{expired=true;resolve(null);},timeout);
+   })]);
+ }finally{clearTimeout(timer);}
 }
 // Chromium's generated image page need not have an HTML accessibility snapshot.
 function enlargedImages(selector){
@@ -795,12 +978,20 @@ export function createSemanticObserver(page,fileTransfer=false,
      counts:{items:1,credential_fields:count},credential_fields:count}};
  }
 
- async function snapshot({view,since},scope,mutationProbe){
+ async function snapshot(input,scope,mutationProbe){
    baselineMainDocument(page);
    const previous=active;
    active=null;
    lastCause="superseded";
-   release(previous);
+   if(input.since===undefined){
+     release(previous);
+     return projectSnapshot(input,scope,mutationProbe,null);
+   }
+   try{return await projectSnapshot(input,scope,mutationProbe,previous);}
+   finally{release(previous);}
+ }
+
+ async function projectSnapshot({view,since},scope,mutationProbe,previous){
    const revision=randomUUID(),observed=scope(),documentEpoch=epoch;
    // Interactive and compact both continue with next_cursor. Only interactive has the viewport-scoped answer for dense pages.
    const paged=view==="interactive"||view==="compact";
@@ -847,15 +1038,9 @@ export function createSemanticObserver(page,fileTransfer=false,
    let projectionStarted=started;
    const remaining=()=>Math.max(1,Math.floor(projectionBudgetMs-(performance.now()-projectionStarted)));
    const projectionTimeout=()=>paged?Math.min(remaining(),caps.timeout):caps.timeout;
-   let tree,viewportSelectors;
+   let tree;
    try{
-     if(dense){
-       viewportSelectors=await page.locator("html").evaluate(viewportControlSelectors,
-         {selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
-           budgetMs:Math.min(250,remaining())},{timeout:remaining()});
-       if(!Array.isArray(viewportSelectors))return fallback("dense_page");
-     }else tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:depthLimit,
-       timeout:snapshotBudgetMs});
+     if(!dense)tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:depthLimit,timeout:snapshotBudgetMs});
    }catch(error){
      if(error?.name!=="TimeoutError"&&!imageItems.length)throw error;
      snapshotMs=Math.ceil(performance.now()-started);
@@ -966,7 +1151,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(!same)void handle.dispose().catch(()=>{});
      return same?handle:null;
    };
-   async function project(nodes,entry,depth=0,viewportLocator=null,viewportSelector=null){
+   async function project(nodes,entry,depth=0,viewportLocator=null,viewportSelector=null,batch=null){
      if(!Array.isArray(nodes))return;
      for(const node of nodes){
        if(!plain(node))continue;
@@ -977,7 +1162,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          return;
        }
        const {role,ref}=node,{path,frame,boxes}=entry;
-       const validRef=typeof ref==="string"&&internalRef.test(ref);
+       const validRef=batch!==null||typeof ref==="string"&&internalRef.test(ref);
        if(typeof ref==="string"&&!validRef)continue;
        if(depth>=depthLimit){
          if(paged&&!dense&&reason==="projection_limit")reason="projection_depth_limit";
@@ -1001,8 +1186,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          const {generic,actionable,form,box,rawName,eligible}=nodePlan(node,validRef);
          const candidate=eligible&&!seen.has(key);
          if((generic||roles.has(role))&&(view!=="interactive"||actionable)){
-           const ariaLocator=validRef?refLocator(ref,frame):null;
-           const locator=ariaLocator;
+           const locator=batch?viewportLocator:validRef?refLocator(ref,frame):null;
            // A selector resolution on a dense document costs tens of milliseconds, a read on a resolved
            // element handle almost nothing. The dense viewport projection therefore resolves each node once
            // and reads it through that handle, which is also the handle a retained reference pins. The
@@ -1010,11 +1194,12 @@ export function createSemanticObserver(page,fileTransfer=false,
            // The reference alone finds the element at a fixed cost; intersecting it with the control's selector costs more
            // the larger the document is. The element found is then checked against that selector, so it is still the control
            // the snapshot was taken of and not one of its descendants.
-           const handle=viewportLocator&&locator?await resolveControl(locator,viewportSelector):
+           const handle=batch?batch.handle:viewportLocator&&locator?await resolveControl(locator,viewportSelector):
              candidate&&role==="link"?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
            let retained=false;
            let budgetCut=false;
            const readOnce=async(fn,arg,kind)=>{
+             if(batch)return batch[kind];
              if(!handle&&!viewportLocator){
                const early=ahead?.take(node,kind);
                if(early)return await early;
@@ -1054,7 +1239,7 @@ export function createSemanticObserver(page,fileTransfer=false,
              item[flag]=node[flag];
            let selected=null;
            if(candidate&&(!generic||detail)){
-             const prior=priorRefs.get(key);
+             const prior=priorRefs.get(batch?.prior??key);
              const snapshotLink=role==="link"?linkDigest(node.url):null;
              const nameDigest=digest(rawName);
              if(!actionable)item.capture_only=true;
@@ -1067,7 +1252,10 @@ export function createSemanticObserver(page,fileTransfer=false,
              const pinned=viewportLocator&&identity?handle:null;
              if(viewportLocator&&!pinned)continue;
              const downloadPin=role==="link"&&link!==null?handle:null;
-             if(pinned||downloadPin)retained=true;
+             if(pinned||downloadPin){
+               retained=true;
+               if(batch)batch.retained=true;
+             }
              selected={ref,frame,path,version:entry.version,role,nameDigest,link,snapshotLink,downloadPin,
                documentId:identity?.documentId,clickable:generic,name,identity,
                ...(pinned?{pinned,locator:viewportLocator}:{}),
@@ -1080,7 +1268,7 @@ export function createSemanticObserver(page,fileTransfer=false,
              if(selected)generics.push({item,selected});
            }else if(!append(item,selected)){exhausted=true;return;}
            else itemEntries.set(item,entry);
-           }finally{if(handle&&!retained)void handle.dispose().catch(()=>{});}
+           }finally{if(!batch&&handle&&!retained)void handle.dispose().catch(()=>{});}
          }
          if(!form&&!viewportLocator)await project(node.children,entry,depth+1);
        }
@@ -1089,13 +1277,43 @@ export function createSemanticObserver(page,fileTransfer=false,
    }
    const top=entries.find(entry=>!entry.path.length);
    if(dense){
-     for(const selector of viewportSelectors){
-       if(remaining()===1){reason="snapshot_budget";break;}
-       const locator=page.locator(selector);
-       const nodes=await locator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
-         .catch(()=>[]);
-       await project(nodes,top,0,locator,selector);
-       if(exhausted)break;
+     const prior=[...priorRefs].flatMap(([key,selected])=>selected.pinned?
+       [{key,element:selected.pinned}]:[]);
+     const viewport=await readDenseViewport(page,{
+       selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
+       budgetMs:Math.min(250,remaining()),mixed:!!top.count,valueLimit:controlValueOptions.limit,prior
+     },remaining());
+     if(!viewport){
+       snapshotMs=Math.ceil(performance.now()-started);
+       return fallback("snapshot_budget");
+     }
+     try{
+       for(const row of viewport){
+         if(remaining()===1){reason="snapshot_budget";break;}
+         const locator=page.locator(row.selector);
+         if(row.needs_ax){
+           // Playwright resolves aria-ref against only the most recent snapshot.
+           // Recheck the light-DOM credential boundary in the snapshot selector
+           // itself, since the candidate path can be retargeted after the batch.
+           const credential=`:is(${credentialFields})`;
+           const snapshotLocator=page.locator(row.selector+`:not(${credential}, ${credential} *, :has(${credential}))`);
+           const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
+             .catch(()=>[]);
+           await project(nodes,top,0,locator,row.selector);
+         }else{
+           const prior=priorRefs.get(row.prior);
+           const ref=prior?.ref?.startsWith("dense:")?prior.ref:"dense:"+randomUUID();
+           await project([{...row.node,ref}],top,0,locator,row.selector,row);
+         }
+         if(exhausted)break;
+       }
+     }catch(error){
+       release({refs});
+       for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
+       throw error;
+     }finally{
+       for(const row of viewport)
+         if(!row.retained)void row.handle.dispose().catch(()=>{});
      }
      snapshotMs=Math.ceil(performance.now()-started);
      recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});

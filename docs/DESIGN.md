@@ -74,6 +74,8 @@ Worker protocol v1 (A1-1, shared with NR-T05): frame version; message kind; requ
 
 Observation (A2): one in-page projection round trip per observation instead of per-element Playwright calls, incremental by document generation, readiness from events with one settle layer, no exceptions used as control flow. Credential isolation and the outside-the-main-document refusal boundary are unchanged; accuracy is never traded for speed.
 
+Dense interactive observations collect viewport candidates, plain accessible names, flags, geometry and identity in one in-page evaluation. The returned array holds the matching elements for pinned references. Ambiguous candidates use one control AX snapshot at a time because Playwright scopes AX refs to the latest snapshot. Disclosure priority, credential isolation and final ordering still apply. Node retains projection and reference ownership.
+
 At C54 the Node supervisor and Rust IronRDP worker negotiate protocol v1 over a per-session Unix socket. The worker keeps the decoded framebuffer, encodes the requested revision, and hashes and atomically publishes the original PNG in the Core-provisioned generation spool. Node routes dimensions, revision, damage and the handle. Artifact delivery opens and verifies the encoded original through that handle. The existing one-use Native Login credential record remains bound to the worker's parked, verified endpoint.
 
 Chromium topology: one process per member remains the default. Sharing a Chromium between members is adopted only if measured isolation (certificate pins, clipboard, profile, session) and capture latency allow it; the 2026-12-13 fixture run measured shared Chromium at −30.6% PSS but 2.5× capture p50.

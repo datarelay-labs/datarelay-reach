@@ -615,6 +615,8 @@ test("adaptive observe validates view-specific inputs before dispatch",async()=>
 test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
  let nodes=501,snapshots=0,budget,timeout=true;
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),evaluate:async()=>nodes,
+   evaluateHandle:async()=>({getProperties:async()=>new Map([["0",{jsonValue:async()=>[],dispose:async()=>{}}]]),
+     dispose:async()=>{}}),
    async ariaSnapshotJSON(options){
      snapshots++;
      budget=options.timeout;
