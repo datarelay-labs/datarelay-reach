@@ -2,6 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {bindingReadiness} from "./native_login_ready.mjs";
 import {storedSessionExpiry} from "../browser/session_state.mjs";
 import {canonicalSiteOrigin} from "./dp_target.mjs";
+import {STATE_INDEPENDENT_FAILURES,TRANSIENT_OPEN_FAILURES,openFailureCause} from "./open_failure.mjs";
 
 export const memberConnectionProfile="member-only";
 const upstreamEnd=reason=>reason==="UPSTREAM_EXPIRED"||reason==="UPSTREAM_SIGNED_OUT";
@@ -11,6 +12,7 @@ export const nativeSiteEndState=reason=>reason==="expired"||upstreamEnd(reason)?
 const stateOperations=new WeakMap();
 
 // The gateway retains claims across trusted replacement grants.
+
 export function createBrowserWorkspace({owner,member,resource,capacity=3,requestTtlMs=600000,waitCleanup=cleanup=>cleanup,closedTtlMs=300000,siteLifecycle=false,registry=null,sessionPersistence=null,onDiagnostic=sessionPersistence?.onDiagnostic,siteOwners=new Map(),siteCapacity=null,prepareRegistered=null,preparePublic=null,linkScope=null,isRevoking=()=>false,onNoReady=()=>{},now=Date.now,reserve=()=>true,release=()=>{}}){
  const sites=new Map(),retired=new Map(),expired=new Set(),loginReasons=new Map();
  let activating=Promise.resolve(),usage=0;
@@ -389,7 +391,9 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      return site.restored?result.verify():undefined;
    },()=>{});
 
-   void site.binding.then(()=>site.viewerReady.resolve(),()=>{
+   void site.binding.then(()=>site.viewerReady.resolve(),error=>{
+     // Why the browser could not be prepared, as one fixed word: a restore that fails this way says nothing about the sign-in.
+     site.bindingFailure=openFailureCause(error);
      site.viewerReady.resolve();
      void closeSite(site,undefined,"binding_failed");
    });
@@ -539,6 +543,16 @@ export function createBrowserWorkspace({owner,member,resource,capacity=3,request
      if(opened){
        try{await opened.binding;await pending.restoration;}catch{}
        if(pending.phase==="ai")return {status:"OK",...registeredStatus(record)};
+       // The browser never reached the site (no answer, no address, no TLS, no browser): the saved sign-in was not tested, so it is
+       // kept and nobody is asked to sign in again. The caller is told the site is unavailable, why in one word, and whether a retry
+       // can help. Failures the saved state itself can cause (redirect loops, a refused state, anything unrecognised) still fall
+       // back to a person's sign-in, so a bad saved state can never leave the site stuck.
+       if(pending.bindingFailure&&!pending.authRequired&&STATE_INDEPENDENT_FAILURES.includes(pending.bindingFailure)){
+         if(closed||suspended||isRevoking())return {status:"AUTH_REQUIRED"};
+         loginReasons.delete(id);
+         note(pending,"RESTORE_UNAVAILABLE",pending.bindingFailure);
+         return {status:"SITE_UNAVAILABLE",site_id:id,cause:pending.bindingFailure,retryable:TRANSIENT_OPEN_FAILURES.includes(pending.bindingFailure)};
+       }
        if(pending.authRequired&&pending.loginUrl){
          note(pending,"LOGIN_REQUIRED",loginReasons.get(id));
          return {status:"AUTH_REQUIRED",...registeredStatus(record)};

@@ -1,6 +1,8 @@
 import {credentialSelector} from "./page_extract.mjs";
 
 const frames="iframe, frame";
+// Playwright's answer when the document it was reading was replaced by a navigation.
+const replacedDocument=error=>/Execution context was destroyed/.test(String(error?.message));
 export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
@@ -123,6 +125,7 @@ function scanMatches(page,main,entries){
 
 async function scanUniversal(page,main,deadline){
  const cache=new Map(),stalled=new Map(),loose=new Map();
+ let mainWaits=0,mainReplaced=false;
  for(let attempt=0;attempt<12&&performance.now()<deadline;attempt++){
    const topology=enumerate(page,main);
    for(const frame of cache.keys())if(!topology.has(frame))cache.delete(frame);
@@ -134,7 +137,7 @@ async function scanUniversal(page,main,deadline){
      await Promise.all(pending.slice(start,start+16).map(async entry=>{
        const {frame,children,version}=entry;
        cache.delete(frame);
-       if(frame.isDetached?.()||frameVersion(page,frame)!==version)return;
+       if(frame.isDetached?.()||frameVersion(page,frame)!==version){if(frame===main)mainReplaced=true;return;}
        try{
          const document=frame===main?page:frame;
          const locator=document.locator(credentialFields);
@@ -142,12 +145,14 @@ async function scanUniversal(page,main,deadline){
          // Only a child frame is given up on. A main document that does not answer is a wedged renderer: the call stays
          // pending so the operation timeout reports it and disposes the binding, instead of a misleading isolation refusal.
          const [count,owners]=await (frame===main?read:within(read,FRAME_SCAN_MS));
+         if(frame===main&&frameVersion(page,frame)!==version)mainReplaced=true;
          if(frameVersion(page,frame)===version){
            if(owners===children.length)cache.set(frame,{...entry,locator,count});
            // The document's own credential count is valid even while its child frames keep changing.
            else loose.set(frame,{...entry,locator,count});
          }
        }catch(error){
+         if(frame===main&&(replacedDocument(error)||frameVersion(page,frame)!==version))mainReplaced=true;
          // A detached frame drops out of the next enumeration. A live frame that stalls is not asked again
          // for the same document; an unreadable one is retried and, if it stays unreadable, left out.
          if(error?.message==="Frame scan stalled")stalled.set(frame,version);
@@ -161,6 +166,17 @@ async function scanUniversal(page,main,deadline){
        [{...proof,path:entry.path}]:[];
    });
    if(entries.length===final.size&&scanMatches(page,main,entries))return {entries,omitted:0};
+   // A main document that could not be read, or was replaced while it was read, is being loaded again (a console that
+   // reloads itself into its final address after a click). Wait for the new document within the same deadline instead
+   // of spending the attempts meant for frames that keep changing; a page that never settles still ends at the deadline.
+   const replaced=mainReplaced;mainReplaced=false;
+   if(replaced&&cache.get(main)?.version!==final.get(main)?.version&&mainWaits<40&&performance.now()<deadline){
+     mainWaits++;attempt--;
+     await new Promise(resolve=>setTimeout(resolve,Math.min(100,Math.max(0,deadline-performance.now()))));
+     const left=deadline-performance.now();
+     if(left>0)await main.waitForLoadState?.("domcontentloaded",{timeout:Math.min(2000,left)})?.catch(()=>{});
+     continue;
+   }
    if(attempt<11&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,25));
  }
  // The tree did not settle or some frames never answered. Keep every frame that is proven for its current
@@ -208,8 +224,20 @@ async function scanProtectedView(page,options,deadline){
          count=entries.reduce((total,entry)=>total+entry.count,0);
          [top]=entries;
        }
-       outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
-         await top.locator.evaluateAll(outsideControls,credentialFields):0;
+       try{
+         outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
+           await top.locator.evaluateAll(outsideControls,credentialFields):0;
+       }catch(error){
+         // The document was replaced while it was read (its context is gone before the navigation event arrives):
+         // scan the new one. Any other failure refuses.
+         if(frameVersion(page,top.frame)!==top.version||replacedDocument(error)){
+           // Let the new document parse before it is scanned, so a static sign-in form in it is already there.
+           const left=deadline-performance.now();
+           if(left>0)await main.waitForLoadState?.("domcontentloaded",{timeout:Math.min(2000,left)})?.catch(()=>{});
+           continue;
+         }
+         throw error;
+       }
        if((top.count&&!top.locator.evaluateAll)||!Number.isSafeInteger(outside)||outside<0)return {denial:isolationUnavailable()};
        if(omitted||scanMatches(page,main,entries)){proven=true;break;}
      }

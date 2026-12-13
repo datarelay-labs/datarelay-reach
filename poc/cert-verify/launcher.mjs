@@ -31,6 +31,8 @@ const closeErrorReasons=["binding_failed","cancelled","binding_unsupported","han
 const sessionStateReasons=new Map([
   ["NO_STATE",noStateReasons],["RESTORE_FAILED",restoreReasons],["CLOSED_ERROR",closeErrorReasons],
   ["CLEANUP_INCOMPLETE",["CLEANUP_TIMEOUT"]],
+  // C30: a restore whose browser never reached the site; the reason is the open-failure cause word.
+  ["RESTORE_UNAVAILABLE",OPEN_FAILURE_CAUSES],
   ["CLOSED_EXPIRED",["UPSTREAM_EXPIRED","UPSTREAM_SIGNED_OUT"]],["CLOSED_CAPACITY",["EVICTED"]],
   ["LOGIN_REQUIRED",[...noStateReasons,"UPSTREAM_SIGNED_OUT",...restoreReasons,...closeErrorReasons,"LOGOUT","FORCE","LOAD_FAILED","RESTORE_FAILED","CLOSED_ERROR","request_ttl"]]
 ]);

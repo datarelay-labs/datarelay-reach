@@ -1,7 +1,7 @@
 import express from "express";
 import {randomUUID} from "node:crypto";
 import {canonicalSiteOrigin} from "./dp_target.mjs";
-import {openFailureCause} from "./open_failure.mjs";
+import {OPEN_FAILURE_CAUSES,TRANSIENT_OPEN_FAILURES,openFailureCause,openFailureMessage} from "./open_failure.mjs";
 
 const path="/native-login/site-add";
 const token=value=>typeof value==="string"&&/^[0-9a-f-]{36}$/u.test(value);
@@ -9,8 +9,17 @@ const hidden=(name,value)=>'<input type="hidden" name="'+name+'" value="'+value+
 
 export function createSiteConsent({origin,session,page,escape,validate,sites,prepare,registry,diagnose}){
  const router=express.Router();
- // The page never says why a site could not be opened; the operator journal gets the step and a fixed cause word.
- const failed=(stage,error)=>{if(typeof diagnose==="function")try{diagnose({kind:"site_open_failed",stage,cause:openFailureCause(error)});}catch{}};
+ // The operator journal gets the step and a fixed cause word; the person gets the fixed sentence for that word (C30),
+ // never error text, which can carry addresses and page content.
+ const failed=(stage,error)=>{
+  const cause=openFailureCause(error);
+  if(typeof diagnose==="function")try{diagnose({kind:"site_open_failed",stage,cause});}catch{}
+  return cause;
+ };
+ const unreachable=result=>result?.status==="SITE_UNAVAILABLE"&&OPEN_FAILURE_CAUSES.includes(result.cause);
+ const retryLink=(siteId,scope)=>path+"?site_id="+siteId+(scope?"&workspace="+scope:"");
+ const couldNotOpen=(res,cause,again)=>page(res,"<h1>Site could not be opened</h1><p>"+escape(openFailureMessage(cause))+"</p>"+
+  (again&&TRANSIENT_OPEN_FAILURES.includes(cause)?'<p><a href="'+escape(again)+'">Try again</a></p>':""),TRANSIENT_OPEN_FAILURES.includes(cause)?503:400);
  const drafts=new Map(),validating=new Set();
  function current(req,res){
   const member=session(req);
@@ -51,6 +60,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
    if(known&&!new URL(known).searchParams.has("request"))return res.redirect(303,known);
    const record=registry.select(owner.member,id).site;
    if(record?.site_id===id&&again?.auth_state==="ready"&&again.control!=="human")return ready(res,record);
+   if(unreachable(again))return couldNotOpen(res,again.cause,retryLink(id,scope));
    return unavailable(res,refusalReasons.has(again?.status)?again.status:"VIEWER_UNAVAILABLE");
   };
   if(!token(request))return res.sendStatus(404);
@@ -90,7 +100,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
     }
     return res.redirect(303,viewerUrl);
    }finally{site.signal?.removeEventListener("abort",cancelWait);}
-  }catch(error){failed(stage,error);return page(res,"<h1>Site could not be opened</h1><p>Check the HTTPS origin and certificate.</p>",400);}
+  }catch(error){return couldNotOpen(res,failed(stage,error),directSite?retryLink(directSite,scope):null);}
  }
  async function openSite(req,res,owner,siteId,scope){
   const site=registry.select(owner.member,siteId).site;
@@ -99,6 +109,8 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   if(session(req)?.key!==owner.key)return res.sendStatus(401);
   // A hand-over keeps the site signed in but gives the person the browser: show them the viewer, not "already signed in".
   if(activated?.auth_state==="ready"&&activated.control!=="human")return ready(res,site);
+  // C30: a saved sign-in whose site did not answer gets the same plain sentence as a sign-in that could not open.
+  if(unreachable(activated))return couldNotOpen(res,activated.cause,retryLink(siteId,scope));
   if(!activated?.login_url)return unavailable(res,refusalReasons.has(activated?.status)?activated.status:
    activated?.status==="OK"?"VIEWER_UNAVAILABLE":"CONNECT_VIA_ASSISTANT");
   const request=new URL(activated.login_url).searchParams.get("request");

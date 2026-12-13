@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import {chromium} from "playwright";
+import {createBrowserNavigation} from "./playwright_navigation.mjs";
+import {createEffectGate} from "./effect_gate.mjs";
+import {protectedBrowserView} from "./playwright_protected_view.mjs";
+
+// C29: a registered site whose page loads a second document right after an action (a console that reloads itself into
+// its final address) used to answer the action FORBIDDEN credential_isolation:"unavailable" although the click had
+// navigated. The sign-in check must wait for the page to settle within its own budget, never report a refusal for it.
+const heavy=(title,extra="")=>`<!doctype html><title>${title}</title><h1>${title}</h1>${extra}<main>`+
+ Array.from({length:150},(_,i)=>`<section><h2>Row ${i}</h2><button>Act ${i}</button><a href="#r${i}">Open ${i}</a>`+
+   Array.from({length:12},(_,j)=>`<div><span>cell ${i}.${j}</span></div>`).join("")+`</section>`).join("")+`</main>`;
+async function withSite(routes,body){
+ const server=http.createServer(async(request,response)=>{
+  const url=new URL(request.url,"http://x");
+  const route=routes[url.pathname+url.search]??routes[url.pathname];
+  if(!route){response.writeHead(404).end();return;}
+  if(route.delay)await new Promise(resolve=>setTimeout(resolve,route.delay));
+  response.writeHead(200,{"content-type":"text/html"});response.end(route.html);
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const origin="http://127.0.0.1:"+server.address().port;
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),registeredSite:true});
+  await page.goto(origin+"/list");
+  await body({page,ui,origin});
+ }finally{await browser.close();server.close();}
+}
+const reload=`<script>if(!location.search)setTimeout(()=>location.replace("/detail?r=1"),150);</script>`;
+for(const [name,delay] of [["at once",0],["slowly",1500]]){
+ test("C29 a click whose page loads a second document "+name+" reports the navigation, not a refusal",{timeout:60000},async()=>{
+  await withSite({"/list":{html:heavy("Cases",`<a href="/detail">Case 1</a>`)},"/detail":{html:heavy("Detail",reload)},
+    "/detail?r=1":{html:heavy("Detail"),delay}},async({page,ui})=>{
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK");
+   const link=observed.data.items.find(entry=>entry.name==="Case 1"&&entry.ref);
+   assert.ok(link);
+   const result=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
+   assert.notEqual(result.status,"FORBIDDEN",JSON.stringify(result));
+   assert.equal(result.data?.credential_isolation,undefined,JSON.stringify(result));
+   await page.waitForURL(/\/detail\?r=1$/);
+   const after=await ui.observe({view:"interactive"});
+   assert.equal(after.status,"OK",JSON.stringify(after).slice(0,300));
+  });
+ });
+}
+
+// The check itself: a document that is replaced while it is being read is read again once the new one is there. Before
+// C29 the scan answered unavailable within a few hundred milliseconds in about half of these timings.
+for(const [name,delay] of [["at once",0],["slowly",1200]]){
+ test("C29 the sign-in check reads the new document when the page is replaced during the check ("+name+")",{timeout:90000},async()=>{
+  await withSite({"/list":{html:heavy("Cases")},"/detail":{html:heavy("Detail")},"/detail?r=1":{html:heavy("Detail"),delay}},async({page,origin})=>{
+   const denials=[];
+   for(let at=0;at<=200;at+=20){
+    await page.goto(origin+"/detail");
+    const scan=protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:()=>{}});
+    const replaced=new Promise(resolve=>setTimeout(()=>{page.evaluate(()=>location.replace("/detail?r=1")).catch(()=>{}).finally(resolve);},at));
+    const view=await scan;
+    if(view.denial)denials.push({at,denial:view.denial});
+    else assert.equal(view.loginPage,false);
+    await replaced;await page.waitForURL(/r=1$/);await page.waitForLoadState("load");
+   }
+   assert.deepEqual(denials,[]);
+  });
+ });
+}
+test("C29 a page that never settles still refuses reads, and an action on it reports the input went in, not a refusal",{timeout:90000},async()=>{
+ const churn=`<script>setInterval(()=>history.replaceState(null,"","/churn?"+Math.random()),5);setTimeout(()=>location.replace("/churn?x"),10);</script>`;
+ await withSite({"/list":{html:heavy("Cases",`<a href="/churn">Churn</a>`)},"/churn":{html:heavy("Churn",churn)}},async({page,ui})=>{
+  const observed=await ui.observe({view:"interactive"});
+  const link=observed.data.items.find(entry=>entry.name==="Churn"&&entry.ref);
+  const result=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
+  assert.equal(result.status,"OUTCOME_UNVERIFIED",JSON.stringify(result));
+  assert.deepEqual(result.data,{reason:"credential_isolation_unavailable",credential_isolation:"unavailable",effect:"dispatched",
+    outcome_facts:{dispatched:true}});
+  assert.match(page.url(),/\/churn/);
+  // Nothing is read from a page whose check cannot finish.
+  assert.deepEqual(await ui.observe({view:"interactive"}),{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+  // A read never reports an input that went in.
+  assert.equal((await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Never"}],wait_ms:0})).status,"FORBIDDEN");
+ });
+});
+
+// Security: reading the replacement document must still find a sign-in form in it.
+test("C29 a page replaced by a sign-in form during the check is still recognised as a sign-in page",{timeout:90000},async()=>{
+ const signIn=`<!doctype html><title>Sign in</title><form><input name="user"><input type="password" name="secret"><button>Sign in</button></form>`;
+ await withSite({"/list":{html:heavy("Cases")},"/detail":{html:heavy("Detail")},"/detail?r=1":{html:signIn}},async({page,origin})=>{
+  const missed=[];
+  for(let at=0;at<=200;at+=20){
+   await page.goto(origin+"/detail");
+   const scan=protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:()=>{}});
+   const replaced=new Promise(resolve=>setTimeout(()=>{page.evaluate(()=>location.replace("/detail?r=1")).catch(()=>{}).finally(resolve);},at));
+   const view=await scan;
+   await replaced;await page.waitForURL(/r=1$/);await page.waitForLoadState("load");
+   // The scan may have finished on the old document before the replacement; once it read the new one it must see the form.
+   if(!view.denial&&view.count===0&&page.url().endsWith("r=1")&&view.entries?.[0]?.frame===page.mainFrame()){
+     const again=await protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:()=>{}});
+     assert.equal(again.loginPage,true);
+   }
+   if(view.count>0&&!view.loginPage)missed.push(at);
+  }
+  assert.deepEqual(missed,[]);
+ });
+});
+test("C29 an action whose page turns into a sign-in form asks for sign-in, never reports it dispatched",{timeout:60000},async()=>{
+ const signIn=`<!doctype html><title>Sign in</title><form><input name="user"><input type="password" name="secret"><button>Sign in</button></form>`;
+ await withSite({"/list":{html:heavy("Cases",`<a href="/detail">Case 1</a>`)},"/detail":{html:heavy("Detail",reload)},"/detail?r=1":{html:signIn}},
+  async({page,ui})=>{
+   const observed=await ui.observe({view:"interactive"});
+   const link=observed.data.items.find(entry=>entry.name==="Case 1"&&entry.ref);
+   const result=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
+   await page.waitForURL(/r=1$/);
+   const after=result.status==="OK"?await ui.observe({view:"interactive"}):result;
+   assert.equal(after.status,"AUTH_REQUIRED",JSON.stringify(after));
+ });
+});
+// Deterministic: the main document keeps answering "context destroyed" for longer than the twelve quick attempts last.
+test("C29 a main document that is still being replaced after the quick attempts is waited for, not refused",async()=>{
+ let reads=0;
+ const main={childFrames:()=>[],waitForLoadState:async()=>{}};
+ const page={mainFrame:()=>main,frames:()=>[main],on:()=>{},
+   locator:()=>({count:async()=>{if(reads++<30)throw Error("locator.count: Execution context was destroyed, most likely because of a navigation");return 0;},
+     evaluateAll:async()=>5})};
+ const view=await protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:()=>{}});
+ assert.equal(view.denial,undefined,JSON.stringify(view.denial));
+ assert.equal(view.loginPage,false);
+ // Any other failure of the main document is still refused.
+ reads=0;
+ const broken={...page,locator:()=>({count:async()=>{throw Error("boom");},evaluateAll:async()=>5})};
+ assert.deepEqual((await protectedBrowserView(broken,{overview:true})).denial,{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+});

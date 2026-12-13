@@ -1065,3 +1065,64 @@ test("registered MCP routing accepts a live page id across two site activations"
  assert.equal(seen.data.label,"alpha");
  assert.equal((await call("browser_snapshot",{site_id:b.site_id,page_id:route.page})).status,"ROUTE_UNAVAILABLE");
 });
+
+test("C30 a restore whose browser cannot reach the site keeps the saved sign-in and says the site is unavailable, not signed out",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);
+ let reachable=false;
+ const workspace=f.build({prepareRegistered:async({onRestoreResult,onViewer})=>{
+   if(!reachable)throw Object.assign(Error("page.goto: Timeout 15000ms exceeded. "+secret),{name:"TimeoutError"});
+   await onRestoreResult({outcome:"RESTORED"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("ai");
+ }});
+ const before=await f.files();
+ const failed=await workspace.registered.activate(f.first.site_id);
+ assert.equal(failed.status,"SITE_UNAVAILABLE");
+ assert.equal(failed.cause,"navigation_timeout");
+ assert.equal(failed.retryable,true);
+ assert.equal(failed.login_url,undefined,"an unreachable site is not a reason to ask the person to sign in again");
+ assert.deepEqual(await f.files(),before,"the saved sign-in is kept");
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome==="LOGIN_REQUIRED"),[]);
+ assert.deepEqual(f.diagnostics.filter(event=>event.outcome==="RESTORE_UNAVAILABLE").map(event=>event.reason),["navigation_timeout"]);
+ assert.equal(JSON.stringify(f.diagnostics).includes(secret),false);
+ reachable=true;
+ const restored=await workspace.registered.activate(f.first.site_id);
+ assert.equal(restored.status,"OK");
+ assert.equal(restored.auth_state,"ready","once the site answers, the same saved sign-in is used without a person");
+ await workspace.close();
+});
+
+test("C30 a saved sign-in that cannot be applied still falls back to a person's sign-in, and a broken browser is not retryable",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);await f.seed(f.second);
+ const workspace=f.build({prepareRegistered:async({restoreState,onViewer,profile})=>{
+   if(restoreState&&profile.site_id===f.first.site_id)throw Object.assign(Error("state apply"),{code:"SESSION_STATE_APPLY_FAILED"});
+   if(restoreState)throw Error("browserType.launchPersistentContext: Executable doesn't exist at /x");
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("human");
+ }});
+ const fallback=await workspace.registered.activate(f.first.site_id);
+ assert.ok(fallback.login_url,"restore_failed keeps the earlier behaviour: the person is asked to sign in");
+ const broken=await workspace.registered.activate(f.second.site_id);
+ assert.equal(broken.status,"SITE_UNAVAILABLE");
+ assert.equal(broken.cause,"browser_launch");
+ assert.equal(broken.retryable,false);
+ await workspace.close();
+});
+
+test("C30 a redirect loop or an unknown failure during restore still falls back to a person's sign-in; a logout during restore is AUTH_REQUIRED",async t=>{
+ const f=await setup(t);
+ await f.seed(f.first);await f.seed(f.second);
+ let workspace;
+ workspace=f.build({prepareRegistered:async({restoreState,onViewer,profile})=>{
+   if(restoreState&&profile.site_id===f.first.site_id)throw Error("page.goto: net::ERR_TOO_MANY_REDIRECTS at https://app.example.test/");
+   if(restoreState){void workspace.close();throw Error("page.goto: Timeout 15000ms exceeded.");}
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("human");
+ }});
+ const loop=await workspace.registered.activate(f.first.site_id);
+ assert.ok(loop.login_url,"a redirect loop may come from the saved state, so the person can sign in again");
+ const ended=await workspace.registered.activate(f.second.site_id);
+ assert.equal(ended.status,"AUTH_REQUIRED");
+});

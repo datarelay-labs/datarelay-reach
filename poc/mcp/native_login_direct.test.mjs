@@ -12,6 +12,7 @@ import {createDpTargetPolicy} from "./dp_target.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 import {genericLoginHtml,loginHtml} from "./native_login_view.mjs";
+import {OPEN_FAILURE_CAUSES,openFailureMessage} from "./open_failure.mjs";
 
 const origin="https://service.example";
 const pin="sha256//"+"A".repeat(43)+"=";
@@ -49,7 +50,8 @@ async function harness(t,{prepared=[],capacity=3,prepare=null,diagnose=undefined
  const sites={
   start:()=>null,
   activate:(member,id,reason,options)=>{
-   onActivate();
+   const answer=onActivate(id);
+   if(answer&&typeof answer==="object")return answer;
    return member==="alice"?workspace.registered.activate(id,reason,options):null;
   },
   ticket:(member,request)=>member==="alice"?workspace.registered.ticket(member,request):null,
@@ -518,4 +520,56 @@ test("site status distinguishes a live binding with no usable page from AI readi
  assert.equal(current.session_state,"unavailable");
  assert.equal(current.auth_state,"unavailable");
  assert.equal(h.workspace.authStatus(h.site.site_id).state,"unavailable");
+});
+
+test("C30 a sign-in link whose site does not answer says so, keeps the link usable and never blames the certificate",async t=>{
+ const events=[];
+ let answer=false;
+ const h=await harness(t,{diagnose:event=>events.push(event),prepare:async input=>{
+  if(!answer)throw Object.assign(Error("page.goto: Timeout 15000ms exceeded at https://docs.example/private?token=leak"),{name:"TimeoutError"});
+  input.onViewer(viewer(31));
+  return {dispose:async()=>{}};
+ }});
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const direct=new URL(h.link);
+ const response=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(response.status,503,"a site that did not answer is a passing condition, not a bad request");
+ assert.match(response.text,/did not answer/u);
+ assert.doesNotMatch(response.text,/certificate/u);
+ assert.match(response.text,/Try again/u);
+ assert.equal(response.text.includes("leak"),false);
+ assert.deepEqual(events,[{kind:"site_open_failed",stage:"binding",cause:"navigation_timeout"}]);
+ answer=true;
+ const again=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(again.status,303,again.text);
+ assert.equal(again.headers.location,viewer(31));
+});
+
+test("C30 each cause has its own plain sentence, and an unknown failure does not guess one",()=>{
+ for(const cause of OPEN_FAILURE_CAUSES){
+  const text=openFailureMessage(cause);
+  assert.equal(typeof text,"string");
+  assert.ok(text.length>20);
+ }
+ assert.match(openFailureMessage("navigation_certificate"),/certificate/u);
+ assert.match(openFailureMessage("tls_untrusted"),/certificate/u);
+ for(const cause of OPEN_FAILURE_CAUSES.filter(cause=>!["navigation_certificate","tls_untrusted"].includes(cause)))
+  assert.doesNotMatch(openFailureMessage(cause),/certificate/u,cause);
+});
+
+test("C30 a saved sign-in whose site did not answer shows the plain sentence and a retry, not a bare status word",async t=>{
+ let unreachable=true;
+ const h=await harness(t,{onActivate:id=>unreachable?{status:"SITE_UNAVAILABLE",site_id:id,cause:"navigation_timeout",retryable:true}:undefined});
+ const cookie=h.cookieOf(await h.signIn("alice",aliceCode));
+ const direct=new URL(h.link);
+ const response=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(response.status,503,response.text);
+ assert.match(response.text,/did not answer/u);
+ assert.match(response.text,/saved sign-in is kept/u);
+ assert.doesNotMatch(response.text,/SITE_UNAVAILABLE|certificate/u);
+ assert.match(response.text,new RegExp("Try again"));
+ assert.ok(response.text.includes("site_id="+h.site.site_id),"the retry is the same stable link");
+ unreachable=false;
+ const again=await h.get(direct.pathname+direct.search,cookie);
+ assert.equal(again.status,303,again.text);
 });

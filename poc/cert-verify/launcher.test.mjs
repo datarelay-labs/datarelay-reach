@@ -413,3 +413,20 @@ test("C21 browser observation and cleanup diagnostics log fixed words only",()=>
    {event:"session_state",outcome:"CLEANUP_INCOMPLETE",reason:"CLEANUP_TIMEOUT",site_id}
  ]);
 });
+
+test("C30 a RESTORE_UNAVAILABLE line carries only an open-failure cause word",async()=>{
+ const paths=await workspace(),f=fakes();
+ try{
+   const started=await startLauncher({...paths,log:f.log,processHandle:f.proc,preflight:f.preflight,openRuntime:f.openRuntime});
+   const site_id="0ec26fb2-3843-4bf7-85f1-9bfd6e523ef6";
+   for(const reason of ["navigation_timeout","navigation_network","page.goto: Timeout 15000ms exceeded https://leak.example/",undefined])
+     f.state.onDiagnostic({kind:"session_state",outcome:"RESTORE_UNAVAILABLE",site_id,reason});
+   f.proc.emit("SIGTERM");
+   await settle();
+   const rows=f.lines.map(line=>JSON.parse(line)).filter(row=>row.event==="session_state");
+   assert.deepEqual(rows.map(row=>[row.outcome,row.reason]),[["RESTORE_UNAVAILABLE","navigation_timeout"],["RESTORE_UNAVAILABLE","navigation_network"],
+     ["RESTORE_UNAVAILABLE",undefined],["RESTORE_UNAVAILABLE",undefined]]);
+   assert.ok(!f.lines.join("\n").includes("leak.example"));
+   started.shutdown.dispose();
+ }finally{await rm(paths.dir,{recursive:true,force:true});}
+});

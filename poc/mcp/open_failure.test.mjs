@@ -28,3 +28,11 @@ test("anything else, including non-errors, is other and the answer is always a l
   assert.ok(OPEN_FAILURE_CAUSES.includes(openFailureCause(value)));
  assert.deepEqual([...OPEN_FAILURE_STAGES],["validate","prepare","begin","binding","restoration"]);
 });
+
+test("C30 a page that does not answer in time is named a navigation timeout, not other",()=>{
+ const timeout=Object.assign(Error("page.goto: Timeout 15000ms exceeded.\nCall log:\n  - navigating to \"https://x.example/\""),{name:"TimeoutError"});
+ assert.equal(openFailureCause(timeout),"navigation_timeout");
+ assert.ok(OPEN_FAILURE_CAUSES.includes("navigation_timeout"));
+ // A timeout that is not a navigation (a script, a locator) is still other: the page is not to blame for it.
+ assert.equal(openFailureCause(Object.assign(Error("locator.click: Timeout 5000ms exceeded."),{name:"TimeoutError"})),"other");
+});

@@ -237,6 +237,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const pageClosed=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});
   // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
   let expectNewPage=false;
+  // Set when an operation that acts on the page (an effect lease) has started in the current call; reads never set it.
+  let effectStarted=false;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page);
   async function nativeSignIn(){
@@ -298,7 +300,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=Promise.withResolvers();expectNewPage=false;
+    busy=Promise.withResolvers();expectNewPage=false;effectStarted=false;
     let stopWatchingPopups,result,prior;
     const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
     const includeOpened=async(fresh)=>{
@@ -385,7 +387,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
         const denial=await nativeSignIn();
         if(page.isClosed?.())return await onClosed();
-        if(denial)return publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined?
+        // The action already reached the page; only the check that keeps a sign-in form out of what is read could not
+        // finish. Say that the input went in and nothing is read, instead of a refusal that reads as if nothing happened.
+        // The next read runs the check again before it shows anything.
+        const publicFacts=publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined;
+        if(denial?.data?.credential_isolation&&effectStarted&&result.status==="OK"&&!publicFacts){
+          // Only what the call produced outside the page is kept: files it delivered and pages it opened.
+          const {downloads,download_failures,page_ids,opened_pages}=result.data??{};
+          return {status:"OUTCOME_UNVERIFIED",data:{reason:"credential_isolation_unavailable",credential_isolation:"unavailable",
+            effect:"dispatched",outcome_facts:{dispatched:true},...(downloads?{downloads}:{}),...(download_failures?{download_failures}:{}),
+            ...(page_ids?{page_ids,opened_pages}:{})}};
+        }
+        if(denial)return publicFacts?
           {...denial,data:publicResponseFacts(result.data.http_status)}:denial;
       }
       if(!await authorized())return {status:"AUTH_REQUIRED"};
@@ -525,6 +538,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   async function leased(operation,describe,reservation=null,keepNavigation=false){
     requestFailures();
+    effectStarted=true;
     const result=await operation();
     if(result.status!=="OK")return result;
     // A result that carries tracker outcome facts was already waited for DOM and request evidence.
