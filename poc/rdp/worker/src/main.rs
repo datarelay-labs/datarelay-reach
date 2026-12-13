@@ -1,6 +1,7 @@
 mod connect;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -10,10 +11,169 @@ use std::{
     os::unix::net::UnixStream,
     process::ExitCode,
 };
+use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
 const CONTROL: u8 = 1;
 const MAX_CONTROL_BYTES: usize = 4096;
+const SECRET: u8 = 3;
+const MAX_SECRET_BYTES: usize = 2048;
+
+struct Secret {
+    _username: Zeroizing<String>,
+    _password: Zeroizing<String>,
+    _domain: Zeroizing<String>,
+}
+
+impl std::fmt::Display for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+fn decode_secret_field(raw: &RawValue, min: usize, max: usize) -> Option<Zeroizing<String>> {
+    // RawValue borrows the wire bytes. Decode into one zeroized allocation without serde's string scratch buffer.
+    let mut chars = raw.get().strip_prefix('"')?.strip_suffix('"')?.chars();
+    let mut value = Zeroizing::new(String::with_capacity(max));
+    fn hex_unit(chars: &mut std::str::Chars<'_>) -> Option<u32> {
+        (0..4).try_fold(0, |unit, _| Some((unit << 4) | chars.next()?.to_digit(16)?))
+    }
+    while let Some(mut ch) = chars.next() {
+        if ch == '\\' {
+            ch = match chars.next()? {
+                escaped @ ('"' | '\\' | '/') => escaped,
+                'u' => {
+                    let mut unit = hex_unit(&mut chars)?;
+                    if (0xd800..=0xdbff).contains(&unit) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = hex_unit(&mut chars)?;
+                        if !(0xdc00..=0xdfff).contains(&low) {
+                            return None;
+                        }
+                        unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+                    }
+                    char::from_u32(unit)?
+                }
+                // All other JSON escapes represent control characters.
+                _ => return None,
+            };
+        }
+        if ch.is_control() || value.len() + ch.len_utf8() > max {
+            return None;
+        }
+        value.push(ch);
+    }
+    (value.len() >= min).then_some(value)
+}
+
+impl Secret {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_SECRET_BYTES - 5 {
+            return None;
+        }
+        let mut rest = std::str::from_utf8(bytes)
+            .ok()?
+            .trim_start_matches(json_whitespace);
+        rest = rest.strip_prefix('{')?;
+        let mut username = None;
+        let mut password = None;
+        let mut domain = None;
+        for index in 0..3 {
+            if index > 0 {
+                rest = rest.trim_start_matches(json_whitespace).strip_prefix(',')?;
+            }
+            let key = take_raw(&mut rest)?;
+            rest = rest.trim_start_matches(json_whitespace).strip_prefix(':')?;
+            let field = take_raw(&mut rest)?;
+            match decode_secret_field(key, 1, 8)?.as_str() {
+                "username" if username.is_none() => {
+                    username = Some(decode_secret_field(field, 1, 256)?)
+                }
+                "password" if password.is_none() => {
+                    password = Some(decode_secret_field(field, 1, 512)?)
+                }
+                "domain" if domain.is_none() => domain = Some(decode_secret_field(field, 0, 255)?),
+                _ => return None,
+            }
+        }
+        if rest.trim_matches(json_whitespace) != "}" {
+            return None;
+        }
+        Some(Self {
+            _username: username?,
+            _password: password?,
+            _domain: domain?,
+        })
+    }
+}
+
+fn json_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r')
+}
+
+fn take_raw<'a>(rest: &mut &'a str) -> Option<&'a RawValue> {
+    let input = rest.trim_start_matches(json_whitespace);
+    if !input.starts_with('"') {
+        return None;
+    }
+    // The borrowed raw value skips over escapes without building a decoded string.
+    let mut stream = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
+    let value = stream.next()?.ok()?;
+    *rest = &input[stream.byte_offset()..];
+    Some(value)
+}
+
+#[allow(dead_code)] // Active is reserved for C39.
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum WorkerState {
+    Idle,
+    AuthRequired,
+    Authenticating,
+    Active,
+    Disconnected,
+}
+
+#[allow(dead_code)] // C39 will produce the remaining authentication outcomes.
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ErrorCode {
+    BadFrame,
+    BadControl,
+    NotImplemented,
+    AddressRequired,
+    ConnectFailed,
+    ConnectTimeout,
+    ProtocolRejected,
+    CertificateMismatch,
+    AuthFailed,
+    AuthRequired,
+    AccountRestricted,
+    SessionLimit,
+    DisconnectedByServer,
+    Cancelled,
+    NotAuthenticating,
+}
+
+impl From<connect::Failure> for ErrorCode {
+    fn from(failure: connect::Failure) -> Self {
+        match failure {
+            connect::Failure::AddressRequired => Self::AddressRequired,
+            connect::Failure::ConnectFailed => Self::ConnectFailed,
+            connect::Failure::ConnectTimeout => Self::ConnectTimeout,
+            connect::Failure::ProtocolRejected => Self::ProtocolRejected,
+            connect::Failure::CertificateMismatch => Self::CertificateMismatch,
+        }
+    }
+}
 
 // Some fields are only validated by deserialization until the RDP session reads them.
 #[allow(dead_code)]
@@ -106,10 +266,10 @@ enum Reply {
         build_sha256: String,
     },
     Status {
-        state: &'static str,
+        state: WorkerState,
     },
     Error {
-        code: &'static str,
+        code: ErrorCode,
     },
     InputResult {
         code: &'static str,
@@ -195,7 +355,11 @@ fn valid_input(command: &Command) -> bool {
     }
 }
 
-fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
+fn serve(
+    mut stream: UnixStream,
+    build_sha256: String,
+    verify: impl Fn(&str, u16, &str) -> Result<(), connect::Failure>,
+) -> io::Result<()> {
     write_reply(
         &mut stream,
         Reply::Hello {
@@ -203,7 +367,9 @@ fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
             build_sha256,
         },
     )?;
-    let mut body = [0; MAX_CONTROL_BYTES];
+    let mut body = Zeroizing::new([0; MAX_CONTROL_BYTES]);
+    let mut state = WorkerState::Idle;
+    let mut secret_received = false;
     loop {
         let mut length = [0; 4];
         if stream.read(&mut length[..1])? == 0 {
@@ -211,12 +377,44 @@ fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
         }
         stream.read_exact(&mut length[1..])?;
         let size = u32::from_be_bytes(length) as usize;
-        let bad_frame = Reply::Error { code: "BAD_FRAME" };
+        let bad_frame = Reply::Error {
+            code: ErrorCode::BadFrame,
+        };
         if !(2..=1 + MAX_CONTROL_BYTES).contains(&size) {
             return write_reply(&mut stream, bad_frame);
         }
         let mut kind = [0];
         stream.read_exact(&mut kind)?;
+        if kind[0] == SECRET {
+            if state != WorkerState::AuthRequired || secret_received || size + 4 > MAX_SECRET_BYTES
+            {
+                return write_reply(&mut stream, bad_frame);
+            }
+            let mut payload = Zeroizing::new([0; MAX_SECRET_BYTES - 5]);
+            let payload = &mut payload[..size - 1];
+            if stream.read_exact(payload).is_err() {
+                return write_reply(&mut stream, bad_frame);
+            }
+            let Some(secret) = Secret::parse(payload) else {
+                return write_reply(&mut stream, bad_frame);
+            };
+            secret_received = true;
+            state = WorkerState::Disconnected;
+            write_reply(
+                &mut stream,
+                Reply::Status {
+                    state: WorkerState::Authenticating,
+                },
+            )?;
+            drop(secret);
+            write_reply(
+                &mut stream,
+                Reply::Error {
+                    code: ErrorCode::NotImplemented,
+                },
+            )?;
+            continue;
+        }
         if kind[0] != CONTROL {
             return write_reply(&mut stream, bad_frame);
         }
@@ -225,26 +423,33 @@ fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
         let command = serde_json::from_slice(payload);
         let reply = match command {
             Ok(Command::Shutdown {}) => return Ok(()),
-            Ok(Command::Status {}) => Reply::Status { state: "idle" },
+            Ok(Command::Status {}) => Reply::Status { state },
             // The endpoint and its pinned certificate are verified before anything secret exists; the session
-            // then waits for credentials, which no transport carries yet.
+            // then waits for a one-time secret on the private worker channel.
             Ok(Command::Connect {
                 host,
                 port,
                 certificate_sha256,
             }) if valid_host(&host) && port != 0 && valid_digest(&certificate_sha256) => {
-                match connect::verify_endpoint_blocking(&host, port, &certificate_sha256) {
-                    Ok(()) => Reply::Status {
-                        state: "auth_required",
-                    },
-                    Err(failure) => Reply::Error {
-                        code: failure.code(),
-                    },
+                match verify(&host, port, &certificate_sha256) {
+                    Ok(()) => {
+                        state = WorkerState::AuthRequired;
+                        Reply::Status { state }
+                    }
+                    Err(failure) => {
+                        state = WorkerState::Disconnected;
+                        Reply::Error {
+                            code: failure.into(),
+                        }
+                    }
                 }
             }
-            Ok(Command::Disconnect {}) => Reply::Error {
-                code: "NOT_IMPLEMENTED",
-            },
+            Ok(Command::Disconnect {}) => {
+                state = WorkerState::Disconnected;
+                Reply::Error {
+                    code: ErrorCode::NotImplemented,
+                }
+            }
             // No RDP session exists yet, so valid input is refused before it can reach any target.
             Ok(
                 command @ (Command::InputPointer { .. }
@@ -254,16 +459,18 @@ fn serve(mut stream: UnixStream, build_sha256: String) -> io::Result<()> {
                 code: "REJECTED",
                 reason: Some("NOT_READY"),
             },
-            Ok(command @ (Command::Resize { .. } | Command::Capture { .. })) if valid_input(&command) => {
+            Ok(command @ (Command::Resize { .. } | Command::Capture { .. }))
+                if valid_input(&command) =>
+            {
                 Reply::Error {
-                    code: "NOT_IMPLEMENTED",
+                    code: ErrorCode::NotImplemented,
                 }
             }
             _ => {
                 return write_reply(
                     &mut stream,
                     Reply::Error {
-                        code: "BAD_CONTROL",
+                        code: ErrorCode::BadControl,
                     },
                 );
             }
@@ -286,6 +493,7 @@ fn run() -> io::Result<()> {
     serve(
         UnixStream::connect(socket_path)?,
         format!("{:x}", digest.finalize()),
+        connect::verify_endpoint_blocking,
     )
 }
 
@@ -300,6 +508,220 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_secret(username: &str, password: &str, domain: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "username": username, "password": password, "domain": domain,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn secret_username_byte_bounds() {
+        for (name, valid) in [
+            ("".into(), false),
+            ("x".into(), true),
+            ("é".repeat(128), true),
+            ("é".repeat(129), false),
+        ] {
+            assert_eq!(Secret::parse(&test_secret(&name, "p", "")).is_some(), valid);
+        }
+    }
+
+    #[test]
+    fn secret_password_byte_bounds() {
+        for (password, valid) in [
+            ("".into(), false),
+            ("x".into(), true),
+            ("é".repeat(256), true),
+            ("é".repeat(257), false),
+        ] {
+            assert_eq!(
+                Secret::parse(&test_secret("u", &password, "")).is_some(),
+                valid
+            );
+        }
+    }
+
+    #[test]
+    fn secret_domain_byte_bounds() {
+        assert!(Secret::parse(&test_secret("u", "p", "")).is_some());
+        assert!(Secret::parse(&test_secret("u", "p", &"x".repeat(255))).is_some());
+        assert!(Secret::parse(&test_secret("u", "p", &"é".repeat(128))).is_none());
+    }
+
+    #[test]
+    fn secret_total_frame_byte_bound() {
+        let mut payload = test_secret("u", "p", "");
+        payload.resize(MAX_SECRET_BYTES - 5, b' ');
+        assert!(Secret::parse(&payload).is_some());
+        payload.push(b' ');
+        assert!(Secret::parse(&payload).is_none());
+    }
+
+    #[test]
+    fn secret_rejects_every_control_character_in_every_field() {
+        for ch in (0..=0x9f)
+            .filter_map(char::from_u32)
+            .filter(|ch| ch.is_control())
+        {
+            let value = ch.to_string();
+            for payload in [
+                test_secret(&value, "p", ""),
+                test_secret("u", &value, ""),
+                test_secret("u", "p", &value),
+            ] {
+                assert!(
+                    Secret::parse(&payload).is_none(),
+                    "accepted U+{:04X}",
+                    u32::from(ch)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn secret_shape_escapes_and_redaction() {
+        for malformed in [
+            &br#"["u","p",""]"#[..],
+            br#"{"username":"u","password":"p"}"#,
+            br#"{"username":"u","password":"p","domain":"","extra":""}"#,
+            br#"{"username":"u","username":"v","password":"p","domain":""}"#,
+            br#"{"username":"u","password":1,"domain":""}"#,
+            br#"{"username":"\ud800","password":"p","domain":""}"#,
+            b"{\"username\":\"\xff\",\"password\":\"p\",\"domain\":\"\"}",
+        ] {
+            assert!(Secret::parse(malformed).is_none());
+        }
+        let secret =
+            Secret::parse(br#"{"domain":"","password":"a\\\/\"","usernam\u0065":"\ud83d\ude00"}"#)
+                .unwrap();
+        assert_eq!(secret._username.as_str(), "😀");
+        assert_eq!(secret._password.as_str(), "a\\/\"");
+        assert_eq!(format!("{secret:?} {secret}"), "[redacted] [redacted]");
+    }
+
+    #[test]
+    fn reply_vocabulary_matches_node() {
+        use ErrorCode::*;
+        use WorkerState::*;
+        let vocabulary: serde_json::Value =
+            serde_json::from_str(include_str!("../../rdp_reply_vocabulary.json")).unwrap();
+        let states = [
+            Idle,
+            WorkerState::AuthRequired,
+            Authenticating,
+            Active,
+            Disconnected,
+        ];
+        let errors = [
+            BadFrame,
+            BadControl,
+            NotImplemented,
+            AddressRequired,
+            ConnectFailed,
+            ConnectTimeout,
+            ProtocolRejected,
+            CertificateMismatch,
+            AuthFailed,
+            ErrorCode::AuthRequired,
+            AccountRestricted,
+            SessionLimit,
+            DisconnectedByServer,
+            Cancelled,
+            NotAuthenticating,
+        ];
+        assert_eq!(serde_json::to_value(states).unwrap(), vocabulary["states"]);
+        assert_eq!(
+            serde_json::to_value(errors).unwrap(),
+            vocabulary["errorCodes"]
+        );
+    }
+
+    #[test]
+    fn secret_is_only_accepted_once_after_auth_required() {
+        fn send(stream: &mut UnixStream, kind: u8, body: &[u8]) {
+            let mut frame = ((body.len() + 1) as u32).to_be_bytes().to_vec();
+            frame.push(kind);
+            frame.extend_from_slice(body);
+            stream.write_all(&frame).unwrap();
+        }
+
+        fn receive(stream: &mut UnixStream) -> serde_json::Value {
+            let mut length = [0; 4];
+            stream.read_exact(&mut length).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(length) as usize];
+            stream.read_exact(&mut frame).unwrap();
+            assert_eq!(frame[0], CONTROL);
+            serde_json::from_slice(&frame[1..]).unwrap()
+        }
+
+        for scenario in [
+            "idle",
+            "connect-failed",
+            "disconnect",
+            "malformed",
+            "oversized",
+            "second",
+        ] {
+            let (mut client, worker) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let thread = std::thread::spawn(move || {
+                serve(worker, "a".repeat(64), |_, _, _| {
+                    if scenario == "connect-failed" {
+                        Err(connect::Failure::ConnectFailed)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            });
+            assert_eq!(receive(&mut client)["type"], "hello");
+            if scenario != "idle" {
+                let connect = serde_json::json!({"type": "connect", "host": "rdp.example.test",
+                    "port": 3389, "certificateSha256": "a".repeat(64)});
+                send(&mut client, CONTROL, &serde_json::to_vec(&connect).unwrap());
+                let reply = receive(&mut client);
+                if scenario == "connect-failed" {
+                    assert_eq!(reply["code"], "CONNECT_FAILED");
+                } else {
+                    assert_eq!(reply["state"], "auth_required");
+                }
+            }
+            if scenario == "disconnect" {
+                send(&mut client, CONTROL, br#"{"type":"disconnect"}"#);
+                assert_eq!(receive(&mut client)["code"], "NOT_IMPLEMENTED");
+            }
+            let valid = test_secret("u", "p", "");
+            if scenario == "second" {
+                send(&mut client, SECRET, &valid);
+                assert_eq!(receive(&mut client)["state"], "authenticating");
+                assert_eq!(receive(&mut client)["code"], "NOT_IMPLEMENTED");
+                // A new connect on the same worker cannot replenish the one-use allowance.
+                let connect = serde_json::json!({"type": "connect", "host": "rdp.example.test",
+                    "port": 3389, "certificateSha256": "a".repeat(64)});
+                send(&mut client, CONTROL, &serde_json::to_vec(&connect).unwrap());
+                assert_eq!(receive(&mut client)["state"], "auth_required");
+            }
+            let payload = match scenario {
+                "malformed" => b"{}".to_vec(),
+                "oversized" => vec![b' '; MAX_SECRET_BYTES - 4],
+                _ => valid,
+            };
+            send(&mut client, SECRET, &payload);
+            assert_eq!(receive(&mut client)["code"], "BAD_FRAME", "{scenario}");
+            let mut tail = [0];
+            // Closing with an unread body can also produce a reset.
+            match client.read(&mut tail) {
+                Ok(0) => {}
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+                other => panic!("worker remained open: {other:?}"),
+            }
+            thread.join().unwrap();
+        }
+    }
 
     fn accepted(json: &str) -> bool {
         serde_json::from_str::<Command>(json).is_ok_and(|command| valid_input(&command))

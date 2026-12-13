@@ -33,11 +33,15 @@ Supersedes optional-provider evaluation and BR06 deferral. Directly replace the 
 | Unit | Work and exit |
 |---|---|
 | NR0 | Inventory legacy RDP-specific source/config/dependencies/tests/docs, separate shared Web code; freeze PoC evidence and exact-candidate test contract. |
-| NR1 | Remove the old dedicated RDP path and implement IronRDP-only native target, pinned build, strict TLS/NLA, isolated worker/session lifecycle and authorized transport. No compatibility provider. The pre-authentication path revalidates the dial address and verifies the pinned leaf over TLS before reporting `AUTH_REQUIRED`, with regression coverage for single settlement and worker cleanup. NR1-B has regression coverage for member- and target-scoped workers, session I/O and control, and binding-scoped evidence. |
+| NR1 (in progress) | Remove the old dedicated RDP path and implement IronRDP-only native target, pinned build, strict TLS/NLA, isolated worker/session lifecycle and authorized transport. No compatibility provider. The pre-authentication path revalidates the dial address and verifies the pinned leaf over TLS before reporting `AUTH_REQUIRED`, with regression coverage for single settlement and worker cleanup. NR1-B has regression coverage for member- and target-scoped workers, session I/O and control, and binding-scoped evidence. |
 | NR2 | Human-only NLA login, native framebuffer viewer, exclusive hand-back/takeover, stop/revoke, mouse/keyboard/Unicode and actual dynamic resolution. |
 | NR3 | Shared artifacts, native capture/hash/chunk delivery, frame-sequence observation, bounded resources, reconnect and cleanup; preserve Web and existing Native API regression. |
 | NR4 | Exact-candidate L1/L2, actual ChatGPT/Claude L3, ten authenticated concurrent users, mixed Web/RDP isolation, formal gates and removal audit. No legacy RDP-specific runtime/config/dependency/fallback. |
 | NR5 | Standalone platform acceptance, then M-NATIVE; M-RUST remains deferred. |
+
+| Change | Date | Work | Evidence |
+|---|---|---|---|
+| C38 | 2026-12-13 | NR1: carry human-entered credentials in a one-use worker frame, wipe temporary buffers and report fixed authentication outcomes. | Node fixture coverage, Rust and real-target verification pending |
 
 Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md. Unequal timing, resolution and memory scopes, small samples and competing-client activity limit quantitative claims. No legacy-only RDP input/resize/capture enhancement; fix common Web defects only when independently reproduced. Retain historical Git evidence. No production deployment or release implied.
 

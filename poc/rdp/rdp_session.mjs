@@ -1,6 +1,11 @@
 import {createControlGate} from "./rdp_control_gate.mjs";
-import {validateControl} from "./rdp_worker_protocol.mjs";
+import {encodeSecret, validateControl, wipe} from "./rdp_worker_protocol.mjs";
 import {prepareRdpConnect} from "./rdp_target.mjs";
+
+const AUTH_RESULTS = new Set([
+  "AUTH_FAILED", "ACCOUNT_RESTRICTED", "SESSION_LIMIT", "DISCONNECTED_BY_SERVER",
+  "CANCELLED", "CONNECT_TIMEOUT", "CONNECT_FAILED", "NOT_IMPLEMENTED"
+]);
 
 const WORKER_CLOSE_REASONS = new Set([
   "WORKER_EXITED", "LIFETIME_EXPIRED", "STOPPED", "SPAWN_FAILED", "HELLO_TIMEOUT", "SHUTDOWN", "BAD_FRAME"
@@ -20,6 +25,7 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
   let connectionState;
   let finishConnect;
   let resolution;
+  let secretSent = false;
 
   function emit(event) {
     try {
@@ -56,7 +62,11 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
     inflight.length = 0;
     for (const result of gate.close()) finish({...result, reason});
     const badFrame = reason === "BAD_FRAME";
-    settleConnect(badFrame ? "BAD_FRAME" : "CONNECT_FAILED", !badFrame);
+    if (connectionState === "AUTHENTICATING") {
+      settleConnect(reason === "STOPPED" ? "CANCELLED" : "CONNECT_FAILED");
+    } else {
+      settleConnect(badFrame ? "BAD_FRAME" : "CONNECT_FAILED", !badFrame);
+    }
   }
 
   return {
@@ -80,6 +90,42 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
         channel.send(prepared.message);
       }).catch(() => settleConnect("CONNECT_FAILED"));
       return result;
+    },
+
+    submitCredentials(credentials) {
+      if (secretSent) return Promise.resolve("AUTH_REQUIRED");
+      if (closedReason !== null || connectionState !== "AUTH_REQUIRED") {
+        return Promise.resolve("NOT_AUTHENTICATING");
+      }
+      let frame;
+      try {
+        frame = encodeSecret(credentials);
+      } catch {
+        return Promise.resolve("BAD_SECRET");
+      }
+      const result = new Promise(resolve => { finishConnect = resolve; });
+      connectionState = "AUTHENTICATING";
+      secretSent = true;
+      let written;
+      try {
+        written = channel.sendSecret(frame);
+      } catch (error) {
+        wipe(frame);
+        if (error?.code === "NOT_AUTHENTICATING") {
+          secretSent = false;
+          settleConnect("NOT_AUTHENTICATING");
+        } else {
+          settleConnect("CONNECT_FAILED");
+        }
+        return result;
+      }
+      emit({type: "credentials_submitted"});
+      const flushed = Promise.resolve(written).then(code => {
+        if (code === "CONNECT_FAILED" && connectionState === "AUTHENTICATING") settleConnect(code);
+      }, () => {
+        if (connectionState === "AUTHENTICATING") settleConnect("CONNECT_FAILED");
+      }).finally(() => wipe(frame));
+      return Promise.all([result, flushed]).then(([code]) => code);
     },
 
     async submit({actor, epoch, message}) {
@@ -121,6 +167,17 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
           return;
         }
         if (outcome.settled !== false) finish(outcome);
+      } else if (connectionState === "AUTHENTICATING" && (message?.type === "status" || message?.type === "error")) {
+        try {
+          validateControl(message);
+        } catch {
+          close("BAD_FRAME");
+          return;
+        }
+        if (message.type === "error") settleConnect(AUTH_RESULTS.has(message.code) ? message.code : "CONNECT_FAILED");
+        else if (message.state === "active") settleConnect("ACTIVE");
+        else if (message.state === "disconnected") settleConnect("DISCONNECTED_BY_SERVER");
+        else if (message.state !== "authenticating") close("BAD_FRAME");
       } else if (connectionState === "CONNECTING" && (message?.type === "status" || message?.type === "error")) {
         try {
           validateControl(message);

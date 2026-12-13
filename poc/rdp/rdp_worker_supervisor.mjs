@@ -4,7 +4,7 @@ import {createReadStream} from "node:fs";
 import {chmod, mkdtemp, rmdir} from "node:fs/promises";
 import {createServer} from "node:net";
 import {isAbsolute, join} from "node:path";
-import {createDecoder, encodeControl, isSha256, MAX_FRAME_BYTES} from "./rdp_worker_protocol.mjs";
+import {createDecoder, encodeControl, isSha256, MAX_FRAME_BYTES, MAX_SECRET_BYTES, SECRET, wipe} from "./rdp_worker_protocol.mjs";
 
 const BACKLOG_FRAMES = 8;
 
@@ -24,7 +24,7 @@ const fault = code => Object.assign(new Error(code), {code});
 export function createRdpWorkerSupervisor({
   directory, executable, buildSha256, capacity = 10, memberCapacity = 2,
   helloMs = 5000, idleMs = 300_000, lifetimeMs = 3_600_000, killMs = 2000,
-  timers = systemTimers, spawnChild = spawn, hashFile = sha256File
+  timers = systemTimers, spawnChild = spawn, hashFile = sha256File, createWorkerServer = createServer
 }) {
   if (!isAbsolute(directory ?? "") || !isAbsolute(executable ?? "") || !isSha256(buildSha256) ||
       ![capacity, memberCapacity, helloMs, idleMs, lifetimeMs, killMs].every(
@@ -97,6 +97,9 @@ export function createRdpWorkerSupervisor({
     const decoder = createDecoder(({kind, value}) => {
       if (worker.reason) return;
       if (worker.ready) {
+        if (kind === "control" && (value.type === "status" || value.type === "error")) {
+          worker.authRequired = value.type === "status" && value.state === "auth_required";
+        }
         if (worker.listener) {
           try {
             worker.listener({kind, value});
@@ -141,7 +144,34 @@ export function createRdpWorkerSupervisor({
           if (worker.reason || !worker.socket || worker.socket.destroyed) throw fault("WORKER_CLOSED");
           const bytes = encodeControl(message);
           touch(worker);
+          if (message.type === "connect" || message.type === "disconnect" || message.type === "shutdown") {
+            worker.authRequired = false;
+          }
           worker.socket.write(bytes);
+        },
+        sendSecret(buffer) {
+          let writing = false;
+          try {
+            if (!worker.authRequired || worker.secretSent || worker.reason || socket.destroyed) {
+              throw fault("NOT_AUTHENTICATING");
+            }
+            if (!Buffer.isBuffer(buffer) || buffer.length < 6 || buffer.length > MAX_SECRET_BYTES ||
+                buffer[4] !== SECRET || buffer.readUInt32BE() !== buffer.length - 4) throw fault("BAD_SECRET");
+            worker.secretSent = true;
+            touch(worker);
+            // A queued write still owns these bytes until its callback, including on socket destruction.
+            const completion = new Promise(resolve => {
+              try {
+                socket.write(buffer, error => resolve(error ? "CONNECT_FAILED" : undefined));
+              } catch {
+                resolve("CONNECT_FAILED");
+              }
+            });
+            writing = true;
+            return completion.finally(() => wipe(buffer));
+          } finally {
+            if (!writing && Buffer.isBuffer(buffer)) wipe(buffer);
+          }
         }
       }));
     });
@@ -183,7 +213,7 @@ export function createRdpWorkerSupervisor({
       worker.socketPath = join(worker.path, "w.sock");
       // Linux sun_path has 108 bytes including its terminator.
       if (Buffer.byteLength(worker.socketPath) > 107) throw fault("SOCKET_PATH");
-      const server = createServer(socket => accept(worker, socket));
+      const server = createWorkerServer(socket => accept(worker, socket));
       worker.server = server;
       await new Promise((resolve, reject) => {
         server.once("error", reject);

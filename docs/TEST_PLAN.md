@@ -6,7 +6,7 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 
 | Case | Required witness |
 |---|---|
-| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. |
+| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. The C38 marker test checks that credential markers stay out of snapshots, events, errors and worker output, and that sent buffers are zero-filled. |
 | NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
 | NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
 | NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |

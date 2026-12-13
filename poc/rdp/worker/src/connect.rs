@@ -36,18 +36,6 @@ pub enum Failure {
     CertificateMismatch,
 }
 
-impl Failure {
-    pub fn code(self) -> &'static str {
-        match self {
-            Failure::AddressRequired => "ADDRESS_REQUIRED",
-            Failure::ConnectFailed => "CONNECT_FAILED",
-            Failure::ConnectTimeout => "CONNECT_TIMEOUT",
-            Failure::ProtocolRejected => "PROTOCOL_REJECTED",
-            Failure::CertificateMismatch => "CERTIFICATE_MISMATCH",
-        }
-    }
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

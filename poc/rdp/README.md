@@ -2,9 +2,9 @@
 
 IronRDP is the only RDP engine (O-12). This directory holds the Node side that supervises one worker process per member and target, the
 control protocol, and the Rust worker. `connect` performs only the steps that need no credential (TCP, X.224 negotiation of
-TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`; NLA and credentials are not built yet.
+TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`; CredSSP engine integration is pending in C39.
 
-- `rdp_worker_protocol.mjs`: length-prefixed frames on a unix socket, strict control vocabulary, no credential field.
+- `rdp_worker_protocol.mjs`: length-prefixed frames on a unix socket, strict control vocabulary and a dedicated credential frame.
 - `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup. The worker gets a socket path in argv and
   an empty environment. The executable's bytes are hashed before every spawn and must equal the pinned build digest (`BAD_BINARY` otherwise);
   the worker's own `hello` must then report the same digest.
@@ -12,15 +12,30 @@ TLS-based security, TLS with the pinned leaf certificate) and answers `status` `
   only, toolchain `1.94.1` from `rust-toolchain.toml`, dependencies fixed by `Cargo.lock`.
 
 Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
-Build record (2026-12-12, dev-atlas, toolchain 1.94.1, after the pre-authentication `connect`): sha256
-`914085ea37c486b7f6798b5626258443131d91bccd812fdf05baffbc4fe79589`. Checked against the real binary over a unix socket with the Node codec
-(name, closed port, non-RDP server, status). The earlier reproducible-build check (same digest from a clean copy) has not been repeated for this build.
+Build record (2026-12-13, dev-atlas, toolchain 1.94.1, after C38 secret frame): sha256
+`2156a55da83a9720277a066f15042f8531ddbc755f958089c8c28e7114c9f25c`. Checked with `cargo test --locked --offline` (21 tests) and the Node suite
+(123 tests). The reproducible-build check (same digest from a clean copy) has not been repeated for this build.
 The worker requires an IP literal (`ADDRESS_REQUIRED`), rejects a non-TLS negotiation (`PROTOCOL_REJECTED`), and requires the configured
 leaf certificate SHA-256 (`CERTIFICATE_MISMATCH` on TLS or pin failure). TCP failures report `CONNECT_FAILED`, and each network step
 has a 10-second timeout (`CONNECT_TIMEOUT`). The Rust loopback tests use OpenSSL to generate a disposable certificate and exercise
 X.224 and TLS with matching and mismatching pins, a standard RDP confirm, and a silent peer.
 
-Node tests: `npm test` in this directory. Worker fixtures listen on Unix sockets under a temporary directory.
+Node tests: `npm test` in this directory. Worker fixtures use Unix sockets under a temporary directory or an in-memory transport.
+
+## Credentials
+
+Human entry supplies one supervisor-to-worker `SECRET` frame (kind 3) after the worker reports `auth_required`.
+The UTF-8 JSON object has exactly three string fields. Byte limits are 1–256 for `username`, 1–512 for
+`password` and 0–255 for `domain`. The entire frame, including the length prefix and kind, is limited to
+2,048 bytes. Control characters, including NUL, are rejected. A new attempt needs a new connection and
+fresh human entry. Temporary Node and worker buffers are wiped, and credentials stay out of logs, events,
+snapshots, errors, argv, environment and disk. Node form strings cannot be erased from memory.
+
+Worker states are `idle`, `auth_required`, `authenticating`, `active` and `disconnected`. Worker error codes are
+`BAD_FRAME`, `BAD_CONTROL`, `NOT_IMPLEMENTED`, `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`,
+`PROTOCOL_REJECTED`, `CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `AUTH_REQUIRED`, `ACCOUNT_RESTRICTED`,
+`SESSION_LIMIT`, `DISCONNECTED_BY_SERVER`, `CANCELLED` and `NOT_AUTHENTICATING`. C38's Rust worker
+answers a valid secret with `authenticating` followed by `NOT_IMPLEMENTED`.
 
 ## Input, resize and capture wire messages (C3)
 

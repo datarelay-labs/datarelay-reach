@@ -1,15 +1,16 @@
 import {isIP} from "node:net";
+import replies from "./rdp_reply_vocabulary.json" with {type: "json"};
 
 export const VERSION = 1;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_CONTROL_BYTES = 4096;
 const CONTROL = 1;
 const BINARY = 2;
-// Pre-authentication failures are fixed words; the worker never echoes an address, name or certificate.
-const ERROR_CODES = new Set(["BAD_FRAME", "BAD_CONTROL", "NOT_IMPLEMENTED", "ADDRESS_REQUIRED", "CONNECT_FAILED",
-  "CONNECT_TIMEOUT", "PROTOCOL_REJECTED", "CERTIFICATE_MISMATCH"]);
-// auth_required: the pinned endpoint answered TLS; nothing secret has been sent and no session exists yet.
-const STATES = new Set(["idle", "auth_required"]);
+export const SECRET = 3;
+export const MAX_SECRET_BYTES = 2048;
+const SECRET_FIELDS = [["username", 1, 256], ["password", 1, 512], ["domain", 0, 255]];
+const ERROR_CODES = new Set(replies.errorCodes);
+const STATES = new Set(replies.states);
 const BUTTON_ACTIONS = new Set(["down", "up", "click", "double_click"]);
 const BUTTONS = new Set(["left", "right", "middle"]);
 const KEY_ACTIONS = new Set(["press", "down", "up"]);
@@ -137,6 +138,52 @@ export function encodeControl(value) {
   return encode(CONTROL, Buffer.from(JSON.stringify(validateControl(value))));
 }
 
+export function wipe(buffer) {
+  buffer.fill(0);
+}
+
+export function encodeSecret(value) {
+  const fields = [];
+  let frame;
+  try {
+    if (Object.getPrototypeOf(value) !== Object.prototype || Reflect.ownKeys(value).length !== SECRET_FIELDS.length) {
+      fail("BAD_SECRET");
+    }
+    let size = 6; // length, kind and closing brace
+    for (const [name, min, max] of SECRET_FIELDS) {
+      const text = Object.getOwnPropertyDescriptor(value, name)?.value;
+      if (typeof text !== "string" || text.length > max || /[\p{Cc}\p{Cs}]/u.test(text)) fail("BAD_SECRET");
+      const bytes = Buffer.from(text, "utf8");
+      fields.push(bytes);
+      if (bytes.length < min || bytes.length > max) fail("BAD_SECRET");
+      size += name.length + 6 + bytes.length; // opening brace/comma, quoted key and quoted value
+      for (const byte of bytes) {
+        if (byte === 34 || byte === 92) size++;
+      }
+    }
+    if (size > MAX_SECRET_BYTES) fail("BAD_SECRET");
+    frame = Buffer.alloc(size);
+    frame.writeUInt32BE(size - 4);
+    frame[4] = SECRET;
+    let offset = 5;
+    for (const [index, [name]] of SECRET_FIELDS.entries()) {
+      offset += frame.write(`${index === 0 ? "{" : ","}"${name}":"`, offset, "ascii");
+      for (const byte of fields[index]) {
+        if (byte === 34 || byte === 92) frame[offset++] = 92;
+        frame[offset++] = byte;
+      }
+      frame[offset++] = 34;
+    }
+    frame[offset] = 125;
+    return frame;
+  } catch {
+    if (frame) wipe(frame);
+    fail("BAD_SECRET");
+  } finally {
+    for (const bytes of fields) wipe(bytes);
+  }
+}
+
 export function encodeBinary(value) {
   if (!Buffer.isBuffer(value) || !value.length || value.length >= MAX_FRAME_BYTES) fail("FRAME_SIZE");
   return encode(BINARY, value);
@@ -179,6 +226,7 @@ export function createDecoder(onFrame) {
             offset += count;
             if (headerBytes < 4) continue;
             const size = header.readUInt32BE();
+            if (headerBytes === header.length && header[4] === SECRET) fail("BAD_KIND");
             if (size < 2) fail("FRAME_SIZE");
             if (pendingFrame) {
               if (size !== pendingFrame.bytes + 1) fail("BAD_FRAME");
