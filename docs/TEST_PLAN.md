@@ -188,6 +188,18 @@ Findings (stated as measured):
 - The 10-member interactive observe p95 of 7.4 to 8.4 s on the dense fixture is the same on both backends: it is the cost of the in-page projection and Chromium, which is A2's subject, not a Node scheduling effect.
 - Consequence for ARCH decisions: the per-member worker is justified by isolation (crash, memory, per-member limits) and a lighter Core, not by an event-loop throughput gain at ten members on this workload.
 
+#### C55 worker capacity (A1-3)
+
+POC-WORKER-CAPACITY-001 (`poc/worker-host/{capacity,usage,worker_admission,worker_backend}.test.mjs`, 20 tests, no poc/mcp dependency):
+
+| ID | Check | Evidence |
+|---|---|---|
+| WCAP-01 | Worker count, one worker per member, free memory, service-cgroup memory, descriptors and /dev/shm each refuse with their own reason and retry guidance; limits are inclusive exactly at the stated edge | capacity.test.mjs |
+| WCAP-02 | Unreadable, empty, negative or non-finite usage refuses (`usage_unavailable`) and never leaks the source error text | capacity.test.mjs, usage.test.mjs |
+| WCAP-03 | A place is returned once on clean disconnect or dispose, kept on unclean disconnect or incomplete cleanup, and a failed open returns it | worker_admission.test.mjs |
+| WCAP-04 | Invalid capacity settings fail at construction; no worker members builds nothing and reads no capacity setting | worker_backend.test.mjs |
+| WCAP-05 (pending) | Real-host admission: with `ISOC_BROWSER_WORKER_MAX=2`, a third member's public open is refused with `WORKER_CAPACITY` while two members keep working, and a freed place is reusable | dev-atlas run after deploy |
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.

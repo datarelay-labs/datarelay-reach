@@ -371,6 +371,28 @@ scenarios:
       - WORKER_REAL_BROWSER=1 exercises Chromium parity, worker loss, cleanup and Core event-loop delay
     release_gate: false
 
+  - id: POC-WORKER-CAPACITY-001
+    cost: cheap
+    estimated_seconds: 3
+    timeout_seconds: 60
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker capacity allocator, usage snapshot and backend construction
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/capacity.test.mjs poc/worker-host/usage.test.mjs poc/worker-host/worker_admission.test.mjs poc/worker-host/worker_backend.test.mjs
+    invariants:
+      - Worker count, memory, descriptor and tmpfs bounds each refuse with their own reason and retry guidance, and an unreadable snapshot refuses
+      - A worker keeps its allocator place until its binding is confirmed gone (clean disconnect or dispose), released exactly once
+      - Invalid capacity settings fail at backend construction, and the default without worker members builds nothing and ignores them
+    release_gate: false
+
   - id: POC-WORKER-BENCH-001
     cost: cheap
     estimated_seconds: 3

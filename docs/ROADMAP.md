@@ -270,6 +270,7 @@ Basis: the independent audits ChatGPT [7671540462](https://github.com/datarelay-
 | C51 | 2026-12-13 | A1-2 step 1 maps the [Browser Worker boundary](BROWSER_WORKER_BOUNDARY.md), its security constraints and the first public-context slice. | Source-only inventory drift check. Process integration and fault injection remain NOT RUN. |
 | C52 | 2026-12-14 | A1-2b adds the opt-in per-member public Browser Worker for open, navigate, observe and two-phase close. Core retains destination decisions and registered-origin routing. | Fake stdio worker regression in POC-WORKER-HOST-001. Chromium parity, crash cleanup and Core p99 are pending host verification. |
 | C53 | 2026-12-14 | A1-2 benchmarks the same generic public navigate and observe workload in-process and with one worker per member at 1, 5 and 10 members. | POC-WORKER-BENCH-001 covers reporting, gates and fake-worker execution. Chromium measurements and gate outcomes are pending host verification. |
+| C55 | 2026-12-14 | A1-3 (worker capacity) puts every public Browser Worker behind one allocator: worker count, one worker per member, free memory, service-cgroup memory, descriptors and /dev/shm use, each with its own refusal reason and retry guidance. A worker keeps its place until its binding is confirmed gone. | POC-WORKER-CAPACITY-001 (20 tests, runs without poc/mcp dependencies). Real-host admission under load is pending verification on dev-atlas. |
 
 After A5: M-NATIVE, M-API-DISCOVERY and M-ADAPTIVE-ACCESS in their existing order; the existing Native API contract is preserved throughout.
 
