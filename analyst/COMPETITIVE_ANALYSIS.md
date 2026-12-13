@@ -1,0 +1,12 @@
+# Competitive investigation review v0.1
+Public documentation review, not hands-on comparison or measured accuracy.
+| Product | Documented method | Design adoption / limitation |
+|---|---|---|
+| Microsoft Defender XDR + Security Copilot | [Attack Investigation Agent](https://learn.microsoft.com/en-us/security/agentic-security/attack-investigation-agent), [incident report](https://learn.microsoft.com/microsoft-365/security/defender/security-copilot-m365d-create-incident-report) | Story, evidence, entities, timeline, recommendations; separate actions taken; AI output still review |
+| CrowdStrike Charlotte AI | [product description](https://www.crowdstrike.com/en-us/platform/charlotte-ai/) | Triage and enrichment; internal decision thresholds/report schema not verified |
+| Cortex XSIAM | [Causality view](https://docs-cortex.paloaltonetworks.com/r/Cortex-XSIAM/Cortex-XSIAM-Documentation/Causality-view) | Trace event lineage; distinguish causal edges from common entities |
+| Google SecOps | [alert investigation](https://docs.cloud.google.com/chronicle/docs/investigation/investigate-alert), [case summary](https://docs.cloud.google.com/chronicle/docs/soar/investigate/working-with-cases/using-the-gemini-case-summary-widget) | Entity graph, AI triage, findings/actions; link raw connector evidence |
+| SentinelOne Purple AI | [vendor announcement](https://www.sentinelone.com/press/sentinelone-opens-purple-ai-agentic-investigation-to-all-customers-bringing-frontier-ai-directly-into-the-soc/) | Claimed evidence aggregation and timeline; no independent report or verdict threshold verification |
+| Splunk ES | [Mission Control](https://help.splunk.com/en/splunk-enterprise-security-8/user-guide/8.8/mission-control/overview-of-mission-control-in-splunk-enterprise-security) | Investigation timeline, finding details; retain query context |
+| Elastic Security | [Investigate events](https://www.elastic.co/docs/solutions/security/investigate), [Cases](https://www.elastic.co/docs/solutions/security/investigate/security-cases) | Cross-source timeline, process analysis, attached investigation queries; reproducibility |
+No vendor documentation reviewed establishes a universal attack-success threshold. Reach analyst uses direct observed outcome and independent corroboration rather than copying proprietary score. Next: technical demo/report review for Charlotte/Purple and additional agentic SOC products, compare actual fields, unknowns and analyst review.
