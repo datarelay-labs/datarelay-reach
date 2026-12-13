@@ -25,6 +25,10 @@ async function fixture(t){
    if(request.url==="/hang"){reached.resolve();return;}
    if(request.url==="/registered")return response.writeHead(302,{Location:registered}).end();
    if(request.url==="/denied")return response.writeHead(302,{Location:denied}).end();
+   if(request.url==="/actions"){
+     response.setHeader("Content-Type","text/html");
+     return response.end("<h1>Actions</h1><button id=press onclick=\"document.getElementById('out').textContent='clicked'\">Press me</button><p id=out>idle</p><div style=height:3000px>tall</div>");
+   }
    response.setHeader("Content-Type","text/html");
    if(request.url==="/protected")
      return response.end('<h1>Sign in</h1><form><input type="password" value="'+canary+'"><button>Continue</button></form>');
@@ -115,6 +119,51 @@ test("C52 real browser parity for Chromium navigation, safe projection and curre
    assert.equal(inproc.status,expected,JSON.stringify(inproc));
    assert.deepEqual(ipc,inproc);
  }
+ await remote.dispose();
+ await local.dispose();
+ await assertReaped(before,owned);
+});
+
+test("A1-2c a worker page answers the same actions as an in-process page",{skip,timeout:90000},async t=>{
+ const {config,url}=await fixture(t);
+ const before=await profiles();
+ const harness=worker(t,config);
+ const {openPlaywrightBinding}=await import("../browser/playwright_binding.mjs");
+ const local=await openPlaywrightBinding({...config,publicContext:true,generic:true});
+ t.after(()=>local.dispose());
+ const remote=await openWorkerBinding({...config,member:"fixture-a"},harness.supervisor);
+ t.after(()=>remote.dispose());
+ const owned=await liveBrowserRows([...await profiles()].filter(name=>!before.has(name)));
+ const names=["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"];
+ for(const name of names)assert.equal(typeof remote.ui[name],"function","the worker page offers "+name);
+ const button=view=>view.data.items.find(item=>item.role==="button"&&item.name==="Press me");
+ const run=async ui=>{
+   const results={};
+   results.navigate=await ui.navigate(navigate(url+"/actions"));
+   results.observe=await ui.observe({view:"interactive"});
+   const target=button(results.observe);
+   assert.ok(target,"the button is observed: "+JSON.stringify(results.observe).slice(0,300));
+   results.inspect=await ui.inspect_ref({revision:results.observe.data.revision,ref:target.ref});
+   results.act=await ui.act_ref({kind:"click",revision:results.observe.data.revision,ref:target.ref});
+   results.text=await ui.observe({view:"content"});
+   results.scroll=await ui.scroll({pixels:400});
+   results.snapshot=await ui.snapshot();
+   results.dialog=await ui.dialog({action:"status"});
+   results.invalid=await ui.scroll({pixels:0});
+   results.batch=await ui.batch({steps:[{op:"observe",args:{view:"compact"}}]});
+   return results;
+ };
+ const inproc=await run(local.ui),ipc=await run(remote.ui);
+ for(const key of Object.keys(inproc)){
+   assert.equal(ipc[key].status,inproc[key].status,key+": "+JSON.stringify(ipc[key]).slice(0,300));
+   assert.deepEqual(shape(ipc[key]),shape(inproc[key]),key);
+ }
+ assert.match(JSON.stringify(inproc.text),/clicked/u,"in-proc act: "+JSON.stringify(inproc.act).slice(0,400));assert.match(JSON.stringify(ipc.text),/clicked/u,"the click reached the worker page: "+JSON.stringify(ipc.act).slice(0,400));
+ assert.equal(ipc.invalid.status,"INVALID_INPUT");
+ const staleRef=await remote.ui.act_ref({kind:"click",revision:"00000000-0000-0000-0000-000000000000",ref:"00000000-0000-0000-0000-000000000000"});
+ assert.notEqual(staleRef.status,"OK");
+ const unknown=await remote.ui.capture?.({kind:"viewport"});
+ assert.ok(unknown===undefined||unknown.status!=="OK","a public worker page cannot capture");
  await remote.dispose();
  await local.dispose();
  await assertReaped(before,owned);

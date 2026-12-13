@@ -1,5 +1,8 @@
 import {BrowserWorkerSupervisor} from "./supervisor.mjs";
 
+// Must match the operations the worker accepts for a page (worker_main.mjs).
+const pageOperations=Object.freeze(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
+
 export function workerFailure({status,dispatched}){
  if(status==="BUSY"||status==="DRAINING")return {status:"BROWSER_BUSY"};
  return {status:"OUTCOME_UNKNOWN",data:{outcome_facts:{dispatched:dispatched===false?false:"unknown"}}};
@@ -41,10 +44,7 @@ export async function openWorkerBinding({member,signal,onClosed=()=>{},idleTtlMs
  function update(ids){
    if(!Array.isArray(ids))return;
    pages=new Map(ids.map(id=>[id,pages.get(id)??{
-     id,ui:Object.freeze({
-       navigate:(input,options)=>call("navigate",id,input,options),
-       observe:(input,options)=>call("observe",id,input,options)
-     })
+     id,ui:Object.freeze(Object.fromEntries(pageOperations.map(name=>[name,(input,options)=>call(name,id,input,options)])))
    }]));
  }
  supervisor.on("pages",update);

@@ -8,6 +8,9 @@ import {workerStdio} from "./stdio.mjs";
 import {publishResult,readResult} from "./result_spool.mjs";
 
 const {input,output}=workerStdio();
+// Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
+// has no artifact store, so those stay refused in process too (captureAllowed is false).
+const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
 let retired=false;
@@ -97,11 +100,13 @@ async function operation(name,args,signal){
    }
    if(args.phase==="dispose"){await dispose();return {status:"OK"};}
  }
- if(name!=="navigate"&&name!=="observe")return {status:"ROUTE_UNAVAILABLE"};
+ if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
  if(!binding||retired)return {status:"AUTH_REQUIRED"};
  const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
  if(!ui)return {status:"AUTH_REQUIRED"};
- return {body:await ui[name](args.input),pageIds:binding.listPages().map(({id})=>id)};
+ // snapshot takes null for "no parameters"; JSON drops an absent input.
+ const input=args.input===undefined&&name==="snapshot"?null:args.input;
+ return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
 }
 
 let lastDiagnostic=0n;
@@ -165,7 +170,7 @@ function receive(frame,release){
  }
  const controller=new AbortController();
  const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
-   browserCall:payload.operation==="navigate"||payload.operation==="observe"};
+   browserCall:pageOperations.has(payload.operation)};
  operations.set(id,item);
  function armDeadline(){
    item.timer=setTimeout(()=>{
