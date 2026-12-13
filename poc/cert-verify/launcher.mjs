@@ -96,6 +96,9 @@ export async function readRoster(path,options){
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
+const isolationCauses=["scan_deadline","scan_unsettled","rescan_unsettled","outside_invalid","tree_unproven","scan_error"];
+const isolationStages=["scan","rescan","dominance"];
+const isolationMainStates=["loading","interactive","complete","unresponsive","unknown"];
 // The asking MCP client as a short fixed-alphabet label; anything else is dropped.
 const clientLabel=value=>typeof value==="string"&&/^[a-z0-9._-]{1,32}$/.test(value)?value:undefined;
 const OAUTH_REFRESH_REASONS=["unknown_token","invalid_format","resource_mismatch","provider_closed","client_mismatch","grant_invalidated","replayed","replayed_after_restart",
@@ -134,6 +137,17 @@ export function diagnosticLogger(write){
    for(const key of ["leading_blank","trailing_blank"])
     if(typeof event[key]==="boolean")record[key]=event[key];
    if(["missing","extra","spaces","case","other"].includes(event.first_diff_kind))record.first_diff_kind=event.first_diff_kind;
+   write(JSON.stringify(record));
+   return;
+  }
+  if(event?.kind==="isolation_denied"){
+   // Why the sign-in-form check refused a read: fixed words for the cause and the stage and small counts, never page text.
+   const record={event:"isolation_denied"};
+   if(isolationCauses.includes(event.cause))record.cause=event.cause;
+   if(isolationStages.includes(event.stage))record.stage=event.stage;
+   if(isolationMainStates.includes(event.main))record.main=event.main;
+   for(const key of ["rounds","attempts","frames","ms"])
+    if(Number.isSafeInteger(event[key])&&event[key]>=0&&event[key]<=1_000_000)record[key]=event[key];
    write(JSON.stringify(record));
    return;
   }

@@ -1,5 +1,5 @@
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
@@ -239,6 +239,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     recordBrowserDiagnostic(page,event);
     try{onDiagnostic?.(event);}catch{}
   };
+  setIsolationReporter(page,diagnostic);
   const networkTracker=createOutcomeTracker(page,{mainDocumentResponse,onDiagnostic:diagnostic});
   const tracker=typeof page.on==="function"?networkTracker:null;
   const pageClosed=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});

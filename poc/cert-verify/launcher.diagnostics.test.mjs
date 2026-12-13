@@ -25,3 +25,16 @@ for(const [kind,shape] of Object.entries(shapes)){
   assert.deepEqual(entries,[]);
  });
 }
+
+test("journal allowlists isolation_denied to fixed cause and stage words and small counts",()=>{
+ const entries=[];
+ const log=diagnosticLogger(line=>entries.push(JSON.parse(line)));
+ const shape={cause:"scan_deadline",stage:"rescan",main:"loading",rounds:2,attempts:5,frames:3,ms:8001};
+ log({kind:"isolation_denied",...shape,url:"private",text:"private",message:"private"});
+ assert.deepEqual(entries.shift(),{event:"isolation_denied",...shape});
+ log({kind:"isolation_denied",...shape,cause:"private text",stage:"elsewhere",main:"<script>"});
+ assert.deepEqual(entries.shift(),{event:"isolation_denied",rounds:2,attempts:5,frames:3,ms:8001});
+ log({kind:"isolation_denied",cause:"scan_error",stage:"scan",rounds:"2",attempts:1.5,frames:-1,ms:Number.NaN});
+ assert.deepEqual(entries.shift(),{event:"isolation_denied",cause:"scan_error",stage:"scan"});
+ assert.deepEqual(entries,[]);
+});

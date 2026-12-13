@@ -12,6 +12,38 @@ export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
 
+// Which check ended a refused scan. The refusal itself is unchanged; the reporter receives one content-free event
+// (a cause word, the stage the scan was in and a few counts) so a refusal can be explained from the journal.
+const reporters=new WeakMap();
+export function setIsolationReporter(page,report){
+ if(page&&typeof page==="object"&&typeof report==="function")reporters.set(page,report);
+}
+// What state the main document is in when a scan ran out of time: still loading, parsed, or not answering at all.
+const READY_STATES=["loading","interactive","complete"];
+async function mainDocumentState(page){
+ let timer;
+ try{
+   const main=page.mainFrame?.()??page;
+   if(typeof main.evaluate!=="function")return "unknown";
+   const state=await Promise.race([main.evaluate(()=>document.readyState),
+     new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("unresponsive")),250);})]);
+   return READY_STATES.includes(state)?state:"unknown";
+ }catch{return "unresponsive";}finally{clearTimeout(timer);}
+}
+function deny(page,trace,cause,main){
+ if(!trace.reported){
+   trace.reported=true;
+   const report=reporters.get(page);
+   if(report){
+     let frames=0;
+     try{frames=page.frames?.().length??1;}catch{/* a closing page has no frames to count */}
+     try{report({kind:"isolation_denied",cause,stage:trace.stage,...(main===undefined?{}:{main}),rounds:trace.rounds,attempts:trace.attempts,frames,
+       ms:Math.max(0,Math.round(performance.now()-trace.started))});}catch{/* a diagnostic never changes the answer */}
+   }
+ }
+ return {denial:isolationUnavailable()};
+}
+
 function outsideControls(fields,selector){
  const credentials=new Set(fields);
  const forms=new Set(fields.map(field=>field.form).filter(Boolean));
@@ -128,10 +160,11 @@ function scanMatches(page,main,entries){
    });
 }
 
-async function scanUniversal(page,main,deadline){
+async function scanUniversal(page,main,deadline,trace={}){
  const cache=new Map(),stalled=new Map(),loose=new Map();
  let mainWaits=0,mainReplaced=false;
  for(let attempt=0;attempt<12&&performance.now()<deadline;attempt++){
+   trace.attempts=(trace.attempts??0)+1;
    const topology=enumerate(page,main);
    for(const frame of cache.keys())if(!topology.has(frame))cache.delete(frame);
    const pending=[...topology.values()].filter(({frame,children,version})=>{
@@ -197,21 +230,24 @@ async function scanUniversal(page,main,deadline){
 }
 
 export async function protectedBrowserView(page,options={}){
- const deadline=performance.now()+8000;
+ const {budgetMs=8000}=options;
+ const trace={stage:"scan",rounds:0,attempts:0,started:performance.now(),reported:false};
+ const deadline=trace.started+budgetMs;
  let timer;
  try{
-   return await Promise.race([scanProtectedView(page,options,deadline),new Promise(resolve=>{
-     timer=setTimeout(()=>resolve({denial:isolationUnavailable()}),8000);
+   return await Promise.race([scanProtectedView(page,options,deadline,trace),new Promise(resolve=>{
+     timer=setTimeout(()=>{mainDocumentState(page).then(state=>resolve(deny(page,trace,"scan_deadline",state)));},budgetMs);
    })]);
  }finally{clearTimeout(timer);}
 }
 
-async function scanProtectedView(page,options,deadline){
+async function scanProtectedView(page,options,deadline,trace){
  const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
  try{
    const main=page.mainFrame?.()??page;
-   const scanned=await scanUniversal(page,main,deadline);
-   if(!scanned)return {denial:isolationUnavailable()};
+   trace.stage="scan";
+   const scanned=await scanUniversal(page,main,deadline,trace);
+   if(!scanned)return deny(page,trace,"scan_unsettled");
    let {entries,omitted}=scanned;
    let count=entries.reduce((total,entry)=>total+entry.count,0);
    let [top]=entries;
@@ -222,13 +258,16 @@ async function scanProtectedView(page,options,deadline){
      // Frames can change while the dominance check runs. Rescan (unchanged
      // frames keep their proof) until the final tree matches or the bound is hit.
      for(let round=0;round<6&&performance.now()<deadline;round++){
+       trace.rounds=round+1;
        if(round){
-         const again=await scanUniversal(page,main,deadline);
-         if(!again)return {denial:isolationUnavailable()};
+         trace.stage="rescan";
+         const again=await scanUniversal(page,main,deadline,trace);
+         if(!again)return deny(page,trace,"rescan_unsettled");
          ({entries,omitted}=again);
          count=entries.reduce((total,entry)=>total+entry.count,0);
          [top]=entries;
        }
+       trace.stage="dominance";
        try{
          outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
            await top.locator.evaluateAll(outsideControls,credentialFields):0;
@@ -243,14 +282,14 @@ async function scanProtectedView(page,options,deadline){
          }
          throw error;
        }
-       if((top.count&&!top.locator.evaluateAll)||!Number.isSafeInteger(outside)||outside<0)return {denial:isolationUnavailable()};
+       if((top.count&&!top.locator.evaluateAll)||!Number.isSafeInteger(outside)||outside<0)return deny(page,trace,"outside_invalid");
        if(omitted||scanMatches(page,main,entries)){proven=true;break;}
      }
-     if(!proven||performance.now()>=deadline)return {denial:isolationUnavailable()};
+     if(!proven||performance.now()>=deadline)return deny(page,trace,"tree_unproven");
      onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
      loginPage=status===401||top.count>0&&outside<=loginDominanceK;
    }
    const result={entries,count,loginPage,omitted};
    return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;
- }catch{return {denial:isolationUnavailable()};}
+ }catch{return deny(page,trace,"scan_error");}
 }
