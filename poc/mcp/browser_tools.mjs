@@ -78,9 +78,9 @@ export const witnesses={type:"array",minItems:1,maxItems:3,items:{
  },["role","name"]),
  if:{properties:{role:{const:"tab"}}},else:{properties:{selected:false}}
 }};
-const expect={...model({witnesses:{...witnesses,maxItems:4},target,path:pagePath},["witnesses"]),
+const expect={...model({witnesses:{...witnesses,maxItems:4},target,path:pagePath,wait_ms:{type:"integer",minimum:100,maximum:3000}},["witnesses"]),
  not:{required:["target","path"]}};
-const expectDescription=" Optional expect lists up to four new visible witnesses and may scope them by path or target. A match can end settle with expected_result. Missing witnesses are listed in outcome_facts without changing the action's verification rules.";
+const expectDescription=" Optional expect lists up to four new visible witnesses and may scope them by path or target. A match can end settle with expected_result. Missing witnesses are listed in outcome_facts without changing the action's verification rules. Set wait_ms for a delayed result (data load or debounced update), since otherwise the call ends at the usual quiet point and lists any missing witnesses.";
 const actSchema={
  ...model({...reference,expect,kind:choice(...universalRefActions),text:{type:"string",maxLength:refTypeMaxLength},
    ...pressProperties,target_ref:observeToken,value:{type:"number",minimum:-Number.MAX_VALUE,maximum:Number.MAX_VALUE},

@@ -4,6 +4,7 @@ import {createServer} from "node:http";
 import test from "node:test";
 import {chromium} from "playwright";
 import {createOutcomeTracker} from "./outcome_tracker.mjs";
+import {createCallTiming,finishCallTiming,measurePhase,runCallTiming,timedStep} from "../mcp/call_timing.mjs";
 
 const html=`<!doctype html><meta charset=utf-8><title>t</title><body>
 <button id=route>route</button><button id=hash>hash</button><button id=nav>nav</button><button id=dom>dom</button>
@@ -692,4 +693,93 @@ test("C25 fake navigation accepts quiet probes when frames are unavailable",asyn
   assert.equal(result.outcome,"expected_result");
   assert.equal(result.facts.expected,true);
  }finally{tracker.dispose();}
+});
+
+for(const destination of [false,true]){
+ for(const [label,waitMs,maxMs,delay,expected,minElapsed,maxElapsed] of [
+  ["usual quiet exit",undefined,320,140,false,0,100],
+  ["late witness",260,320,140,true,130,235],
+  ["dispatch-relative expiry",170,320,null,false,155,205],
+  ["shorter overall deadline",260,55,null,false,75,165]
+ ]){
+  test("C35 fake "+label+" (destination="+destination+")",async()=>{
+   const {tracker,expect,heading,render,quiet}=expectedFixture();
+   const mark=await tracker.begin(waitMs===undefined?expect:{...expect,wait_ms:waitMs});
+   const started=performance.now();
+   quiet();
+   const renderTimer=delay===null?null:setTimeout(render,delay);
+   try{
+    if(delay===null)await new Promise(resolve=>setTimeout(resolve,45));
+    const facts=destination?
+     (await tracker.settleDestination(mark,{matches:()=>true,maxMs,dispatchMs:0,waitForReady:true})).facts:
+     await tracker.settle(mark,{quietMs:20,maxMs});
+    const elapsed=performance.now()-started;
+    assert.equal(facts.expected,expected);
+    assert.deepEqual(facts.unmet_witnesses,expected?undefined:[heading]);
+    assert.equal(Object.hasOwn(facts,"wait_ms"),false);
+    assert.ok(elapsed>=minElapsed&&elapsed<maxElapsed,elapsed);
+   }finally{clearTimeout(renderTimer);tracker.dispose();}
+  });
+ }
+}
+
+for(const [cause,{request=false,requestQuiet=false,images=false,idle=1000,quietMs,expect=false}] of [
+ ["settle_requests",{request:true,requestQuiet:true,images:true,idle:0}],
+ ["settle_request_quiet",{requestQuiet:true,idle:0}],
+ ["settle_content",{images:true,idle:0}],
+ ["settle_deferred",{idle:0}],
+ ["settle_quiet",{idle:0,quietMs:100}],
+ ["settle_witness",{quietMs:0,expect:true}]
+]){
+ test("C35 attributes the settle interval to "+cause,async()=>{
+  const page=new EventEmitter();
+  const activity={origin:1,count:0,idle,loading:false,domLoaded:true};
+  page.url=()=>"https://fixture.invalid/";
+  page.evaluate=async code=>{
+   if(!code.includes("requestAnimationFrame"))return activity;
+   await new Promise(resolve=>setTimeout(resolve,5));
+   return {...activity,surface:{stable:true,framesAvailable:true,images}};
+  };
+  const tracker=createOutcomeTracker(page);
+  try{
+   const mark=await tracker.begin(expect?{
+    witnesses:[{role:"heading",name:"Result"}],wait_ms:100,
+    measure:async()=>[{absent:true,ready:false}],
+    inScope:()=>true
+   }:undefined);
+   if(request)page.emit("request",{resourceType:()=>"fetch"});
+   const call=createCallTiming();
+   const step=await runCallTiming(call,()=>timedStep(()=>measurePhase("page_settle",
+    ()=>tracker.settle(mark,{maxMs:45,quietMs,requestQuiet}))));
+   const phases=finishCallTiming(call).phase_ms;
+   const causes=Object.entries(phases).filter(([name])=>name.startsWith("settle_"));
+   assert.ok(phases[cause]>phases.page_settle/2,JSON.stringify(phases));
+   assert.ok(causes.reduce((sum,[,ms])=>sum+ms,0)<=phases.page_settle,JSON.stringify(phases));
+   assert.deepEqual(Object.keys(step.phase_ms),["browser_dispatch","page_settle"]);
+  }finally{tracker.dispose();}
+ });
+}
+
+test("C35 destination wait attributes request and witness intervals without overlap",async()=>{
+ const {tracker,expect,quiet,page,render}=expectedFixture();
+ const mark=await tracker.begin({...expect,wait_ms:300});
+ const request={resourceType:()=>"fetch"};
+ page.emit("request",request);
+ const timer=setTimeout(()=>{
+  page.emit("requestfinished",request);
+  quiet();
+ },30);
+ const renderTimer=setTimeout(render,150);
+ try{
+  quiet();
+  const call=createCallTiming();
+  const {facts}=await runCallTiming(call,()=>measurePhase("page_settle",()=>tracker.settleDestination(mark,{
+   matches:()=>true,maxMs:300,dispatchMs:0,waitForReady:true
+  })));
+  assert.equal(facts.expected,true);
+  const phases=finishCallTiming(call).phase_ms;
+  assert.ok(phases.settle_requests>0&&phases.settle_witness>0,JSON.stringify(phases));
+  const total=Object.entries(phases).filter(([name])=>name.startsWith("settle_")).reduce((sum,[,ms])=>sum+ms,0);
+  assert.ok(total<=phases.page_settle,JSON.stringify(phases));
+ }finally{clearTimeout(timer);clearTimeout(renderTimer);tracker.dispose();}
 });

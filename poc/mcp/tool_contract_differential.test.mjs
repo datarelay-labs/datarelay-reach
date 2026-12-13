@@ -222,11 +222,39 @@ function resultExpectationExamples(operation, schema) {
     {witnesses: [{role: "tab", name: "Report", selected: true}], target: {surface: "page", url: origin + "/"}},
     {witnesses: Array(4).fill(heading)},
     {witnesses: Array(5).fill(heading)},
+    ...[99, 100, 3000, 3001, 100.5, "100", null].map(wait_ms => ({witnesses: [heading], wait_ms})),
+    {witnesses: [heading], wait_ms: 100, extra: true},
     {witnesses: [heading], extra: true},
     {witnesses: [heading], path: "/result", target: {surface: "page"}},
     {witnesses: [{...heading, selected: true}]}
   ].map(expect => ({...input, expect}));
 }
+
+test("C35 schema and runtime validate the optional result wait in direct calls and batch steps", async () => {
+  const ui = createBrowserNavigation({url: () => origin + "/"}, origin,
+    async () => ({authenticated: false}), {effectGate: createEffectGate()});
+  const ajv = new AjvJsonSchemaValidator();
+  const batch = browserTools.find(tool => tool.operation === "batch").inputSchema;
+  const branches = batch.properties.steps.items.oneOf;
+  const cases = browserTools.filter(tool => ["navigate", "act_ref", "act_point"].includes(tool.operation))
+    .map(({operation, inputSchema}) => ({operation, inputSchema, args: inputSchema}));
+  for (const {properties: {op, args}} of branches) {
+    if (args.properties.expect) cases.push({operation: op.enum[0], inputSchema: batch, args});
+  }
+  for (const {operation, inputSchema, args} of cases) {
+    const validate = ajv.getValidator(inputSchema);
+    for (const input of resultExpectationExamples(operation, args)) {
+      if (!Object.hasOwn(input.expect, "wait_ms")) continue;
+      const {wait_ms} = input.expect;
+      const valid = Number.isInteger(wait_ms) && wait_ms >= 100 && wait_ms <= 3000 && !Object.hasOwn(input.expect, "extra");
+      const wrapped = inputSchema === batch ? {steps: [{op: operation, args: input}]} : input;
+      const label = operation + " " + JSON.stringify(wrapped);
+      assert.equal((await ui[inputSchema === batch ? "batch" : operation](wrapped)).status,
+        valid ? "AUTH_REQUIRED" : "INVALID_INPUT", label);
+      assert.equal(validate(wrapped).valid, valid, label);
+    }
+  }
+});
 
 function examples(operation, schema) {
   if (operation !== "batch") {
@@ -472,6 +500,17 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
+  const resultExpectationDigests = {
+    browser_act_ref: "33000c3164",
+    browser_act_point: "3cc46dabc6",
+    browser_navigate: "e42376b93e",
+    browser_batch: "285abd0df4"
+  };
+  for (const {toolDigests} of Object.values(states)) {
+    assert.deepEqual(Object.fromEntries(toolDigests
+      .filter(({name}) => Object.hasOwn(resultExpectationDigests, name))
+      .map(({name, digest}) => [name, digest])), resultExpectationDigests);
+  }
   const stable = Object.values(states);
   for (const state of stable.slice(1, 4)) assert.deepEqual(state, stable[0]);
   assert.deepEqual(stable[5], stable[4]);

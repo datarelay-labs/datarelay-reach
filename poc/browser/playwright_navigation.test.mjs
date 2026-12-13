@@ -4,6 +4,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {browserDiagnosticsFor} from "./playwright_semantics.mjs";
 import {createBrowserNavigation as createNavigation,originalDownloadTarget} from "./playwright_navigation.mjs";
+import {createCallTiming,finishCallTiming,runCallTiming} from "../mcp/call_timing.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {browserOutcomeReason} from "../mcp/browser_outcome_reason.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
@@ -1947,4 +1948,21 @@ test("C33 rich fill compares structural lines and retains exact DOM-text checks"
  assert.equal(rewritten.status,"OUTCOME_UNVERIFIED",JSON.stringify(rewritten));
  assert.equal(rewritten.data.outcome_facts.value_confirmed,false);
  assert.equal(fills,4);
+});
+
+test("C35 ready attributes time waiting for a busy region only in the journal",async()=>{
+ const found={count:async()=>1},origin="https://fixture.invalid";
+ const page={url:()=>origin+"/",getByRole:()=>({filter:()=>({...found,and:()=>found})}),
+  locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
+   {evaluateAll:async()=>[{role:"region",name:"Data"}]}:{})})};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+ const call=createCallTiming();
+ const result=await runCallTiming(call,()=>ui.ready({
+  target:{surface:"page"},witnesses:[{role:"heading",name:"Shell"}],wait_ms:25
+ }));
+ assert.equal(result.data.state,"PARTIAL");
+ assert.equal(result.phase_ms,undefined);
+ assert.equal(result.data.phase_ms,undefined);
+ const phases=finishCallTiming(call).phase_ms;
+ assert.ok(phases.settle_content>0&&phases.settle_content<=phases.ready_wait,JSON.stringify(phases));
 });

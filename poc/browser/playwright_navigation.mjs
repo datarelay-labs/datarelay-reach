@@ -1,4 +1,4 @@
-import {measurePhase,startPhase,timedStep} from "../mcp/call_timing.mjs";
+import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
@@ -175,8 +175,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   const navigationTarget=input=>publicContext?absoluteTarget(input):genericPath(input)??absoluteTarget(input);
   const isTarget=input=>!!navigationTarget(input)||pageTarget(input);
-  const validExpectation=expect=>exact(expect,["witnesses",...["target","path"].filter(key=>Object.hasOwn(expect??{},key))])&&
+  const validExpectation=expect=>exact(expect,["witnesses",...["target","path","wait_ms"].filter(key=>Object.hasOwn(expect??{},key))])&&
     validWitnesses(expect.witnesses,4)&&
+    (!Object.hasOwn(expect,"wait_ms")||Number.isInteger(expect.wait_ms)&&expect.wait_ms>=100&&expect.wait_ms<=3000)&&
     (!Object.hasOwn(expect,"target")||!Object.hasOwn(expect,"path")&&isTarget(expect.target))&&
     (!Object.hasOwn(expect,"path")||pageTarget({surface:"page",path:expect.path}));
   const withExpectation=validate=>input=>{
@@ -507,7 +508,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!expect)return tracker?.begin();
     const measure=witnessMeasure(expect.witnesses);
     const target=expect.target??{surface:"page",...(expect.path!==undefined?{path:expect.path}:{})};
-    return tracker?.begin({witnesses:expect.witnesses,measure,inScope:()=>targetIsCurrent(target,true,true)});
+    return tracker?.begin({witnesses:expect.witnesses,wait_ms:expect.wait_ms,measure,inScope:()=>targetIsCurrent(target,true,true)});
+  }
+  function startOutcomeDispatch(mark){
+    if(mark?.expect?.wait_ms!==undefined)mark.dispatchAt=performance.now();
   }
   const expectedDetail=facts=>facts.expected===true?{outcome_detail:"expected_result"}:{};
   const unobservedExpectation=expect=>expect?{expected:false,unmet_witnesses:expect.witnesses}:{};
@@ -527,9 +531,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const facts=await settleOutcome(mark,reservation);
     return {...result,data:{...result.data,...expectedDetail(facts),outcome_facts:{...result.data?.outcome_facts,...facts}}};
   }
-  async function settleOutcome(mark,reservation,options){
+  function outcomeBudget(limit,reservation,deadline,waitMs){
+    const until=waitMs===undefined?deadline:Math.min(deadline,reservation?.expires??Infinity);
+    return Math.max(0,Math.min(limit,until-performance.now()));
+  }
+  async function settleOutcome(mark,reservation,{deadline=Infinity,...options}={}){
     if(!tracker)return {};
-    return redactOutcome(await measurePhase("page_settle",()=>tracker.settle(mark,{maxMs:budget(3000,reservation),requestQuiet:true,...options})));
+    const maxMs=mark.expect?.wait_ms===undefined?budget(3000,reservation):
+      outcomeBudget(3000,reservation,deadline,mark.expect.wait_ms);
+    return redactOutcome(await measurePhase("page_settle",()=>tracker.settle(mark,{maxMs,requestQuiet:true,...options})));
   }
   function redactOutcome({dispatched,...facts}){
     const redaction={};
@@ -637,14 +647,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{return "unknown";}
     finally{await disposeHandles(after);}
   }
-  async function contextClick(frame,element,stillCurrent,actionTimeout,reservation,expect){
+  async function contextClick(frame,element,stillCurrent,actionTimeout,reservation,expect,deadline){
     const menus=visibleMenus(frame);
     const before=await menus.elementHandles();
     try{
       const mark=await beginOutcome(expect);
       if(!await stillCurrent())return null;
+      startOutcomeDispatch(mark);
       await element.click({button:"right",timeout:actionTimeout()});
-      const facts=await settleOutcome(mark,reservation);
+      const facts=await settleOutcome(mark,reservation,{deadline});
       facts.dispatched=true;
       facts.menu_or_dialog_appeared=await menuAppeared(frame,menus,before,facts.document_changed);
       return facts;
@@ -692,12 +703,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const mark=await beginOutcome(input.expect);
           const denied=await check(input,source)??(to?await check(to,destination):null);
           if(denied)return denied;
+          if(kind==="hover")startOutcomeDispatch(mark);
           await move(input);
           if(kind!=="hover"){
             // Moving can open a menu or displace the target before the first
             // button event. Check the point again with the pointer in place.
             const changed=await check(input,source)??(to?await check(to,destination):null);
             if(changed)return changed;
+            startOutcomeDispatch(mark);
             if(kind==="drag"){
               await press(undefined,async()=>{
                 for(let step=1;step<=8;step++){
@@ -715,7 +728,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               }
             }
           }
-          const facts={...await settleOutcome(mark,reservation),dispatched:true};
+          const facts={...await settleOutcome(mark,reservation,{deadline}),dispatched:true};
           if(kind==="contextclick")facts.menu_or_dialog_appeared=menus?
             await menuAppeared(frame,menus,before,facts.document_changed):"unknown";
           const after=scope();
@@ -858,6 +871,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!await sameCentre(source,from)||!await sameCentre(target,to))return {status:"CONTROL_NOT_READY"};
         if(!await current())return staleReference();
         if(expired())return {status:"DEADLINE_REACHED"};
+        startOutcomeDispatch(mark);
         try{
           await page.mouse.down();
           for(let i=1;i<=8;i++){
@@ -872,7 +886,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         dispatched=true;
         const allowExpected=signals=>signals.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
           mark.origin!==null&&signals.activity.origin!==mark.origin);
-        let facts={...await settleOutcome(mark,reservation,{allowExpected}),dispatched};
+        let facts={...await settleOutcome(mark,reservation,{allowExpected,deadline:pointerDeadline}),dispatched};
         const read=()=>watch.evaluate(state=>state.read()).catch(()=>null);
         let events=await read();
         const observedDocumentChange=()=>facts.document_changed&&page.evaluate(()=>performance.timeOrigin)
@@ -892,7 +906,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               await page.mouse.up();
               throw error;
             }
-            facts={...await settleOutcome(mark,reservation),dispatched};
+            facts={...await settleOutcome(mark,reservation,{deadline:pointerDeadline}),dispatched};
             documentChanged=await observedDocumentChange();
             events=await read();
           }
@@ -961,11 +975,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         mark=kind==="contextclick"?null:await beginOutcome(input.expect);
         if(input.expect&&mark&&!await stillCurrent())return staleReference();
         if(performance.now()>=deadline)return {status:"DEADLINE_REACHED"};
+        startOutcomeDispatch(mark);
         dispatchAttempted=true;
         if(kind==="click"||kind==="select")await element.click({timeout:remaining(),...(link?{noWaitAfter:true}:{})});
         else if(kind==="dblclick")await element.dblclick({timeout:actionTimeout()});
         else if(kind==="contextclick"){
-          contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation,input.expect);
+          contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation,input.expect,deadline);
           if(!contextFacts)return staleReference();
         }
         else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
@@ -983,12 +998,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         tracker?.dispatched(mark);
         let facts;
         if(link&&mark){
-          const settled=await measurePhase("page_settle",()=>tracker.settleDestination(mark,{maxMs:Math.max(0,deadline-performance.now()),
+          const settled=await measurePhase("page_settle",()=>tracker.settleDestination(mark,{
+            maxMs:outcomeBudget(Infinity,reservation,deadline,mark.expect?.wait_ms),
             dispatchMs:Date.now()-mark.startedAt,matches:url=>reachedAddress(url,link),rewritten:url=>rewrittenAddress(url,link)}));
           facts=redactOutcome(settled.facts);
           detail={outcome_detail:settled.outcome,phase_ms:settled.phase_ms};
         }else{
-          facts=contextFacts??await settleOutcome(mark,reservation);
+          facts=contextFacts??await settleOutcome(mark,reservation,{deadline});
           detail={outcome_detail:"dispatched"};
         }
         if(facts.page_closed||detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);
@@ -1177,8 +1193,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   const mark=await beginOutcome(input.expect);
                   if(input.expect&&!await stillCurrent())return staleReference();
                   if(input.expect&&reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-                  const response=await page.goto(destination.href,{waitUntil:"commit",timeout:actionTimeout()});
-                  const facts=await settleOutcome(mark,reservation);
+                  startOutcomeDispatch(mark);
+                  const timeoutMs=actionTimeout(),deadline=performance.now()+timeoutMs;
+                  const response=await page.goto(destination.href,{waitUntil:"commit",timeout:timeoutMs});
+                  const facts=await settleOutcome(mark,reservation,{deadline});
                   if(response!==null)return {status:"OUTCOME_UNVERIFIED"};
                   return {status:"OK",data:{...expectedDetail(facts),outcome_facts:facts}};
                 }catch{return {status:"OUTCOME_UNVERIFIED"};}
@@ -1244,6 +1262,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         recordNavigation();
       };
       page.on?.("framenavigated",documentChanged);
+      let trackCause;
 
       try{
         const mark=await tracker?.begin();
@@ -1262,6 +1281,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
         const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
         let results,regions,witnessesReady,reached,rendering,appData,pending;
+        trackCause=trackSettleCause();
         for(;;){
           if(page.isClosed?.())return pageClosed();
           const sampledNavigation=navigation;
@@ -1311,9 +1331,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
               // A replacement at the same requested address needs its own readiness and witness sample.
               if(sampledNavigation===navigation)break;
+              trackCause("settle_content");
               if(performance.now()>=until)return changed;
               continue;
             }
+            const needsRendering=requested!=="document";
+            const needsAppData=needsRendering&&requested!=="rendering";
+            const requestQuiet=needsRendering&&quietLeft>0&&signals?.readinessQuietFor<quietMs;
+            const contentPending=!documentReady||needsRendering&&
+              (!signals?.stable&&tracker||surface?.images||surface?.fonts||signals?.activity?.loading||
+               quietLeft===0&&!stable)||needsAppData&&(regions.length||surface?.indicator)||needsWitness&&regions.length;
+            trackCause(needsAppData&&signals?.requests?"settle_requests":requestQuiet?"settle_request_quiet":
+              contentPending?"settle_content":needsRendering&&quietLeft>0?"settle_quiet":"settle_witness");
             if(surface?.framesAvailable===false)await tracker.waitForProbe(signals.revision,remaining);
             else if(tracker&&!surface)await tracker.waitForChange(signals.revision,remaining);
             else if(!tracker)await new Promise(resolve=>setTimeout(resolve,remaining));
@@ -1322,9 +1351,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             if(!isDocumentReplacementError(error))throw error;
             // The context can disappear before Playwright reports the main frame navigation.
             recordNavigation();
+            trackCause("settle_content");
             if(leftTarget||performance.now()>=until)return changed;
           }
         }
+        trackCause();
         if(page.isClosed?.())return pageClosed();
         const confirmed=results.filter(result=>result.ready).length;
         const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
@@ -1347,6 +1378,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }
         return {status:"OK",data};
       }finally{
+        trackCause?.();
         page.off?.("framenavigated",documentChanged);
       }
     }),reservation);
@@ -1458,6 +1490,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const mark=await beginOutcome(expect);
       const deadline=(start??performance.now())+budget(15000,reservation);
       if(expect&&(performance.now()>=deadline||reservation&&performance.now()>=reservation.expires))return {status:"DEADLINE_REACHED"};
+      startOutcomeDispatch(mark);
       const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",
         timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)});
       tracker?.dispatched(mark);
@@ -1480,7 +1513,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const settled=tracker?await measurePhase("page_settle",()=>tracker.settleDestination(mark,{
         matches:matchDestination,rewritten:url=>!exactAddress&&rewrittenAddress(url,destination.href),waitForReady:true,
         dispatchMs:Date.now()-mark.startedAt,
-        maxMs:Math.max(0,Math.min(budget(3000,reservation),deadline-performance.now()))
+        maxMs:outcomeBudget(budget(3000,reservation),reservation,deadline,expect?.wait_ms)
       })):null;
       const outcomeFacts=settled?{outcome_facts:redactOutcome(settled.facts),
         outcome_detail:response&&response.status()>=400?"failed":settled.outcome,phase_ms:settled.phase_ms}:{};

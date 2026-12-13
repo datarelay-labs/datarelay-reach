@@ -430,3 +430,13 @@ test("C30 a RESTORE_UNAVAILABLE line carries only an open-failure cause word",as
    started.shutdown.dispose();
  }finally{await rm(paths.dir,{recursive:true,force:true});}
 });
+
+test("C35 timing journal keeps only allowlisted nonnegative integer durations",()=>{
+ const records=[],log=diagnosticLogger(line=>records.push(JSON.parse(line)));
+ const phases={page_settle:3000,ready_wait:100,settle_requests:1000,settle_request_quiet:400,
+  settle_content:500,settle_deferred:300,settle_quiet:200,settle_witness:100};
+ const event={kind:"mcp_call_timing",tool:"browser_act_point",status:"OK",
+  correlation_id:"12345678-1234-1234-1234-123456789abc"};
+ log({...event,phase_ms:{...phases,settle_unknown:100,dom_read:"private",capture_encode:-1,artifact_store:1.5}});
+ assert.deepEqual(records[0].phase_ms,phases);
+});

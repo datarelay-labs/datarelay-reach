@@ -812,3 +812,45 @@ test("C27 a failed download is not retried for a witness",async()=>{
   assert.equal(calls.length,1);
  },()=>({downloadBrowserOriginal:async target=>{calls.push(target);return {status:"FILE_TRANSFER_FAILED"};}}));
 });
+
+for(const [delay,waitMs] of [[700,2000],[1500,2400],[null,3000],[1500,null],[1500,undefined]]){
+ test("C35 click observes "+(delay??"no")+" ms result with "+(waitMs===null?"no expect":waitMs===undefined?"witnesses only":"expect.wait_ms="+waitMs),async()=>{
+  await withPage("/quiet",async({page,ui})=>{
+   await page.setContent(shell('<h1>Quiet</h1><button>Show result</button><p></p>',`
+    document.querySelector("button").onclick=()=>{
+     document.querySelector("p").textContent="Clicked";
+     const delay=${JSON.stringify(delay)};
+     if(delay!==null)window.resultTimer=setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);
+    };`));
+   const observed=await ui.observe({view:"interactive"});
+   const {result,facts}=await timed(ui,request(observed,item(observed,"Show result"),"click",
+    waitMs===null?{}:{expect:waitMs===undefined?c25Expect:{...c25Expect,wait_ms:waitMs}}));
+   assert.equal(result.status,"OK");
+   if(waitMs===null){
+    assert.equal(facts.expected,undefined);
+    assert.ok(facts.waited_ms>=700&&facts.waited_ms<1200,JSON.stringify(facts));
+   }else if(waitMs===undefined){
+    assert.equal(facts.expected,false);
+    assert.deepEqual(facts.unmet_witnesses,[c25Heading]);
+    assert.ok(facts.waited_ms>=700&&facts.waited_ms<1200,JSON.stringify(facts));
+    await page.evaluate(()=>{
+     clearTimeout(window.resultTimer);
+     document.querySelector("p").textContent="";
+    });
+    const fresh=await ui.observe({view:"interactive"});
+    const baseline=await timed(ui,request(fresh,item(fresh,"Show result"),"click"));
+    assert.equal(baseline.result.status,"OK");
+    assert.equal(baseline.facts.expected,undefined);
+    assert.ok(baseline.facts.waited_ms>=700&&baseline.facts.waited_ms<1200,JSON.stringify(baseline.facts));
+    assert.ok(Math.abs(facts.waited_ms-baseline.facts.waited_ms)<250,JSON.stringify(facts));
+   }else if(delay===null){
+    assert.equal(facts.expected,false);
+    assert.ok(facts.waited_ms>=2900&&facts.waited_ms<3400,JSON.stringify(facts));
+   }else{
+    assert.equal(facts.expected,true,JSON.stringify(facts));
+    assert.equal(result.data.outcome_detail,"expected_result");
+    assert.ok(facts.waited_ms>=delay&&facts.waited_ms<delay+450,JSON.stringify(facts));
+   }
+  });
+ });
+}
