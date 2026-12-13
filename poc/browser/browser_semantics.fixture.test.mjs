@@ -1608,3 +1608,78 @@ test("C33 fill verifies rendered rich text and ordinary values while detecting d
   }
  }finally{await browser.close();}
 });
+
+test("C37 fill confirms trailing empty blocks and preserves other rendered line differences",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await (await browser.newContext({serviceWorkers:"block"})).newPage();
+  const body=`<!doctype html><main>
+    <div aria-label="Editor" role="textbox" aria-multiline="true" contenteditable="true" style="white-space:pre-wrap;min-height:2em"></div>
+    </main><script>
+    ${richTextLines.toString()}
+    const editor=document.querySelector('[contenteditable]');
+    editor.addEventListener("input",()=>{
+      editor.querySelectorAll("[data-extra]").forEach(node=>node.remove());
+      const lines=richTextLines(editor).join("\\n").replaceAll("\u00a0"," ").split("\\n");
+      const {mode,count}=editor.dataset;
+      if(mode==="remove-interior"){const kept=lines.filter((line,index)=>line!==""||index===0||index===lines.length-1);lines.splice(0,lines.length,...kept);}
+      if(mode==="asked-trailing" && lines.at(-1)!=="")lines.push("");
+      const block=line=>{
+        const div=document.createElement("div");
+        if(line==="")div.append(document.createElement("br"));
+        else div.textContent=line.replaceAll(" ","\u00a0");
+        return div;
+      };
+      editor.replaceChildren(...lines.map(block));
+      // Force confirmation to use rendered lines, as DOM text includes editor metadata.
+      const metadata=document.createElement("span");
+      metadata.hidden=true;
+      metadata.dataset.extra="";
+      metadata.textContent="metadata";
+      editor.prepend(metadata);
+      if(mode==="visible"){const extra=block("extra");extra.dataset.extra="";editor.append(extra);}
+      if(mode==="leading"){const lead=block("");lead.dataset.extra="";editor.prepend(lead);}
+      for(let i=0;i<Number(count);i++){
+        const empty=block("");
+        if(i===1){
+          const container=document.createElement("div");
+          container.dataset.extra="";
+          container.append(empty);
+          editor.append(container);
+        }else{empty.dataset.extra="";editor.append(empty);}
+      }
+    });
+    </script>`;
+  await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html; charset=utf-8",body}));
+  await page.goto(origin+"/compose");
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  const editor=page.getByRole("textbox",{name:"Editor",exact:true});
+  for(const [mode,count,text,expectedLines,confirmed] of [
+   ["append",1,"Hello world",["Hello world",""],true],
+   ["append",2,"a\n\nb",["a","","b","",""],true],
+   ["append",3,"Two  spaces and a trailing space ",["Two  spaces and a trailing space ","","",""],true],
+   ["visible",1,"a",["a","extra",""],false],
+   ["leading",0,"a",["","a"],false],
+   ["remove-interior",0,"a\n\nb",["a","b"],false],
+   ["asked-trailing",1,"a\n",["a","",""],false]
+  ]){
+   await editor.evaluate((node,{mode,count})=>{
+    node.replaceChildren();
+    Object.assign(node.dataset,{mode,count});
+   },{mode,count});
+   const observation=await ui.observe({view:"interactive"});
+   const field=observation.data.items.find(item=>item.name==="Editor");
+   assert.ok(field,mode);
+   const result=await ui.act_ref({kind:"fill",revision:observation.data.revision,ref:field.ref,text});
+   const actualLines=await editor.evaluate(node=>richTextLines(node).map(line=>line.replaceAll("\u00a0"," ")));
+   assert.deepEqual(actualLines,expectedLines,mode);
+   if(confirmed){
+    assert.equal(result.status,"OK",mode);
+    assert.equal(result.data.outcome,"VALUE_CONFIRMED",mode);
+   }else{
+    assert.equal(result.status,"OUTCOME_UNVERIFIED",mode);
+    assert.deepEqual(result.data.outcome_facts,{dispatched:true,value_confirmed:false,field_kind:"rich_text",field_state:"changed"},mode);
+   }
+  }
+ }finally{await browser.close();}
+});

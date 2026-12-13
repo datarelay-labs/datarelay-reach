@@ -43,14 +43,20 @@ test("rich fill records exactly one structural diagnostic per mismatch and prese
  node.childNodes.push(element("SPAN",[text("hidden")],{},true),element("SPAN",[],{display:"none"}),
   element("SPAN",[],{visibility:"hidden"}));
  node.textContent="A Bhidden";
- const mismatch=await fill("A B");
+ assert.equal((await fill("A B")).data.outcome,"VALUE_CONFIRMED");
+ assert.deepEqual(events,[]);
+
+ const mismatch=await fill("A C");
  assert.equal(mismatch.status,"OUTCOME_UNVERIFIED");
  assert.deepEqual(mismatch.data.outcome_facts,{dispatched:true,value_confirmed:false,field_kind:"rich_text",field_state:"changed"});
  assert.deepEqual(events,[{kind:"fill_rich_mismatch",lines_read:2,lines_asked:1,leading_blank:false,trailing_blank:true,
   blank_lines_read:1,blank_lines_asked:0,hidden_nodes:3,zero_width:0,nbsp:0,text_content_length_delta:6,
-  lines_length_delta:1,first_diff_line:1,first_diff_kind:"extra",child_blocks:1,br_count:1}]);
+  lines_length_delta:1,first_diff_line:0,first_diff_kind:"other",child_blocks:1,br_count:1}]);
 
  const cases=[
+  ["A B\n\n","A B\n",{first_diff_kind:"extra",first_diff_line:2,blank_lines_read:2}],
+  ["A B\n","A B\n\n",{first_diff_kind:"missing",first_diff_line:2}],
+  ["A B\n\u00a0\n","A B",{first_diff_kind:"extra",first_diff_line:1,blank_lines_read:1,lines_length_delta:3}],
   ["A\u00a0B\u200b","A B",{first_diff_kind:"other",zero_width:1,nbsp:1,lines_length_delta:1}],
   ["AB","A B",{first_diff_kind:"spaces",zero_width:0,nbsp:0,lines_length_delta:-1}],
   ["a b","A B",{first_diff_kind:"case",zero_width:0,nbsp:0,lines_length_delta:0}],

@@ -1079,14 +1079,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               }
               const exactText=spaces(node.textContent)===spaces(expected);
               const readLines=lines(node);
-              const now=plain(readLines.join("\n")),wanted=plain(expected);
-              const blank=now.trim()==="";
+              const rendered=plain(readLines.join("\n")),wanted=plain(expected);
+              const now=wanted.endsWith("\n")?rendered:rendered.replace(/\n+$/u,"");
+              const blank=rendered.trim()==="";
               // Hidden-only text cannot confirm a visible fill.
               const match=now===wanted||exactText&&(!blank||wanted==="");
               const result={rich:true,match,state:match?"same":blank?"emptied":"changed"};
               if(match)return result;
               try{
-                const read=readLines.length?now.split("\n"):[],asked=wanted.split("\n");
+                const read=readLines.length?rendered.split("\n"):[],asked=wanted.split("\n");
                 let first=0;
                 while(first<read.length&&first<asked.length&&read[first]===asked[first])first++;
                 const actual=read[first],desired=asked[first];
@@ -1106,7 +1107,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   hidden_nodes:Math.min(99,hiddenNodes),zero_width:Math.min(99,(content.match(/[\u200B\u200C\u200D\u2060\uFEFF]/gu)??[]).length),
                   nbsp:Math.min(999,(content.match(/\u00A0/gu)??[]).length),
                   text_content_length_delta:clampDelta(plain(content).length-wanted.length),
-                  lines_length_delta:clampDelta(now.length-wanted.length),
+                  lines_length_delta:clampDelta(rendered.length-wanted.length),
                   first_diff_line:actual===undefined&&desired===undefined?-1:Math.min(999,first),first_diff_kind:kind,
                   child_blocks:Math.min(99,childBlocks),br_count:Math.min(99,node.querySelectorAll?.("br").length??0)
                 }};
