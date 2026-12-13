@@ -58,6 +58,10 @@ Acceptance: TEST_PLAN O-13. Automatic discovery is a later capability, not blank
 
 The public MCP tool catalog and schemas, the status vocabulary including the error contract (`error: {class, retry, next}`), the 66 existing Native API operations with their effect classes and authentication semantics, the OAuth and Native Login behaviour and the persisted state formats are frozen at A0 and change only additively, with differential tests. The internal split into a Rust Core and workers is invisible to MCP clients: the same endpoint, no client re-approval and no change to authentication or permission boundaries.
 
+Run `node poc/mcp/contract/update_snapshot.mjs` from the repository root after an intentional public contract change, review the profile and hash diffs, and run `node --test poc/mcp/contract_snapshot.test.mjs`. Description-only changes have their own hashes. Record the owner-visible decision and add differential coverage for a breaking change. The 66-operation Native baseline is shared with its existing freeze test.
+
+A0 runtime metrics use the deployment setting `runtime_metrics_interval_ms` (60,000 by default, zero to disable, otherwise an integer of at least 1,000). This is a startup setting. The journal emits the first sample after a full interval and tags capped process scans with `truncated: true`. Process-tree CPU deltas are a lower bound because processes need to be visible at both ends of the interval.
+
 ## User journey
 Connect once; browse public pages or select registered authenticated site. Batch-register expected apps and perform individual native authentication where needed. Use existing valid sessions, open/close active contexts as resources require, preserve registration and supported native profile state. Return context, result and original evidence to AI. AI authors the report.
 

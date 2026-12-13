@@ -8,7 +8,7 @@ import {startServiceLauncher,readRoster} from "./launcher.mjs";
 import {addMember,removeMember,listMembers} from "./members_cli.mjs";
 import {hashInvitation} from "../mcp/member_channel.mjs";
 
-const config={version:1,mode:"central",resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18547,maxSessions:10};
+const config={version:1,mode:"central",runtime_metrics_interval_ms:0,resource:"https://gateway.example.invalid/mcp",redirects:["https://client.example.invalid/callback"],port:18547,maxSessions:10};
 const code=letter=>letter.repeat(43);
 const roster=(extra={})=>({version:1,members:[{id:"alice",codeHash:hashInvitation(code("a"))},{id:"bob",codeHash:hashInvitation(code("b"))}],
  dp:{allowCidrs:["10.0.0.0/8"],allowHosts:["*.example.invalid"],approvedPins:{}},captureSurfaces:["dashboard"],...extra});
@@ -326,4 +326,33 @@ test("roster reload is disabled while runtime shutdown is still draining",async(
   release();
   await shutdown;
  }finally{release?.();await started?.shutdown.stop();await rm(paths.dir,{recursive:true,force:true});}
+});
+
+test("service journals runtime metrics after the first full interval and stops them on shutdown",async t=>{
+ const paths=await workspace(roster(),0o600,{...config,runtime_metrics_interval_ms:1000}),f=fakes();
+ t.after(()=>rm(paths.dir,{recursive:true,force:true}));
+ let received;
+ const first=new Promise(resolve=>{received=resolve;});
+ const records=[];
+ const started=await startServiceLauncher({...paths,processHandle:f.proc,preflight:f.preflight,
+  openRuntime:f.openRuntime,log:line=>{
+   const record=JSON.parse(line);
+   if(record.event==="runtime_metrics"){records.push(record);received(record);}
+  }});
+ t.after(()=>started.shutdown.dispose());
+ assert.deepEqual(records,[]);
+ let timer;
+ try{
+  const record=await Promise.race([first,new Promise((_,reject)=>{
+   timer=setTimeout(()=>reject(Error("runtime sample did not arrive")),4000);
+  })]);
+  assert.ok(record.wall_ms>=1000);
+  assert.ok(record.scan_ms>=0);
+ }finally{
+  clearTimeout(timer);
+  assert.equal(await started.shutdown.stop(),0);
+ }
+ await new Promise(resolve=>setTimeout(resolve,1050));
+ assert.equal(records.length,1);
+ assert.equal(f.state.closed,1);
 });

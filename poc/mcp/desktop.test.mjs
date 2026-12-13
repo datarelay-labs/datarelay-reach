@@ -315,7 +315,7 @@ test("launcher validates both desktop sections and wires the member channel only
   const directory=await mkdtemp(join(tmpdir(),"desktop-config-"));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const configPath=join(directory,"runtime.json"),membersPath=join(directory,"members.json");
-  const base={version:1,mode:"central",resource:origin+"/mcp",redirects:[],port:9000,maxSessions:2};
+  const base={version:1,mode:"central",runtime_metrics_interval_ms:0,resource:origin+"/mcp",redirects:[],port:9000,maxSessions:2};
   const roster={version:1,members:identities,dp:{},captureSurfaces:[]};
   const runtime={worker:"/opt/worker",workerSha256:pin,directory,capacity:2,memberCapacity:1};
   for(const [deployment,members,code] of [

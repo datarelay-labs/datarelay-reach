@@ -258,6 +258,10 @@ Basis: the independent audits ChatGPT [7671540462](https://github.com/datarelay-
 | A4 Rust Core migration | artifact engine, supervisor and scheduler, session and lease state machine, transactional metadata, network proxy, MCP/OAuth, Native Login backend, `native_execution` absorbed | A1, A3 | Codex (Rust modules) under Claude audit | G-CORE evaluated before the MCP/OAuth move; same external endpoint (no client re-approval); state migration with read-verify backup and rollback |
 | A5 Integrated verification and legacy removal | real ChatGPT and Claude E2E, Native API regression, 1/5/10 members, 24 h mixed soak, fault injection, leak checks, exact-HEAD CI, removal of duplicate paths, install and operations requirements | A4 | Claude | all TEST_PLAN O-16 rows |
 
+| Chunk | Date | Stage A0 change | Verification |
+|---|---|---|---|
+| C46 | 2026-12-13 | A0-2 bounded Node and process-tree runtime metrics in the journal. A0-5 freezes MCP tool contracts by profile, status vocabulary, state formats and the existing 66-operation Native catalog hash. | Socket-free sampler and contract checks added. Ten-member measurement and real-service verification remain NOT RUN. |
+
 After A5: M-NATIVE, M-API-DISCOVERY and M-ADAPTIVE-ACCESS in their existing order; the existing Native API contract is preserved throughout.
 
 **State ownership rule.** Each state domain (OAuth grants, MCP sessions, leases, capacity, site registry, session state, artifacts) has exactly one owner at any moment. Domains are defined behind language-neutral interfaces with shared conformance vectors from A1, and move to the Rust Core atomically with a read-verified backup; no domain is ever managed by both Node and Rust for a long period.

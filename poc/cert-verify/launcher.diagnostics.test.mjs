@@ -47,3 +47,16 @@ test("journal accepts the navigation_pending cause and nothing outside the fixed
  log({kind:"isolation_denied",cause:"navigation pending"});
  assert.deepEqual(entries.shift(),{event:"isolation_denied"});
 });
+
+test("runtime metrics journal accepts exactly the fixed numeric fields and a true truncation flag",()=>{
+ const fields=["wall_ms","scan_ms","event_loop_p50_ms","event_loop_p99_ms","event_loop_max_ms",
+  "gc_count","gc_total_ms","gc_max_ms","node_rss_bytes","node_heap_used_bytes","node_external_bytes",
+  "node_array_buffers_bytes","node_cpu_user_us","node_cpu_system_us","node_open_fds","tree_process_count",
+  "tree_thread_count","tree_rss_bytes","tree_pss_bytes","tree_cpu_ticks","tree_descendant_open_fds"];
+ const values=Object.fromEntries(fields.map((field,index)=>[field,index%2===0?index:index+0.5]));
+ const lines=[];
+ const log=diagnosticLogger(line=>lines.push(JSON.parse(line)));
+ log({kind:"runtime_metrics",...values,truncated:true,pid:42,member:"private",path:"/private"});
+ log({kind:"runtime_metrics",wall_ms:"123",scan_ms:-1,gc_count:NaN,tree_cpu_ticks:Infinity,truncated:"true"});
+ assert.deepEqual(lines,[{event:"runtime_metrics",...values,truncated:true},{event:"runtime_metrics"}]);
+});

@@ -43,7 +43,7 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | ARCH-02 | Ten-member compact observe against the equivalent-function raw Playwright run (A0-3) | p95 ≤ 3× |
 | ARCH-03 | Action overhead outside the settle window | ≤ 50 ms |
 | ARCH-04 | Ten-member mixed workload CPU-seconds against the 92.42 baseline | −50% |
-| ARCH-05 | Node worker event-loop delay, ten members | p99 ≤ 50 ms |
+| ARCH-05 | Node worker event-loop delay, ten members (NOT RUN). C46 adds bounded journal samples and socket-free sampler, config, sanitization and shutdown checks. | p99 ≤ 50 ms |
 | ARCH-06 | Rust Core scheduler delay | p99 ≤ 10 ms |
 | ARCH-07 | RDP capture: raw frame bytes through Node; UHD high-entropy capture; SHA-256 of the artifact | 0 bytes; passes; 100% match |
 | ARCH-08 | Navigation accuracy; False Success; uncertain-write replay; cross-user mix-up | ≥ 99%; 0; 0; 0 |
@@ -51,7 +51,7 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | ARCH-10 | 1, 5 and 10 members, 24 h mixed Web and RDP soak: leaks of memory, FD and processes; abnormal session ends | none; 0 |
 | ARCH-11 | Admission control: connection at its session bound with every session busy | working sessions kept; newcomer receives a capacity response with retry guidance |
 | ARCH-12 | Observe-call reduction matrix: iframe, nested iframe, Shadow DOM, popup, SPA route change, dynamic UI, credential isolation boundary, document replacement | each case equals the pre-change observation; any regression stops the change |
-| ARCH-13 | Public contract freeze (A0-5): tool catalog and schemas, status vocabulary and error contract, the 66 Native operation identifiers and effect classes, state formats | snapshot unchanged or additive with differential tests |
+| ARCH-13 | Public contract freeze (A0-5): tool catalog and schemas, status vocabulary and error contract, the 66 Native operation identifiers and effect classes, state formats (NOT RUN for architecture acceptance). C46 adds an in-memory MCP tools/list snapshot, separate description hashes, status and state metadata checks, and the shared Native catalog baseline. | snapshot unchanged or additive with differential tests |
 | ARCH-14 | G-CORE: CPU and memory, fault isolation, state-machine consistency, scheduling, secret lifetime, copy and IPC cost, maintainability, deployment, growth, debt | decision recorded with the comparison; owner informed if it favours stopping or shrinking |
 | ARCH-15 | Spool policy: memory and disk placement, per-binding and global quotas, cleanup, restart | no unbounded RAM residency; originals byte-identical |
 

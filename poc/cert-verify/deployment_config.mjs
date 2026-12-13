@@ -52,7 +52,7 @@ export function resolveMemberBrowserSettings(config,member){
  return {timezoneId:override.timezoneId??config.browserTimezoneId,...(locale===undefined?{}:{locale})};
 }
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings","rdp"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings","runtime_metrics_interval_ms","rdp"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if(["idleTtlMs","memberIdleTtlMs","siteIdleTtlMs"].some(key=>Object.hasOwn(raw,key)&&
     (!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>2147483647))||
     (Object.hasOwn(raw,"maxConnectionsPerMember")&&(!Number.isSafeInteger(raw.maxConnectionsPerMember)||raw.maxConnectionsPerMember<1||raw.maxConnectionsPerMember>20))||
@@ -67,6 +67,9 @@ export function validateDeploymentConfig(raw){
    if(u.href!==raw.resource||u.protocol!=="https:"||u.username||u.password||u.search||u.hash||/[?#]/u.test(raw.resource)||u.pathname!=="/mcp")throw invalid();
    createRedirectPolicy(raw.redirects);
  }catch{throw invalid();}
+ const runtime_metrics_interval_ms=Object.hasOwn(raw,"runtime_metrics_interval_ms")?raw.runtime_metrics_interval_ms:60000;
+ if(!Number.isSafeInteger(runtime_metrics_interval_ms)||
+    (runtime_metrics_interval_ms!==0&&runtime_metrics_interval_ms<1000))throw invalid("runtime_metrics_interval_ms");
  const state=Object.hasOwn(raw,"sessionState")?raw.sessionState:{};
  if(!state||Object.getPrototypeOf(state)!==Object.prototype||
     Object.keys(state).some(key=>!["enabled","directory","maxAgeMs","periodicMs"].includes(key)))throw invalid();
@@ -88,7 +91,7 @@ export function validateDeploymentConfig(raw){
  const siteIdleTtlMs=raw.siteIdleTtlMs??raw.idleTtlMs;
  const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
  const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...(rdp?{rdp}:{}),...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,runtime_metrics_interval_ms,sessionState,oauthGrants,...(rdp?{rdp}:{}),...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"memberIdleTtlMs")?{memberIdleTtlMs:raw.memberIdleTtlMs}:{}),
    ...(siteIdleTtlMs===undefined?{}:{siteIdleTtlMs}),
    ...(Object.hasOwn(raw,"maxConnectionsPerMember")?{maxConnectionsPerMember:raw.maxConnectionsPerMember}:{}),

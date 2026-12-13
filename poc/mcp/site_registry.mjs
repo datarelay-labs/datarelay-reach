@@ -2,6 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 
+export const siteRegistryFileSuffix=".json";
 export const registeredSiteLimit=50;
 export const siteAliasLimit=300;
 const invalid=()=>({status:"INVALID_INPUT"});
@@ -11,7 +12,7 @@ export function createSiteRegistry({directory,dpPolicy,identity,clock=Date.now,r
  const info=lstatSync(directory);
  if(!info.isDirectory()||(info.mode&0o077)!==0)throw Error("Invalid site registry directory permissions");
  const validating=new Set(),changing=new Map();
- const file=member=>join(directory,createHash("sha256").update(member).digest("hex")+".json");
+ const file=member=>join(directory,createHash("sha256").update(member).digest("hex")+siteRegistryFileSuffix);
  function list(member){
    if(!identity(member))return [];
    try{

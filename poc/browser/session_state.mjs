@@ -6,7 +6,9 @@ import {statSync} from "node:fs";
 import {chmod, mkdir, open, readFile, readdir, rename, rm} from "node:fs/promises";
 import {join, resolve} from "node:path";
 
-const VERSION=1,NONCE=12,TAG=16,KEY=32;
+export const sessionStateFormat=Object.freeze({version:1,keyFile:"state.key",dataSuffix:".enc"});
+const {version:VERSION,keyFile,dataSuffix}=sessionStateFormat;
+const NONCE=12,TAG=16,KEY=32;
 const maxUpstreamRetentionMs=48*60*60*1000;
 export const maxStateBytes=8*1024*1024;
 const siteIdPattern=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -64,9 +66,9 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
  if(typeof directory!=="string"||!directory)throw fail("INVALID_DIRECTORY");
  const root=resolve(directory);
  await ensureDirectory(root);
- const secret=key===null?await loadKey(join(root,"state.key")):Buffer.from(key);
+ const secret=key===null?await loadKey(join(root,keyFile)):Buffer.from(key);
  if(secret.length!==KEY)throw fail("INVALID_KEY");
- const location=(member,siteId)=>join(root,memberDirectory(member),siteId+".enc");
+ const location=(member,siteId)=>join(root,memberDirectory(member),siteId+dataSuffix);
 
  async function save({member,siteId,origin,state}){
   checkIdentity(member,siteId,origin);
@@ -140,7 +142,7 @@ export async function createSessionStateStore({directory,key=null,clock=Date.now
    const known=registered(entry.name);
    const dir=join(root,entry.name);
    for(const file of await readdir(dir)){
-    const stale=file.endsWith(".tmp")||!file.endsWith(".enc")||known instanceof Set&&!known.has(file.slice(0,-4));
+    const stale=file.endsWith(".tmp")||!file.endsWith(dataSuffix)||known instanceof Set&&!known.has(file.slice(0,-dataSuffix.length));
     if(stale){await rm(join(dir,file),{force:true});removed+=1;}
    }
   }

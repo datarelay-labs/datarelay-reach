@@ -7,7 +7,9 @@ import {createCipheriv,createDecipheriv,randomBytes} from "node:crypto";
 import {chmod,mkdir,open,readFile,readdir,rename,rm} from "node:fs/promises";
 import {join,resolve} from "node:path";
 
-const VERSION=1,NONCE=12,TAG=16,KEY=32,MAX_BYTES=8*1024*1024;
+export const oauthGrantStateFormat=Object.freeze({version:1,keyFile:"oauth-grants.key",dataFile:"oauth-grants.enc"});
+const {version:VERSION,keyFile,dataFile}=oauthGrantStateFormat;
+const NONCE=12,TAG=16,KEY=32,MAX_BYTES=8*1024*1024;
 const AAD=Buffer.from("isoc-oauth-grants-v"+VERSION,"utf8");
 const MAX_CLIENTS=64,MAX_GRANTS=32,MAX_REFRESH=256,MAX_SPENT=32*256;
 const digestPattern=/^[a-f0-9]{64}$/u,idPattern=/^[\x21-\x7e]{1,2048}$/u;
@@ -79,11 +81,11 @@ export async function createGrantStore({directory,key=null,clock=Date.now}={}){
  if(typeof directory!=="string"||!directory)throw fail("INVALID_DIRECTORY");
  const root=resolve(directory);
  await ensureDirectory(root);
- const secret=key===null?await loadKey(join(root,"oauth-grants.key")):Buffer.from(key);
+ const secret=key===null?await loadKey(join(root,keyFile)):Buffer.from(key);
  if(secret.length!==KEY)throw fail("INVALID_KEY");
- const target=join(root,"oauth-grants.enc");
+ const target=join(root,dataFile);
  // Leftovers of a write that did not finish.
- for(const name of await readdir(root))if(name.startsWith("oauth-grants.enc.")&&name.endsWith(".tmp"))await rm(join(root,name),{force:true});
+ for(const name of await readdir(root))if(name.startsWith(dataFile+".")&&name.endsWith(".tmp"))await rm(join(root,name),{force:true});
 
  async function save(snapshot){
   const checked=validate({...snapshot,savedAt:clock()});

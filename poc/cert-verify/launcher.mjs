@@ -1,3 +1,4 @@
+import {createRuntimeMetrics} from "../mcp/runtime_metrics.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {createDesktopTargets} from "../mcp/desktop_targets.mjs";
 import {createDesktopManager,desktopReasons,desktopResults,desktopStates} from "../mcp/desktop_manager.mjs";
@@ -111,8 +112,20 @@ const clientLabel=value=>typeof value==="string"&&/^[a-z0-9._-]{1,32}$/.test(val
 const OAUTH_REFRESH_REASONS=["unknown_token","invalid_format","resource_mismatch","provider_closed","client_mismatch","grant_invalidated","replayed","replayed_after_restart",
  "ended_expired","ended_replay","ended_refresh_failed","ended_client_revoke","ended_terminal","ended_closed","ended_replaced","ended_other","ended_unknown",
  "ended_during_refresh","native_timeout","native_unavailable"];
+const runtimeMetricFields=["wall_ms","scan_ms","event_loop_p50_ms","event_loop_p99_ms","event_loop_max_ms",
+ "gc_count","gc_total_ms","gc_max_ms","node_rss_bytes","node_heap_used_bytes","node_external_bytes",
+ "node_array_buffers_bytes","node_cpu_user_us","node_cpu_system_us","node_open_fds","tree_process_count",
+ "tree_thread_count","tree_rss_bytes","tree_pss_bytes","tree_cpu_ticks","tree_descendant_open_fds"];
 export function diagnosticLogger(write){
  return event=>{
+   if(event?.kind==="runtime_metrics"){
+     const record={event:"runtime_metrics"};
+     for(const field of runtimeMetricFields)
+       if(Number.isFinite(event[field])&&event[field]>=0)record[field]=event[field];
+     if(event.truncated===true)record.truncated=true;
+     write(JSON.stringify(record));
+     return;
+   }
    if(event?.kind==="desktop_login_page"){
      write(JSON.stringify({event:"desktop_login_page"}));
      return;
@@ -365,6 +378,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic,...(desktopForMember?{desktopForMember}:{}),
    browserSettingsForMember:member=>resolveMemberBrowserSettings(browserConfig,member)});}
  catch(error){await Promise.allSettled([ownerChannel.close(),desktopManager?.closeAll()]);throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
+ const metrics=createRuntimeMetrics({intervalMs:config.runtime_metrics_interval_ms,onSample:onDiagnostic});
  // SIGHUP re-reads browser settings and the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
  // The new roster is applied at once. Revocations of removed or re-keyed members run concurrently, each bounded by
@@ -403,6 +417,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  const onOccupancy=()=>log(JSON.stringify({event:"occupancy",...occupancy(runtime)}));
  const stopSignals=()=>{
   signalsStopped=true;
+  metrics.stop();
   processHandle.removeListener("SIGHUP",onReload);
   processHandle.removeListener("SIGUSR2",onOccupancy);
  };
@@ -419,7 +434,11 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopSignals();return installed.dispose(...args);}});
  log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions,
   ...(typeof sourceRevision==="string"&&/^[a-f0-9]{40}$/u.test(sourceRevision)?{source_revision:sourceRevision}:{})}));
- return Object.freeze({runtime,shutdown});
+ metrics.start();
+ return Object.freeze({runtime:Object.freeze({...runtime,close(...args){
+   metrics.stop();
+   return runtime.close(...args);
+ }}),shutdown});
 }
 
 function occupancy(runtime){
