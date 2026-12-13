@@ -250,8 +250,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   let effectStarted=false;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page);
-  async function nativeSignIn(){
-    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,
+  async function nativeSignIn(waitMs){
+    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,waitMs,
       overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
     return denial??(loginPage?publicContext?{status:"AUTH_REQUIRED",reason:"site_registration_required"}:{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
@@ -307,7 +307,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
   }
   const browserBusy=()=>({status:"BROWSER_BUSY",data:{hint:"Wait for the current operation, then reobserve the page before acting."}});
-  async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false,overview=false,readOnly=false){
+  async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false,overview=false,readOnly=false,scanWaitMs=undefined){
     const generation=reservation?.generation??clientGeneration;
     const deadline=performance.now()+timeout;
     while(busy||batchReservation!==reservation){
@@ -362,7 +362,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
       if((registeredSite&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
-        const denial=await nativeSignIn();
+        const denial=await nativeSignIn(scanWaitMs);
         if(page.isClosed?.())return await onClosed();
         if(denial)return denial;
       }
@@ -408,7 +408,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(page.isClosed?.())return await onClosed();
       if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
-        const denial=await nativeSignIn();
+        const denial=await nativeSignIn(scanWaitMs);
         if(page.isClosed?.())return await onClosed();
         // The action already reached the page; only the check that keeps a sign-in form out of what is read could not
         // finish. Say that the input went in and nothing is read, instead of a refusal that reads as if nothing happened.
@@ -1308,7 +1308,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
 
       try{
         const mark=await tracker?.begin();
-        const initial=await protectedView();
+        const initial=await protectedBrowserView(page,{waitMs:budget(input.wait_ms,reservation)});
         if(initial.denial)return initial.denial;
         const requested=input.level??(input.semantic_witness?"task_semantic":"app_data");
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
@@ -1366,7 +1366,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const needsWitness=input.level===undefined||requested==="task_semantic";
             if(leftTarget)return changed;
             if(sampledNavigation!==navigation||met&&(!needsWitness||witnessesReady)||remaining<=0){
-              const final=await protectedView();
+              const final=await protectedBrowserView(page,{waitMs:Math.max(0,until-performance.now())});
               if(final.denial)return final.denial;
               if(leftTarget||navigation&&!targetIsCurrent(input.target,true)||
                  !addressed&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
@@ -1428,7 +1428,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         trackCause?.();
         page.off?.("framenavigated",documentChanged);
       }
-    }),reservation);
+    }),reservation,false,false,false,false,input.wait_ms);
   }
   // D6: URL and title of the top-level page, sampled just before the screenshot is taken.
   async function pageSource(shown=page,titleWaitMs=1000){

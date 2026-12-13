@@ -257,16 +257,21 @@ async function scanUniversal(page,main,deadline,trace={}){
 }
 
 export async function protectedBrowserView(page,options={}){
- const {budgetMs=8000}=options;
+ const {budgetMs=8000,waitMs}=options;
  const trace={stage:"scan",rounds:0,attempts:0,started:performance.now(),reported:false,navigations:new Set()};
  noteNavigation(page,trace);
  const deadline=trace.started+budgetMs;
- let timer;
+ let timer,soft;
  try{
    return await Promise.race([scanProtectedView(page,options,deadline,trace),new Promise(resolve=>{
-     timer=setTimeout(()=>{mainDocumentState(page).then(state=>resolve(deny(page,trace,"scan_deadline",state)));},budgetMs);
+     const refuse=()=>mainDocumentState(page).then(state=>resolve(deny(page,trace,"scan_deadline",state)));
+     timer=setTimeout(refuse,budgetMs);
+     // A caller that only waits so long (browser_ready wait_ms) is answered at its own wait while the main frame is still
+     // awaiting the next document: nothing can be read from it yet, and the answer carries no page data. A scan that is
+     // merely slow on a document that has arrived keeps the full budget.
+     if(Number.isFinite(waitMs)&&waitMs<budgetMs)soft=setTimeout(()=>{if(mainNavigation(page)!==undefined)refuse();},Math.max(0,waitMs));
    })]);
- }finally{clearTimeout(timer);}
+ }finally{clearTimeout(timer);clearTimeout(soft);}
 }
 
 async function scanProtectedView(page,options,deadline,trace){
