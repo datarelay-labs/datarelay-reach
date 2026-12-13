@@ -41,7 +41,17 @@ async function run(config,out){
   const previousTmp=process.env.TMPDIR;
   process.env.TMPDIR=scratch;
   const resources=new Set(),sessions=new Set();
-  let fixture;
+  // Closing is declared outside the try block: the cleanup in `finally` and the equivalence preflight both use it.
+  const closeSession=async item=>{
+    await item.context.close();
+    await item.artifacts?.close();
+    sessions.delete(item);
+  };
+  const closeBrowser=async browser=>{
+    await browser.close();
+    resources.delete(browser);
+  };
+  let fixture,primary;
   try{
     const [{chromium},{createBrowserNavigation},{createEffectGate},{createSessionArtifacts},
       {observationLimits,defaultDenseNodeThreshold},{credentialSelector}]=await Promise.all([
@@ -73,15 +83,6 @@ async function run(config,out){
           denseNodeThreshold:defaultDenseNodeThreshold,credentialSelector});
       }
       return next;
-    };
-    const closeSession=async item=>{
-      await item.context.close();
-      await item.artifacts?.close();
-      sessions.delete(item);
-    };
-    const closeBrowser=async browser=>{
-      await browser.close();
-      resources.delete(browser);
     };
 
     async function segment(member,name,call){
@@ -201,6 +202,9 @@ async function run(config,out){
     return assembleRun(config,environment,samples,window,
       samples.some(sample=>sample.error==="EQUIVALENCE_MISMATCH")?"FAIL":"PASS",
       histogram?.count?histogram.percentile(99)/1e6:null);
+  }catch(error){
+    primary=error;
+    throw error;
   }finally{
     const results=await Promise.allSettled([...sessions].map(closeSession));
     results.push(...await Promise.allSettled([...resources].map(closeBrowser)));
@@ -209,7 +213,8 @@ async function run(config,out){
     else process.env.TMPDIR=previousTmp;
     await rm(scratch,{recursive:true,force:true});
     const failure=results.find(result=>result.status==="rejected");
-    if(failure)throw failure.reason;
+    // A failure while cleaning up never hides the failure that ended the run.
+    if(failure&&!primary)throw failure.reason;
   }
 }
 
