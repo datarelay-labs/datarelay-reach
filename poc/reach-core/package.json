@@ -1,0 +1,7 @@
+{
+  "name": "reach-core-contract",
+  "private": true,
+  "scripts": {
+    "test": "node --test contract/gen_vectors.test.mjs"
+  }
+}

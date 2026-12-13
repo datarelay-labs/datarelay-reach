@@ -394,6 +394,31 @@ scenarios:
       - Invalid capacity settings fail at backend construction, and the default without worker members builds nothing and ignores them
     release_gate: false
 
+  - id: POC-REACH-CORE-001
+    cost: medium
+    estimated_seconds: 45
+    timeout_seconds: 360
+    agent_default: true
+    scope: unit
+    name: Rust Reach Core state, lease and scheduler conformance
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs"
+    invariants:
+      - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
+      - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
+      - Session eviction is idle-only and least recently used, and all busy sessions cause session_capacity with retry guidance
+      - Site ownership survives restart, release is idempotent, revoke clears the member, and expiry preserves busy sessions
+      - Scheduler refuses in Node order with all-or-nothing usage and holds grants until cleanup is confirmed
+      - CPU accounting is opt-in and checked against the service cgroup counter
+    release_gate: false
+
   - id: POC-WORKER-BENCH-001
     cost: cheap
     estimated_seconds: 3

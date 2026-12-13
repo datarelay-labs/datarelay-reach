@@ -207,6 +207,19 @@ POC-WORKER-CAPACITY-001 (`poc/worker-host/{capacity,usage,worker_admission,worke
 | WCAP-04 | Invalid capacity settings fail at construction; no worker members builds nothing and reads no capacity setting | worker_backend.test.mjs |
 | WCAP-05 (pending) | Real-host admission: with `ISOC_BROWSER_WORKER_MAX=2`, a third member's public open is refused with `WORKER_CAPACITY` while two members keep working, and a freed place is reusable | dev-atlas run after deploy |
 
+#### MS-1 Reach Core kernel
+
+POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vectors in memory.
+
+| ID | Check | Evidence |
+|---|---|---|
+| CORE-STATE-01 | Read Node-written registry, OAuth grants, saved sign-ins and roster. Preserve file bytes, verify AES-GCM envelope parity and reject wrong keys or associated data. | `reach-state`, `gen_vectors.test.mjs` |
+| CORE-STATE-02 | Multi-file commits remain atomic when killed after syncing staged files. Concurrent transactions serialize and corruption preserves the damaged bytes. | `reach-state` |
+| CORE-STATE-03 | Backup checks the bytes and modes of every file and directory. Restore rejects tampering and replaces the tree with the verified backup. | `reach-state` |
+| CORE-LEASE-01 | C50 replays LRU idle eviction and refusal when running and pending work occupy all slots. | `admission.vectors.json`, `reach-lease` |
+| CORE-LEASE-02 | Fixed-seed transitions preserve site ownership, idempotent release, member revocation and busy-session expiry across restart. | `reach-lease` |
+| CORE-SCHED-01 | C55 replays refusal ordering, configured defaults, strict cgroup paths and cleanup-dependent release. Missing usage refuses. CPU exhaustion is opt-in. | `capacity.vectors.json`, `reach-scheduler` |
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
