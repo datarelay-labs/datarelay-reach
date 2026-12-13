@@ -84,6 +84,28 @@ Record ARCH-02 from `comparison.arch_02` in `raw-10-5-1500.json` after both sepa
 
 For ARCH-04, record the paired run's Reach and raw CPU-seconds, wall time and average cores, plus the reported comparison to 92.42 CPU-seconds and the 46.21 CPU-second target. The historical audit used a ten-member fixture workload. Confirm that its operation mix and measurement window match before treating the numeric flag as architecture acceptance. The timed window includes think time and excludes fixture preflight, launch and cleanup. Process-tree CPU uses Linux clock ticks, with the harness and its Chromium descendants sampled at the start, end and every 250 ms. A process born inside the window is charged from zero. A process lost before the end contributes through its last sampled tick, so CPU is a lower bound. Short-lived processes between any two samples may be missed. An incomplete endpoint leaves CPU unavailable. Partial CPU evidence can establish a miss if the measured lower bound already exceeds the target. PSS and descriptor peaks are sampled and may be unavailable when Linux denies reads. Record any mismatch, metric gaps or missed targets alongside the reports. ARCH-02 and ARCH-04 remain NOT RUN until Chromium measurements are recorded and audited.
 
+### C47 recorded measurements (dev-atlas, 8 vCPU, source e690e4c, 2026-12-14)
+
+Nine runs, defaults (five rounds, 1,500 ms think time); reports kept in `/home/aella/reach-work/benchmarks/c47-20261214/`. The first Chromium run exposed two harness defects (cleanup scope, masked failures), fixed in e690e4c; the process-tree sample bound is 5 s in the harness.
+
+| Mode | Members | Wall s | CPU s | Avg cores | Error rate | Dense interactive p95 s | Compact p95 s | Equivalence |
+|---|---|---|---|---|---|---|---|---|
+| reach | 1 | 24 | 24.8 | 1.05 | 0 | 4.4 | 0.39 | PASS |
+| raw | 1 | 27 | 29.8 | 1.10 | 0 | 4.9 | 1.28 | PASS |
+| raw-shared | 1 | 26 | 28.9 | 1.10 | 0 | 4.6 | 1.05 | PASS |
+| reach | 5 | 185 | 218.9 | 1.18 | 0.49 | 14.1 | 6.6 | FAIL (10 mismatches) |
+| raw | 5 | 671 | 751.3 | 1.12 | 0.27 | 177.0 | 69.6 | PASS (CPU lower bound) |
+| raw-shared | 5 | 64 | 127.4 | 2.0 | 0 | 11.6 | 4.2 | PASS |
+| reach | 10 | 450 | 514.8 | 1.15 | 0.66 | 22.9 | 20.1 | FAIL (47 mismatches) |
+| raw | 10 | 2,997 | 3,181.2 | 1.06 | 0.60 | 678.2 | 247.5 | PASS |
+| raw-shared | 10 | 190 | 340.5 | 1.8 | 0 | 43.1 | 12.1 | PASS |
+
+Reading, and its limits:
+- ARCH-02 is **not decided**. At one member Reach's compact-observe p95 is 0.31 times raw's and its CPU is 0.83 times raw's. At five and ten members neither separate-process baseline is clean (raw errors 27% and 60%; Reach fails its own equivalence check), so the pairwise ratio the criterion needs is not defined. Do not read the 10-member raw latency as a baseline.
+- ARCH-04 is **not decided**: Reach's ten-member run used 514.8 CPU-seconds in a 450 s window, but that run failed equivalence, and the 92.42 CPU-second audit workload has not been matched to this one.
+- Finding: one Node process driving N Chromium processes stays at about 1.1 cores whatever N is (the Node main thread is saturated; the Chromium processes are mostly idle), and latency grows roughly with N times the single-member cost or worse. One shared Chromium with separate contexts reaches 1.8 to 2.0 cores and has no errors at ten members. This is the measured case for one worker process per member (A1), and for A2 to attack the dense-page observation cost.
+- Finding to investigate under load: Reach's answers degrade with `WITNESS_UNVERIFIED`, `PARTIAL`, `DEADLINE_REACHED` and, for the 6k-node page, controls missing from `observe_interactive` (equivalence mismatch). A plain five-member observation of the dense fixture outside the harness returned 96 controls marked `truncated` with reason `viewport_scope` for every member, so the omission is not silent there; which harness step produces the mismatching lists under load is still to be found.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
