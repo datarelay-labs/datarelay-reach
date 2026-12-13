@@ -3,6 +3,7 @@ import {baselineMainDocument,credentialFields,isDocumentReplacementError,protect
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
+import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
@@ -114,6 +115,7 @@ const pageTarget=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&
 const index=value=>Number.isSafeInteger(value)&&value>=0;
 const observeFields={
   compact:{since:opaque,cursor:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
+  text:{offset:index,revision:opaque,page_size:value=>index(value)&&value>=1&&value<=textDocumentLimits.max},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
   rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
   region:{revision:opaque,ref:opaque},
@@ -125,7 +127,7 @@ const validUniversalObserve=input=>{
   const supplied=Object.keys(fields).filter(key=>Object.hasOwn(input,key));
   if(!exact(input,["view",...supplied])||!supplied.every(key=>fields[key](input[key])))return false;
   if(input.view==="interactive"||input.view==="compact")return supplied.length<2;
-  if(input.view==="content")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
+  if(input.view==="content"||input.view==="text")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
   if(input.view==="target")return supplied.length===1;
   return input.view!=="region"||supplied.length===2;
 };
@@ -211,7 +213,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
     throw Error("Invalid readConcurrency");
   let busy=null,batchReservation=null,clientGeneration=0,mainDocumentStatus;
-  let responseSequence=0;
+  let responseSequence=0,textResponseCandidate=null,textResponse=null,documentResponded=false;
   // The navigation timing URL survives same-document route changes. Match it to the response.
   const documentResponses=new Map();
   const documentAddress=url=>url.split("#")[0];
@@ -228,13 +230,26 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const address=documentAddress(response.url());
         documentResponses.delete(address);
         documentResponses.set(address,{sequence:++responseSequence,status});
+        documentResponded=true;
         if(documentResponses.size>8)documentResponses.delete(documentResponses.keys().next().value);
+        const headers=response.headers?.()??{};
+        const mediaType=textDocumentMediaType(headers["content-type"]);
+        textResponseCandidate=mediaType&&!/^\s*attachment(?:\s*;|\s*$)/iu.test(headers["content-disposition"]??"")?
+          {address,response,headers,mediaType}:null;
       }
     }catch{/* Playwright may not have a frame for an early navigation request. */}
   });
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,!!transfer,
-    {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus});
+    {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus,textResponse:()=>textResponse});
+  page.on?.("framenavigated",frame=>{
+    if(frame!==page.mainFrame?.()||typeof frame?.url!=="function")return;
+    // A same-document navigation (History API) has no new response: keep what the current document has.
+    if(!documentResponded)return;
+    documentResponded=false;
+    textResponse=textResponseCandidate?.address===documentAddress(frame.url())?textResponseCandidate:null;
+    textResponseCandidate=null;
+  });
   const diagnostic=event=>{
     recordBrowserDiagnostic(page,event);
     try{onDiagnostic?.(event);}catch{}
@@ -1504,8 +1519,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     try{if(await page.locator('[aria-busy="true"]:visible').count()>0)signals.push("busy_region");}catch{}
     return {state:signals.length?"LOADING":"READY",...(signals.length?{signals}:{})};
   }
-  function observe(input,reservation=null){
+  async function observe(input,reservation=null){
     if(!validateObserve(input))return invalid();
+    if(input.view==="text"){
+      let current;
+      const result=await run(async()=>{
+        if(!location())return {status:"SURFACE_NOT_OBSERVED"};
+        current=semantics.textDocumentGuard(scope);
+        return measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));
+      },reservation,false,false,false,true);
+      return result.status==="OK"&&!current?.()?staleReference("observation_changed"):result;
+    }
     return run(async()=>{
       if(!location())return {status:"SURFACE_NOT_OBSERVED"};
       try{

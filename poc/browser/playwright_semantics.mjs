@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from "node:crypto";
+import {readTextDocument} from "./text_document.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
 
@@ -437,7 +438,7 @@ function createReadAhead(concurrency){
 const candidateLimit=8;
 
 export function createSemanticObserver(page,fileTransfer=false,
- {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus}={}){
+ {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse}={}){
  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
    throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
@@ -448,7 +449,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    throw Error("Invalid denseNodeThreshold");
  if(!["auto","fast","snapshot"].includes(resolveMode))throw Error("Invalid resolveMode");
  const configuredMode=resolveMode;
- let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null,lastCause=null;
+ let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null,textPage=null,lastCause=null;
  function release(state){
    for(const {handle,pinned,downloadPin} of (state?.pendingRefs??state?.refs)?.values()??[])
      if(handle??pinned??downloadPin)void (handle??pinned??downloadPin).dispose().catch(()=>{});
@@ -457,7 +458,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    epoch++;
    release(active);
    lastCause="document_changed";
-   active=documentToken=contentPage=rowPage=null;
+   active=documentToken=contentPage=rowPage=textPage=null;
  }
  // Framenavigated also fires for History API changes, including same-document
  // DP navigation. Replacing a node without navigation removes its ARIA ref.
@@ -473,7 +474,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(loadedMainDocument(page,frame)){invalidate();return;}
      epoch++;
      lastCause="document_changed";
-     documentToken=contentPage=rowPage=null;
+     documentToken=contentPage=rowPage=textPage=null;
    }
  };
  for(const event of ["framenavigated","frameattached","framedetached"])page.on?.(event,frameChanged);
@@ -532,7 +533,39 @@ export function createSemanticObserver(page,fileTransfer=false,
    return {items,truncated:more||state.truncated,next_cursor:state.cursor,counts,...partial};
  }
 
+ function textDocumentGuard(scope){
+   const context={observed:scope(),documentEpoch:epoch};
+   const version=frameVersion(page,main);
+   const response=textResponse?.();
+   return ()=>inScope(context,scope)&&version===frameVersion(page,main)&&response===textResponse?.();
+ }
+
+ async function observeText(input,scope){
+   const current=textDocumentGuard(scope);
+   const previous=textPage;
+   const continuing=input.revision!==undefined;
+   if(continuing&&(previous?.revision!==input.revision||!previous.current()))return stale();
+   const isolation=await protectedView();
+   if(isolation.denial)return isolation.denial;
+   if(!current())return stale();
+   if(isolation.omitted||isolation.count)return isolationUnavailable();
+   const result=await readTextDocument(page,input,textResponse?.(),previous?.current()?previous:undefined);
+   if(result.changed||!current())return stale();
+   if(result.loading)return {status:"STILL_LOADING",data:{reason:"document_loading"}};
+   if(result.unsupported)return {status:"SURFACE_NOT_OBSERVED"};
+   const after=await protectedView();
+   if(after.denial)return after.denial;
+   if(!current())return stale();
+   if(after.omitted||after.count||!stableIsolation(isolation,after))return isolationUnavailable();
+   // Reuse the revision for repeated first-page reads of the same document.
+   const same=previous?.current()&&previous.origin===result.origin&&previous.mode===result.mode;
+   const revision=same?previous.revision:randomUUID();
+   textPage={revision,current,origin:result.origin,mode:result.mode,source:result.source};
+   return {status:"OK",data:{...scope(),view:"text",revision,...result.data}};
+ }
+
  async function observe(input,scope,mutationProbe){
+   if(input.view==="text")return observeText(input,scope);
    const {view,cursor,revision,ref,offset,table,row_cursor,limit,links}=input;
    if(view==="target")return locate(input.target,scope);
    if((view==="compact"||view==="interactive")&&cursor===undefined)
@@ -1484,5 +1517,5 @@ export function createSemanticObserver(page,fileTransfer=false,
      return await usePoint({hits,inspect,stalePoint});
    }finally{await Promise.allSettled(handles.map(handle=>handle.dispose()));}
  }
- return Object.freeze({observe,snapshot,locate,resolve,resolvePoint,invalidate});
+ return Object.freeze({observe,textDocumentGuard,snapshot,locate,resolve,resolvePoint,invalidate});
 }

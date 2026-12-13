@@ -139,6 +139,8 @@ function targeted(operation, schema) {
     case "observe": {
       const target = {role: "button", name: "Search"};
       return [{view: "interactive", since: id, cursor: id}, {view: "content", offset: 0},
+        {view: "text", offset: 1}, {view: "text", offset: 1, revision: id, page_size: 16384},
+        {view: "text", page_size: 16385}, {view: "content", page_size: 1},
         {view: "target", target},
         {view: "target", target: {...target, frame: []}},
         {view: "target", target: {...target, frame: [0, 1023]}},
@@ -504,7 +506,7 @@ test("tools/list advertises the measured contracts across six workspace states",
     browser_act_ref: "33000c3164",
     browser_act_point: "3cc46dabc6",
     browser_navigate: "e42376b93e",
-    browser_batch: "285abd0df4"
+    browser_batch: "6c991b7a5d"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests
