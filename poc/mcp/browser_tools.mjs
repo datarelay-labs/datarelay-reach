@@ -1,4 +1,5 @@
 // MCP schemas of the single Universal Browser. DP and any other web service use this one schema.
+import {desktopToolAnnotations} from "./tool_annotations.mjs";
 import {registeredSiteLimit,siteAliasLimit} from "./site_registry.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "../browser/universal_policy.mjs";
 const model=(properties={},required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
@@ -183,6 +184,12 @@ export const registeredWorkspaceTools=Object.freeze([
    model({kind:choice("generic","dp"),origin:{type:"string",maxLength:300},alias:selector,account:text,force:{type:"boolean"}},["origin"])]}},
  {name:"site_close",description:"Close a site's browser and keep its saved sign-in and registration",inputSchema:model({site_id:selector})},
  {name:"site_request_control",description:"Ask the person to take over this site's open browser (for example an extra Windows, MFA or SSO prompt). The same browser, page and sign-in stay and no second browser opens, but element refs, staged uploads and downloads are dropped, so observe again after the person returns control. The AI cannot act meanwhile; the person has the sign-in time limit to return, after which the session ends. Check control in site_list. Not a sign-in.",inputSchema:model({site_id:selector},["site_id"])}
+]);
+const desktopSelector={type:"string",minLength:1,maxLength:64};
+export const desktopTools=Object.freeze([
+ {name:"desktop_list",annotations:desktopToolAnnotations.desktop_list,description:"List your desktop targets and session states",inputSchema:model()},
+ {name:"desktop_login",annotations:desktopToolAnnotations.desktop_login,description:"Prepare a desktop session and return a link for the person to sign in",inputSchema:model({target:desktopSelector},["target"])},
+ {name:"desktop_close",annotations:desktopToolAnnotations.desktop_close,description:"Close a desktop session",inputSchema:model({target:desktopSelector},["target"])}
 ]);
 const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);
 export function browserRoute(name){

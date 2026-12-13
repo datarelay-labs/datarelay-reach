@@ -47,7 +47,7 @@ owns idle and lifetime limits for active sessions.
 The worker requests a 1920 × 1080 desktop at 32-bit colour and registers Display Control. IronRDP decodes graphics into one current
 RGBA image and advances its revision on graphics updates and reactivation. Capture sends the current pixels and their revision.
 It returns `NOT_READY` before activation and `BAD_FRAME` if the pixels plus the kind byte exceed 16 MiB. The engine sends a graceful
-shutdown on active disconnect when the transport permits it. Input, resizing, the viewer, MCP and reconnect are pending.
+shutdown on active disconnect when the transport permits it. Input, resizing, the viewer and reconnect are pending.
 
 Connection and session errors use fixed codes: `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`, `PROTOCOL_REJECTED`,
 `CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `ACCOUNT_RESTRICTED`, `SESSION_LIMIT`, `DISCONNECTED_BY_SERVER` and `CANCELLED`.
@@ -178,3 +178,19 @@ Artifact store and target address policy. Handles are private capabilities for a
 | Control ownership | Each session creates its own default control gate. Admission requires the current actor and epoch, and a transfer settles pending input as `UNKNOWN`. | `rdp_control_gate.test.mjs` and `rdp_session.test.mjs` cover stale epochs and transfers. `rdp_session_link.test.mjs` checks that a takeover leaves peer input live. |
 | Evidence ownership | The frame encoder emits PNG bytes and fixed metadata. Registration writes to the supplied binding's Artifact store. Lookups and cleanup use the store's own entries, including when stores share the file spool. | `rdp_frame_evidence.test.mjs` covers the PNG and metadata. `rdp_evidence_registry.test.mjs` checks foreign IDs and binding-local cleanup for memory and spool storage. |
 | Target address policy | Target validation and session connect each check the supplied host and CIDR policy. The session sends only the checked address, port and pin over its worker channel. | `rdp_target.test.mjs` covers address denial and fixed errors without record content or console output. `rdp_session.test.mjs` covers changed DNS answers at connect time. |
+
+## Reach integration (C40)
+
+The central launcher reads the optional `rdp` sections in the deployment and member files. The deployment section supplies
+`worker`, `workerSha256`, `directory`, `capacity` and `memberCapacity`. The member section supplies `allowCidrs` and `targets`.
+Each target has an `alias`, IP-literal `host`, `port`, leaf `certificateSha256` and a list of roster IDs in `members`.
+See [Native RDP configuration](../../deploy/README.md#native-rdp-configuration-o-12) for build and pin rotation.
+
+`desktop_list` exposes only the member's targets and session state. `desktop_login` prepares a pinned connection and issues
+a ten-minute, one-use link to the human-only member-authenticated form. `desktop_close` retires the worker. Each worker
+belongs to one member and target. Form and secret buffers are wiped. JavaScript strings from parsing the form cannot be
+reliably zeroed and their references are dropped as soon as possible.
+
+The manager limits submissions to two per member and target in 15 minutes, and six per member per hour. `AUTH_FAILED` or
+`ACCOUNT_RESTRICTED` blocks subsequent submissions for the same member and target for five minutes. These limits and login
+tokens live in memory and reset on restart.

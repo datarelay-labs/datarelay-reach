@@ -55,6 +55,12 @@ export const toolAnnotations=Object.freeze({
  execute_operation:entry("Execute an operation",false,true,false,true)
 });
 
+export const desktopToolAnnotations=Object.freeze({
+ desktop_list:entry("List desktops",true,false,true,false),
+ desktop_login:entry("Prepare desktop sign-in",false,false,false,true),
+ desktop_close:entry("Close a desktop session",false,true,true,false),
+});
+
 export function annotateTools(tools){
  return tools.map(tool=>{
   const annotations=Object.hasOwn(toolAnnotations,tool.name)?toolAnnotations[tool.name]:undefined;

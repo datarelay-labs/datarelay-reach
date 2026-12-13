@@ -34,6 +34,8 @@ function parseCidrs(entries) {
   return lists;
 }
 
+export const validRdpCidrs = entries => parseCidrs(entries) !== undefined;
+
 const forbidden = parseCidrs([
   "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4",
   "::/128", "::1/128", "fe80::/10", "ff00::/8",

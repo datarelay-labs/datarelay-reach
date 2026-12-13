@@ -1,3 +1,4 @@
+import {isReferrerlessDesktopPost} from "./desktop_login.mjs";
 import {createCallTiming,currentCallTiming,finishCallTiming,measurePhase,runCallTiming} from "./call_timing.mjs";
 import {SUPPORTED_PROTOCOL_VERSIONS} from "@modelcontextprotocol/sdk/types.js";
 import {browserOutcomeReason} from "./browser_outcome_reason.mjs";
@@ -14,7 +15,7 @@ function canonicalHttpsOrigin(value){
  try{const u=new URL(value);return u.protocol==="https:"&&u.origin===value&&!u.username&&!u.password;}
  catch{return false;}
 }
-export async function openBrowserHttp({authorize,createBinding,createProductMcpServer,maxSessions=4,maxSessionsPerOwner=8,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,port=0,onReject=null,allocationTimeoutMs=10000,cleanupTimeoutMs=5000,browserOperationTimeoutMs=120000}={}){
+export async function openBrowserHttp({authorize,createBinding,createProductMcpServer,maxSessions=4,maxSessionsPerOwner=8,allowedOrigins=[],resourceMetadataUrl=null,authRouter=null,desktopLoginEnabled=false,port=0,onReject=null,allocationTimeoutMs=10000,cleanupTimeoutMs=5000,browserOperationTimeoutMs=120000}={}){
  if(resourceMetadataUrl!==null){const u=new URL(resourceMetadataUrl);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.href!==resourceMetadataUrl)throw Error("Invalid trusted resource metadata URL");}
  if(![allocationTimeoutMs,cleanupTimeoutMs].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=120000)||!Number.isSafeInteger(port)||port<0||port>65535||(authRouter!==null&&typeof authRouter!=="function"))throw Error("Invalid trusted listener configuration");
  if(!Number.isSafeInteger(browserOperationTimeoutMs)||browserOperationTimeoutMs<1||browserOperationTimeoutMs>600000)throw Error("Invalid trusted browser operation deadline");
@@ -45,7 +46,7 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
  async function openSession(owner,binding,parsed,started,confirm,orphan,expected=null){
    const createServer=typeof binding.browserControlAvailable==="function"?createBrowserMcpServer:createProductMcpServer;
    const client=clientLabel(parsed?.params?.clientInfo);
-       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:event=>{try{binding.onAudit?.(event);}finally{callDiagnostic(client,event);}},onToolsListed:info=>diagnostic({kind:"mcp_tools",...(client===undefined?{}:{client}),...info}),initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite}:{})});
+       const {server,gateway}=await createServer(binding.proof,{name:"isoc-private-http-poc",logoutCurrent:binding.logoutCurrent,logoutBrowser:binding.logoutBrowser,oauthScope:authRouter?"mcp:tools":null,onInvalidated:binding.onInvalidated,readTimeoutMs:binding.readTimeoutMs,browserOperationTimeoutMs,onAudit:event=>{try{binding.onAudit?.(event);}finally{callDiagnostic(client,event);}},onToolsListed:info=>diagnostic({kind:"mcp_tools",...(client===undefined?{}:{client}),...info}),initiallyAuthenticated:binding.initiallyAuthenticated,executionBackend:binding.executionBackend??null,readArtifact:binding.readArtifact??null,browserUi:binding.browserUi??null,browserControlAvailable:binding.browserControlAvailable,navigationRecoverable:binding.navigationRecoverable,executeNativeOperation:binding.executeNativeOperation??null,...(binding.workspace?{workspace:binding.workspace,primarySite:binding.primarySite,closeWorkspaceSite:binding.closeWorkspaceSite,...(binding.desktop?{desktop:binding.desktop}:{})}:{})});
    let fresh;
    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
      onsessioninitialized:async id=>{
@@ -197,7 +198,8 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
    res.setHeader("Cache-Control","no-store");
    try{
      if(!bound||req.headers.host!==bound.host||
-       (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)))return reject(res,403,"host_or_origin");
+       (req.headers.origin!==undefined&&req.headers.origin!==bound.origin&&!origins.has(req.headers.origin)&&
+        !(desktopLoginEnabled&&isReferrerlessDesktopPost(req.method,req.url,req.headers))))return reject(res,403,"host_or_origin");
      if(closing)return req.url==="/mcp"?reject(res,503,"shutdown"):reject(res,403,"host_or_origin");
      if(req.url!=="/mcp"){
        // The same private listener may mount only the trusted OAuth router and the

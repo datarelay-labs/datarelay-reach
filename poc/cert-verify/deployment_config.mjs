@@ -1,5 +1,6 @@
 // Shared deployment candidate: operator-owned, secret-free configuration.
 // No authentication fallback, product endpoint, public bind or dynamic code.
+import {parseDesktopRuntime} from "../mcp/desktop_targets.mjs";
 import {isAbsolute,join} from "node:path";
 import {openSessionPersistence} from "../mcp/browser_mcp_server.mjs";
 import {createGrantStore} from "../mcp/oauth_grant_store.mjs";
@@ -51,7 +52,7 @@ export function resolveMemberBrowserSettings(config,member){
  return {timezoneId:override.timezoneId??config.browserTimezoneId,...(locale===undefined?{}:{locale})};
 }
 export function validateDeploymentConfig(raw){
- if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
+ if(!raw||Object.getPrototypeOf(raw)!==Object.prototype||Object.keys(raw).some(k=>!["rustProfile","idleTtlMs","memberIdleTtlMs","siteIdleTtlMs","maxConnectionsPerMember","maxSitesPerConnection","maxActiveSitesPerConnection","maxActiveSitesPerService","sessionState","oauthGrants","browserTimezoneId","browserLocale","memberBrowserSettings","rdp"].includes(k)&&!fields.includes(k))||fields.some(k=>!Object.hasOwn(raw,k)))throw invalid();
  if(["idleTtlMs","memberIdleTtlMs","siteIdleTtlMs"].some(key=>Object.hasOwn(raw,key)&&
     (!Number.isSafeInteger(raw[key])||raw[key]<1||raw[key]>2147483647))||
     (Object.hasOwn(raw,"maxConnectionsPerMember")&&(!Number.isSafeInteger(raw.maxConnectionsPerMember)||raw.maxConnectionsPerMember<1||raw.maxConnectionsPerMember>20))||
@@ -79,10 +80,15 @@ export function validateDeploymentConfig(raw){
  const {enabled:grantsEnabled=false,directory:grantsDirectory}=grants;
  if(typeof grantsEnabled!=="boolean"||(grantsEnabled&&raw.mode!=="central")||
     (grantsDirectory!==undefined&&(typeof grantsDirectory!=="string"||!isAbsolute(grantsDirectory)||/[\x00-\x1f\x7f]/u.test(grantsDirectory))))throw invalid();
+ let rdp;
+ if(Object.hasOwn(raw,"rdp")){
+   try{rdp=parseDesktopRuntime(raw.rdp);if(!rdp||raw.mode!=="central")throw invalid("rdp");}
+   catch{throw invalid("rdp");}
+ }
  const siteIdleTtlMs=raw.siteIdleTtlMs??raw.idleTtlMs;
  const oauthGrants=Object.freeze({enabled:grantsEnabled,...(grantsDirectory===undefined?{}:{directory:grantsDirectory})});
  const sessionState=Object.freeze({enabled,...(directory===undefined?{}:{directory}),maxAgeMs,periodicMs});
- return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
+ return Object.freeze({version:1,mode:raw.mode,resource:raw.resource,redirects:Object.freeze([...raw.redirects]),port:raw.port,maxSessions:raw.maxSessions,sessionState,oauthGrants,...(rdp?{rdp}:{}),...parseBrowserSettings(raw),...(Object.hasOwn(raw,"rustProfile")?{rustProfile:raw.rustProfile}:{}),
    ...(Object.hasOwn(raw,"memberIdleTtlMs")?{memberIdleTtlMs:raw.memberIdleTtlMs}:{}),
    ...(siteIdleTtlMs===undefined?{}:{siteIdleTtlMs}),
    ...(Object.hasOwn(raw,"maxConnectionsPerMember")?{maxConnectionsPerMember:raw.maxConnectionsPerMember}:{}),
@@ -140,7 +146,7 @@ export async function playwrightDeploymentPreflight(raw){
    prerequisites_ready:base.prerequisites_ready&&browser&&tmpfs&&openssl});
 }
 
-export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs,browserSettingsForMember}={}){
+export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagnostic,browserOperationTimeoutMs,browserSettingsForMember,desktopForMember}={}){
  const c=validateDeploymentConfig(raw);
  const parent=process.env.STATE_DIRECTORY||ownerChannel?.registryDirectory;
  const persistence=c.sessionState.enabled?await openSessionPersistence({
@@ -157,7 +163,7 @@ export async function openConfiguredPlaywrightRuntime(raw,{ownerChannel,onDiagno
    }catch{await persistence?.close?.();const e=Error("Invalid OAuth grant storage configuration");e.code="INVALID_OAUTH_GRANT_CONFIG";throw e;}
  }
  ownerChannel?.attachSessionPersistence?.(persistence);
- return openPlaywrightRuntime({sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
+ return openPlaywrightRuntime({desktopForMember,sessionPersistence:persistence,...(grantStore===null?{}:{grantStore,memberFingerprint:ownerChannel.memberFingerprint}),resource:c.resource,redirects:c.redirects,port:c.port,maxSessions:c.maxSessions,
    // Site consent is exposed only by the central member channel.
    ownerChannel:{...ownerChannel,...(c.mode==="central"?{}:{siteConsent:undefined}),
      idleTtlMs:c.siteIdleTtlMs??ownerChannel?.idleTtlMs,

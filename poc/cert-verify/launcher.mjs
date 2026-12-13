@@ -1,3 +1,9 @@
+import {isDeepStrictEqual} from "node:util";
+import {createDesktopTargets} from "../mcp/desktop_targets.mjs";
+import {createDesktopManager,desktopReasons,desktopResults,desktopStates} from "../mcp/desktop_manager.mjs";
+import {createDesktopLogin} from "../mcp/desktop_login.mjs";
+import {createDesktopTools} from "../mcp/desktop_tools.mjs";
+import {createRdpWorkerSupervisor} from "../rdp/rdp_worker_supervisor.mjs";
 import {callPhases} from "../mcp/call_timing.mjs";
 import {browserOutcomeReason} from "../mcp/browser_outcome_reason.mjs";
 import {sanitizeRequestDiagnostic} from "../browser/request_diagnostics.mjs";
@@ -82,7 +88,7 @@ export async function readRoster(path,options){
  try{raw=JSON.parse(await readBounded(path,MAX_ROSTER_BYTES,{privateFile:true,uid:options?.uid,privateCode:"ROSTER_FILE_NOT_PRIVATE"}));}
  catch(error){throw error?.code==="ROSTER_FILE_NOT_PRIVATE"?error:fail("INVALID_LAUNCHER_INPUT");}
  const dpKeys=["allowCidrs","allowHosts","approvedPins"];
- if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces","reviewedBrowserReads","genericTargets"].includes(key))||
+ if(!plain(raw)||raw.version!==1||Object.keys(raw).some(key=>!["version","members","dp","captureSurfaces","reviewedBrowserReads","genericTargets","rdp"].includes(key))||
     !Array.isArray(raw.members)||!plain(raw.dp)||Object.keys(raw.dp).some(key=>!dpKeys.includes(key))||
     !Array.isArray(raw.captureSurfaces)||
     !raw.members.every(member=>plain(member)&&Object.keys(member).length===2&&typeof member.id==="string"&&typeof member.codeHash==="string"))
@@ -91,8 +97,9 @@ export async function readRoster(path,options){
   parseGenericTargets(raw.genericTargets);
   // An older roster may still carry the retired reviewed-read list. It is accepted and ignored.
   if(raw.reviewedBrowserReads!==undefined&&!Array.isArray(raw.reviewedBrowserReads))throw fail("INVALID_LAUNCHER_INPUT");
+  const desktopTargets=await createDesktopTargets(raw.rdp,raw.members.map(member=>member.id));
   return deepFreeze(structuredClone({members:raw.members,dp:raw.dp,captureSurfaces:raw.captureSurfaces,
-  ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets})}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
+  ...(raw.genericTargets===undefined?{}:{genericTargets:raw.genericTargets}),...(desktopTargets?{rdp:raw.rdp}:{})}));}catch{throw fail("INVALID_LAUNCHER_INPUT");}
 }
 
 const safeNumber=value=>Number.isSafeInteger(value)?value:undefined;
@@ -106,6 +113,20 @@ const OAUTH_REFRESH_REASONS=["unknown_token","invalid_format","resource_mismatch
  "ended_during_refresh","native_timeout","native_unavailable"];
 export function diagnosticLogger(write){
  return event=>{
+   if(event?.kind==="desktop_login_page"){
+     write(JSON.stringify({event:"desktop_login_page"}));
+     return;
+   }
+   if(event?.kind==="desktop_login_result"){
+     if(desktopResults.includes(event.code)&&Number.isSafeInteger(event.ms)&&event.ms>=0)
+       write(JSON.stringify({event:"desktop_login_result",code:event.code,ms:event.ms}));
+     return;
+   }
+   if(event?.kind==="desktop_state"){
+     if(desktopStates.includes(event.state)&&desktopReasons.includes(event.reason))
+       write(JSON.stringify({event:"desktop_state",state:event.state,reason:event.reason}));
+     return;
+   }
    if(event?.kind==="consent_rejected"){
      // Already bounded and sanitized by the consent page: rule name, status and non-secret facts only.
      write(JSON.stringify({event:"consent_rejected",reason:typeof event.reason==="string"?event.reason.slice(0,64):undefined,status:safeNumber(event.status),detail:event.detail&&typeof event.detail==="object"?event.detail:undefined}));
@@ -320,6 +341,17 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  if(config.mode!=="central")throw fail("SERVICE_MODE_REQUIRES_CENTRAL");
  if(config.maxSessions>10)throw fail("SERVICE_CAPACITY_EXCEEDS_TEN");
  const roster=await readRoster(membersPath,{uid});
+ if(Boolean(config.rdp)!==Boolean(roster.rdp))throw fail("INVALID_RDP_CONFIG");
+ const onDiagnostic=diagnosticLogger(log);
+ let desktopLogin,desktopManager,desktopForMember;
+ if(config.rdp){
+   const targets=await createDesktopTargets(roster.rdp,roster.members.map(member=>member.id));
+   const {worker:executable,workerSha256:buildSha256,...settings}=config.rdp;
+   const supervisor=createRdpWorkerSupervisor({executable,buildSha256,...settings});
+   desktopManager=createDesktopManager({targets,supervisor,diagnose:onDiagnostic});
+   desktopLogin=createDesktopLogin({origin:new URL(config.resource).origin,targets,manager:desktopManager,diagnose:onDiagnostic});
+   desktopForMember=createDesktopTools({targets,manager:desktopManager,login:desktopLogin});
+ }
  const ready=await preflight(config);
  if(ready?.prerequisites_ready!==true)throw fail("PREREQUISITES_NOT_READY");
  let ownerChannel;
@@ -327,12 +359,12 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
   const genericTargets=roster.genericTargets??[];
   const dpPolicy=createDpTargetPolicy({allowCidrs:roster.dp.allowCidrs??[],allowHosts:roster.dp.allowHosts??null,approvedPins:roster.dp.approvedPins??{},genericTargets});
   ownerChannel=createMemberChannel({origin:new URL(config.resource).origin,members:roster.members,dpPolicy,loginTtlMs,sessionTtlMs,idleTtlMs:config.siteIdleTtlMs??idleTtlMs,memberIdleTtlMs:config.memberIdleTtlMs,
-   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,genericEnabled:true,siteConsentEnabled:true,registryDirectory:join(stateDirectory,"registered-sites")});
+   maxSessions:config.maxSessions,captureSurfaces:roster.captureSurfaces,desktopLogin,genericEnabled:true,siteConsentEnabled:true,registryDirectory:join(stateDirectory,"registered-sites")});
  }catch{throw fail("INVALID_LAUNCHER_INPUT");}
  let runtime,browserConfig=config;
- try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic:diagnosticLogger(log),
+ try{runtime=await openRuntime(config,{ownerChannel,onDiagnostic,...(desktopForMember?{desktopForMember}:{}),
    browserSettingsForMember:member=>resolveMemberBrowserSettings(browserConfig,member)});}
- catch(error){await ownerChannel.close();throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
+ catch(error){await Promise.allSettled([ownerChannel.close(),desktopManager?.closeAll()]);throw fail(typeof error?.code==="string"?error.code.slice(0,64):"RUNTIME_START_FAILED");}
  // SIGHUP re-reads browser settings and the roster file: members are added, re-keyed or removed without a restart.
  // A bad file is refused (code only) and the current roster stays in force.
  // The new roster is applied at once. Revocations of removed or re-keyed members run concurrently, each bounded by
@@ -352,10 +384,17 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
        readDeploymentConfig(configPath).catch(error=>{if(!signalsStopped)log(JSON.stringify({event:"browser_settings_reload_failed",
          code:typeof error?.code==="string"?error.code.slice(0,64):"INVALID_DEPLOYMENT_CONFIG",...(error?.configKey?{key:error.configKey}:{})}));return null;})]);
      if(signalsStopped)return;
+     // Desktop definitions and their binary pin are startup settings.
+     if(!isDeepStrictEqual(fresh.rdp,roster.rdp)||(freshConfig&&!isDeepStrictEqual(freshConfig.rdp,config.rdp))){
+       reloadFailed(fail("RDP_CONFIG_RESTART_REQUIRED"));
+       desktopLogin?.close();
+       void desktopManager?.closeAll().catch(reloadFailed);
+     }
      const {ended,...result}=ownerChannel.reload(fresh.members);
+     for(const id of ended)desktopLogin?.clear(id);
      if(freshConfig)browserConfig=freshConfig;
      const members=ownerChannel.memberIds().length;
-     void Promise.all(ended.map(id=>Promise.resolve().then(()=>runtime.revokeMember?.(id)).then(count=>count??0)))
+     void Promise.all(ended.map(id=>Promise.all([runtime.revokeMember?.(id),desktopManager?.closeMember(id)]).then(([count])=>count??0)))
       .then(counts=>log(JSON.stringify({event:"roster_reloaded",members,...result,revoked:counts.reduce((sum,count)=>sum+count,0)})),reloadFailed);
     }catch(error){if(!signalsStopped)reloadFailed(error);}
    }while(reloadAgain&&!signalsStopped);
@@ -369,7 +408,13 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
  };
  processHandle.on("SIGHUP",onReload);
  processHandle.on("SIGUSR2",onOccupancy);
- const installed=installGracefulShutdown({close:()=>{stopSignals();return runtime.close();}},{process:processHandle,
+ const installed=installGracefulShutdown({close:async()=>{
+   stopSignals();
+   desktopLogin?.close();
+   const results=await Promise.allSettled([desktopManager?.closeAll(),runtime.close()]);
+   const failure=results.find(result=>result.status==="rejected");
+   if(failure)throw failure.reason;
+ }},{process:processHandle,
    onResult:result=>{stopSignals();log(JSON.stringify({event:"shutdown",signal:result.signal,exit_code:result.exit_code,...(result.reason?{reason:result.reason,cleanup:cleanupCounts(runtime)}:{})}));}});
  const shutdown=Object.freeze({...installed,dispose:(...args)=>{stopSignals();return installed.dispose(...args);}});
  log(JSON.stringify({event:"started",mode:config.mode,port:config.port,max_sessions:config.maxSessions,

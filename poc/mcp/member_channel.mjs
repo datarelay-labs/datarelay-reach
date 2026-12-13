@@ -1,3 +1,4 @@
+import {isDesktopLoginPath} from "./desktop_login.mjs";
 // Service-type member channel for the central Gateway (D09).
 // Every team member holds an independent invitation code. On a Gateway page the
 // member signs in, enters their own DP address and DP-visible account, and sees
@@ -33,10 +34,10 @@ const validResume=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{43}$/u.test(va
 const returnQuery=resume=>validResume(resume)?"?resume="+resume:"";
 const returnField=resume=>validResume(resume)?'<input type="hidden" name="resume" value="'+resume+'">':"";
 // A sign-in may return to exactly one place besides the console: the direct sign-in link of a site or a pending request.
-const validNext=value=>typeof value==="string"&&/^\/native-login\/site-add\?(?:site_id=[0-9a-f-]{36}(?:&workspace=[0-9a-f-]{36})?|request=[0-9a-f-]{36})$/u.test(value);
-const validBody=(body,fields,allowNext=false)=>body&&fields.every(field=>typeof body[field]==="string"&&Object.hasOwn(body,field))&&
+const validSiteNext=value=>typeof value==="string"&&/^\/native-login\/site-add\?(?:site_id=[0-9a-f-]{36}(?:&workspace=[0-9a-f-]{36})?|request=[0-9a-f-]{36})$/u.test(value);
+const validBody=(body,fields,validNext=null)=>body&&fields.every(field=>typeof body[field]==="string"&&Object.hasOwn(body,field))&&
  Object.keys(body).length===fields.length+(Object.hasOwn(body,"resume")&&validResume(body.resume)?1:0)+
-  (allowNext&&Object.hasOwn(body,"next")&&validNext(body.next)?1:0);
+  (validNext&&Object.hasOwn(body,"next")&&validNext(body.next)?1:0);
 const ACCOUNT=/^[^\s/\x00-\x1f\x7f]{1,256}$/u;
 const digest=value=>createHash("sha256").update(value).digest();
 const esc=value=>String(value).replace(/[&<>"']/gu,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -64,7 +65,7 @@ function keyForProfile(profile){
 }
 
 export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionTtlMs=null,maxSessions,idleTtlMs=null,captureSurfaces=[],
-  genericEnabled=false,siteConsentEnabled=false,registryDirectory=null,consoleTtlMs,memberIdleTtlMs=consoleTtlMs??24*60*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
+  genericEnabled=false,siteConsentEnabled=false,desktopLogin=null,registryDirectory=null,consoleTtlMs,memberIdleTtlMs=consoleTtlMs??24*60*60*1000,maxConsolesPerMember=4,maxPendingPerMember=2,maxFailures=5,lockoutMs=60*1000,clock=Date.now}={}){
  if(typeof origin!=="string"||!Array.isArray(members)||members.length<1||members.length>64||
     !dpPolicy||typeof dpPolicy.validate!=="function"||((genericEnabled||siteConsentEnabled)&&typeof dpPolicy.validateSite!=="function")||
     ![loginTtlMs,memberIdleTtlMs,lockoutMs].every(duration)||(idleTtlMs!==null&&!duration(idleTtlMs))||(sessionTtlMs!==null&&!duration(sessionTtlMs))||
@@ -101,6 +102,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
  function setConsoleCookie(res,token,ttl){
   res.append("Set-Cookie",COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+Math.floor(ttl/1000));
  }
+ const validNext=value=>validSiteNext(value)||!!desktopLogin&&isDesktopLoginPath(value);
  function session(req){
   sweep();
   const value=cookieValue(req);
@@ -195,7 +197,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const bucket=known?state.get(body.member):null;
   const now=clock();
   if(now<(bucket?bucket.lockedUntil:unknownLockedUntil))return res.sendStatus(429);
-  if(!validBody(body,["member","code"],true)||body.code.length>256)return res.sendStatus(403);
+  if(!validBody(body,["member","code"],validNext)||body.code.length>256)return res.sendStatus(403);
   const match=timingSafeEqual(digest(body.code),known?roster.get(body.member):decoy);
   if(!known||!match){
    if(bucket){if(++bucket.failures>=maxFailures){bucket.failures=0;bucket.lockedUntil=now+lockoutMs;}}
@@ -301,6 +303,7 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   }catch{return false;}
  }
  return Object.freeze({
+  ...(desktopLogin?{desktopLoginRouter:desktopLogin.router(session,esc)}:{}),
   ...(siteConsentEnabled?{siteConsent:options=>createSiteConsent({origin,session,page,escape:esc,validate:dpPolicy.validateSite,registry,...options})}:{}),
   ...(registry?{registry,registryDirectory,attachSessionPersistence:value=>{persistence=value;},
     revokeSessionState:member=>persistence?.store.removeMember(member),attachWorkingSites:sites=>{workingSites=sites;}}:{}),

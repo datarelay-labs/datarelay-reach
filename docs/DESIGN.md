@@ -20,7 +20,7 @@ External AI (ChatGPT / Claude / compatible MCP clients)
 
 Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replace the browser-mediated RDP architecture directly; no parallel provider, interim compatibility mode or fallback. Preserve generic Web capabilities. This is the final target, not implementation or release evidence.
 
-- Reuse common registry/identity/authorization, control lease, artifact ownership and bounded cleanup; distinguish Web and RDP target types. Use authorized network routing including DataRelay Link as applicable.
+- Reuse member identity, authorization, control leases, artifact ownership and bounded cleanup. Owner-defined RDP targets use a separate catalog and the `desktop_*` tools. Use authorized network routing including DataRelay Link as applicable.
 - One isolated worker/session ownership boundary per authorized member/target; pinned Rust build, bounded IPC and typed commands. No raw shell or credential access exposed to MCP. Human-only NLA login and native framebuffer viewer; exclusive ordered hand-back/takeover.
 - Native lossless framebuffer capture; true resolution negotiation, frame sequence and resolution epochs; snapshot under lock and encode outside only if verified. No DPR proxy, false business outcome, or uncertain replay. Original bytes, hash, owner and expiry preserved.
 - Strict TLS and endpoint identity; bounded disconnect/reconnect, native expiry, revoke and process teardown; no browser storageState or password replay for RDP. Real verification of initial connect, restart/reconnect, impaired network and authenticated concurrent users required.

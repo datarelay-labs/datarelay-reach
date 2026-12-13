@@ -7,7 +7,7 @@ import {memberConnectionProfile} from "../mcp/browser_workspace.mjs";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 
 export function createBrowserController({resource,authorizeOwner,admit,publishLogin,ownerChannelReady,
-  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,browserSettingsForMember=()=>({})}){
+  loginTtlMs,sessionTtlMs,idleTtlMs,router:ownerRouter,close:closeOwner,identify,signInPath,loginLink,siteConsent,desktopLoginRouter,registry,attachWorkingSites,revokeSessionState,profileKey,matchSiteProfile,resolveDestination,onDiagnostic,openBinding,browserSettingsForMember=()=>({})}){
  const url=new URL(resource);
  const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
  if(url.protocol!=="https:"||url.pathname!=="/mcp"||url.href!==resource||
@@ -66,6 +66,7 @@ export function createBrowserController({resource,authorizeOwner,admit,publishLo
      }},restore);
  };
  return Object.freeze({
+   ...(desktopLoginRouter?{desktopLoginRouter}:{}),
    // The owner console (when supplied) is served first on /native-login/owner;
    // every other path reaches the human login channel unchanged.
    nativeLoginRouter:async(req,res,next)=>{

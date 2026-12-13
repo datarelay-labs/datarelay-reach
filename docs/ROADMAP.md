@@ -44,6 +44,7 @@ Supersedes optional-provider evaluation and BR06 deferral. Directly replace the 
 |---|---|---|---|
 | C38 | 2026-12-13 | NR1: carry human-entered credentials in a one-use worker frame, wipe temporary buffers and report fixed authentication outcomes. | Node and Rust fixtures green (CI success on 8c3e000). Real-target verification pending. |
 | C39 | 2026-12-13 | NR1: run the pinned IronRDP worker with NTLM CredSSP after leaf pin verification, active RGBA capture revisions, and bounded cancellation and cleanup. | Node and Rust fixtures green, including loopback pin/TLS tests run on dev-atlas. No real RDP server contacted yet; real-target verification needs the human NLA login (C40). |
+| C40 | 2026-12-13 | NR1/NR2 (in progress). Owner-defined desktop targets, human-only NLA login, lockout protection, and desktop list/login/close. | In-process Reach router and fake-worker coverage. Browser and real-target verification pending. |
 
 Evidence: Issue #2 comments 7623965302 and 7625638366; dev-atlas:/home/aella/isoc-reports/rdp-compare-20261211/report.md. Unequal timing, resolution and memory scopes, small samples and competing-client activity limit quantitative claims. No legacy-only RDP input/resize/capture enhancement; fix common Web defects only when independently reproduced. Retain historical Git evidence. No production deployment or release implied.
 

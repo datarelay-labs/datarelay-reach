@@ -58,7 +58,7 @@ export async function openSessionPersistence({directory,registry,memberIds,maxAg
      {code:"INVALID_SESSION_STATE_CONFIG"});
  }
 }
-export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null}={},adapter=null){
+export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutBrowser=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,browserOperationTimeoutMs=120000,onAudit=()=>{},onToolsListed=()=>{},initiallyAuthenticated=false,executionBackend=null,readArtifact=null,browserUi=null,executeNativeOperation=null,browserControlAvailable=null,navigationRecoverable=()=>false,workspace=null,primarySite=null,closeWorkspaceSite=null,desktop=null}={},adapter=null){
  if(executeNativeOperation!==null&&typeof executeNativeOperation!=="function")throw Error("Trusted native dispatcher required");
  if(readArtifact!==null&&typeof readArtifact!=="function")throw Error("Trusted artifact reader required");
  if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
@@ -429,7 +429,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
  }
  const local={listed,callTool,readResource,close:()=>gateway.close()};
- const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,
+ const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,desktop,
    createSiteServer(binding,site){
      const controlAvailable=binding.browserControlAvailable??(async()=>await bindingReadiness(binding)===true);
      return createBrowserMcpServer(binding.proof,{
@@ -453,7 +453,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    }catch{}
    return {tools:schemes?tools.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):tools};
  });
- const timedToolNames=new Set([...listed,...browserTools,...registeredWorkspaceTools,...workspaceTools].map(tool=>tool.name));
+ const timedToolNames=new Set([...listed,...browserTools,...registeredWorkspaceTools,...workspaceTools,...(desktop?.tools??[])].map(tool=>tool.name));
  server.setRequestHandler(CallToolRequestSchema,async(request,context)=>{
    const call=currentCallTiming();
    if(call){
@@ -481,7 +481,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
 const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|download|upload)\/)/u,"$1"+site+"/");
 const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:measurePhase("response_serialize",()=>JSON.stringify(body))}]});
 
-function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,createSiteServer}){
+function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,desktop,createSiteServer}){
  const children=new Map(),active=workspace.access(),registered=workspace.registered,publicContext=workspace.publicContext;
  let closed=false;
  const track=(route,call)=>workspace.track(route,call,()=>closed);
@@ -817,7 +817,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
        const child=await serverFor(route.site);
        if(child&&stillLive(route))for(const tool of child.listed)if(!tools.has(tool.name))tools.set(tool.name,routedBrowserTool(tool,!!registered,!!publicContext));
      }
-     return [...tools.values(),...(registered?registeredWorkspaceTools:workspaceTools)];
+     return [...tools.values(),...(registered?registeredWorkspaceTools:workspaceTools),...(desktop?.tools??[])];
    },
    callTool:async(request,context)=>{
      if(closed)return toolResult({status:"AUTH_REQUIRED"});
@@ -826,6 +826,12 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      if(!active()&&!(workspace.siteLifecycle&&request.params.name==="auth_status"))
        return toolResult(request.params.name==="auth_status"?{status:"OK",authenticated:false}:{status:"AUTH_REQUIRED"});
      const {name}=request.params,args=request.params.arguments??{};
+     if(desktop?.tools.some(tool=>tool.name===name)){
+       const started=performance.now();
+       const result=await desktop.call(name,args);
+       try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:name,operation:null,status:result.status,elapsed_ms:Math.round(performance.now()-started)});}catch{}
+       return {...toolResult(result),isError:!["OK","ACTIVE"].includes(result.status)};
+     }
      if(registered){
        if(publicContext){
          const result=await publicCall(name,args,context);

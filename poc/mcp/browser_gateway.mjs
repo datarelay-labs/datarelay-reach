@@ -1,3 +1,4 @@
+import {desktopLoginPath} from "./desktop_login.mjs";
 // Bounded OAuth workspaces. Private loopback only.
 // Trusted runtime supplies operator consent and a dedicated native binding.
 import {TemporarilyUnavailableError} from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -10,7 +11,7 @@ import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
 import {createBrowserWorkspace,forgetParkedSites,memberConnectionProfile} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
-export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,maxConnectionsPerMember=3,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxActiveSitesPerService=20,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000,grantStore=null,memberFingerprint=null}){
+export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,maxConnectionsPerMember=3,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,desktopLoginRouter=null,desktopForMember=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxActiveSitesPerService=20,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000,grantStore=null,memberFingerprint=null}){
  if(!Number.isSafeInteger(maxConnectionsPerMember)||maxConnectionsPerMember<1||maxConnectionsPerMember>20)throw Error("Invalid member connection capacity");
  if(!Number.isSafeInteger(auditCapacity)||auditCapacity<1||auditCapacity>4096||!Number.isSafeInteger(readTimeoutMs)||readTimeoutMs<1||readTimeoutMs>120000||!Number.isSafeInteger(cleanupTimeoutMs)||cleanupTimeoutMs<1||cleanupTimeoutMs>120000||!Number.isSafeInteger(closeDrainMs)||closeDrainMs<1||closeDrainMs>120000||typeof approve!=="function"||(prepareNativeBinding===null?typeof createNativeBinding!=="function":typeof prepareNativeBinding!=="function"||createNativeBinding!==undefined)||(consentRouter!==null&&typeof consentRouter!=="function"))throw Error("Trusted native binding factory required");
  if(nativeLoginRouter!==null&&typeof nativeLoginRouter!=="function")throw Error("Trusted native login router required");
@@ -406,6 +407,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
    }));
    app.use("/native-login/member",(_req,res,next)=>{res.locals.siteConsentEnabled=true;next();});
  }
+ if(desktopLoginRouter!==null)app.use(desktopLoginPath,desktopLoginRouter);
  if(nativeLoginRouter!==null)app.use("/native-login",nativeLoginRouter);
  if(consentRouter!==null)app.use("/authorize",consentRouter);
  // The SDK's own token limit is one 50-per-15-minute bucket per remote address, and behind the proxy that address is the
@@ -462,7 +464,11 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
          executionBackend=null;
        }
      }
-     return {proof:b.proof,executionBackend,workspace:entry.workspace,primarySite:entry.primary,closeWorkspaceSite:waitCleanup,readArtifact:b.readArtifact??null,browserUi:b.ui??null,browserControlAvailable:b.browserControlAvailable,navigationRecoverable:b.navigationRecoverable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
+     const member=memberOf.get(owner);
+     const desktop=desktopForMember&&typeof member==="string"?desktopForMember(member):null;
+     const desktopBinding=desktop?{tools:desktop.tools,call:(...args)=>
+       liveEntry(owner)&&!revokingMembers.has(member)?desktop.call(...args):{status:"AUTH_REQUIRED"}}:null;
+     return {proof:b.proof,executionBackend,...(desktopBinding?{desktop:desktopBinding}:{}),workspace:entry.workspace,primarySite:entry.primary,closeWorkspaceSite:waitCleanup,readArtifact:b.readArtifact??null,browserUi:b.ui??null,browserControlAvailable:b.browserControlAvailable,navigationRecoverable:b.navigationRecoverable,executeNativeOperation:b.executeNativeOperation??null,readTimeoutMs,onInvalidated:invalidate,initiallyAuthenticated:prepareNativeBinding!==null,onAudit:event=>record(owner,event),
        logoutBrowser:generic&&!entry.connectionOnly?()=>{
          if(!entry.browserLogout){
            const owner=entry.owner;
@@ -539,7 +545,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
  try{
    await restoreGrants();
    http=await openBrowserHttp({browserOperationTimeoutMs,createProductMcpServer,authorize:async token=>{const owner=await enrollment.authorizeToken(token);return owner&&!invalidOwners.has(owner)?owner:null;},
-     createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,onReject:onDiagnostic,
+     createBinding:acquire,maxSessions,port,resourceMetadataUrl:metadata,authRouter:app,desktopLoginEnabled:desktopLoginRouter!==null,onReject:onDiagnostic,
      allowedOrigins:[u.origin,...enrollment.httpsOrigins]});
    // Aggregate counts only, no native identifiers or upstream data.
    function cleanupStatus(){
