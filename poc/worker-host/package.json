@@ -1,0 +1,9 @@
+{
+  "name": "worker-host-reference",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test worker_host.test.mjs worker_browser.test.mjs bench/worker_bench.test.mjs",
+    "bench:worker": "node bench/worker_bench.mjs"
+  }
+}

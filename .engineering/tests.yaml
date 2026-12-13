@@ -370,3 +370,25 @@ scenarios:
       - Per-member failure isolation, parked decision expiry and process-before-profile reaping
       - WORKER_REAL_BROWSER=1 exercises Chromium parity, worker loss, cleanup and Core event-loop delay
     release_gate: false
+
+  - id: POC-WORKER-BENCH-001
+    cost: cheap
+    estimated_seconds: 3
+    timeout_seconds: 30
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker benchmark and comparison
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/bench/worker_bench.test.mjs
+    invariants:
+      - Workload options, latency and status summaries, and comparison gates have deterministic coverage
+      - Comparisons require matching source, runtime, host and workload
+      - Two members complete the benchmark workload through the C52 fake worker without Chromium or loopback
+    release_gate: false

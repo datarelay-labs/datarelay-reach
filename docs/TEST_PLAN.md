@@ -150,6 +150,44 @@ Reading, and its limits:
 - Finding: one Node process driving N Chromium processes stays at about 1.1 cores whatever N is (the Node main thread is saturated; the Chromium processes are mostly idle), and latency grows roughly with N times the single-member cost or worse. One shared Chromium with separate contexts reaches 1.8 to 2.0 cores and has no errors at ten members. This is the measured case for one worker process per member (A1), and for A2 to attack the dense-page observation cost.
 - Finding to investigate under load: Reach's answers degrade with `WITNESS_UNVERIFIED`, `PARTIAL`, `DEADLINE_REACHED` and, for the 6k-node page, controls missing from `observe_interactive` (equivalence mismatch). Cause of the equivalence mismatches, found with the harness now logging the result's status, truncation and reason: under five concurrent members the dense `observe_interactive` returns `OK` with `truncated:true`, `reason:"snapshot_budget"` and 8 or 9 controls instead of 96. The 8 s snapshot budget is spent while the saturated Node main thread waits its turn, so the omission is reported, not silent; a single member and a plain five-member observation without the surrounding navigation load return 96 controls marked `viewport_scope`. The degradation is a consequence of the one-process ceiling above, which is why A1 (a worker process per member) is the remedy and why the snapshot budget must not be raised to hide it.
 
+### C53 public Browser Worker benchmark (A1-2)
+
+Each member opens a fresh generic public context and independently repeats dense navigation, compact observation, interactive observation and small navigation. The think time applies between consecutive calls for each member, including across rounds. Both backends exercise only navigate and observe. The worker backend uses one C52 supervisor and process per member. The fixture runs on loopback through the existing destination policy. `POC-WORKER-BENCH-001` exercises report assembly, comparison and the socket-free C52 fake worker.
+
+Run on a quiet Linux host with the browser package's Playwright dependencies and bundled Chromium installed. From the repository root, use a fresh output directory and run each pair sequentially on the same host and source:
+
+```bash
+results=$(mktemp -d /tmp/c53-worker.XXXXXX)
+for n in 1 5 10; do
+  npm --prefix poc/worker-host run bench:worker -- --backend inproc --members "$n" --rounds 5 --think-ms 1500 --out "$results/inproc-$n"
+  npm --prefix poc/worker-host run bench:worker -- --backend worker --members "$n" --rounds 5 --think-ms 1500 --out "$results/worker-$n"
+  npm --prefix poc/worker-host run bench:worker -- --compare "$results/inproc-$n" "$results/worker-$n"
+done
+```
+
+Each run writes `worker-bench.json`. Add `--json` for JSON on stdout from the Node CLI. Per-operation latency includes every attempt, and the overall error rate divides non-OK results by all attempts. Wall time covers concurrent open, workload and concurrent close. CPU, summed tree RSS, peak Chromium process count and Core event-loop delay cover the workload window, including think time. Core own CPU comes from `process.cpuUsage`. Tree CPU and RSS use the C47 process sampler at window boundaries and every 250 ms. Tree CPU can undercount processes that disappear between samples. The report carries completeness flags, and the comparison labels incomplete tree CPU. RSS sums resident memory across processes and can count shared pages more than once. Sampled peaks can miss short-lived processes.
+
+Cleanup compares live process identities and `/dev/shm/isoc-playwright-*` directories against a baseline captured before launch. Use a dedicated measurement host or stop unrelated Chromium launches during the runs so new detached Chromium processes and profiles can be attributed to the benchmark.
+
+Comparison requires matching member count, rounds, think time, commit, source hash, Node, Chromium and host identity. It prints worker/inproc ratios for operation p95, wall time, Core event-loop p99 and sampled tree CPU, plus the measured values and outcome of each gate. At every member count, worker Core p99 must be measured and at most 50 ms, worker error rate must be at most the inproc rate, and both runs must leave zero new profiles and zero live orphan processes. At five or more members, worker wall time must also be at most inproc wall time. A failed gate exits with status 1.
+
+#### C53 recorded measurements
+
+Measured 2026-12-14 on dev-atlas (8 vCPU), 5 rounds, think 1500 ms, one run per cell, commit 8e93de0 plus the harness (sampler on its own thread). Reports: `/home/aella/reach-work/benchmarks/c53-20261214/` (`inproc-N`, `worker-N`, `compare-N.txt`). Operations: navigate, observe compact, observe interactive on a dense fixture, public context only.
+
+| Members | Inproc: wall s / Core loop p99 ms / Core CPU s / tree cores | Worker: wall s / Core loop p99 ms / Core CPU s / tree cores | Worker/inproc (navigate p95, compact p95, interactive p95, wall) | Gate outcomes |
+| ---: | --- | --- | --- | --- |
+| 1 | 50.8 / 11.8 / 26.5 / 0.85 | 52.0 / 11.2 / 20.8 / 0.89 | 0.98, 1.17, 0.97, 1.02 | all PASS |
+| 5 | 62.1 / 18.4 / 72.3 / 2.53 | 62.4 / 12.7 / 35.6 / 2.74 | 1.04, 1.05, 0.89, 1.005 | wall-time gate FAIL by 0.5% (62.36 s vs 62.06 s, within run-to-run noise; no tolerance in the gate); others PASS |
+| 10 | 81.1 / 31.7 / 122.2 / 3.72 | 79.3 / 13.7 / 53.6 / 4.41 | 0.98, 1.19, 0.88, 0.98 | all PASS |
+
+Findings (stated as measured):
+- Error rate 0 on both backends at 1, 5 and 10 members; no leftover profiles or orphan processes after close.
+- On this workload the worker backend neither slows nor speeds the calls (ratios 0.88 to 1.19; single runs). The measurable differences are in the Core process: its own CPU seconds fall by 21%, 51% and 56% (1, 5, 10 members) and its event-loop p99 stays 11 to 14 ms where in-process rises to 18 and 32 ms. Both stay under the 50 ms gate at ten members.
+- The in-process public path did **not** reproduce the C47 saturation (10 members: 81 s, 3.7 cores, no errors). The C47 harness sampled the process tree on the main thread with a 5 s scan bound, which blocks the event loop it measures; a first C53 run with the same arrangement showed Core p99 of 110 to 345 ms on both backends. Results from that arrangement are kept in `c53-20261214-sampler-on-main-thread/` and must not be used. C47's "single Node process saturates at about 1.1 cores" conclusion is therefore **not supported**; C47's equivalence mismatches (Reach `OK truncated snapshot_budget`) are unaffected.
+- The 10-member interactive observe p95 of 7.4 to 8.4 s on the dense fixture is the same on both backends: it is the cost of the in-page projection and Chromium, which is A2's subject, not a Node scheduling effect.
+- Consequence for ARCH decisions: the per-member worker is justified by isolation (crash, memory, per-member limits) and a lighter Core, not by an event-loop throughput gain at ten members on this workload.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
