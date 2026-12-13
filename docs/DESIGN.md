@@ -24,7 +24,7 @@ Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replac
 - One isolated worker/session ownership boundary per authorized member/target; pinned Rust build, bounded IPC and typed commands. No raw shell or credential access exposed to MCP. Human-only NLA login and native framebuffer viewer; exclusive ordered hand-back/takeover.
 - Native lossless framebuffer capture; true resolution negotiation, frame sequence and resolution epochs; snapshot under lock and encode outside only if verified. No DPR proxy, false business outcome, or uncertain replay. Original bytes, hash, owner and expiry preserved.
 - Strict TLS and endpoint identity; bounded disconnect/reconnect, native expiry, revoke and process teardown; no browser storageState or password replay for RDP. Real verification of initial connect, restart/reconnect, impaired network and authenticated concurrent users required.
-- IronRDP is an independently selected component, not M-RUST gateway migration. Generic Web viewer and tools remain unchanged. No provider selector or legacy fallback.
+- IronRDP is an independently selected component (O-12); under O-16 its data plane (encode, hash and spool write inside the worker) is stage A3 of the integrated architecture, while the gateway migration stays a separate stage (A4) behind G-CORE. Generic Web viewer and tools remain unchanged. No provider selector or legacy fallback.
 
 ## Hybrid Browser/API target architecture — O-13 (owner approved 2026-12-12)
 Goal: reduce repetitive UI work while preserving task correctness, native authorization and evidence. The Core Web/IronRDP platform remains independent of optional APIs. Phase 3 is the curated Stellar Cyber plugin; Phase 4 is automatic browser-assisted read discovery; Phase 5 is adaptive application access. No third-party execution engine or mandatory internal AI.
@@ -54,6 +54,29 @@ All paths reuse existing identity/session/control and artifact lifecycle.
 Evidence: Issue #2 comments 7626889031, 7627218139, 7627376636, 7628066647 and 7641321489; dev-atlas audit directories referenced there. Synthetic findings: schema-valid wrong entities; cursor heuristic misses; UNKNOWN replay across invocations; shared descriptor race; /track false-positive in both analyzers. The earlier Unbrowse private-core claim is withdrawn. Source/reference decisions in DECISIONS O-13. Neither competitor L1 nor benchmark latency establishes Reach production correctness or performance. Acceptance in TEST_PLAN O-13.
 
 The following design and historical evidence apply to Web only.
+
+## Integrated target architecture — O-16 (owner decision 2026-12-13)
+
+```
+MCP client ─HTTPS─▶ Rust Reach Core (one process; modules, not services)
+   MCP/OAuth · session and lease state machine · capacity allocator (count, CPU, memory, FD, spool) · worker supervisor
+   artifact/file engine · egress proxy (TLS pin) · transactional state (metadata) + encrypted blobs · Native Login backend · telemetry
+        │ versioned worker protocol: control messages + handle-passed bulk data, cancellation, deadline, generation, backpressure
+   Node Browser Worker × member            Rust RDP Worker × session
+   Chromium · Playwright · DOM/AX/CDP        IronRDP · TLS/NLA · frame revision · encode · SHA-256 · spool write
+   semantic observation · outcome verification  chunked binary stream · dynamic resolution
+   Native API run in the authenticated context
+```
+
+Boundaries: Core modules share one process; every trust or failure boundary (browser, RDP session) is its own process. There is no API Worker, no artifact service and no proxy service. Core is the sole owner of session, lease and capacity state once a domain has moved; before that the Node implementation sits behind the same language-neutral interface and conformance vectors, so a domain never has two owners.
+
+Worker protocol v1 (A1-1, shared with NR-T05): frame version; message kind; request, deadline and generation identifiers; cancellation; credit-based backpressure; control payloads as structured messages; bulk data (frames, files) by spool handle, never copied through the control channel. The RDP worker encodes, hashes and writes frames itself, so no raw frame passes through Node.
+
+Observation (A2): one in-page projection round trip per observation instead of per-element Playwright calls, incremental by document generation, readiness from events with one settle layer, no exceptions used as control flow. Credential isolation and the outside-the-main-document refusal boundary are unchanged; accuracy is never traded for speed.
+
+Chromium topology: one process per member remains the default. Sharing a Chromium between members is adopted only if measured isolation (certificate pins, clipboard, profile, session) and capture latency allow it; the 2026-12-13 fixture run measured shared Chromium at −30.6% PSS but 2.5× capture p50.
+
+Evidence limits: fixture measurements (loopback fixtures, 2012-era Xeon without AVX2 or SHA-NI); real-site, soak, heap, event-loop under real SPA load and Docker behaviour are NOT_MEASURED until A0-4 and A5.
 
 ## O-14 — Single universal Web execution
 The Universal Browser uses the same UI contract for every authorized Web target. Registered sites open a generic Browser Session even when the registration carries a DP account. The registration retains the account for Native API use and the Browser Session receives only the site connection details.

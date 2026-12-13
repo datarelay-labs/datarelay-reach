@@ -2,6 +2,8 @@
 
 Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the standalone Web/Native RDP (IronRDP-only) platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 
+**MCP error contract (C43).** Non-OK-like browser tool responses include an additive `error` object in the JSON body when there is no existing `error` field. Its `class` distinguishes argument errors, denials, unproven isolation, sign-in or hand-back requirements, stale references, loading, unverified effects and other failures. Its `retry` says whether the caller should stop (`never`), change the arguments (`after_fix`), observe and then decide (`after_observe`), wait (`after_wait`), or wait for the person to act (`after_user`). The fixed `next` sentence contains no page or user data. An unverified action or a timeout that may have dispatched an effect requires observation before any repeat. Existing status, result content order and MCP `isError` semantics are preserved.
+
 | ID | Requirement | Observable behavior |
 |---|---|---|
 | FR-01 | Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. O-03: ordinary authorized pages with credential fields remain usable; actual credential input and values are excluded from AI access. |
@@ -47,6 +49,10 @@ The standalone Web/IronRDP gate is independent of API expansion. Phase 3 H07/M-N
 | API-FR-09 | Compatibility | One MCP, optional product plugin, no separate auth/vault/internal LLM, no competitor runtime dependency; Core remains usable with zero plugins. Existing operations, original artifact fidelity and target RBAC preserved. |
 
 Acceptance: TEST_PLAN O-13. Automatic discovery is a later capability, not blanket permission to infer or execute mutations. No product/API support claim until exact-candidate qualification.
+
+## Contract preservation during the architecture change — O-16
+
+The public MCP tool catalog and schemas, the status vocabulary including the error contract (`error: {class, retry, next}`), the 66 existing Native API operations with their effect classes and authentication semantics, the OAuth and Native Login behaviour and the persisted state formats are frozen at A0 and change only additively, with differential tests. The internal split into a Rust Core and workers is invisible to MCP clients: the same endpoint, no client re-approval and no change to authentication or permission boundaries.
 
 ## User journey
 Connect once; browse public pages or select registered authenticated site. Batch-register expected apps and perform individual native authentication where needed. Use existing valid sessions, open/close active contexts as resources require, preserve registration and supported native profile state. Return context, result and original evidence to AI. AI authors the report.

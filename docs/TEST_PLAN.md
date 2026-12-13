@@ -33,6 +33,30 @@ Freeze cases, ground truth, exact candidate, workload and metric scopes before i
 
 The independent Claude audit was synthetic L1 only; do not treat its results as Reach acceptance. Existing ten authenticated-user platform gate is unchanged. Real DP L3, token refresh, exact release/source equivalence and product-level concurrency remain separate evidence items.
 
+## Integrated architecture acceptance — O-16 (A0–A5; NOT RUN)
+
+Targets are provisional until A0 freezes the comparison conditions; a result is recorded as PASS/PARTIAL/FAIL/NOT_RUN against the exact HEAD, and the test scope or fixture is never reduced to pass.
+
+| ID | Check | Target |
+|---|---|---|
+| ARCH-01 | Interactive observe, 6k-node fixture, one member | p50 ≤ 500 ms |
+| ARCH-02 | Ten-member compact observe against the equivalent-function raw Playwright run (A0-3) | p95 ≤ 3× |
+| ARCH-03 | Action overhead outside the settle window | ≤ 50 ms |
+| ARCH-04 | Ten-member mixed workload CPU-seconds against the 92.42 baseline | −50% |
+| ARCH-05 | Node worker event-loop delay, ten members | p99 ≤ 50 ms |
+| ARCH-06 | Rust Core scheduler delay | p99 ≤ 10 ms |
+| ARCH-07 | RDP capture: raw frame bytes through Node; UHD high-entropy capture; SHA-256 of the artifact | 0 bytes; passes; 100% match |
+| ARCH-08 | Navigation accuracy; False Success; uncertain-write replay; cross-user mix-up | ≥ 99%; 0; 0; 0 |
+| ARCH-09 | Worker `kill -9` and crash injection: effect on other members; recovery | none; ≤ 10 s |
+| ARCH-10 | 1, 5 and 10 members, 24 h mixed Web and RDP soak: leaks of memory, FD and processes; abnormal session ends | none; 0 |
+| ARCH-11 | Admission control: connection at its session bound with every session busy | working sessions kept; newcomer receives a capacity response with retry guidance |
+| ARCH-12 | Observe-call reduction matrix: iframe, nested iframe, Shadow DOM, popup, SPA route change, dynamic UI, credential isolation boundary, document replacement | each case equals the pre-change observation; any regression stops the change |
+| ARCH-13 | Public contract freeze (A0-5): tool catalog and schemas, status vocabulary and error contract, the 66 Native operation identifiers and effect classes, state formats | snapshot unchanged or additive with differential tests |
+| ARCH-14 | G-CORE: CPU and memory, fault isolation, state-machine consistency, scheduling, secret lifetime, copy and IPC cost, maintainability, deployment, growth, debt | decision recorded with the comparison; owner informed if it favours stopping or shrinking |
+| ARCH-15 | Spool policy: memory and disk placement, per-binding and global quotas, cleanup, restart | no unbounded RAM residency; originals byte-identical |
+
+Hardware sizing is re-derived from A0 measurements with wall time recorded; the audit's fixture figures (about 4.2 cores average, peak PSS 1.24 GiB, 71 processes, 2,254 FD at ten members and no think time) are lower bounds only.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
@@ -108,6 +132,7 @@ Ten distinct member identities (separate OAuth members and separate native sessi
 | ID | Contract |
 |---|---|
 | T01 | MCP connection, discovery and invalid input; no initial site selection needed for public access. |
+| C43 | MCP JSON error contract: ratchet every browser and MCP status literal, distinguish denial from unproven isolation, verify that a dispatched unverified action requires observation, and check additive guidance through in-memory generic, artifact and workspace calls. Preserve existing errors, successful bodies, content order and `isError`. |
 | T02 | Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |
 | T03 | Native login, MFA and SSO as required; hand-back; viewer closure; O-06 central AI-exclusive continuation while the user's separate local browser stays usable without AI taking over local input; stop and revoke, temporary reauthentication; identity; expiry, revoke, reconnect; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect, switch, idle close, capacity eviction, service restart and `kill -9` matrix on Docs and DP; unit tests for the encrypted state (tamper, wrong key, wrong AAD, permissions, deletion on logout, revoke, remove and failed restore); identity isolation; native expiry and MFA; cleanup; no password replay. Record retention and restoration limits. |
 | T04 | Public HTTP and HTTPS access without registration; links between public domains without enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination, redirect and TLS behavior and upstream versus DataRelay Reach errors; native transport timing against direct Chromium. Only within approved test destinations and service boundaries. |
