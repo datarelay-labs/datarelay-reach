@@ -290,6 +290,27 @@ scenarios:
       - "the two no-socket reference encoders produce identical bytes and rejection codes"
     release_gate: false
 
+  - id: POC-WORKER-BOUNDARY-001
+    cost: cheap
+    estimated_seconds: 1
+    timeout_seconds: 30
+    agent_default: true
+    scope: unit
+    name: Browser Worker boundary inventory
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: node --test poc/worker-protocol/boundary_inventory.test.mjs
+    invariants:
+      - "each browser binding input and exposed return member has exactly one inventory row"
+      - "new inputs and direct or conditional returned members fail checking until documented"
+    release_gate: false
+
   - id: POC-BROWSER-POLICY-PR-001
     cost: medium
     estimated_seconds: 100

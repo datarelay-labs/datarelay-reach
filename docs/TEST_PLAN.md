@@ -65,6 +65,12 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 | `POC-WORKER-PROTOCOL-001` | Shared affected-test workflow runs the Node suite, locked Rust suite and byte comparison. |
 
 These checks exercise the spool handle as control metadata under NR-T05 and the request lifecycle used by ARCH-07 through ARCH-09. Integrated original-byte delivery, worker migration, and process fault isolation remain NOT RUN.
+### C51 Browser Worker boundary inventory (A1-2 step 1)
+
+| Test | Required witness |
+|---|---|
+| `poc/worker-protocol/boundary_inventory.test.mjs` | Every allocator input and exposed return member, including conditional members, has exactly one inventory row. Added inputs and return members, stale names and duplicates fail the check. No listener or browser launch. |
+| `POC-WORKER-BOUNDARY-001` | Shared affected-test workflow runs the source-only Node inventory check. |
 
 Hardware sizing is re-derived from A0 measurements with wall time recorded; the audit's fixture figures (about 4.2 cores average, peak PSS 1.24 GiB, 71 processes, 2,254 FD at ten members and no think time) are lower bounds only.
 

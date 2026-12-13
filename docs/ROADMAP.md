@@ -267,6 +267,7 @@ Basis: the independent audits ChatGPT [7671540462](https://github.com/datarelay-
 | Chunk | Date | Stage A1 change | Verification |
 |---|---|---|---|
 | C49 | 2026-12-13 | A1-1 defines [Worker protocol v1](WORKER_PROTOCOL.md) and adds standalone Node and Rust codecs with shared conformance vectors. Browser and RDP adoption are later chunks. | Socket-free conformance, incremental decoding and cross-language byte checks. Integrated worker and artifact targets remain NOT RUN. |
+| C51 | 2026-12-13 | A1-2 step 1 maps the [Browser Worker boundary](BROWSER_WORKER_BOUNDARY.md), its security constraints and the first public-context slice. | Source-only inventory drift check. Process integration and fault injection remain NOT RUN. |
 
 After A5: M-NATIVE, M-API-DISCOVERY and M-ADAPTIVE-ACCESS in their existing order; the existing Native API contract is preserved throughout.
 
