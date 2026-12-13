@@ -143,7 +143,12 @@
             "parameters": {}
           },
           "expected": {
-            "status": "AUTH_REQUIRED"
+            "status": "AUTH_REQUIRED",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         },
         {
@@ -315,7 +320,12 @@
           "args": {},
           "expected": {
             "status": "AUTH_REQUIRED",
-            "action": "RECONNECT_VIA_WEB_LOGIN"
+            "action": "RECONNECT_VIA_WEB_LOGIN",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         },
         {
@@ -325,7 +335,12 @@
             "parameters": {}
           },
           "expected": {
-            "status": "AUTH_REQUIRED"
+            "status": "AUTH_REQUIRED",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         }
       ],
@@ -341,7 +356,12 @@
             "unexpected": true
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -350,7 +370,12 @@
             "unexpected": true
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -359,7 +384,12 @@
             "unexpected": true
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -368,7 +398,12 @@
             "page": 0
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -377,7 +412,12 @@
             "query": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -386,14 +426,24 @@
             "include_unverified": true
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
           "tool": "describe_operation",
           "args": {},
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -402,7 +452,12 @@
             "operation_id": "system.info"
           },
           "expected": {
-            "status": "UNVERIFIED_OPERATION"
+            "status": "UNVERIFIED_OPERATION",
+            "error": {
+              "class": "effect_unverified",
+              "retry": "after_observe",
+              "next": "The action may have been carried out and must not be repeated before observing the page."
+            }
           }
         },
         {
@@ -412,7 +467,12 @@
             "extra": true
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -421,7 +481,12 @@
             "operation_id": "user.current"
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -433,7 +498,12 @@
             }
           },
           "expected": {
-            "status": "INVALID_INPUT"
+            "status": "INVALID_INPUT",
+            "error": {
+              "class": "invalid_argument",
+              "retry": "after_fix",
+              "next": "Correct the arguments before trying again."
+            }
           }
         },
         {
@@ -443,14 +513,24 @@
             "parameters": {}
           },
           "expected": {
-            "status": "UNVERIFIED_OPERATION"
+            "status": "UNVERIFIED_OPERATION",
+            "error": {
+              "class": "effect_unverified",
+              "retry": "after_observe",
+              "next": "The action may have been carried out and must not be repeated before observing the page."
+            }
           }
         },
         {
           "tool": "unknown_tool",
           "args": {},
           "expected": {
-            "status": "UNVERIFIED_OPERATION"
+            "status": "UNVERIFIED_OPERATION",
+            "error": {
+              "class": "effect_unverified",
+              "retry": "after_observe",
+              "next": "The action may have been carried out and must not be repeated before observing the page."
+            }
           }
         },
         {
@@ -515,7 +595,12 @@
           "args": {},
           "expected": {
             "status": "AUTH_REQUIRED",
-            "action": "RECONNECT_VIA_WEB_LOGIN"
+            "action": "RECONNECT_VIA_WEB_LOGIN",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         },
         {
@@ -525,14 +610,24 @@
             "parameters": {}
           },
           "expected": {
-            "status": "AUTH_REQUIRED"
+            "status": "AUTH_REQUIRED",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         },
         {
           "tool": "search_operations",
           "args": {},
           "rust_expected": {
-            "status": "AUTH_REQUIRED"
+            "status": "AUTH_REQUIRED",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           },
           "reason": "Rust refuses metadata after native binding invalidation",
           "expected": {
@@ -573,7 +668,12 @@
             "operation_id": "auth.status"
           },
           "rust_expected": {
-            "status": "AUTH_REQUIRED"
+            "status": "AUTH_REQUIRED",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           },
           "reason": "Rust refuses metadata after native binding invalidation",
           "expected": {
@@ -626,7 +726,12 @@
           "tool": "auth_status",
           "args": {},
           "expected": {
-            "status": "UPSTREAM_ERROR"
+            "status": "UPSTREAM_ERROR",
+            "error": {
+              "class": "upstream",
+              "retry": "after_wait",
+              "next": "Wait for the upstream service to recover before trying again."
+            }
           }
         },
         {
@@ -636,7 +741,12 @@
             "parameters": {}
           },
           "expected": {
-            "status": "UPSTREAM_ERROR"
+            "status": "UPSTREAM_ERROR",
+            "error": {
+              "class": "upstream",
+              "retry": "after_wait",
+              "next": "Wait for the upstream service to recover before trying again."
+            }
           }
         },
         {
@@ -657,14 +767,24 @@
           "tool": "logout",
           "args": {},
           "expected": {
-            "status": "OUTCOME_UNKNOWN"
+            "status": "OUTCOME_UNKNOWN",
+            "error": {
+              "class": "effect_unverified",
+              "retry": "after_observe",
+              "next": "The action may have been carried out and must not be repeated before observing the page."
+            }
           }
         },
         {
           "tool": "logout",
           "args": {},
           "expected": {
-            "status": "OUTCOME_UNKNOWN"
+            "status": "OUTCOME_UNKNOWN",
+            "error": {
+              "class": "effect_unverified",
+              "retry": "after_observe",
+              "next": "The action may have been carried out and must not be repeated before observing the page."
+            }
           }
         },
         {
@@ -672,7 +792,12 @@
           "args": {},
           "expected": {
             "status": "AUTH_REQUIRED",
-            "action": "RECONNECT_VIA_WEB_LOGIN"
+            "action": "RECONNECT_VIA_WEB_LOGIN",
+            "error": {
+              "class": "auth_required",
+              "retry": "after_user",
+              "next": "Ask the person to complete sign-in."
+            }
           }
         }
       ],
