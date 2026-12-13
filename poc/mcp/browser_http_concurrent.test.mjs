@@ -110,17 +110,22 @@ test("C20 past the per-connection bound the least recently used idle session is 
  }finally{release();await h.close();}
 });
 
-test("C20 when every session is busy at the bound, the oldest is superseded and its call answered with fixed guidance",{timeout:20000},async()=>{
+test("C20 when every session is busy at the bound, the newcomer is refused with retry guidance and the working call finishes (A1-3)",{timeout:20000},async()=>{
  const {h,post,open,fast,inTool,release,counts}=await harness({maxSessionsPerOwner:1});
  try{
   const first=await open();
   const slow=post({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"slow",arguments:{}}},first).then(async r=>({status:r.status,body:await r.text()}));
   await inTool;
-  const second=await open();
+  const refused=await post(INIT);
+  assert.equal(refused.status,429);
+  assert.match(await refused.text(),/retry initialize/);
+  release();
   const answered=await Promise.race([slow,sleep(2000).then(()=>({hung:true}))]);
   assert.equal(answered.hung,undefined);
-  assert.equal(answered.status,404);
-  assert.match(answered.body,/send a new initialize request/);
+  assert.equal(answered.status,200);
+  assert.equal((await fast(first)).status,200);
+  const second=await open();
+  assert.notEqual(second,first);
   assert.equal((await fast(second)).status,200);
   assert.deepEqual(counts(),{bindings:1,disposed:0},"replacing a session keeps the connection's binding");
  }finally{release();await h.close();}

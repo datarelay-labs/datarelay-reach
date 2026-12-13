@@ -152,16 +152,20 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
    try{onReject({kind:"mcp_transport",phase,reason,...detail,...(started===undefined?{}:{ms:Math.round(now-started)})});}catch{}
  }
  const reject=(res,status,reason="request_rejected",message=null,effect="none")=>{
-   const code=["session_not_found","session_superseded"].includes(reason)?"SESSION_GONE":reason==="revoked"?"AUTH_REQUIRED":status===503?"TRANSPORT_CLOSING":
+   const code=["session_not_found","session_superseded"].includes(reason)?"SESSION_GONE":reason==="revoked"?"AUTH_REQUIRED":reason==="session_capacity"?"SESSION_CAPACITY":status===503?"TRANSPORT_CLOSING":
      reason==="request_id_in_use"?"REQUEST_ID_IN_USE":reason.startsWith("session_required")?"SESSION_REQUIRED":"TRANSPORT_ERROR";
    if(status===503)message="MCP transport is closing; initialize a new session when the service is available";
    if(typeof onReject==="function")try{onReject({status,reason});}catch{}if(res.destroyed||res.writableEnded)return;if(res.headersSent){res.end();return;}
    res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","Connection":"close",
+     ...(reason==="session_capacity"?{"Retry-After":String(CAPACITY_RETRY_SECONDS)}:{}),
      ...(status===401&&resourceMetadataUrl?{"WWW-Authenticate":'Bearer resource_metadata="'+resourceMetadataUrl+'", scope="mcp:tools"'}:{})});
    res.end(JSON.stringify(message!==null?{jsonrpc:"2.0",error:{code:-32000,message,data:{status:code,effect}},id:res.rpcId??null}:status===401?{error:"authentication_required"}:{error:"MCP request rejected",effect}));};
  // Fixed, client-actionable guidance for a refused session request (no request material).
  const SESSION_REQUIRED="Bad Request: Mcp-Session-Id header required; send an initialize request first";
  const SESSION_GONE="Session not found; send a new initialize request without the old session id";
+ // Every session of this connection is held by a client that is waiting on it: nothing is taken away, the newcomer retries.
+ const CAPACITY_RETRY_SECONDS=5;
+ const SESSION_CAPACITY="Session capacity reached: every session of this connection is in use by a running call; retry initialize after "+CAPACITY_RETRY_SECONDS+" seconds or when a call completes";
  const REVOKED="The MCP authorization for this connection was revoked; authorize again, then send a new initialize request";
  // The original request is still running and may already have acted: resending it could repeat its effect.
  const REQUEST_ID_IN_USE="A request with this JSON-RPC id is still in progress and may already have acted; do not resend it, read the state once it completes";
@@ -311,15 +315,17 @@ export async function openBrowserHttp({authorize,createBinding,createProductMcpS
          group.joining++;
          let joined=null,reserved=false;
          try{
-           // Past the per-connection bound, make room by closing the least recently used idle session. Only when every
-           // session is busy is the oldest superseded, and its running calls get the fixed stale-session guidance.
-           // Joins already past this point hold a reserved place, so parallel joins cannot exceed the bound.
-           const busy=s=>s.requestIds.size>0||s.inflight.size>0||(s.pending??0)>0;
+           // Past the per-connection bound, make room by closing the least recently used session no client is waiting on.
+           // A call still running whose client connection is gone counts as idle. A session a connected client is
+           // waiting on is never taken away: when every session is like that the newcomer is refused with retry
+           // guidance. Joins already past this point hold a reserved place, so parallel joins cannot exceed the bound.
+           const working=s=>s.inflight.size>0||(s.pending??0)>0;
            const live=()=>[...group.sessions].filter(s=>!s.evicting);
            while(live().length>0&&live().length+group.reserved>=maxSessionsPerOwner){
-             const victim=live().sort((a,b)=>busy(a)-busy(b)||a.lastUsed-b.lastUsed)[0];
+             const victim=live().filter(s=>!working(s)).sort((a,b)=>a.lastUsed-b.lastUsed)[0];
+             if(!victim)return reject(res,429,"session_capacity",SESSION_CAPACITY);
              victim.evicting=true;
-             diagnostic({kind:"mcp_session",reason:busy(victim)?"superseded":"evicted",ms:Math.round(performance.now()-started)});
+             diagnostic({kind:"mcp_session",reason:"evicted",ms:Math.round(performance.now()-started)});
              const stranded=[...victim.inflight];
              await victim.server.close().catch(()=>{});
              await victim.dispose().catch(()=>{});

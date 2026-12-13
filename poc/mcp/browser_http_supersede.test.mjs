@@ -37,7 +37,7 @@ async function harness(options={}){
  return {h,post,open,inTool,release,events,counts:()=>({bindings,disposed})};
 }
 
-test("D8 a tools/call in flight when the same identity re-initializes at its bound is answered, not left hanging",{timeout:20000},async()=>{
+test("D8 a tools/call in flight when the same identity re-initializes at its bound is answered with its own result and the newcomer is refused with retry guidance",{timeout:20000},async()=>{
  const {h,post,open,inTool,release,events,counts}=await harness({maxSessionsPerOwner:1});
  try{
   const first=await open();
@@ -45,29 +45,34 @@ test("D8 a tools/call in flight when the same identity re-initializes at its bou
    .then(async r=>({status:r.status,body:await r.text()}),error=>({error:String(error.cause?.code||error.message)}));
   await inTool;
 
+  // A1-3: the working session is not superseded. The newcomer is refused before any session or binding is made.
   const second=await post(INIT);
-  assert.equal(second.status,200);
-  const next=second.headers.get("mcp-session-id");
-  await second.text();
-  assert.notEqual(next,first);
+  assert.equal(second.status,429);
+  assert.equal(second.headers.get("mcp-session-id"),null);
+  assert.ok(Number(second.headers.get("retry-after"))>=1);
+  assert.match(await second.text(),/retry initialize/);
   assert.deepEqual(counts(),{bindings:1,disposed:0});
 
-  // The superseded request is answered promptly with fixed guidance while its tool is still running.
-  const answered=await Promise.race([slow,sleep(2000).then(()=>({hung:true}))]);
-  assert.equal(answered.hung,undefined,"in-flight tools/call stayed pending after supersession");
-  assert.equal(answered.status,404);
-  assert.match(answered.body,/send a new initialize request/);
-
-  // A late tool result never reaches any client, and the new session is unaffected.
+  // The running call is never left hanging and is answered with its own result, not a stale-session answer.
   release();
-  await sleep(50);
-  assert.equal(answered.body.includes("LATE-RESULT"),false);
+  const answered=await Promise.race([slow,sleep(2000).then(()=>({hung:true}))]);
+  assert.equal(answered.hung,undefined,"in-flight tools/call stayed pending");
+  assert.equal(answered.status,200);
+  assert.match(answered.body,/LATE-RESULT/);
+
+  // Once the call is done nobody is waiting on the session, so a retried initialize makes room for itself and keeps the binding (C20).
+  const retried=await post(INIT);
+  assert.equal(retried.status,200);
+  const next=retried.headers.get("mcp-session-id");
+  await retried.text();
+  assert.notEqual(next,first);
+  assert.deepEqual(counts(),{bindings:1,disposed:0});
   assert.equal((await post({jsonrpc:"2.0",method:"notifications/initialized"},next).then(r=>r.status)),202);
   const fast=await post({jsonrpc:"2.0",id:3,method:"tools/call",params:{name:"fast",arguments:{}}},next);
   assert.equal(fast.status,200);
   assert.match(await fast.text(),/"text":"fast"/);
   assert.equal(h.cleanupStatus().active_transports,1);
-  assert.equal(events.some(event=>event.reason==="superseded"),true);
+  assert.equal(events.some(event=>event.reason==="superseded"),false);
  }finally{release();await h.close();}
 });
 
@@ -83,7 +88,7 @@ test("per-call cost: initialize and making room report the server time they took
    assert.ok(Number.isSafeInteger(initialized?.ms)&&initialized.ms>=0,"every initialized session carries its server time");
    assert.ok(initialized.ms<=Math.ceil(performance.now()-started),"and it is not longer than the whole exchange");
    if(i>0){
-    const superseded=session.find(event=>event.reason==="superseded"||event.reason==="evicted");
+    const superseded=session.find(event=>event.reason==="evicted");
     assert.ok(Number.isSafeInteger(superseded?.ms)&&superseded.ms>=0&&superseded.ms<=initialized.ms,"a supersede is a step inside the initialize that caused it");
    }
    samples.push(initialized.ms);
