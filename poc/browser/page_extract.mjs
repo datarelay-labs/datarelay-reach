@@ -191,9 +191,20 @@ function pageRows([skip,{index,start,count}]){
  };
  const cellsOf=(row,owner)=>[...row.querySelectorAll(cellSelector)].filter(cell=>cell.closest(tableSelector)===owner&&
   cell.closest(rowSelector)===row&&cell.parentElement.closest(cellSelector)?.closest(rowSelector)!==row);
+ // The part of a row that is shown. A scrolling pane's row is as wide as all its columns and extends under the pinned panes
+ // beside it, so its own box says nothing about where it is; the horizontal clip of the panes around it does.
+ const visibleRect=(row,owner)=>{
+  const box=row.getBoundingClientRect();
+  let left=box.left,right=box.right;
+  for(let node=row.parentElement;node;node=node===owner?null:node.parentElement){
+   const style=getComputedStyle(node);
+   if(style.overflowX!=="visible"){const clip=node.getBoundingClientRect();left=Math.max(left,clip.left);right=Math.min(right,clip.right);}
+  }
+  return right-left>0?{left,right,top:box.top,bottom:box.bottom,width:right-left,height:box.height}:box;
+ };
  const readRows=owner=>[...owner.querySelectorAll(rowSelector)].filter(row=>
   row.closest(tableSelector)===owner&&eligible(row,skip)).map(row=>{
-   const cells=cellsOf(row,owner),rect=row.getBoundingClientRect();
+   const cells=cellsOf(row,owner),rect=visibleRect(row,owner);
    return {row,cells,pane:row.parentElement,rect,index:row.getAttribute("aria-rowindex"),
     key:row.getAttribute("data-row-key")??row.getAttribute("data-row-id")??row.getAttribute("row-id")};
   });
