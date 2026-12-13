@@ -13,10 +13,12 @@ const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance
 const read=`(${readActivity})()`;
 
 // Fixed vocabulary shared by explicit navigation and reference activation.
-export function navigationOutcome({matched,changed,pending,ready,dispatched,failed}){
+export function navigationOutcome({matched,changed,pending,ready,dispatched,failed,rewritten=false}){
  if(failed)return "failed";
  if(matched)return ready?"content_ready":"destination_reached";
- if(changed)return "wrong_destination";
+ // The site rewrote the address inside the same page path (renamed parameters): neither proof of the destination nor of a
+ // wrong one, so the caller checks the page (C32).
+ if(changed)return rewritten?"outcome_unverified":"wrong_destination";
  if(pending)return "in_progress";
  return dispatched?"outcome_unverified":"failed";
 }
@@ -347,7 +349,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   };
  }
 
- async function settleDestination(mark,{matches,maxMs,dispatchMs,waitForReady=false}){
+ async function settleDestination(mark,{matches,rewritten=()=>false,maxMs,dispatchMs,waitForReady=false}){
   const deadline=performance.now()+maxMs;
   let url,readinessState,activity,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
   const recordUrl=address=>{
@@ -413,13 +415,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:activity!=null&&mark.origin!==null&&activity.origin===mark.origin&&lastUrl!==mark.url,
+   ...(!matches(lastUrl)&&rewritten(lastUrl)?{address_rewritten:true}:{}),
    dom_changed:!documentChanged&&activity!=null&&activity.count>mark.count,
    loading:page.isClosed?.()?null:expected?!!(pending||activity?.loading||readinessState.surface.images||readinessState.surface.fonts):!ready,
    ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,url_after:lastUrl,waited_ms:now()-mark.startedAt
   };
   return {facts,outcome:facts.page_closed?"outcome_unverified":expected&&!(facts.http_status>=400)?"expected_result":navigationOutcome({matched:matches(lastUrl),changed:!navigationPending&&(lastUrl!==mark.url||documentChanged),
-    pending,ready,dispatched:true,failed:facts.http_status>=400}),
+    pending,ready,dispatched:true,failed:facts.http_status>=400,rewritten:rewritten(lastUrl)}),
    phase_ms:{dispatch:dispatchMs,url_change:urlMs,ready:ready&&matches(lastUrl)?now()-mark.startedAt:null}};
  }
 

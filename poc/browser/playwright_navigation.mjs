@@ -268,6 +268,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return a.origin===b.origin&&a.pathname===b.pathname&&a.hash===b.hash&&key(a)===key(b);
     }catch{return false;}
   }
+  // How a landed address relates to the one asked for (C32). "extended": the same page path with every asked parameter kept and
+  // only parameters (or a fragment) added, as an application adds defaults; "rewritten": the same page path with parameters
+  // renamed or dropped; "other": another origin or path.
+  function addressRelation(landed,target){
+    try{
+      const a=new URL(landed),b=new URL(target);
+      if(a.origin!==b.origin||a.pathname!==b.pathname)return "other";
+      if(sameAddress(landed,target))return "same";
+      const kept=[...b.searchParams].every(([name,value])=>a.searchParams.getAll(name).includes(value));
+      return kept&&(a.hash===b.hash||!b.hash)?"extended":"rewritten";
+    }catch{return "other";}
+  }
+  const reachedAddress=(landed,target)=>["same","extended"].includes(addressRelation(landed,target));
+  const rewrittenAddress=(landed,target)=>addressRelation(landed,target)==="rewritten";
   function targetIsCurrent(target,pathnameOnly=false,allowPublicPath=false){
     const shown=scope();
     if(!shown)return false;
@@ -968,7 +982,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         let facts;
         if(link&&mark){
           const settled=await measurePhase("page_settle",()=>tracker.settleDestination(mark,{maxMs:Math.max(0,deadline-performance.now()),
-            dispatchMs:Date.now()-mark.startedAt,matches:url=>sameAddress(url,link)}));
+            dispatchMs:Date.now()-mark.startedAt,matches:url=>reachedAddress(url,link),rewritten:url=>rewrittenAddress(url,link)}));
           facts=redactOutcome(settled.facts);
           detail={outcome_detail:settled.outcome,phase_ms:settled.phase_ms};
         }else{
@@ -1407,12 +1421,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       const matchDestination=url=>{
         if(exactAddress)return url===destination.href;
-        if(!parameters.path||parameters.path.includes("?"))return sameAddress(url,destination.href);
-        const landed=new URL(url);
-        return landed.origin===destination.origin&&landed.pathname===destination.pathname;
+        return reachedAddress(url,destination.href);
       };
       const settled=tracker?await measurePhase("page_settle",()=>tracker.settleDestination(mark,{
-        matches:matchDestination,waitForReady:true,
+        matches:matchDestination,rewritten:url=>!exactAddress&&rewrittenAddress(url,destination.href),waitForReady:true,
         dispatchMs:Date.now()-mark.startedAt,
         maxMs:Math.max(0,Math.min(budget(3000,reservation),deadline-performance.now()))
       })):null;
@@ -1434,7 +1446,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       // A web application may normalise the query or redirect the document it was asked for. The page it
       // landed on is still inside the authorized site, so the committed document is reported together with
       // its actual address; the caller decides whether that is the page it wanted.
-      const followed=!publicContext&&!exactAddress&&pageTarget(parameters)&&response?.ok()===true&&!!scope();
+      const followed=!publicContext&&!exactAddress&&(pageTarget(parameters)||!!absoluteTarget(parameters))&&response?.ok()===true&&!!scope();
       if(response?.ok()!==true&&!fragmentNavigation||!(publicContext?scope():followed||targetIsCurrent(parameters))||(exactAddress&&page.url()!==destination.href))
         return {status:"SURFACE_NOT_OBSERVED",...(settled?{data:{...failureFacts.data,...outcomeFacts}}:failureFacts)};
       const redirected=followed&&!sameAddress(page.url(),destination.href);
