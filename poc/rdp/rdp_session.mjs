@@ -69,6 +69,21 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
     }
   }
 
+  function transfer(owner) {
+    const state = gate.snapshot();
+    if (state.closed || state.owner === owner) return [];
+    try {
+      channel.setController?.({owner, epoch: state.epoch + 1});
+    } catch {
+      close("BAD_FRAME");
+      void channel.close?.();
+      return [];
+    }
+    const results = owner === "human" ? gate.requestHuman() : gate.returnControl();
+    results.forEach(finish);
+    return results;
+  }
+
   return {
     connect(target, options) {
       if (closedReason !== null || connectionState !== undefined) return Promise.resolve("CONNECT_FAILED");
@@ -138,7 +153,8 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
       const result = new Promise(resolve => pending.set(id, resolve));
       inflight.push(id);
       try {
-        channel.send(message);
+        if (channel.sendInput) channel.sendInput(message, {owner: actor, epoch});
+        else channel.send(message);
       } catch {
         // The input never reached the worker, so no result will come back for it.
         const index = inflight.lastIndexOf(id);
@@ -190,6 +206,10 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
         }
         if (message.type === "error") settleConnect(message.code);
         else if (message.state === "auth_required") settleConnect("AUTH_REQUIRED");
+      } else if (connectionState === "ACTIVE" && message?.type === "error" &&
+          message.code === "DISCONNECTED_BY_SERVER") {
+        close(message.code);
+        emit({type: "session_ended", code: message.code});
       } else if (message?.type === "frame") {
         const {width, height} = message;
         if (!Number.isSafeInteger(width) || width < 1 ||
@@ -212,17 +232,8 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
       close(WORKER_CLOSE_REASONS.has(reason) ? reason : "OTHER");
     },
 
-    requestHuman() {
-      const results = gate.requestHuman();
-      results.forEach(finish);
-      return results;
-    },
-
-    returnControl() {
-      const results = gate.returnControl();
-      results.forEach(finish);
-      return results;
-    },
+    requestHuman: () => transfer("human"),
+    returnControl: () => transfer("ai"),
 
     snapshot() {
       return {...gate.snapshot(), closedReason, submitted, settled,

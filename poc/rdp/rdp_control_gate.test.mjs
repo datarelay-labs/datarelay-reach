@@ -126,7 +126,7 @@ test("closure drains pending input and cannot reopen the gate", () => {
   assert.deepEqual(admit(gate), rejected("NOT_READY"));
   assert.deepEqual(gate.settle(id, result("DELIVERED")), {settled: false});
   assert.deepEqual(gate.snapshot(), {
-    owner: "ai", epoch: 0, ready: false, closed: true, ...size, pending: 0
+    owner: null, epoch: 0, ready: false, closed: true, ...size, pending: 0
   });
 });
 

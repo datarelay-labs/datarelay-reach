@@ -65,10 +65,10 @@ export async function createDesktopTargets(raw, members) {
     fingerprintPrefix(member, target) {
       if (forMember(member).includes(target)) return privateTargets.get(target).certificateSha256.slice(0,12);
     },
-    open(supervisor, member, target) {
+    open(supervisor, member, target, {onEvent} = {}) {
       if (!forMember(member).includes(target)) throw new Error("CONNECT_FAILED");
       return openRdpSession({supervisor, member, target:target.target_id, policy,
-        validatedTarget:privateTargets.get(target)});
+        validatedTarget:privateTargets.get(target), onEvent});
     }
   });
 }

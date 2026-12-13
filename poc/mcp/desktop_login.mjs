@@ -36,6 +36,10 @@ export function createDesktopLogin({origin,targets,manager,clock=Date.now,diagno
       return {status:"AUTH_REQUIRED",login_url:origin+desktopLoginPath+"/"+token,expires_in_s:ttl/1000};
     },
     clear,
+    revokeMember(member) {
+      clear(member);
+      return manager.closeMember(member);
+    },
     close: () => tokens.clear(),
     router: (session,escape) => createRouter({origin,targets,manager,session,escape,diagnose,clock,
       lookup(member,token) {

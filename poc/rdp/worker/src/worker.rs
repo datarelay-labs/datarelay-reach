@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use std::{
     future::{Future, poll_fn},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -41,6 +44,12 @@ pub(crate) trait Session {
     async fn read(&mut self) -> Result<Self::Packet, ErrorCode>;
     async fn process(&mut self, packet: Self::Packet) -> Result<(), ErrorCode>;
     fn frame(&self) -> Option<Frame<'_>>;
+    fn damage_since(&self, _revision: u64) -> Option<[u16; 4]> {
+        None
+    }
+    async fn input(&mut self, _command: &Command) -> Result<(), ErrorCode>;
+    async fn release_input(&mut self) -> Result<(), ErrorCode>;
+    async fn resize(&mut self, width: u32, height: u32) -> Result<(), ErrorCode>;
     async fn close(&mut self);
 }
 
@@ -66,6 +75,21 @@ struct Control<W> {
     spool: Spool,
     draining: bool,
     encoder: Arc<Semaphore>,
+    controller: Controller,
+    stop: Arc<StopInput>,
+}
+
+#[derive(Default)]
+struct StopInput {
+    goodbye_generation: AtomicU64,
+    eof: AtomicBool,
+}
+
+impl StopInput {
+    fn requested(&self, generation: u64) -> bool {
+        self.eof.load(Ordering::Relaxed)
+            || self.goodbye_generation.load(Ordering::Relaxed) == generation
+    }
 }
 
 fn decode_request(payload: Value) -> Option<Command> {
@@ -82,6 +106,18 @@ fn decode_request(payload: Value) -> Option<Command> {
         return None;
     }
     Some(command)
+}
+
+fn capture_memory_available() -> bool {
+    const RSS_WATERMARK: usize = 256 * 1024 * 1024;
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|value| value.split_whitespace().next()?.parse::<usize>().ok())
+        .is_some_and(|kib| kib < RSS_WATERMARK / 1024)
 }
 
 fn timestamp() -> io::Result<String> {
@@ -183,15 +219,22 @@ impl<W: AsyncWrite + Unpin> Control<W> {
 
     async fn capture(
         &mut self,
-        frame: Option<Frame<'_>>,
+        session: &mut impl Session,
         wanted_revision: Option<u64>,
+        since_revision: Option<u64>,
+        damage_only: bool,
     ) -> io::Result<bool> {
-        let Some(frame) =
-            frame.filter(|frame| wanted_revision.is_none_or(|revision| revision == frame.revision))
-        else {
+        let Some(frame) = session.frame().filter(|frame| {
+            wanted_revision.is_none_or(|revision| revision == frame.revision)
+                && since_revision.is_none_or(|revision| revision <= frame.revision)
+        }) else {
             self.error(ErrorCode::NotReady).await?;
             return Ok(false);
         };
+        if since_revision == Some(frame.revision) {
+            self.error(ErrorCode::NotModified).await?;
+            return Ok(false);
+        }
         let request = self.request.ok_or(io::ErrorKind::InvalidData)?;
         let Ok(permit) = self.encoder.clone().try_acquire_owned() else {
             self.terminal("BUSY", None, None).await?;
@@ -199,6 +242,10 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         };
         if !spool::valid_dimensions(&frame) {
             self.error(ErrorCode::BadFrame).await?;
+            return Ok(false);
+        }
+        if !self.spool.can_reserve(spool::MAX_CAPTURE_BYTES) || !capture_memory_available() {
+            self.terminal("BUSY", None, None).await?;
             return Ok(false);
         }
         let captured_at = timestamp()?;
@@ -209,28 +256,55 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             damage,
             pixels,
         } = frame;
-        let pixels = pixels.to_vec();
+        let full = [0, 0, width, height];
+        let damage =
+            since_revision.map_or(damage, |since| session.damage_since(since).unwrap_or(full));
+        let [x, y, damage_width, damage_height] = damage;
+        if damage_width == 0
+            || damage_height == 0
+            || x.saturating_add(damage_width) > width
+            || y.saturating_add(damage_height) > height
+        {
+            self.error(ErrorCode::BadFrame).await?;
+            return Ok(false);
+        }
+        let [x, y, png_width, png_height] = if damage_only { damage } else { full };
+        let stride = usize::from(width) * 4;
+        let left = usize::from(x) * 4;
+        let right = left + usize::from(png_width) * 4;
+        let mut snapshot = Vec::with_capacity(usize::from(png_width) * usize::from(png_height) * 4);
+        for row in pixels
+            .chunks_exact(stride)
+            .skip(usize::from(y))
+            .take(usize::from(png_height))
+        {
+            snapshot.extend_from_slice(&row[left..right]);
+        }
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = cancelled.clone();
         let job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             spool::encode_png(
                 &Frame {
-                    width,
-                    height,
+                    width: png_width,
+                    height: png_height,
                     revision,
                     damage,
-                    pixels: &pixels,
+                    pixels: &snapshot,
                 },
                 || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired(),
             )
         });
         let outcome = self
-            .pending(WorkerState::Active, async {
-                job.await
-                    .map_err(|_| ErrorCode::BadFrame)?
-                    .map_err(|_| ErrorCode::BadFrame)
-            })
+            .pending(
+                WorkerState::Active,
+                async {
+                    job.await
+                        .map_err(|_| ErrorCode::BadFrame)?
+                        .map_err(|_| ErrorCode::BadFrame)
+                },
+                Some(session),
+            )
             .await;
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         match outcome? {
@@ -243,15 +317,19 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                     }
                     Err(_) => {
                         self.error(ErrorCode::BadFrame).await?;
-                        return Ok(self.draining);
+                        // Core must reap any partial file after an I/O failure.
+                        return Ok(true);
                     }
                 };
                 let [x, y, damage_width, damage_height] = damage;
-                let result = json!({
+                let mut result = json!({
                     "width":width, "height":height, "format":"png",
                     "capturedAt":captured_at, "revision":revision,
                     "damage":{"x":x,"y":y,"width":damage_width,"height":damage_height},
                 });
+                if damage_only {
+                    result["region"] = result["damage"].clone();
+                }
                 self.terminal("OK", Some(result), Some(spool)).await?;
             }
             Pending::Settled(Ok(_)) | Pending::Expired => {
@@ -286,9 +364,13 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     async fn ordinary(&mut self, command: Command, state: WorkerState) -> io::Result<()> {
         match command {
             Command::Status {} => self.status(state).await,
+            Command::SetController { owner, epoch } if self.next_controller(owner, epoch) => {
+                self.controller = Controller { owner, epoch };
+                self.terminal("OK", None, None).await
+            }
             Command::Capture { .. } => self.error(ErrorCode::NotReady).await,
             Command::Resize { .. } if valid_input(&command) => {
-                self.error(ErrorCode::NotImplemented).await
+                self.error(ErrorCode::NotReady).await
             }
             Command::InputPointer { .. } | Command::InputKey { .. } | Command::InputText { .. }
                 if valid_input(&command) =>
@@ -308,6 +390,80 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         }
     }
 
+    fn next_controller(&self, owner: Owner, epoch: u64) -> bool {
+        owner != self.controller.owner && self.controller.epoch.checked_add(1) == Some(epoch)
+    }
+
+    async fn active_command(
+        &mut self,
+        session: &mut impl Session,
+        command: Command,
+    ) -> io::Result<()> {
+        match command {
+            Command::SetController { owner, epoch } => {
+                if !self.next_controller(owner, epoch) {
+                    return self.error(ErrorCode::BadControl).await;
+                }
+                if session.release_input().await.is_err() {
+                    self.draining = true;
+                    return self.error(ErrorCode::DisconnectedByServer).await;
+                }
+                self.controller = Controller { owner, epoch };
+                self.terminal("OK", None, None).await
+            }
+            Command::Resize { width, height } if valid_input(&command) => {
+                match session.resize(width, height).await {
+                    Ok(()) => self.terminal("OK", None, None).await,
+                    Err(code) => {
+                        self.error(code).await?;
+                        if matches!(code, ErrorCode::ConnectFailed | ErrorCode::ConnectTimeout) {
+                            self.draining = true;
+                            self.error(ErrorCode::DisconnectedByServer).await?;
+                        }
+                        Ok(())
+                    }
+                }
+            }
+            Command::InputPointer { controller, .. }
+            | Command::InputKey { controller, .. }
+            | Command::InputText { controller, .. }
+                if valid_input(&command) =>
+            {
+                let reason = if self.stop.requested(self.wire.generation) {
+                    Some("NOT_READY")
+                } else if controller != Some(self.controller) {
+                    Some("NOT_CONTROLLER")
+                } else if let Some(frame) = session.frame() {
+                    match command {
+                        Command::InputPointer { x, y, .. }
+                            if x >= u32::from(frame.width) || y >= u32::from(frame.height) =>
+                        {
+                            Some("OUT_OF_BOUNDS")
+                        }
+                        _ => None,
+                    }
+                } else {
+                    Some("NOT_READY")
+                };
+                let code = if reason.is_some() {
+                    "REJECTED"
+                } else if session.input(&command).await.is_ok() {
+                    "DELIVERED"
+                } else {
+                    self.draining = true;
+                    "UNKNOWN"
+                };
+                self.reply(Reply::InputResult { code, reason }).await?;
+                if self.draining {
+                    self.error(ErrorCode::DisconnectedByServer).await?;
+                }
+                Ok(())
+            }
+            Command::Capture { .. } => self.terminal("BUSY", None, None).await,
+            _ => self.ordinary(command, WorkerState::Active).await,
+        }
+    }
+
     async fn cancel_for_disconnect(&mut self, disconnect: Request) -> io::Result<()> {
         self.error(engine::classify(engine::Failure::Cancelled))
             .await?;
@@ -315,10 +471,11 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         self.status(WorkerState::Disconnected).await
     }
 
-    async fn pending<T>(
+    async fn pending<T, S: Session>(
         &mut self,
         state: WorkerState,
         operation: impl Future<Output = Result<T, ErrorCode>>,
+        mut session: Option<&mut S>,
     ) -> io::Result<Pending<T>> {
         let original = self.request.take();
         let operation = async {
@@ -355,14 +512,24 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                         break Pending::Stop(ErrorCode::Cancelled);
                     }
                     Some(Incoming::Cancel(_) | Incoming::Progress) => {}
-                    Some(Incoming::Goodbye) => self.draining = true,
+                    Some(Incoming::Goodbye) => {
+                        self.draining = true;
+                        break Pending::Stop(ErrorCode::Cancelled);
+                    }
                     Some(Incoming::Request(request, payload)) => {
                         if let Some(command) = self.admit(request, payload).await? {
                             if matches!(command, Command::Disconnect {}) {
                                 self.request = None;
                                 break Pending::Disconnect(request);
                             }
-                            self.ordinary(command, state).await?;
+                            if let Some(session) = session.as_deref_mut() {
+                                self.active_command(session, command).await?;
+                            } else {
+                                self.ordinary(command, state).await?;
+                            }
+                            if self.draining {
+                                break Pending::Stop(ErrorCode::Cancelled);
+                            }
                         }
                     }
                 },
@@ -422,13 +589,27 @@ async fn active(
                             session.close().await;
                             return control.status(WorkerState::Disconnected).await;
                         }
-                        Some(Command::Capture { revision, .. }) => {
-                            if control.capture(session.frame(), revision).await? {
+                        Some(Command::Capture {
+                            revision,
+                            since_revision,
+                            damage_only,
+                            ..
+                        }) => {
+                            if control
+                                .capture(&mut session, revision, since_revision, damage_only)
+                                .await?
+                            {
                                 session.close().await;
                                 return Ok(());
                             }
                         }
-                        Some(command) => control.ordinary(command, WorkerState::Active).await?,
+                        Some(command) => {
+                            control.active_command(&mut session, command).await?;
+                            if control.draining {
+                                session.close().await;
+                                return Ok(());
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -440,6 +621,12 @@ async fn active(
                 };
                 if let Err(code) = outcome {
                     drop(session);
+                    let code = match code {
+                        ErrorCode::ConnectFailed | ErrorCode::ConnectTimeout => {
+                            ErrorCode::DisconnectedByServer
+                        }
+                        other => other,
+                    };
                     return control.error(code).await;
                 }
             }
@@ -447,9 +634,9 @@ async fn active(
     }
 }
 
-async fn dispatch(
+async fn dispatch<E: Engine>(
     control: &mut Control<impl AsyncWrite + Unpin>,
-    engine: impl Engine,
+    engine: E,
 ) -> io::Result<()> {
     let mut target = None;
     let mut state = WorkerState::Idle;
@@ -469,7 +656,11 @@ async fn dispatch(
                 control.status(WorkerState::Authenticating).await?;
                 // Dependency-owned credential copies die with this process.
                 return match control
-                    .pending(WorkerState::Authenticating, engine.connect(target, secret))
+                    .pending::<_, E::Active>(
+                        WorkerState::Authenticating,
+                        engine.connect(target, secret),
+                        None,
+                    )
                     .await?
                 {
                     Pending::Settled(Ok(mut session)) if control.draining => {
@@ -497,7 +688,11 @@ async fn dispatch(
                             pin: certificate_sha256,
                         };
                         match control
-                            .pending(WorkerState::Idle, engine.verify(&candidate))
+                            .pending::<_, E::Active>(
+                                WorkerState::Idle,
+                                engine.verify(&candidate),
+                                None,
+                            )
                             .await?
                         {
                             Pending::Settled(Ok(())) if !request.expired() => {
@@ -555,13 +750,27 @@ pub(crate) async fn serve_halves(
     spool: Spool,
 ) -> io::Result<()> {
     let (tx, rx) = mpsc::channel(16);
+    let stop = Arc::new(StopInput::default());
+    let reader_stop = stop.clone();
     let reader_task = tokio::spawn(async move {
         while let Ok(Some(packet)) = wire::read(&mut reader).await {
+            if let Packet::Frame(header, payload, _) = &packet
+                && header.kind == Kind::Goodbye as u8
+                && header.id == 0
+                && header.deadline == 0
+                && payload.as_object().is_some_and(serde_json::Map::is_empty)
+            {
+                // The reader can see GOODBYE before the dispatcher reaches older queued input.
+                reader_stop
+                    .goodbye_generation
+                    .fetch_max(header.generation, Ordering::Relaxed);
+            }
             let terminal = matches!(packet, Packet::Fatal(_) | Packet::InvalidSecret);
             if tx.send(packet).await.is_err() || terminal {
                 break;
             }
         }
+        reader_stop.eof.store(true, Ordering::Relaxed);
     });
     let mut control = Control {
         wire: Wire::new(rx, writer),
@@ -569,10 +778,16 @@ pub(crate) async fn serve_halves(
         spool,
         draining: false,
         encoder: Arc::new(Semaphore::new(1)),
+        stop,
+        controller: Controller {
+            owner: Owner::Ai,
+            epoch: 0,
+        },
     };
     let result = async {
         if control.wire.hello(build_sha256).await? {
             dispatch(&mut control, engine).await?;
+            control.spool.clear();
             control.wire.drain().await?;
         }
         Ok(())
@@ -660,6 +875,7 @@ pub(crate) mod tests {
             Ok(FakeSession {
                 actions,
                 pixel: [0; 4],
+                resized: None,
                 revision: 1,
                 oversized: None,
                 _attempt: attempt,
@@ -677,6 +893,7 @@ pub(crate) mod tests {
     pub(crate) struct FakeSession {
         actions: mpsc::Receiver<FakePacket>,
         pixel: [u8; 4],
+        resized: Option<(u16, u16, Vec<u8>)>,
         revision: u64,
         oversized: Option<Vec<u8>>,
         _attempt: Attempt,
@@ -700,6 +917,15 @@ pub(crate) mod tests {
             bump_revision(&mut self.revision)
         }
         fn frame(&self) -> Option<Frame<'_>> {
+            if let Some((width, height, pixels)) = &self.resized {
+                return Some(Frame {
+                    width: *width,
+                    height: *height,
+                    revision: self.revision,
+                    pixels,
+                    damage: [1, 1, 2, 1],
+                });
+            }
             Some(Frame {
                 width: 1,
                 height: 1,
@@ -707,6 +933,20 @@ pub(crate) mod tests {
                 pixels: self.oversized.as_deref().unwrap_or(&self.pixel),
                 damage: [0, 0, 1, 1],
             })
+        }
+        async fn input(&mut self, _command: &Command) -> Result<(), ErrorCode> {
+            Ok(())
+        }
+        async fn release_input(&mut self) -> Result<(), ErrorCode> {
+            Ok(())
+        }
+        async fn resize(&mut self, width: u32, height: u32) -> Result<(), ErrorCode> {
+            self.resized = Some((
+                width as u16,
+                height as u16,
+                vec![23; (width * height * 4) as usize],
+            ));
+            bump_revision(&mut self.revision)
         }
         async fn close(&mut self) {
             self.graceful_closes.fetch_add(1, Ordering::SeqCst);
@@ -871,6 +1111,170 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(reply(client).await["state"], "authenticating");
+    }
+
+    #[test]
+    fn active_controller_rejects_unstamped_stale_and_cross_owner_input() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(3), async {
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (_tx, rx) = mpsc::channel(1);
+                let task = tokio::spawn(serve_halves(reader, writer, "a".repeat(64),
+                    FakeEngine { actions: Mutex::new(Some(rx)), ..Default::default() }, client.worker_spool()));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                let ai = json!({"owner":"ai","epoch":0});
+                let human = json!({"owner":"human","epoch":1});
+                for (stamp, expected) in [(Value::Null, "REJECTED"), (ai.clone(), "DELIVERED")] {
+                    client.id += 1;
+                    client.wire(Kind::Request, client.id, 0, json!({"operation":"input_text",
+                        "args":{"text":"fixture","controller":stamp}})).await;
+                    assert_eq!(client.frame().await.1["status"], expected);
+                }
+                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"human","epoch":1}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"OK"}));
+                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"ai","epoch":1}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"BAD_CONTROL"}));
+                for (stamp, expected) in [(ai, "NOT_CONTROLLER"), (human, "OUT_OF_BOUNDS")] {
+                    client.id += 1;
+                    client.wire(Kind::Request, client.id, 0, json!({"operation":"input_pointer",
+                        "args":{"action":"move","x":1,"y":0,"controller":stamp}})).await;
+                    assert_eq!(client.frame().await.1, json!({"status":"REJECTED","result":{"reason":expected}}));
+                }
+                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"ai","epoch":2}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"OK"}));
+                send(&mut client, CONTROL, br#"{"type":"input_key","action":"press","key":"KeyA","modifiers":[],"controller":{"owner":"ai","epoch":2}}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"DELIVERED"}));
+                send(&mut client, CONTROL, br#"{"type":"input_text","text":"queued","controller":{"owner":"ai","epoch":2}}"#).await;
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                assert_eq!(client.frame().await.1, json!({"status":"REJECTED","result":{"reason":"NOT_READY"}}));
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            }).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn resize_during_capture_preserves_snapshot_and_revision_and_crops_real_png() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                timeout(Duration::from_secs(3), async {
+                    let (release, hold) = std::sync::mpsc::channel();
+                    let blocker = tokio::task::spawn_blocking(move || {
+                        let _ = hold.recv();
+                    });
+                    let (client, worker) = tokio::io::duplex(4096);
+                    let mut client = Client::new(client);
+                    let (reader, writer) = tokio::io::split(worker);
+                    let (_tx, rx) = mpsc::channel(1);
+                    let task = tokio::spawn(serve_halves(
+                        reader,
+                        writer,
+                        "a".repeat(64),
+                        FakeEngine {
+                            actions: Mutex::new(Some(rx)),
+                            ..Default::default()
+                        },
+                        client.worker_spool(),
+                    ));
+                    login(&mut client).await;
+                    assert_eq!(reply(&mut client).await["state"], "active");
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"capture","format":"png"}"#,
+                    )
+                    .await;
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"resize","width":3842,"height":2160}"#,
+                    )
+                    .await;
+                    assert_eq!(client.frame().await.1, json!({"status":"BAD_CONTROL"}));
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"resize","width":640,"height":481}"#,
+                    )
+                    .await;
+                    let (header, payload) = client.frame().await;
+                    assert_eq!(header.id, client.id);
+                    assert_eq!(payload, json!({"status":"OK"}));
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"capture","format":"png"}"#,
+                    )
+                    .await;
+                    assert_eq!(client.frame().await.1, json!({"status":"BUSY"}));
+                    release.send(()).unwrap();
+                    blocker.await.unwrap();
+                    let old = reply(&mut client).await;
+                    assert_eq!(
+                        (
+                            old["width"].as_u64(),
+                            old["height"].as_u64(),
+                            old["revision"].as_u64()
+                        ),
+                        (Some(1), Some(1), Some(1))
+                    );
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"capture","format":"png","damage_only":true}"#,
+                    )
+                    .await;
+                    let crop = reply(&mut client).await;
+                    assert_eq!(
+                        (
+                            crop["width"].as_u64(),
+                            crop["height"].as_u64(),
+                            crop["revision"].as_u64()
+                        ),
+                        (Some(640), Some(481), Some(2))
+                    );
+                    assert_eq!(crop["region"], json!({"x":1,"y":1,"width":2,"height":1}));
+                    let png = std::fs::read(
+                        client
+                            .spool
+                            .path()
+                            .join(crop["spool"]["id"].as_str().unwrap()),
+                    )
+                    .unwrap();
+                    assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
+                    let size = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+                    let mut scanline = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut flate2::read::ZlibDecoder::new(&png[41..41 + size]),
+                        &mut scanline,
+                    )
+                    .unwrap();
+                    assert_eq!(scanline, [0, 23, 23, 23, 23, 23, 23, 23, 23]);
+                    send(
+                        &mut client,
+                        CONTROL,
+                        br#"{"type":"capture","format":"png","since_revision":2}"#,
+                    )
+                    .await;
+                    assert_eq!(client.frame().await.1, json!({"status":"NOT_MODIFIED"}));
+                    assert_eq!(std::fs::read_dir(client.spool.path()).unwrap().count(), 2);
+                    send(&mut client, CONTROL, br#"{"type":"shutdown"}"#).await;
+                    assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                    assert_eq!(std::fs::read_dir(client.spool.path()).unwrap().count(), 0);
+                    client.stream.shutdown().await.unwrap();
+                    task.await.unwrap().unwrap();
+                })
+                .await
+                .unwrap();
+            });
     }
 
     #[test]

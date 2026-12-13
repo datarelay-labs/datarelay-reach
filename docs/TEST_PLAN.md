@@ -7,15 +7,66 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 | Case | Required witness |
 |---|---|
 | NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. The C38 marker test checks that credential markers stay out of snapshots, events, errors and worker output, and that sent buffers are zero-filled. C39 witnesses reject a changed leaf before the credential sink, wipe the rejected worker-owned secret, check fixed NTLM failure codes and verify startup dump protection and panic redaction. Dependency-owned heap copies can persist until worker exit. Wiping those copies requires an upstream change or patch. C40 submits markers through the member-authenticated form and fake worker and checks response bodies and headers, cookies, redirects, journal, MCP outputs, state and worker output. It also checks one-use link isolation and expiry, rolling submission limits and cooldown with an injected clock, and zero worker contact on refusal. Real-browser sign-in and endpoint authentication remain acceptance witnesses. |
-| NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
-| NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
-| NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |
-| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. C54 fixture evidence checks handle-only replies, PNG hash and length verification, binding-local storage, byte-identical chunk reconstruction and spool cleanup. Real-client report rendering remains an acceptance witness. |
-| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. C54 preserves the capture assertions by decoding the worker-spooled PNG inside Rust tests and matching the revision, damage and fixture pixels. Oversized input is refused. |
-| NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. |
-| NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. |
+| NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. MS-5 fixtures verify Node and worker epochs, old-owner rejection, pending settlement and owner release. |
+| NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. MS-5 fixtures exercise IronRDP wheel, held mouse and scancodes, modifier release, and UTF-16 including supplementary characters. Live Windows effect readback remains required. |
+| NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. MS-5 fixtures refuse invalid dimensions and dispatch a resize while an encoder is held, then verify original and new desktop sizes and revisions. |
+| NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. C54 fixture evidence checks handle-only replies, PNG hash and length verification, binding-local storage, byte-identical chunk reconstruction and spool cleanup. Real-client report rendering remains an acceptance witness. MS-5 adds empty no-change responses and crop metadata with independently checked PNG dimensions. |
+| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. C54 preserves the capture assertions by decoding the worker-spooled PNG inside Rust tests and matching the revision, damage and fixture pixels. Oversized input is refused. MS-5 ends lost active transports with `DISCONNECTED_BY_SERVER` and requires fresh Native Login. The fake worker covers normal exit, crash, SIGKILL and abandoned spool startup recovery. |
+| NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. MS-5 starts ten concurrent fake workers and refuses an eleventh while the ten complete captures. Live mixed workload and resource evidence remain required. |
+| NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. See the MS-5 tracked reference inventory below. |
 
 Freeze case inputs, workload, timing scope and thresholds before tests. Measure initial connect-to-stable-frame, click-to-frame, capture, input accuracy, impaired network and sustained operation separately. L1/L2/L3 remain independent. No PoC or idle-daemon substitution for actual user gates.
+
+## MS-5 IronRDP qualification for integration
+
+Run the focused checks from the candidate root. On the approved Linux qualification host these commands exercise real Unix socket lifecycle, existing Native Login token and lockout behavior, TCP loopback X.224/TLS pinning, and shared protocol conformance.
+
+```sh
+npm --prefix poc/mcp ci --ignore-scripts
+(cd poc/rdp/worker && cargo build --locked && cargo fmt --check && cargo clippy --locked -- -D warnings && cargo test --locked)
+npm --prefix poc/rdp test
+node --test poc/mcp/desktop.test.mjs
+npm --prefix poc/worker-protocol test
+node poc/worker-protocol/cross_check.mjs
+cargo test --locked --manifest-path poc/worker-protocol-rs/Cargo.toml
+```
+
+For the live component run, use an approved development-only registered Windows target, the owner’s private roster and development runtime JSON, and an existing trusted localhost HTTPS keypair. Point the development JSON’s `rdp.worker` at the candidate executable and set `rdp.workerSha256` to the printed digest. Use a dedicated private runtime directory for this run and set `capacity:10` for the ten-member case. Keep each member’s distinct approved Windows login and approved transport unchanged.
+
+```sh
+(cd poc/rdp/worker && cargo build --release --locked && sha256sum target/release/reach-rdp-worker)
+npm --prefix poc/rdp run test:live:ms5 -- /absolute/dev/central.json /absolute/dev/members.json /absolute/dev/localhost.key /absolute/dev/localhost.crt 18549
+```
+
+The harness binds to loopback and presents the existing authenticated Native Login form. Browser operators open their one-use links and submit only in that form. Use a private terminal for the harness. The operator-only stdin commands exercise the same Node gate, supervisor, worker and spool verifier used by the component. Product viewer and actual MCP-client acceptance are separate integrated NR witnesses.
+
+| Step | Harness command or operator action | Expected outcome and evidence |
+|---|---|---|
+| 1. NLA | `login member01 Windows Lab`. Open the resulting one-use link in the browser and sign in as the selected Reach member. Enter the remote credentials in the desktop form. Then run `capture member01`. | The browser reports `ACTIVE` and capture reports real width, height, revision, byte count and SHA-256. This exercises endpoint pinning, the real Windows NLA handshake and worker activation. Use a separate approved lab pin-mismatch fixture to verify refusal before Native Login. |
+| 2. Input | Focus an empty scratch editor before giving up control. Run `human member01`, `input member01 ai`, `input member01 human`, then `ai member01`. With the approved scratch surface at coordinates (200, 180), run `pointer member01 ai click 200 180 left` and `pointer member01 ai wheel 200 180 -120`. Adjust coordinates to the fixture as needed. | Three rejected AI commands during human ownership. The human commands move the pointer, send the right-arrow scancode and enter `MS5 Windows 한글 🙂` verbatim. Read back the scratch editor and confirm the reverse-direction click and scroll on Windows. Component fixtures separately cover held-input release. |
+| 3. Resize and UHD | `resize member01 2560 1440` and `capture member01` until the actual size is 2560×1440. Then `resize member01 3840 2160` and poll again. Have the lab fixture display a deterministic high-entropy 3840×2160 image at 1:1. Run `capture member01`, `capture member01 <revision>` on the stable view, and `capture member01 <revision> damage` after a localized update. | Each accepted layout reaches the actual negotiated dimensions at an increasing revision. The UHD PNG exceeds the small-capture tier (8 MiB), the original hash matches the hash reconstructed in 512 KiB chunks, and the PNG header matches the observed dimensions. The stable poll reports only `NOT_MODIFIED`. The changed capture reports a desktop-relative region and verifies the PNG region dimensions and hash. |
+| 4. Ten sessions | In ten authorized browser contexts run `login <member> <registered-alias>` for each member, complete each human Native Login, then run `resources`, `capture-all`, and `resources`. Repeat under the agreed concurrent mixed Web/RDP workload for NR-T07. | Ten simultaneous distinct worker processes and ten verified captures with p50/p95. Record CPU ticks, PSS, descriptors, throughput and cleanup. Preserve each member’s session under an excess-capacity attempt and verify cross-member denial on the integrated surface. |
+| 5. Teardown | `close member01`, `resources`. In a dedicated run use `kill -KILL <worker-pid-from-resources>` in a second terminal and check the worker and directory counts. Repeat by killing the harness PID printed at startup and restarting the harness with the same private directory. Finish with `quit`. | Other sessions remain active after a worker loss. A Core restart reaps its predecessor’s spool. Final output reports zero workers and directories. Loss of a live transport ends the session with a fixed outcome and a fresh link is required to start a replacement. |
+
+### NR4 tracked reference inventory
+
+Run the following against the integration tree.
+
+```sh
+git grep -inE 'guacamole|guacd|freerdp|xrdp|legacy_protocol|rdp_frame_evidence\.mjs|rdpUrl|rdpProvider|rdpEnabled|RDP_(URL|PROVIDER|ENABLED)|BR06|dedicated RDP'
+git ls-files 'poc/rdp/**' 'deploy/**'
+```
+
+The base already removed the dedicated runtime and inline-pixel transport. The candidate contains no matching legacy provider code, deploy keys or dependency pins. Existing `rdp` config in `deploy/README.md`, `poc/mcp/desktop_targets.mjs`, deployment parsing and its tests configures only the current IronRDP path. The references retained by the audit have the following purposes.
+
+| Reference | Reason retained |
+|---|---|
+| `docs/CODEX_IMPLEMENTATION.md` NR0–NR4, `docs/DECISIONS.md` O-12 and `docs/ROADMAP.md` O-12/BR06 | Owner directive, historical provider decision, and superseded deferral. |
+| `docs/P5_OWNER_GUIDE_KO.md` and `docs/PRODUCT_SPEC.md` RDP-FR-01/RDP-FR-10 | Operator guidance and current single-engine requirements. |
+| `docs/TEST_PLAN.md` NR-T08 and this inventory | Removal acceptance criterion and reproducible audit. |
+| `poc/rdp/fixtures/legacy_protocol.mjs` and its only tracked import in `poc/rdp/rdp_worker_protocol.test.mjs` | Test-only C54 compatibility evidence. Preserves the historical split-frame, binary bounds, malformed input and fixed-outcome assertions. No runtime loads this fixture. Current v1 tests cover the handle-only transport separately. |
+
+MS-5 removes the unused legacy JSON shutdown variant and stale documentation that described input and Dynamic Resolution as pending. Current control teardown uses v1 GOODBYE. No tests were moved or removed. The gate close assertion now requires a released owner.
 
 ## Hybrid Browser/API acceptance — O-13 (future milestone; NOT RUN on Reach)
 Freeze cases, ground truth, exact candidate, workload and metric scopes before implementation tests. These are prospective owner-approved direction and engineering acceptance criteria, not competitor-test PASS or waiver of the existing Web/RDP gates.

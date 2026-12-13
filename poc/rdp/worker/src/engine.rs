@@ -23,14 +23,16 @@ use ironrdp::{
     displaycontrol::client::DisplayControlClient,
     dvc::DrdynvcClient,
     graphics::image_processing::PixelFormat,
+    input::Database,
     pdu::{
         self, gcc,
+        input::fast_path::FastPathInputEvent,
         nego::SecurityProtocol,
         rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel},
     },
     session::{
         ActiveStage, ActiveStageBuilder, ActiveStageOutput, DrawingOrdersConfig,
-        image::DecodedImage,
+        encode_fastpath_input, image::DecodedImage,
     },
 };
 use ironrdp_tokio::{
@@ -42,7 +44,7 @@ use x509_cert::der::Encode;
 use zeroize::Zeroize;
 
 use crate::{
-    ErrorCode, Secret,
+    Command, ErrorCode, Secret,
     connect::{self, STEP_TIMEOUT},
     worker::{Engine, Frame, Session, Target, bump_revision},
 };
@@ -372,6 +374,10 @@ impl Engine for IronRdp {
             image: new_image(result.desktop_size)?,
             revision: 1,
             damage: None,
+            damage_history: Default::default(),
+            input: Database::new(),
+            deferred_releases: Vec::new(),
+            last_resize: None,
         })
     }
 }
@@ -440,6 +446,10 @@ pub(crate) struct Desktop {
     image: DecodedImage,
     revision: u64,
     damage: Option<[u16; 4]>,
+    damage_history: std::collections::VecDeque<(u64, [u16; 4])>,
+    input: Database,
+    deferred_releases: Vec<FastPathInputEvent>,
+    last_resize: Option<tokio::time::Instant>,
 }
 
 pub(crate) enum Packet {
@@ -448,6 +458,13 @@ pub(crate) enum Packet {
 }
 
 impl Desktop {
+    async fn write_input(&mut self, events: &[FastPathInputEvent]) -> Result<(), ErrorCode> {
+        for bytes in encode_fastpath_input(events).map_err(|_| ErrorCode::BadControl)? {
+            self.write(&bytes).await?;
+        }
+        Ok(())
+    }
+
     async fn write(&mut self, bytes: &[u8]) -> Result<(), ErrorCode> {
         timeout(STEP_TIMEOUT, self.wire.write_all(bytes))
             .await
@@ -494,6 +511,7 @@ impl Desktop {
                 }
                 bump_revision(&mut self.revision)?;
                 self.damage = None;
+                self.damage_history.clear();
                 self.reactivation = None;
                 self.reactivation_deadline = None;
             }
@@ -504,6 +522,10 @@ impl Desktop {
         }
         if written.size().is_some() {
             self.write(buf.filled()).await?;
+        }
+        if self.reactivation.is_none() && !self.deferred_releases.is_empty() {
+            let releases = std::mem::take(&mut self.deferred_releases);
+            self.write_input(&releases).await?;
         }
         Ok(())
     }
@@ -549,7 +571,6 @@ impl Session for Desktop {
             match output {
                 ActiveStageOutput::ResponseFrame(bytes) => self.write(&bytes).await?,
                 ActiveStageOutput::GraphicsUpdate(rect) => {
-                    bump_revision(&mut self.revision)?;
                     let [left, top, right, bottom] =
                         damage.unwrap_or([rect.left, rect.top, rect.right, rect.bottom]);
                     damage = Some([
@@ -572,15 +593,78 @@ impl Session for Desktop {
         if let Some([left, top, right, bottom]) = damage {
             let right = right.min(self.image.width().saturating_sub(1));
             let bottom = bottom.min(self.image.height().saturating_sub(1));
-            self.damage = (left <= right && top <= bottom)
-                .then(|| [left, top, right - left + 1, bottom - top + 1]);
+            if left <= right && top <= bottom {
+                bump_revision(&mut self.revision)?;
+                let bounds = [left, top, right - left + 1, bottom - top + 1];
+                self.damage = Some(bounds);
+                if self.damage_history.len() == 64 {
+                    self.damage_history.pop_front();
+                }
+                self.damage_history.push_back((self.revision, bounds));
+            }
         }
         // Pointer updates and transient damage rectangles are not retained.
         self.stage.take_damage_regions();
         Ok(())
     }
 
+    async fn input(&mut self, command: &Command) -> Result<(), ErrorCode> {
+        let operations = crate::input::operations(command, &self.input);
+        let events = self.input.apply(operations);
+        self.write_input(&events).await
+    }
+
+    async fn release_input(&mut self) -> Result<(), ErrorCode> {
+        let events = self.input.release_all();
+        if self.reactivation.is_some() {
+            self.deferred_releases.extend(events);
+            return Ok(());
+        }
+        self.write_input(&events).await
+    }
+
+    async fn resize(&mut self, width: u32, height: u32) -> Result<(), ErrorCode> {
+        if self.reactivation.is_some()
+            || self
+                .last_resize
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+        {
+            return Err(ErrorCode::NotReady);
+        }
+        let bytes = self
+            .stage
+            .encode_resize(width, height, None, None)
+            .ok_or(ErrorCode::NotReady)?
+            .map_err(|_| ErrorCode::BadControl)?;
+        self.last_resize = Some(tokio::time::Instant::now());
+        self.write(&bytes).await
+    }
+
+    fn damage_since(&self, revision: u64) -> Option<[u16; 4]> {
+        let first = self.damage_history.front()?.0;
+        if revision < first.saturating_sub(1) {
+            return None;
+        }
+        self.damage_history
+            .iter()
+            .filter(|(id, _)| *id > revision)
+            .map(|(_, bounds)| *bounds)
+            .reduce(|[x, y, w, h], [a, b, c, d]| {
+                let left = x.min(a);
+                let top = y.min(b);
+                [
+                    left,
+                    top,
+                    (x + w).max(a + c) - left,
+                    (y + h).max(b + d) - top,
+                ]
+            })
+    }
+
     fn frame(&self) -> Option<Frame<'_>> {
+        if self.reactivation.is_some() {
+            return None;
+        }
         Some(Frame {
             width: self.image.width(),
             height: self.image.height(),
@@ -594,6 +678,7 @@ impl Session for Desktop {
 
     async fn close(&mut self) {
         let _ = timeout(SHUTDOWN_TIMEOUT, async {
+            let _ = self.release_input().await;
             if let Ok(outputs) = self.stage.graceful_shutdown() {
                 for output in outputs {
                     if let ActiveStageOutput::ResponseFrame(bytes) = output {
@@ -620,7 +705,7 @@ fn active_read_failure(error: io::Error) -> ErrorCode {
         | io::ErrorKind::ConnectionReset
         | io::ErrorKind::ConnectionAborted => Failure::ServerEnd,
         io::ErrorKind::InvalidData => Failure::Protocol,
-        _ => Failure::Connect,
+        _ => Failure::ServerEnd,
     })
 }
 

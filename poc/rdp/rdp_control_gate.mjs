@@ -10,7 +10,7 @@ function fail(code) {
 // Check the same application vocabulary as the wire adapter.
 function validateControl(message, types) {
   try {
-    if (!types.has(message?.type)) return false;
+    if (!types.has(message?.type) || Object.hasOwn(message, "controller")) return false;
     validateWireControl(message);
     return true;
   } catch {
@@ -65,6 +65,7 @@ export function createControlGate({maxPending = 8, clock = Date.now} = {}) {
     close() {
       closed = true;
       ready = false;
+      owner = null;
       return drainPending();
     },
     requestHuman: () => transfer("human"),

@@ -1,11 +1,11 @@
-# Native RDP worker (NR1–NR3)
+# Native RDP worker (NR1–NR4)
 
 IronRDP is the only RDP engine (O-12). This directory holds the Node side that supervises one worker process per member and target, the
 control protocol, and the Rust worker. `connect` performs only the steps that need no credential (TCP, X.224 negotiation of
 TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`.
 
 - `rdp_v1.mjs` uses the shared Worker Protocol v1 codec for control on the private Unix socket. `rdp_worker_protocol.mjs` holds application validation and the dedicated C38 credential record.
-- `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup. The worker gets a socket path in argv and
+- `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup and stale spool recovery. The worker gets a socket path in argv and
   an empty environment. The executable's bytes are hashed before every spawn and must equal the pinned build digest (`BAD_BINARY` otherwise);
   the worker's HELLO_ACK must then report the same digest.
 - `worker/`: Rust crate. IronRDP is pinned by git commit `8858824361c57f75bb7a59bf5854a7cf1e0a6f0c` (the commit the PoC measured), strict TLS
@@ -33,9 +33,12 @@ fresh human entry. Temporary Node and worker buffers are wiped, and credentials 
 snapshots, errors, argv, environment and disk. Node form strings cannot be erased from memory.
 
 The worker disables core dumps and process dumpability before opening its control socket. It uses a fixed panic message and
-exits after any attempt that accepts a secret. The pinned IronRDP connector and SSPI keep dependency-owned credential copies in
-heap allocations until process exit. The worker wipes the buffers it owns. Wiping dependency-owned copies requires an upstream
-change or patch beyond C39.
+exits after any attempt that accepts a secret. The wire record is zeroized immediately after parsing. The parsed strings remain
+in zeroizing allocations during the bounded dial and pinned TLS negotiation. The connector takes those allocations only after
+checking the leaf pin. It wipes them when finalization completes, fails or is cancelled. Pin mismatch wipes the parsed strings
+before returning. The pinned IronRDP connector and SSPI can leave dependency-owned heap copies until process exit.
+The active worker holds no application-owned replay buffer. Transport loss ends the session with `DISCONNECTED_BY_SERVER`.
+A replacement verifies the endpoint again and requires human entry through Native Login.
 
 ## Engine
 
@@ -46,8 +49,9 @@ owns idle and lifetime limits for active sessions.
 
 The worker requests a 1920 × 1080 desktop at 32-bit colour and registers Display Control. IronRDP decodes graphics into one current
 RGBA image and advances its revision on graphics updates and reactivation. Capture returns the worker-encoded PNG handle, current revision and damage rectangle.
-It returns `NOT_READY` before activation or for an unavailable revision. Invalid framebuffer data returns `BAD_FRAME`. The engine sends a graceful
-shutdown on active disconnect when the transport permits it. Input, resizing, the viewer and reconnect are pending.
+It returns `NOT_READY` before activation or for an unavailable exact revision. Conditional capture returns `NOT_MODIFIED` when the
+revision matches. Invalid framebuffer data returns `BAD_FRAME`. The engine sends a graceful shutdown on active disconnect when
+the transport permits it. The public viewer and integrated source-of-truth acceptance remain MS-6 work.
 
 Connection and session errors use fixed codes: `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`, `PROTOCOL_REJECTED`,
 `CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `ACCOUNT_RESTRICTED`, `SESSION_LIMIT`, `DISCONNECTED_BY_SERVER` and `CANCELLED`.
@@ -58,17 +62,16 @@ A local disconnect while active returns `status disconnected`.
 
 | Message | Direction | Fields besides `type` | Limits |
 | --- | --- | --- | --- |
-| `input_pointer` | Supervisor → worker | `action`, `x`, `y`; conditional `button` or `delta` | Integer coordinates 0–8191. `move` has neither extra field. `down`, `up`, `click`, `double_click` require `button` (`left`, `right`, `middle`). `wheel` requires a nonzero integer `delta` of −256 to 255 RDP wheel units. |
-| `input_key` | Supervisor → worker | `action`, `key`, `modifiers` | `press`, `down`, `up`. Keys use a fixed subset of `KeyboardEvent.code`: `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `F1`–`F12`, arrows, `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, and left/right `Alt`, `Control`, `Meta`, `Shift`. Modifiers are a required array of 0–4 unique names (`Alt`, `Control`, `Meta`, `Shift`) in alphabetical order. |
-| `input_text` | Supervisor → worker | `text` | 1–512 Unicode code points. Rejects control characters and unpaired surrogates. Preserves the original scalar sequence without NFC normalization. Secret entry belongs to Owner-only Native Login. |
-| `resize` | Supervisor → worker | `width`, `height` | Even integer width 640–3840 and integer height 480–2160. IronRDP Display Control requires even width and accepts odd height. |
-| `capture` | Supervisor → worker | `format`, optional `revision` | PNG only. If supplied, revision must match the current framebuffer. |
-| `frame` | Worker → supervisor | `width`, `height`, `format`, `capturedAt`, `revision`, `damage`, `spool` | Worker-spooled full-frame PNG, up to 3840 × 2160. `damage` describes the update bounds. The Node frame metadata also projects the encoded byte count and hash from the handle. |
+| `input_pointer` | Supervisor → worker | `controller`, `action`, `x`, `y`; conditional `button` or `delta` | Integer coordinates 0–8191. `move` has neither extra field. `down`, `up`, `click`, `double_click` require `button` (`left`, `right`, `middle`). `wheel` requires a nonzero integer `delta` of −256 to 255 RDP wheel units. |
+| `input_key` | Supervisor → worker | `controller`, `action`, `key`, `modifiers` | `press`, `down`, `up`. Keys use a fixed subset of `KeyboardEvent.code`: `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `F1`–`F12`, arrows, `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, and left/right `Alt`, `Control`, `Meta`, `Shift`. Modifiers are a required array of 0–4 unique names (`Alt`, `Control`, `Meta`, `Shift`) in alphabetical order. |
+| `input_text` | Supervisor → worker | `controller`, `text` | 1–512 Unicode code points. Rejects control characters and unpaired surrogates. Preserves the original scalar sequence without NFC normalization. Secret entry belongs to Owner-only Native Login. |
+| `set_controller` | Supervisor → worker | `owner`, `epoch` | Transition to the other owner at the next epoch. |
+| `resize` | Supervisor → worker | `width`, `height` | Even integer width 640–3840 and integer height 480–2160. One Display Control dispatch per second. Captures supply the negotiated size. |
+| `capture` | Supervisor → worker | `format`, optional `revision` or `since_revision`, optional `damage_only` | PNG only. An exact revision must be current. A matching since revision returns no frame or bytes. |
+| `frame` | Worker → supervisor | `width`, `height`, `format`, `capturedAt`, `revision`, `damage`, `spool` | Worker-spooled PNG, up to 3840 × 2160. `damage` describes the update bounds. Cropped captures also carry `region`; top-level dimensions describe the real desktop. The Node frame metadata also projects the encoded byte count and hash from the handle. |
 | `input_result` | Worker → supervisor | `code`, conditional `reason` | `DELIVERED`, `REJECTED`, `UNKNOWN`. Only `REJECTED` requires a reason (`NOT_READY`, `NOT_CONTROLLER`, `OUT_OF_BOUNDS`, `UNSUPPORTED`). `UNKNOWN` means delivery is uncertain and the caller must not replay the input. |
 
-The supervisor checks coordinates against the current session dimensions and
-enforces control ownership. C3 defines the wire messages. Dispatch and RDP I/O
-belong to the worker and supervisor integration.
+The gate and worker both check coordinates and ownership. Worker dispatch uses IronRDP Fast-Path mouse, scancode and UTF-16 events. `DELIVERED` records a complete transport write. Windows effect verification uses readback.
 
 Control payloads have the 4,096-byte v1 cap. See [RDP worker mapping](../../docs/WORKER_PROTOCOL.md#rdp-worker-mapping) for the IPC fields and lifecycle.
 
@@ -81,7 +84,7 @@ ownership, epoch, readiness, closure, dimensions and pending count.
 
 `requestHuman` and `returnControl` advance the epoch on an ownership change and
 return an array of pending IDs settled as `UNKNOWN`. Same-owner calls return an
-empty array. `close` disables admission and settles pending IDs the same way.
+empty array. The ordered worker transfer releases held input before the new owner can send. `close` disables admission, clears the owner and settles pending IDs.
 Late results for settled IDs are ignored. Never replay `UNKNOWN` input.
 
 | Admission check in order | Rejection reason |
@@ -94,7 +97,8 @@ Late results for settled IDs are ignored. Never replay `UNKNOWN` input.
 
 ## Framebuffer evidence (NR3-A)
 
-The worker encodes top-down RGBA into PNG and publishes the file under a generation-owned handle. The supervisor passes metadata and the handle into the session. The binding-scoped Artifact store retains the verified original PNG and its capture metadata. Call `await registerRdpFrame({artifacts, frame, surface})` with the session's Artifact store and the frame descriptor delivered by `onFrame`. A descriptor is consumed once when opening its spool file. The worker limits each spool to eight files and each capture to 40 MiB.
+The worker encodes top-down RGBA into PNG and publishes the file under a generation-owned handle. The supervisor passes metadata and the handle into the session. The binding-scoped Artifact store retains the verified original PNG and its capture metadata. Call `await registerRdpFrame({artifacts, frame, surface})` with the session's Artifact store and the frame descriptor delivered by `onFrame`. A descriptor is consumed once when opening its spool file. The worker limits each spool to eight files and 80 MiB and each capture to 40 MiB.
+One encoder runs at a time. Capture reserves spool capacity before snapshotting and returns busy at the 256 MiB RSS watermark. A crop retains its desktop dimensions and offset in the artifact metadata.
 
 | Encoded PNG size | Storage and delivery |
 | --- | --- |
@@ -172,3 +176,11 @@ reliably zeroed and their references are dropped as soon as possible.
 The manager limits submissions to two per member and target in 15 minutes, and six per member per hour. `AUTH_FAILED` or
 `ACCOUNT_RESTRICTED` blocks subsequent submissions for the same member and target for five minutes. These limits and login
 tokens live in memory and reset on restart.
+
+## MS-5 resources and hand-off
+
+The supervisor’s spawn request declares the same budget returned by `rdpWorkerBudget()`: 512 MiB memory, 64 descriptors and 80 MiB spool per worker. The worker clamps its Linux descriptor limit to the budget. Memory is a scheduling reservation, with a separate capture watermark. Ten reservations total 5 GiB, 640 worker descriptors and 800 MiB spool. Measure the parent and shared services separately.
+
+Worker directories encode the Core PID, its Linux process start time and boot identity. Startup reclaims an abandoned MS-5 directory and preserves directories belonging to live supervisors. The worker sets a parent-death signal before IPC. On a normal close Core waits for the worker, then removes all per-worker files and the directory. The startup sweep applies to directories created by MS-5. Pre-MS-5 directories used anonymous member prefixes and need an operator to verify ownership before removing remnants left by an older build.
+
+See [MS-5 qualification commands and NR4 audit](../../docs/TEST_PLAN.md#ms-5-ironrdp-qualification-for-integration).

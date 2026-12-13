@@ -365,3 +365,23 @@ test("desktop journal strips unapproved fields and refuses non-fixed reasons or 
   assert.deepEqual(messages,[{event:"desktop_login_page"},{event:"desktop_login_result",code:"ACTIVE",ms:1},
     {event:"desktop_state",state:"active",reason:"ACTIVE"}]);
 });
+
+
+test("member logout invalidates desktop login links and retires only that member's workers", async t => {
+  const f = await fixture(t, "ok");
+  const router = setupRouter(t, f.login);
+  const [target] = f.targets.forMember("one");
+  const [peer] = f.targets.forMember("two");
+  const login = await f.login.issue("one", target);
+  assert.equal(login.status, "AUTH_REQUIRED");
+  assert.equal((await f.login.issue("two", peer)).status, "AUTH_REQUIRED");
+  const cookie = await router.signIn("one");
+  const path = new URL(login.login_url).pathname;
+  assert.equal((await router.request(path, {cookie})).status, 200);
+  const logout = await router.request("/native-login/member/logout", {cookie, form: {}});
+  assert.equal(logout.status, 303);
+  assert.equal(f.manager.state("one", target).state, "disconnected");
+  assert.equal(f.manager.state("two", peer).state, "auth_required");
+  const replacementCookie = await router.signIn("one");
+  assert.equal((await router.request(path, {cookie: replacementCookie})).status, 400);
+});

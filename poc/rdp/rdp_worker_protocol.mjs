@@ -26,6 +26,10 @@ function isHost(value) {
       label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)));
 }
 
+export const isController = value => value && Object.getPrototypeOf(value) === Object.prototype &&
+  Reflect.ownKeys(value).length === 2 && Object.hasOwn(value, "owner") && Object.hasOwn(value, "epoch") &&
+  ["ai", "human"].includes(value.owner) && Number.isSafeInteger(value.epoch) && value.epoch >= 0;
+
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 export const isFrameRevision = value => integerIn(value, 1, 2 ** 53);
 
@@ -57,6 +61,9 @@ export function validateControl(value) {
     return keys.length === fields.length + 1 && Object.hasOwn(value, "type") &&
       fields.every(key => Object.hasOwn(value, key));
   };
+  const inputFields = (...fields) => Object.hasOwn(value, "controller")
+    ? exact(...fields, "controller") && isController(value.controller)
+    : exact(...fields);
   let valid;
   switch (value.type) {
     case "connect":
@@ -77,25 +84,39 @@ export function validateControl(value) {
       const {action, x, y, button, delta} = value;
       const fields = ["action", "x", "y"];
       valid = integerIn(x, 0, 8191) && integerIn(y, 0, 8191) && (
-        (action === "move" && exact(...fields)) ||
-        (action === "wheel" && exact(...fields, "delta") && integerIn(delta, -256, 255) && delta !== 0) ||
-        (BUTTON_ACTIONS.has(action) && exact(...fields, "button") && BUTTONS.has(button)));
+        (action === "move" && inputFields(...fields)) ||
+        (action === "wheel" && inputFields(...fields, "delta") && integerIn(delta, -256, 255) && delta !== 0) ||
+        (BUTTON_ACTIONS.has(action) && inputFields(...fields, "button") && BUTTONS.has(button)));
       break;
     }
     case "input_key":
-      valid = exact("action", "key", "modifiers") && KEY_ACTIONS.has(value.action) &&
+      valid = inputFields("action", "key", "modifiers") && KEY_ACTIONS.has(value.action) &&
         isKey(value.key) && areModifiers(value.modifiers);
       break;
     case "input_text":
-      valid = exact("text") && isInputText(value.text);
+      valid = inputFields("text") && isInputText(value.text);
+      break;
+    case "set_controller":
+      valid = exact("owner", "epoch") && isController({owner: value.owner, epoch: value.epoch});
       break;
     case "resize":
       valid = exact("width", "height") && integerIn(value.width, 640, MAX_WIDTH) &&
         value.width % 2 === 0 && integerIn(value.height, 480, MAX_HEIGHT);
       break;
-    case "capture":
-      valid = (exact("format") || (exact("format", "revision") && isFrameRevision(value.revision))) && value.format === "png";
+    case "capture": {
+      const fields = ["format"];
+      const revision = Object.hasOwn(value, "revision");
+      const since = Object.hasOwn(value, "since_revision");
+      const damage = Object.hasOwn(value, "damage_only");
+      if (revision) fields.push("revision");
+      if (since) fields.push("since_revision");
+      if (damage) fields.push("damage_only");
+      valid = exact(...fields) && value.format === "png" && !(revision && since) &&
+        (!revision || isFrameRevision(value.revision)) &&
+        (!since || integerIn(value.since_revision, 0, 2 ** 53)) &&
+        (!damage || typeof value.damage_only === "boolean");
       break;
+    }
     case "input_result":
       valid = value.code === "REJECTED"
         ? exact("code", "reason") && REJECTION_REASONS.has(value.reason)

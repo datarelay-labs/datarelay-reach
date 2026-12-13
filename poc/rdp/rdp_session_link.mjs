@@ -9,6 +9,8 @@ export async function openRdpSession({supervisor, member, target, validatedTarge
   const handle = await supervisor.start(member, target);
   const channel = {
     send: message => handle.send(message),
+    sendInput: (message, controller) => handle.send({...message, controller}),
+    setController: controller => handle.send({type: "set_controller", ...controller}),
     sendSecret: buffer => handle.sendSecret(buffer),
     close: () => handle.close?.()
   };

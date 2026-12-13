@@ -3,7 +3,7 @@ use flate2::{Compression, write::ZlibEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) const MAX_CAPTURE_BYTES: usize = 40 * 1024 * 1024;
+pub(crate) const SPOOL_BYTES: usize = 80 * 1024 * 1024;
 const MAX_HANDLES: usize = 8;
 
 pub(crate) struct EncodedCapture {
@@ -20,7 +21,7 @@ pub(crate) struct EncodedCapture {
 
 pub(crate) struct Spool {
     directory: PathBuf,
-    handles: BTreeSet<u64>,
+    handles: BTreeMap<u64, usize>,
 }
 
 impl Spool {
@@ -31,7 +32,7 @@ impl Spool {
         }
         Ok(Self {
             directory,
-            handles: BTreeSet::new(),
+            handles: BTreeMap::new(),
         })
     }
 
@@ -40,7 +41,32 @@ impl Spool {
     }
 
     pub fn discard(&mut self, id: u64) {
-        if self.handles.remove(&id) {
+        if self.handles.contains_key(&id) {
+            match fs::remove_file(self.path(id)) {
+                Ok(()) => {
+                    self.handles.remove(&id);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.handles.remove(&id);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    pub fn can_reserve(&mut self, bytes: usize) -> bool {
+        let directory = &self.directory;
+        self.handles.retain(|id, _| {
+            // Only confirmed deletion releases the reservation.
+            !matches!(fs::symlink_metadata(directory.join(format!("{id:016x}"))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound)
+        });
+        self.handles.len() < MAX_HANDLES
+            && self.handles.values().sum::<usize>() + bytes <= SPOOL_BYTES
+    }
+
+    pub fn clear(&mut self) {
+        for id in std::mem::take(&mut self.handles).into_keys() {
             let _ = fs::remove_file(self.path(id));
         }
     }
@@ -51,14 +77,11 @@ impl Spool {
         generation: u64,
         capture: EncodedCapture,
     ) -> io::Result<Value> {
-        let directory = &self.directory;
-        self.handles
-            .retain(|id| directory.join(format!("{id:016x}")).exists());
-        if self.handles.len() >= MAX_HANDLES {
+        if !self.can_reserve(capture.png.len()) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let path = self.path(id);
-        if self.handles.contains(&id) || path.exists() {
+        if self.handles.contains_key(&id) || path.exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
 
@@ -78,7 +101,7 @@ impl Spool {
             let _ = fs::remove_file(temporary);
             return Err(error);
         }
-        self.handles.insert(id);
+        self.handles.insert(id, png.len());
         Ok(json!({
             "id": format!("{id:016x}"), "byteLength": png.len().to_string(),
             "sha256": sha256, "mediaType": "image/png",
@@ -89,9 +112,7 @@ impl Spool {
 
 impl Drop for Spool {
     fn drop(&mut self) {
-        for id in &self.handles {
-            let _ = fs::remove_file(self.path(*id));
-        }
+        self.clear();
     }
 }
 
@@ -195,6 +216,31 @@ mod tests {
         let mut replacement = Spool::new(directory.path().to_owned()).unwrap();
         let handle = replacement.publish(1, 8, image()).unwrap();
         assert_eq!(handle["ownerGeneration"], "8");
+    }
+
+    #[test]
+    fn spool_refuses_a_byte_reservation_before_the_handle_window_fills() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let mut spool = Spool::new(directory.path().to_owned()).unwrap();
+        let first = spool.path(1);
+        let second = spool.path(2);
+        for (id, path) in [(1, &first), (2, &second)] {
+            fs::File::create(path)
+                .unwrap()
+                .set_len(MAX_CAPTURE_BYTES as u64)
+                .unwrap();
+            spool.handles.insert(id, MAX_CAPTURE_BYTES);
+        }
+        assert!(spool.handles.len() < MAX_HANDLES);
+        assert!(!spool.can_reserve(1));
+        assert_eq!(
+            spool.publish(3, 1, image()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        fs::remove_file(&first).unwrap();
+        assert!(spool.can_reserve(MAX_CAPTURE_BYTES));
+        spool.publish(3, 1, image()).unwrap();
     }
 
     #[test]

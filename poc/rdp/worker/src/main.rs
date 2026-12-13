@@ -1,5 +1,6 @@
 mod connect;
 mod engine;
+mod input;
 mod spool;
 mod wire;
 mod worker;
@@ -156,6 +157,7 @@ enum ErrorCode {
     Cancelled,
     NotAuthenticating,
     NotReady,
+    NotModified,
 }
 
 impl From<connect::Failure> for ErrorCode {
@@ -183,8 +185,8 @@ enum Command {
         certificate_sha256: String,
     },
     Disconnect {},
-    Shutdown {},
     InputPointer {
+        controller: Option<Controller>,
         action: PointerAction,
         x: u32,
         y: u32,
@@ -194,12 +196,18 @@ enum Command {
         delta: Option<i32>,
     },
     InputKey {
+        controller: Option<Controller>,
         action: KeyAction,
         key: String,
         modifiers: Vec<Modifier>,
     },
     InputText {
+        controller: Option<Controller>,
         text: String,
+    },
+    SetController {
+        owner: Owner,
+        epoch: u64,
     },
     Resize {
         width: u32,
@@ -208,7 +216,24 @@ enum Command {
     Capture {
         format: CaptureFormat,
         revision: Option<u64>,
+        since_revision: Option<u64>,
+        #[serde(default)]
+        damage_only: bool,
     },
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Owner {
+    Ai,
+    Human,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Controller {
+    owner: Owner,
+    epoch: u64,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -290,43 +315,6 @@ fn valid_digest(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn valid_key(key: &str) -> bool {
-    let bytes = key.as_bytes();
-    let letter = |prefix: &str, low: u8, high: u8| {
-        key.strip_prefix(prefix)
-            .is_some_and(|rest| rest.len() == 1 && (low..=high).contains(&rest.as_bytes()[0]))
-    };
-    let function = key
-        .strip_prefix('F')
-        .and_then(|rest| rest.parse::<u8>().ok())
-        .is_some_and(|number| {
-            (1..=12).contains(&number) && !key[1..].starts_with('0') && bytes.len() <= 3
-        });
-    letter("Key", b'A', b'Z')
-        || letter("Digit", b'0', b'9')
-        || function
-        || matches!(
-            key,
-            "Enter"
-                | "Tab"
-                | "Escape"
-                | "Backspace"
-                | "Delete"
-                | "ArrowUp"
-                | "ArrowDown"
-                | "ArrowLeft"
-                | "ArrowRight"
-                | "AltLeft"
-                | "AltRight"
-                | "ControlLeft"
-                | "ControlRight"
-                | "MetaLeft"
-                | "MetaRight"
-                | "ShiftLeft"
-                | "ShiftRight"
-        )
-}
-
 /// Mirrors the Node wire codec: the worker must refuse what the supervisor would never send.
 fn valid_input(command: &Command) -> bool {
     match command {
@@ -336,6 +324,7 @@ fn valid_input(command: &Command) -> bool {
             y,
             button,
             delta,
+            ..
         } => {
             *x <= 8191
                 && *y <= 8191
@@ -349,18 +338,58 @@ fn valid_input(command: &Command) -> bool {
                 }
         }
         Command::InputKey { key, modifiers, .. } => {
-            valid_key(key) && modifiers.windows(2).all(|pair| pair[0] < pair[1])
+            input::scancode(key).is_some() && modifiers.windows(2).all(|pair| pair[0] < pair[1])
         }
-        Command::InputText { text } => {
+        Command::InputText { text, .. } => {
             let count = text.chars().count();
             (1..=512).contains(&count) && !text.chars().any(char::is_control)
         }
         Command::Resize { width, height } => {
             (640..=3840).contains(width) && width % 2 == 0 && (480..=2160).contains(height)
         }
-        Command::Capture { revision, .. } => revision.is_none_or(|id| (1..=1 << 53).contains(&id)),
+        Command::Capture {
+            revision,
+            since_revision,
+            ..
+        } => {
+            revision.is_none_or(|id| (1..=1 << 53).contains(&id))
+                && since_revision.is_none_or(|id| id <= 1 << 53)
+                && (revision.is_none() || since_revision.is_none())
+        }
         _ => false,
     }
+}
+
+fn bound_worker(socket: &std::path::Path) -> io::Result<()> {
+    let expected = socket
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|name| name.strip_prefix("r-"))
+        .and_then(|name| name.split('-').next())
+        .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    // The directory carries the launcher's PID so reparenting before prctl fails closed too.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::getppid() } != expected {
+        return Err(io::ErrorKind::NotConnected.into());
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_max = limit.rlim_max.min(64);
+    limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max);
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn run() -> io::Result<()> {
@@ -372,6 +401,7 @@ fn run() -> io::Result<()> {
     if args.next().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    bound_worker(std::path::Path::new(&socket_path))?;
     // The supervisor provisions this directory beside the private socket.
     let directory = std::path::Path::new(&socket_path)
         .parent()
@@ -382,6 +412,7 @@ fn run() -> io::Result<()> {
     let mut executable = File::open("/proc/self/exe")?;
     let mut digest = Sha256::new();
     io::copy(&mut executable, &mut digest)?;
+    drop(executable);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -641,6 +672,7 @@ mod tests {
             Cancelled,
             NotAuthenticating,
             NotReady,
+            NotModified,
         ];
         assert_eq!(serde_json::to_value(states).unwrap(), vocabulary["states"]);
         assert_eq!(

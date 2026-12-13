@@ -447,7 +447,7 @@ scenarios:
     timeout_seconds: 600
     agent_default: true
     scope: unit
-    name: IronRDP worker v1 and frame spool
+    name: IronRDP worker v1 input, resolution, capture and lifecycle
     level: unit
     domains:
       - "core"
@@ -460,6 +460,7 @@ scenarios:
       npm --prefix poc/rdp run test:memory &&
       node --test poc/mcp/desktop.test.mjs &&
       cd poc/rdp/worker &&
+      cargo build --locked &&
       cargo test --locked -- --skip connect::tests::a_closed_port_is_a_connect_failure
       --skip connect::tests::a_server_that_is_not_rdp_is_rejected_without_tls
       --skip connect::tests::silent_server_times_out_during_negotiation
@@ -473,4 +474,8 @@ scenarios:
       - "Rust captures preserve framebuffer revision, damage and original PNG bytes with bounded atomic publication"
       - "bad handles and corrupt or partial files cannot register artifacts"
       - "credential bounds, one-use delivery, fixed outcomes and wiping remain covered"
+      - "Both sides enforce actor and epoch; release clears held input and pending outcomes"
+      - "A resize dispatch during a capture preserves the old snapshot; the next capture has the new dimensions and revision"
+      - "Unchanged capture has no spool; a damage crop retains true desktop and PNG dimensions"
+      - "Normal exit, crash, SIGKILL and startup recovery reclaim abandoned spools; ten reservations remain isolated"
     release_gate: false

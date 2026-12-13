@@ -9,15 +9,16 @@ export async function registerRdpFrame({artifacts, frame,
   const timestamp = new Date(capturedAt).getTime();
   if (!Number.isFinite(timestamp)) return {status: "BAD_FRAME"};
 
-  const {width, height, format, revision} = frame ?? {};
+  const {width, height, format, revision, region} = frame ?? {};
   if (format !== "png" || !isFrameRevision(revision)) return {status: "BAD_FRAME"};
 
   try {
     return await withVerifiedFrame(frame, (png, spool) => {
       const size = png.length;
       const evidence = {
-        width, height, bytes: size, sha256: spool.sha256, mime_type: "image/png",
-        captured_at: new Date(timestamp).toISOString(), source: "rdp", revision
+        width: region?.width ?? width, height: region?.height ?? height, bytes: size, sha256: spool.sha256, mime_type: "image/png",
+        captured_at: new Date(timestamp).toISOString(), source: "rdp", revision,
+        ...(region && {region, desktop_width: width, desktop_height: height})
       };
       // Artifact delivery consumes the original encoded PNG. Control IPC only carries the handle.
       const result = artifacts.storeRdpEvidence(png, surface, evidence);

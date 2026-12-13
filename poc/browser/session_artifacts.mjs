@@ -120,11 +120,12 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
   function store(png,surface,expected,render,tile,source,browserSettings){
     return storeCaptures([{bytes:png,expected,tile}],surface,render,source,browserSettings);
   }
-  function storeRdpEvidence(png,surface,{width,height,sha256,captured_at}){
+  function storeRdpEvidence(png,surface,{width,height,sha256,captured_at,region,desktop_width,desktop_height}){
     if(closed)return {status:"AUTH_REQUIRED"};
     if(typeof surface!=="string"||!surface)return {status:"INVALID_CAPTURE"};
     const scope=Object.freeze({origin,surface});
-    const evidence={mime_type:"image/png",width,height,captured_at,source:"rdp"};
+    const evidence={mime_type:"image/png",width,height,captured_at,source:"rdp",
+      ...(region&&{region,desktop_width,desktop_height})};
     if(png.length<=maxBytes){
       const fields=captureFields({bytes:png,expected:evidence},scope);
       if(!fields)return {status:"INVALID_CAPTURE"};

@@ -129,3 +129,21 @@ test("spools a PNG above the capture limit, preserving its metadata and every ch
     await rm(root, {recursive: true, force: true});
   }
 });
+
+
+test("a cropped artifact keeps PNG dimensions and the parent desktop region", async t => {
+  const artifacts = store(t);
+  const png = encodeFramePng(smallFrame);
+  const frame = await capture(t, smallFrame, png);
+  const region = {x: 300, y: 200, width: 1, height: 1};
+  Object.assign(frame, {width: 640, height: 480, region});
+  const result = await registerRdpFrame({artifacts, frame, surface});
+  assert.equal(result.status, "OK");
+  const saved = await artifacts.read(result.artifact_id);
+  assert.deepEqual(saved.data.bytes, png);
+  for (const metadata of [result, saved.data.metadata]) {
+    assert.deepEqual(metadata.region, region);
+    assert.deepEqual([metadata.width, metadata.height], [1, 1]);
+    assert.deepEqual([metadata.desktop_width, metadata.desktop_height], [640, 480]);
+  }
+});

@@ -72,7 +72,12 @@ export function createDesktopManager({targets, supervisor, clock=Date.now, diagn
         transition(entry,"disconnected",delayed.status);
         return delayed;
       }
-      const {session,handle,connection} = await targets.open(supervisor,member,target);
+      const {session,handle,connection} = await targets.open(supervisor,member,target,{onEvent(event) {
+        if (event.type === "session_ended" && entry.state === "active" && !entry.cancelled) {
+          transition(entry,"disconnected",event.code,event.code);
+          void retire(entry);
+        }
+      }});
       void handle.closing.then(reason => {
         entry.retiring ??= handle.closed.then(code => {
           if (code !== "CLEANUP_FAILED") return "OK";
@@ -154,7 +159,8 @@ export function createDesktopManager({targets, supervisor, clock=Date.now, diagn
     },
     beginLogin,submitCredentials,close,
     async closeMember(member) {
-      await Promise.all(targets.forMember(member).map(target => close(member,target)));
+      const results = await Promise.all(targets.forMember(member).map(target => close(member,target)));
+      if (results.some(result => result.status === "CLEANUP_FAILED")) throw new Error("CLEANUP_FAILED");
     },
     closeAll() {
       if (!shutdown) {

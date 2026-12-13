@@ -26,6 +26,7 @@ export function serveFakeWorker(socket, mode, path) {
   let received = false;
   let generation;
   let held;
+  let controller = {owner: "ai", epoch: 0};
   let pending = Buffer.alloc(0);
   const input = new EventEmitter();
   const status = state => wire.send(Kind.EVENT, {event: "status", data: {state}});
@@ -39,7 +40,8 @@ export function serveFakeWorker(socket, mode, path) {
       wire.establish(payload);
       wire.send(Kind.HELLO_ACK, {
         accepted: true, version: 1, workerKind: "rdp", capabilities: ["rdp-control"],
-        credit, maxPayload: MAX_PAYLOAD, clock,
+        credit: mode === "echo-one-credit" ? {frames: "1", bytes: String(MAX_PAYLOAD + 36)} : credit,
+        maxPayload: MAX_PAYLOAD, clock,
         buildSha256: (mode === "wrong-build" ? "b" : "a").repeat(64)
       });
       if (mode === "flood") for (let count = 0; count < 10; count++) status("idle");
@@ -75,27 +77,40 @@ export function serveFakeWorker(socket, mode, path) {
         else error("CONNECT_TIMEOUT");
       } else if (code === "hold") held = id;
       else reply({status: code});
+    } else if (operation === "set_controller") {
+      assert.notEqual(args.owner, controller.owner);
+      assert.equal(args.epoch, controller.epoch + 1);
+      controller = args;
+      reply({status: "OK"});
+    } else if (operation === "capture" && args.since_revision === 1) {
+      reply({status: "NOT_MODIFIED"});
     } else if (operation === "capture" && args.revision !== undefined && args.revision !== 1) {
       reply({status: "NOT_READY"});
-    } else if (operation === "capture" && ["echo", "bad-capture"].includes(mode)) {
+    } else if (operation === "capture" && ["echo", "bad-capture", "echo-one-credit"].includes(mode)) {
       const width = 4, height = 2;
-      const png = encodeFramePng({width, height, format: "rgba", pixels: Buffer.alloc(32, 7)});
+      const damage = args.damage_only ? {x: 1, y: 0, width: 2, height: 1} : {x: 0, y: 0, width, height};
+      const png = encodeFramePng({width: damage.width, height: damage.height, format: "rgba",
+        pixels: Buffer.alloc(damage.width * damage.height * 4, 7)});
       const name = id.toString(16).padStart(16, "0");
       const file = join(dirname(path), "frames", name);
       writeFileSync(file + ".partial", png, {flag: "wx", mode: 0o600});
       renameSync(file + ".partial", file);
       const result = {width, height, format: "png", capturedAt: "2026-12-12T00:00:00.000Z",
-        revision: 1, damage: {x: 0, y: 0, width, height}};
+        revision: 1, damage, ...(args.damage_only && {region: damage})};
       if (mode === "bad-capture") result.pixels = "invalid";
       reply({status: "OK", result, spool: {id: name, mediaType: "image/png",
         ownerGeneration: String(generation), byteLength: String(png.length),
         sha256: createHash("sha256").update(png).digest("hex")}});
-    } else if (operation.startsWith("input_") && mode === "echo") {
-      reply({status: args.text === "FAIL" ? "UNKNOWN" : "DELIVERED"});
+    } else if (operation.startsWith("input_") && ["echo", "echo-one-credit"].includes(mode)) {
+      if (mode === "echo-one-credit") assert.notEqual(args.text, "dropped");
+      const owner = args.controller;
+      if (owner?.owner !== controller.owner || owner.epoch !== controller.epoch) {
+        reply({status: "REJECTED", result: {reason: "NOT_CONTROLLER"}});
+      } else reply({status: args.text === "FAIL" ? "UNKNOWN" : "DELIVERED"});
     } else {
       reply({status: "NOT_READY"});
     }
-    release();
+    if (mode !== "echo-one-credit") release();
   }});
   socket.on("data", chunk => {
     const joined = Buffer.concat([pending, chunk]);

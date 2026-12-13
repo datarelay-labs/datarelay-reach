@@ -274,6 +274,7 @@ Basis: the independent audits ChatGPT [7671540462](https://github.com/datarelay-
 | Chunk | Stage | Change | Verification |
 |---|---|---|---|
 | C54 | 2026-12-14 | A3-1 / NR1–NR3: IronRDP moves to shared worker protocol v1. The worker owns revision, damage, PNG encoding, SHA-256 and atomic spool writes. | POC-RDP-V1-001 covers the socket-free worker and artifact boundary. Windows NLA, live UHD high-entropy capture, and ten concurrent users remain pending. |
+| MS-5 | 2026-12-14 | NR2–NR4: worker-enforced input epochs, Display Control resize, conditional and damage-region captures, bounded spool and process cleanup, and the RDP worker budget hook. The one-use credential lifetime ends a lost transport session. | Local component fixtures and protocol conformance. Claude runs the live Windows NLA, UHD and ten-session witnesses before integrated acceptance. |
 
 | Chunk | Date | Stage A1 change | Verification |
 |---|---|---|---|

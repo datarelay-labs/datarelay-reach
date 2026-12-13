@@ -278,8 +278,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    for(const [key,entry] of consoles)if(entry.member===current.member)consoles.delete(key);
    for(const [key,entry] of pending)if(entry.member===current.member)remove(key);
    try{
-    if(workingSites)await workingSites.revokeMember(current.member);
-    else await persistence?.store.removeMember(current.member);
+    await Promise.all([
+      desktopLogin?.revokeMember(current.member),
+      workingSites?workingSites.revokeMember(current.member):persistence?.store.removeMember(current.member)
+    ]);
    }catch{return res.sendStatus(500);}
   }
   headers(res);

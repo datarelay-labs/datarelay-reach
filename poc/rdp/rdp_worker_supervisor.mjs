@@ -1,7 +1,7 @@
 import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
 import {createReadStream} from "node:fs";
-import {chmod, mkdir, mkdtemp, rm, rmdir} from "node:fs/promises";
+import {chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm} from "node:fs/promises";
 import {createServer} from "node:net";
 import {isAbsolute, join} from "node:path";
 import {isSha256, MAX_SECRET_BYTES, SECRET, wipe} from "./rdp_worker_protocol.mjs";
@@ -12,6 +12,45 @@ import {bindFrameSpool} from "./rdp_frame_spool.mjs";
 
 const BACKLOG_FRAMES = 8;
 let lastGeneration = 0n;
+
+const workerDirectory = /^r-([1-9][0-9]{0,9})-([0-9]{1,20})-([0-9a-f]{8})-[A-Za-z0-9]{6}$/u;
+export function rdpWorkerBudget() {
+  return {memory_bytes: 512 * 1024 * 1024, fds: 64, spool_bytes: 80 * 1024 * 1024};
+}
+
+async function processStart(pid) {
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
+    if (["Z", "X"].includes(fields[0])) return null;
+    if (!/^[0-9]+$/u.test(fields[19] ?? "")) throw fault("START_FAILED");
+    return fields[19];
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ESRCH") return null;
+    throw error;
+  }
+}
+
+async function recoverWorkerDirectories(directory) {
+  const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).slice(0, 8);
+  const start = await processStart(process.pid);
+  if (!start) throw fault("START_FAILED");
+  for (const entry of await readdir(directory, {withFileTypes: true})) {
+    const identity = workerDirectory.exec(entry.name);
+    if (!entry.isDirectory() || !identity) continue;
+    const [, pid, previousStart, previousBoot] = identity;
+    if (previousBoot === boot && await processStart(pid) === previousStart) continue;
+    const path = join(directory, entry.name);
+    const metadata = await lstat(path).catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (metadata?.isDirectory() && metadata.uid === process.getuid() && (metadata.mode & 0o777) === 0o700) {
+      await rm(path, {recursive: true, force: true});
+    }
+  }
+  return `r-${process.pid}-${start}-${boot}-`;
+}
 
 const systemTimers = {setTimeout, clearTimeout};
 /** Digest of a file's bytes, streamed so a large binary is never held in memory. */
@@ -38,6 +77,8 @@ export function createRdpWorkerSupervisor({
   }
   const workers = new Map();
   let shutdownPromise;
+  let recovery;
+  const initialize = () => recovery ??= recoverWorkerDirectories(directory);
 
   function close(worker, reason) {
     if (worker.closing) return worker.closing;
@@ -59,8 +100,7 @@ export function createRdpWorkerSupervisor({
             worker.server.close(error => error ? reject(error) : resolve());
           });
         }
-        if (worker.spool) await rm(worker.spool, {recursive: true, force: true});
-        if (worker.path) await rmdir(worker.path);
+        if (worker.path) await rm(worker.path, {recursive: true, force: true});
         workers.delete(worker.key);
         worker.finish(reason);
       } catch {
@@ -186,8 +226,9 @@ export function createRdpWorkerSupervisor({
       // before every spawn so a replaced or tampered binary is refused instead of trusted on its word.
       if (await hashFile(executable) !== buildSha256) throw fault("BAD_BINARY");
       if (worker.reason) return;
-      const hash = createHash("sha256").update(worker.member).digest("hex").slice(0, 32);
-      worker.path = await mkdtemp(join(directory, `m-${hash}-`));
+      const prefix = await initialize();
+      if (worker.reason) return;
+      worker.path = await mkdtemp(join(directory, prefix));
       await chmod(worker.path, 0o700);
       if (worker.reason) return;
       worker.spool = join(worker.path, "frames");
@@ -204,7 +245,7 @@ export function createRdpWorkerSupervisor({
       server.on("error", () => retire(worker, "SOCKET_ERROR"));
       await chmod(worker.socketPath, 0o600);
       if (worker.reason) return;
-      const child = spawnChild(executable, [worker.socketPath], {env: {}, stdio: "ignore", shell: false});
+      const child = spawnChild(executable, [worker.socketPath], {env: {}, stdio: "ignore", shell: false, budget: rdpWorkerBudget()});
       worker.child = child;
       const onError = () => retire(worker, "SPAWN_FAILED");
       worker.exit = new Promise(resolve => {
@@ -246,6 +287,7 @@ export function createRdpWorkerSupervisor({
   }
 
   return {
+    initialize,
     start,
     stop(member, target) {
       const worker = workers.get(JSON.stringify([member, target]));

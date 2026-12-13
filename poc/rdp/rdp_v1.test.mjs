@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {EventEmitter, once} from "node:events";
-import {chmod, mkdtemp, readFile, rm, stat, writeFile, truncate} from "node:fs/promises";
+import {chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile, truncate} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {duplexPair} from "node:stream";
@@ -10,37 +10,45 @@ import {Kind, FrameDecoder, encodeFrame} from "../worker-protocol/codec.mjs";
 import {serveFakeWorker} from "./fake_worker.mjs";
 import {withVerifiedFrame} from "./rdp_frame_spool.mjs";
 import {openRdpSession} from "./rdp_session_link.mjs";
-import {createRdpWorkerSupervisor} from "./rdp_worker_supervisor.mjs";
+import {createRdpWorkerSupervisor, rdpWorkerBudget} from "./rdp_worker_supervisor.mjs";
 import {validateControl} from "./rdp_worker_protocol.mjs";
 
 const build = "a".repeat(64);
 
-async function setup(t, mode) {
-  const directory = await mkdtemp(join(tmpdir(), "rdp-v1-"));
-  let accept, fixture;
+async function setup(t, mode, directory = undefined) {
+  directory ??= await mkdtemp(join(tmpdir(), "rdp-v1-"));
+  const listeners = new Map();
+  let fixture, spawnedBudget, currentChild;
   const supervisor = createRdpWorkerSupervisor({
     directory, executable: process.execPath, buildSha256: build, hashFile: async () => build, killMs: 100,
     createWorkerServer(listener) {
-      accept = listener;
       const server = new EventEmitter();
       server.listen = (path, ready) => {
         server.path = path;
+        listeners.set(path, listener);
         void writeFile(path, "").then(() => {
           server.listening = true;
           ready();
         }, error => server.emit("error", error));
       };
-      server.close = done => { void rm(server.path).then(() => done(), done); };
+      server.close = done => {
+        listeners.delete(server.path);
+        void rm(server.path).then(() => done(), done);
+      };
       return server;
     },
-    spawnChild(_executable, [path]) {
+    spawnChild(_executable, [path], {budget}) {
+      spawnedBudget = budget;
       const child = new EventEmitter();
       const [core, worker] = duplexPair();
       fixture = worker;
-      child.kill = () => { worker.destroy(); };
-      worker.once("close", () => child.emit("close"));
+      currentChild = child;
+      let exitCode = 0, exitSignal;
+      child.crash = () => { exitCode = 7; worker.destroy(); };
+      child.kill = signal => { exitSignal = signal; worker.destroy(); };
+      worker.once("close", () => child.emit("close", exitSignal ? null : exitCode, exitSignal));
       serveFakeWorker(worker, mode, path);
-      queueMicrotask(() => accept(core));
+      queueMicrotask(() => listeners.get(path)(core));
       return child;
     }
   });
@@ -48,7 +56,7 @@ async function setup(t, mode) {
     await supervisor.shutdown();
     await rm(directory, {recursive: true, force: true});
   });
-  return {supervisor, peer: () => fixture};
+  return {supervisor, peer: () => fixture, child: () => currentChild, budget: () => spawnedBudget};
 }
 
 test("capture and spool APIs deliver only metadata through the supervisor and session", {timeout: 2000}, async t => {
@@ -160,4 +168,127 @@ test("closed control vocabulary rejects credential and unknown fields, including
     assert.equal(seen.length, 1);
     assert.deepEqual(seen[0].payload, {operation: "capture", args: {format: "png"}});
   }
+});
+
+
+test("revision polling returns no handle and a damage capture contains only the cropped PNG", async t => {
+  const {supervisor} = await setup(t, "echo");
+  const handle = await supervisor.start("m", "t");
+  const arrivals = new EventEmitter();
+  handle.subscribe(({value}) => arrivals.emit("message", value));
+  const unchanged = once(arrivals, "message");
+  handle.send({type: "capture", format: "png", since_revision: 1});
+  assert.deepEqual((await unchanged)[0], {type: "capture_result", code: "NOT_MODIFIED"});
+  assert.deepEqual(await readdir(join(dirname(handle.socketPath), "frames")), []);
+  const changed = once(arrivals, "message");
+  handle.send({type: "capture", format: "png", since_revision: 0, damage_only: true});
+  const [frame] = await changed;
+  assert.deepEqual([frame.width, frame.height], [4, 2]);
+  assert.deepEqual(frame.region, {x: 1, y: 0, width: 2, height: 1});
+  await withVerifiedFrame(frame, png => assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [2, 1]));
+});
+
+test("input epochs cross the Node link and worker replies stay in submission order", async t => {
+  const {supervisor} = await setup(t, "echo");
+  const arrivals = new EventEmitter();
+  const {session, handle} = await openRdpSession({supervisor, member: "m", target: "t",
+    onFrame: frame => arrivals.emit("frame", frame)});
+  const first = once(arrivals, "frame");
+  handle.send({type: "capture", format: "png"});
+  await first;
+  const message = {type: "input_text", text: "test"};
+  const ai = session.submit({actor: "ai", epoch: 0, message});
+  session.requestHuman();
+  assert.equal((await ai).code, "UNKNOWN");
+  assert.equal((await session.submit({actor: "ai", epoch: 0, message})).reason, "NOT_CONTROLLER");
+  assert.equal((await session.submit({actor: "human", epoch: 1, message})).code, "DELIVERED");
+  session.returnControl();
+  assert.equal((await session.submit({actor: "ai", epoch: 2, message})).code, "DELIVERED");
+  await session.close();
+  assert.equal(session.snapshot().owner, null);
+});
+
+test("a takeover discards a credit-queued old-owner input before sending the barrier", async t => {
+  const {supervisor, peer} = await setup(t, "echo-one-credit");
+  const events = new EventEmitter();
+  const {session, handle} = await openRdpSession({supervisor, member: "m", target: "t",
+    onFrame: frame => events.emit("capture", frame)});
+  const captured = once(events, "capture");
+  handle.send({type: "capture", format: "png"});
+  const [frame] = await captured;
+  const old = session.submit({actor: "ai", epoch: 0, message: {type: "input_text", text: "dropped"}});
+  session.requestHuman();
+  const fresh = session.submit({actor: "human", epoch: 1, message: {type: "input_text", text: "allowed"}});
+  peer().write(encodeFrame({version: 1, kind: Kind.CREDIT, flags: 0, id: 0n,
+    generation: BigInt(frame.spool.ownerGeneration), deadline: 0n}, Buffer.from('{"frames":"2","bytes":"8192"}')));
+  assert.equal((await old).code, "UNKNOWN");
+  assert.equal((await fresh).code, "DELIVERED");
+});
+
+for (const termination of ["normal", "crash", "SIGKILL"]) {
+  test(`supervisor reaps the worker and its unconsumed spool after ${termination}`, async t => {
+    const {supervisor, child, budget} = await setup(t, "echo");
+    const handle = await supervisor.start("m", "t");
+    assert.deepEqual(budget(), rdpWorkerBudget());
+    const arrivals = new EventEmitter();
+    handle.subscribe(({value}) => arrivals.emit("frame", value));
+    const captured = once(arrivals, "frame");
+    handle.send({type: "capture", format: "png"});
+    const [frame] = await captured;
+    const directory = dirname(handle.socketPath);
+    const spool = join(directory, "frames", frame.spool.id);
+    assert.ok((await stat(spool)).isFile());
+    const exited = once(child(), "close");
+    if (termination === "normal") await handle.close();
+    else if (termination === "SIGKILL") child().kill("SIGKILL");
+    else child().crash();
+    assert.deepEqual(await exited, termination === "SIGKILL" ? [null, "SIGKILL"] :
+      [termination === "normal" ? 0 : 7, undefined]);
+    assert.equal(await handle.closed, termination === "normal" ? "STOPPED" : "WORKER_EXITED");
+    for (const path of [spool, handle.socketPath, directory]) await assert.rejects(stat(path), {code: "ENOENT"});
+  });
+}
+
+test("Core startup reaps an abandoned fake-worker spool and preserves live Core directories", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "rdp-v1-restart-"));
+  const first = await setup(t, "echo", directory);
+  const handle = await first.supervisor.start("m", "target");
+  const live = dirname(handle.socketPath);
+  const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).slice(0, 8);
+  const orphan = join(directory, `r-${process.pid}-0-${boot}-Aa1234`);
+  await mkdir(orphan, {mode: 0o700});
+  await mkdir(join(orphan, "frames"), {mode: 0o700});
+  const arrived = new EventEmitter();
+  handle.subscribe(({value}) => arrived.emit("frame", value));
+  const captured = once(arrived, "frame");
+  handle.send({type: "capture", format: "png"});
+  const [frame] = await captured;
+  const png = await readFile(join(live, "frames", frame.spool.id));
+  await writeFile(join(orphan, "frames", frame.spool.id), png, {mode: 0o600});
+  await writeFile(join(orphan, "w.sock"), "");
+  const replacement = await setup(t, "echo", directory);
+  await replacement.supervisor.initialize();
+  await assert.rejects(stat(orphan), {code: "ENOENT"});
+  assert.ok((await stat(live)).isDirectory());
+  await first.supervisor.shutdown();
+  assert.deepEqual(await readdir(directory), []);
+});
+
+
+test("ten workers reserve separate budgets and the eleventh cannot evict one", async t => {
+  const {supervisor} = await setup(t, "echo");
+  const workers = await Promise.all(Array.from({length: 10}, (_, index) => supervisor.start(`member-${index}`, "t")));
+  assert.equal(new Set(workers.map(handle => handle.socketPath)).size, 10);
+  await assert.rejects(supervisor.start("overflow", "t"), {code: "CAPACITY"});
+  await Promise.all(workers.map(async handle => {
+    const event = new EventEmitter();
+    handle.subscribe(({value}) => event.emit("frame", value));
+    const received = once(event, "frame");
+    handle.send({type: "capture", format: "png"});
+    const [frame] = await received;
+    assert.equal(frame.type, "frame");
+    await withVerifiedFrame(frame, png => assert.equal(png.length, frame.bytes));
+  }));
+  await supervisor.shutdown();
+  assert.deepEqual(await Promise.all(workers.map(handle => handle.closed)), Array(10).fill("SHUTDOWN"));
 });

@@ -361,6 +361,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
    const targets=await createDesktopTargets(roster.rdp,roster.members.map(member=>member.id));
    const {worker:executable,workerSha256:buildSha256,...settings}=config.rdp;
    const supervisor=createRdpWorkerSupervisor({executable,buildSha256,...settings});
+   await supervisor.initialize();
    desktopManager=createDesktopManager({targets,supervisor,diagnose:onDiagnostic});
    desktopLogin=createDesktopLogin({origin:new URL(config.resource).origin,targets,manager:desktopManager,diagnose:onDiagnostic});
    desktopForMember=createDesktopTools({targets,manager:desktopManager,login:desktopLogin});
@@ -408,7 +409,7 @@ export async function startServiceLauncher({configPath,membersPath,sourceRevisio
      for(const id of ended)desktopLogin?.clear(id);
      if(freshConfig)browserConfig=freshConfig;
      const members=ownerChannel.memberIds().length;
-     void Promise.all(ended.map(id=>Promise.all([runtime.revokeMember?.(id),desktopManager?.closeMember(id)]).then(([count])=>count??0)))
+     void Promise.all(ended.map(id=>Promise.all([runtime.revokeMember?.(id),desktopLogin?.revokeMember(id)]).then(([count])=>count??0)))
       .then(counts=>log(JSON.stringify({event:"roster_reloaded",members,...result,revoked:counts.reduce((sum,count)=>sum+count,0)})),reloadFailed);
     }catch(error){if(!signalsStopped)reloadFailed(error);}
    }while(reloadAgain&&!signalsStopped);
