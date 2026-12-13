@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 import {toolAnnotations} from "./tool_annotations.mjs";
 import {createSessionArtifacts} from "../browser/session_artifacts.mjs";
 import {fileLimits} from "../browser/file_spool.mjs";
@@ -132,7 +133,7 @@ test("optional browser tools expose fixed schemas without raw evaluate",async()=
      ["browser_snapshot","browser_observe","browser_act_ref","browser_navigate"]);
    assert.deepEqual(await call("browser_snapshot"),{status:"OK",data:{surface:"dashboard",controls:[]}});
    assert.deepEqual(await call("browser_navigate",{surface:"cases"}),{status:"OK",data:{surface:"cases"}});
-   assert.deepEqual(await call("browser_navigate",{surface:"https://foreign.invalid"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("browser_navigate",{surface:"https://foreign.invalid"}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    assert.notEqual((await call("browser_evaluate",{code:"fixture"})).status,"OK");
    assert.deepEqual(actions,[{surface:"cases"},{surface:"https://foreign.invalid"}]);
  }finally{await client.close();await server.close();}
@@ -169,13 +170,13 @@ test("artifact_view returns a bounded image for model vision with the same owner
    // Oversized originals are not placed in model context; the file remains reachable through fetch.
    const large=await client.callTool({name:"artifact_view",arguments:{id:big}});
    assert.equal(large.isError,true);
-   assert.deepEqual(JSON.parse(large.content[0].text),{status:"PREVIEW_TOO_LARGE"});
+   assert.deepEqual(JSON.parse(large.content[0].text),{status:"PREVIEW_TOO_LARGE",error:errorContract("PREVIEW_TOO_LARGE")});
    assert.equal((await client.callTool({name:"artifact_fetch",arguments:{id:big}})).isError,false);
    // Foreign, malformed, extra-argument and unauthenticated requests never return image bytes.
    for(const args of [{id:"12345678-aaaa-bbbb-cccc-123456789001"},{id:"not-a-uuid"},{id,extra:true},{}]){
      const denied=await client.callTool({name:"artifact_view",arguments:args});
      assert.equal(denied.isError,true);
-     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"ARTIFACT_UNAVAILABLE"});
+     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"ARTIFACT_UNAVAILABLE",error:errorContract("ARTIFACT_UNAVAILABLE")});
      assert.ok(denied.content.every(item=>item.type==="text"));
    }
    auth=false;
@@ -229,7 +230,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
    for(const limit of [1023,512*1024+1,1024.5,"1024",null]){
      const denied=await client.callTool({name:"artifact_fetch",arguments:{id,limit}});
      assert.equal(denied.isError,true);
-     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"INVALID_INPUT"});
+     assert.deepEqual(JSON.parse(denied.content[0].text),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    }
    const limited=await client.callTool({name:"artifact_fetch",arguments:{id,limit:8192}});
    const limitedBytes=Buffer.from(limited.content[0].resource.blob,"base64");
@@ -249,7 +250,7 @@ test("artifact_fetch delivers originals above 512 KiB as ordered, verifiable chu
      assert.equal(denied.isError,true,JSON.stringify(args));
      assert.ok(denied.content.every(item=>item.type==="text"));
    }
-   assert.deepEqual(JSON.parse((await client.callTool({name:"artifact_fetch",arguments:{id,offset:size}})).content[0].text),{status:"INVALID_OFFSET"});
+   assert.deepEqual(JSON.parse((await client.callTool({name:"artifact_fetch",arguments:{id,offset:size}})).content[0].text),{status:"INVALID_OFFSET",error:errorContract("INVALID_OFFSET")});
    const viewWithOffset=await client.callTool({name:"artifact_view",arguments:{id,offset:0}});
    assert.equal(viewWithOffset.isError,true);
    assert.ok(viewWithOffset.content.every(item=>item.type==="text"));
@@ -464,10 +465,10 @@ for(const configured of [false,true]){
    await server.connect(st);await client.connect(ct);
    assert.ok((await client.listTools()).tools.some(tool=>tool.name==="logout"));
    const call=async(name,args={})=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
-   assert.deepEqual(await call("logout",{extra:true}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("logout",{extra:true}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    const result=call("logout");
    await startedCleanup;
-   assert.deepEqual(await call("auth_status"),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"});
+   assert.deepEqual(await call("auth_status"),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN",error:errorContract("AUTH_REQUIRED")});
    release(true);
    assert.deepEqual(await result,{status:"OK",browser_cleanup_complete:true});
    assert.deepEqual(await call("logout"),{status:"OK",browser_cleanup_complete:true});
@@ -486,7 +487,7 @@ test("generic logout reports an unknown outcome when cleanup is not acknowledged
   await server.connect(st);await client.connect(ct);
   const result=await client.callTool({name:"logout",arguments:{}});
   assert.equal(result.isError,true);
-  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OUTCOME_UNKNOWN"});
+  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OUTCOME_UNKNOWN",error:errorContract("OUTCOME_UNKNOWN")});
  }finally{await client.close();await server.close();}
 });
 
@@ -533,15 +534,15 @@ test("C06 a browser operation that never answers returns a typed timeout, invali
    const timedOut=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
    assert.ok(Date.now()-started<2000,"the operation deadline is bounded");
    assert.equal(timedOut.isError,true);
-   assert.deepEqual(JSON.parse(timedOut.content[0].text),{status:"OPERATION_TIMEOUT"});
+   assert.deepEqual(JSON.parse(timedOut.content[0].text),{status:"OPERATION_TIMEOUT",error:errorContract("OPERATION_TIMEOUT")});
    assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
    for(const name of ["auth_status","authenticate"]){
      const status=await client.callTool({name,arguments:{}});
-     assert.deepEqual(JSON.parse(status.content[0].text),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"});
+     assert.deepEqual(JSON.parse(status.content[0].text),{status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN",error:errorContract("AUTH_REQUIRED")});
    }
    release({status:"OK",data:{late:"must not be exposed"}});
    const again=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
-   assert.deepEqual(JSON.parse(again.content[0].text),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(JSON.parse(again.content[0].text),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    assert.equal(calls,1);
    assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
  }finally{release?.({status:"OK"});await client.close();await server.close();}
@@ -725,7 +726,7 @@ test("a stalled artifact_fetch uses the browser operation deadline",async()=>{
    await server.connect(st);await client.connect(ct);
    const result=await client.callTool({name:"artifact_fetch",arguments:{id}},undefined,{timeout:500});
    assert.equal(result.isError,true);
-   assert.deepEqual(JSON.parse(result.content[0].text),{status:"ARTIFACT_UNAVAILABLE"});
+   assert.deepEqual(JSON.parse(result.content[0].text),{status:"ARTIFACT_UNAVAILABLE",error:errorContract("ARTIFACT_UNAVAILABLE")});
    assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
  }finally{release?.({status:"ARTIFACT_UNAVAILABLE"});await client.close();await server.close();}
 });
@@ -808,7 +809,7 @@ test("artifact reads expose only the current binding's expiry record",async t=>{
        [other.id,{status:"ARTIFACT_UNAVAILABLE"}]]){
        const result=await client.callTool({name,arguments:{id}});
        assert.equal(result.isError,true);
-       assert.deepEqual(result.content,[{type:"text",text:JSON.stringify(expected)}]);
+       assert.deepEqual(result.content,[{type:"text",text:JSON.stringify({...expected,error:errorContract(expected.status)})}]);
      }
    }
    await assert.rejects(client.readResource({uri:own.uri}),error=>{
@@ -840,7 +841,7 @@ test("an observation that throws is a projection failure only while the browser 
  try{
    await server.connect(st);
    await client.connect(ct);
-   assert.deepEqual(await call("browser_observe",{view:"compact"}),{status:"OBSERVATION_FAILED",data:{reason:"projection_failed"}});
+   assert.deepEqual(await call("browser_observe",{view:"compact"}),{status:"OBSERVATION_FAILED",data:{reason:"projection_failed"},error:errorContract("OBSERVATION_FAILED")});
    crash=true;
    assert.equal((await call("browser_observe",{view:"compact"})).status,"BROWSER_UNAVAILABLE");
  }finally{await client.close();await server.close();}

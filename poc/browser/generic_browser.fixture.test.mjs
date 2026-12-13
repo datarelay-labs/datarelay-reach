@@ -1,3 +1,4 @@
+import {errorContract} from "../mcp/error_contract.mjs";
 import {waitForSettledViewer} from "./viewer_settle.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 // G02-G05: Generic Browser Core against an independent web application that has no product adapter. Two revisions of
@@ -597,7 +598,7 @@ test("UB02 universal direct and batched download on a link reference is valid in
      const result=await client.callTool({name,arguments:input});
      // Retrieval of original files is part of the universal action set (A3); the unauthenticated binding is refused.
      assert.equal(result.isError,true);
-     assert.deepEqual(JSON.parse(result.content[0].text),{status:"AUTH_REQUIRED"});
+     assert.deepEqual(JSON.parse(result.content[0].text),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
     }
    }finally{await client.close();await server.close();}
   });
@@ -649,7 +650,7 @@ test("C06 universal browser operation on a wedged renderer returns OPERATION_TIM
   await new Promise(resolve=>setTimeout(resolve,300));
   const started=Date.now();
   const result=await client.callTool({name:"browser_observe",arguments:{view:"compact"}});
-  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OPERATION_TIMEOUT"});
+  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OPERATION_TIMEOUT",error:errorContract("OPERATION_TIMEOUT")});
   assert.ok(Date.now()-started<10000,"typed result well before any idle expiry");
   assert.deepEqual(invalidations,["OPERATION_TIMEOUT"]);
   const disposal=Date.now();

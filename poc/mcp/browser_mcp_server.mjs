@@ -7,7 +7,8 @@ import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/f
 // Private in-process SDK feasibility probe. No listener or session export.
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
-import {annotateTools} from "./tool_annotations.mjs";
+import {errorContract} from "./error_contract.mjs";
+import {annotateTools,toolAnnotations} from "./tool_annotations.mjs";
 import {CallToolRequestSchema,ErrorCode,ListResourcesRequestSchema,ListToolsRequestSchema,McpError,ReadResourceRequestSchema} from "@modelcontextprotocol/sdk/types.js";
 import {browserRoute,browserTools,routedBrowserTool,registeredWorkspaceTools,workspaceTools} from "./browser_tools.mjs";
 import {publicWebUrl} from "../browser/same_site.mjs";
@@ -315,7 +316,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        await artifactRead(args.id,view?{previewLimit:artifactPreviewLimit,whole:true}:{offset:args.offset,limit:args.limit});
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,operation:null,status:read.status,
        elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-     if(read.status!=="OK")return {isError:true,content:[{type:"text",text:JSON.stringify(read)}]};
+     if(read.status!=="OK")return toolResult(read);
      if(view)return {isError:false,content:[{type:"image",data:read.resource.blob,mimeType:read.resource.mimeType},
        {type:"text",text:JSON.stringify({status:"OK",...read.summary})}]};
      const info=deliveryInfo(args.id,read,args.limit??artifactChunkLimit);
@@ -323,7 +324,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
    }
    const browserTool=availableBrowserTools.get(params.name);
    if(browserTool){
-     let result={status:"AUTH_REQUIRED"};
+     let result={status:"AUTH_REQUIRED"}, deadlineEffect;
      if(canUseBinding()){
        try{
          // A renderer that stays alive but stops answering must not hold the operation, and the member's HTTP
@@ -336,6 +337,10 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
          if(result===operationExpired){
            invalidateOperation();
            result={status:"OPERATION_TIMEOUT"};
+           // A timed-out action can have reached the page even when its result never arrived.
+           const readOnly=toolAnnotations[browserTool.name]?.readOnlyHint===true||
+             browserTool.operation==="dialog"&&args.action==="status";
+           deadlineEffect=readOnly?"none":"unknown";
            operation.then(late=>{if(Buffer.isBuffer(late?.image))late.image.fill(0);},()=>{});
          }else if(!canUseBinding()){
            if(Buffer.isBuffer(result.image))result.image.fill(0);
@@ -357,13 +362,13 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        if(!Buffer.isBuffer(image)||image.length<4||image.length>512*1024||image.readUInt16BE(0)!==0xffd8||
           image.readUInt16BE(image.length-2)!==0xffd9){
          if(Buffer.isBuffer(image))image.fill(0);
-         return {isError:true,content:[{type:"text",text:JSON.stringify({status:"BROWSER_UNAVAILABLE"})}]};
+         return toolResult({status:"BROWSER_UNAVAILABLE"});
        }
        try{return {isError:false,content:[{type:"image",mimeType:"image/jpeg",data:image.toString("base64")},
          {type:"text",text:JSON.stringify({status:"OK",data})}]};}
        finally{image.fill(0);}
      }
-     const content=[{type:"text",text:measurePhase("response_serialize",()=>JSON.stringify(result))}];
+     const content=[resultText(result,deadlineEffect)];
      const version=context.requestInfo?.headers["mcp-protocol-version"];
      if(result.status==="OK"&&canReadArtifact()&&typeof version==="string"&&/^\d{4}-\d{2}-\d{2}$/u.test(version)&&version>="2025-06-18"){
        const captures=["capture","act_ref"].includes(browserTool.operation)?[result.data]:
@@ -380,7 +385,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      return {isError:result.status!=="OK",content};
    }
    if(generic&&!listed.some(tool=>tool.name===params.name))
-     return {isError:true,content:[{type:"text",text:JSON.stringify({status:"UNVERIFIED_OPERATION"})}]};
+     return toolResult({status:"UNVERIFIED_OPERATION"});
    let body;
    const promotedOperation=typeof args.operation_id==="string"?promotedById.get(args.operation_id):null;
    if(promoted.length&&(params.name==="search_operations"||
@@ -395,7 +400,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
        body={status:"AUTH_REQUIRED"};
      try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool:params.name,
        operation:promotedOperation?.operation.operation_id??null,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-     return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
+     return toolResult(body);
    }
    if(generic&&["authenticate","auth_status","logout"].includes(params.name)){
      if(!emptyArgs(args))body={status:"INVALID_INPUT"};
@@ -426,7 +431,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
      body=lifecycle&&["authenticate","logout"].includes(params.name)?await lifecycleCall(params.name,args):await gateway.invoke(params.name,args);
      if(lifecycle&&["authenticate","logout"].includes(params.name))gateway.recordLifecycle(params.name,body.status,started);
    }
-   return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
+   return toolResult(body);
  }
  const local={listed,callTool,readResource,close:()=>gateway.close()};
  const handlers=workspace?workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,desktop,
@@ -479,7 +484,19 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
 }
 
 const qualifiedUri=(uri,site)=>uri.replace(/^(isoc-artifact:\/\/(?:capture|download|upload)\/)/u,"$1"+site+"/");
-const toolResult=body=>({isError:body.status!=="OK",content:[{type:"text",text:measurePhase("response_serialize",()=>JSON.stringify(body))}]});
+function withErrorContract(body, effect) {
+ if(Object.hasOwn(body,"error"))return body;
+ const {status,data}=body;
+ const error=errorContract(status,{
+   reason:data?.reason??body.reason,
+   credential_isolation:data?.credential_isolation??body.credential_isolation,
+   effect:effect??data?.effect??body.effect
+ });
+ return error?{...body,error}:body;
+}
+
+const resultText=(body,effect)=>({type:"text",text:measurePhase("response_serialize",()=>JSON.stringify(withErrorContract(body,effect)))});
+const toolResult=body=>({isError:body.status!=="OK",content:[resultText(body)]});
 
 function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAudit,desktop,createSiteServer}){
  const children=new Map(),active=workspace.access(),registered=workspace.registered,publicContext=workspace.publicContext;
@@ -556,7 +573,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
      // The delivery contract names the next resource and the next request; both must stay inside this site.
      if(typeof body.resource_uri==="string")body.resource_uri=qualifiedUri(body.resource_uri,site.id);
      if(body.continuation)body.continuation={...body.continuation,site_id:site.id};
-     annotated={...body,...scope,...(site.publicContext&&name==="browser_navigate"&&body.data?{facts:body.data}:{})};
+     annotated=withErrorContract({...body,...scope,...(site.publicContext&&name==="browser_navigate"&&body.data?{facts:body.data}:{})});
      return {...item,text:JSON.stringify(annotated)};
    });
    if(!hasText)content.push({type:"text",text:JSON.stringify({status:"OK",...scope})});
@@ -792,7 +809,7 @@ function workspaceHandlers({workspace,primarySite,local,closeWorkspaceSite,onAud
    // A renderer timeout synchronously retires its route. Return the bounded
    // deadline result to the active caller even though that route has closed.
    if(payload?.status==="OPERATION_TIMEOUT"&&result.isError===true&&active()&&!closed)
-     return toolResult({status:"OPERATION_TIMEOUT",...(implicit?{}:{site_id:id,...(route.page===undefined?{}:{page_id:route.page})})});
+     return toolResult({status:"OPERATION_TIMEOUT",...(implicit?{}:{site_id:id,...(route.page===undefined?{}:{page_id:route.page})}),error:payload.error});
    if(!result||!stillLive(route)&&!(implicit&&result.isError===true)&&!returnedPageClosure(result,route,payload))return unavailable();
    return implicit?result:annotate(result,route,name);
  }

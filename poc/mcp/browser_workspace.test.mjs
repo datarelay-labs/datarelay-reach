@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
@@ -540,7 +541,7 @@ test("PC1 member workspace connects with zero registrations and allocates public
    {url:"/relative"},{url:"http://one.test",path:"/other"}])assert.equal(validate(input).valid,false,JSON.stringify(input));
  for(const url of ["ftp://one.test","https://name:secret@one.test","https://one.test:0","/relative"]){
    const result=await a.call("browser_navigate",{url});
-   assert.deepEqual(result,{status:"INVALID_INPUT"});
+   assert.deepEqual(result,{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
  }
  assert.equal((await a.call("browser_navigate",{url:"http://one.test",site_id:"unknown"})).status,"SITE_UNAVAILABLE");
  assert.equal(allocations.length,0);
@@ -551,6 +552,11 @@ test("PC1 member workspace connects with zero registrations and allocates public
  assert.deepEqual(await a.handlers.listTools(),idleTools);
  assert.equal(second.page_id,first.page_id);
  assert.deepEqual(first.facts,{http_status:200,origin:"http://one.test"});
+ const refusal={status:"FORBIDDEN",data:{credential_isolation:"unavailable"}};
+ allocations[0].binding.ui.snapshot=()=>refusal;
+ const isolated=await a.call("browser_snapshot",{page_id:first.page_id});
+ assert.deepEqual(isolated,{...refusal,error:errorContract(refusal.status,refusal.data),
+   page_id:first.page_id,context_id:first.context_id,site_id:first.context_id});
  assert.equal(allocations.length,1);
  assert.deepEqual((await a.call("site_list")).pages,[{page_id:first.page_id,context_id:first.context_id}]);
  assert.equal((await b.call("browser_snapshot",{page_id:first.page_id})).status,"ROUTE_UNAVAILABLE");
@@ -570,7 +576,7 @@ test("PC1 member workspace connects with zero registrations and allocates public
  assert.equal(allocations[1].binding.closed,0);
  assert.equal(stateCalls,0);
  assert.deepEqual(await a.call("logout"),{status:"OK"});
- assert.deepEqual(await a.call("logout"),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await a.call("logout"),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
  assert.deepEqual(await a.handlers.listTools(),idleTools);
 });
 
@@ -616,7 +622,7 @@ test("registered-site renderer timeout is reported when the timed-out site close
  const result=await client.callTool({name:"browser_snapshot",arguments:{site_id:record.site_id}});
  assert.equal(result.isError,true);
  assert.deepEqual(JSON.parse(result.content[0].text),{status:"OPERATION_TIMEOUT",site_id:record.site_id,
-   page_id:pageId});
+   page_id:pageId,error:errorContract("OPERATION_TIMEOUT")});
  assert.equal(workspace.authStatus(record.site_id).state,"closed_error");
  assert.equal(binding.closed,1);
 });
@@ -663,7 +669,7 @@ test("registered site server initialization failure is sanitized and audited",as
  binding.readArtifact="invalid trusted dependency";
  const audit=[];
  const {workspace,call,id}=await registeredDpRoute(t,binding,event=>audit.push(event));
- assert.deepEqual(await call("browser_snapshot"),{status:"ROUTE_UNAVAILABLE",site_id:id});
+ assert.deepEqual(await call("browser_snapshot"),{status:"ROUTE_UNAVAILABLE",site_id:id,error:errorContract("ROUTE_UNAVAILABLE")});
  assert.equal(workspace.authStatus(id).state,"closed_error");
  assert.equal(binding.closed,1);
  const [{request_id,timestamp,...diagnostic}]=audit;

@@ -1,0 +1,149 @@
+// Successful tool results and positive observations used in nested results or probes.
+export const OK_LIKE = Object.freeze([
+  "OK", "ACTIVE", "OBSERVED", "UNCHANGED", "ALERT_OBSERVED", "HISTORY_OBSERVED",
+  "NORMALIZED_SAMPLE_OBSERVED", "OVERRIDE_SAVED", "RANGE_SAVED", "SAVED_AND_ASSIGNED",
+  "NATIVE_PLAN", "HTTP", "active"
+]);
+
+const contract = (classification, retry, next) => Object.freeze({class: classification, retry, next});
+const invalid = contract("invalid_argument", "after_fix", "Correct the arguments before trying again.");
+const denied = contract("denied", "never", "Stop because this request is not permitted.");
+const isolation = contract("isolation_unproven", "after_observe", "Observe again to check whether credential isolation can be confirmed.");
+const signIn = contract("auth_required", "after_user", "Ask the person to complete sign-in.");
+const register = contract("auth_required", "after_user", "Ask the person to register the site before signing in.");
+const control = contract("auth_required", "after_user", "Ask the person to return control.");
+const observe = "The action may have been carried out and must not be repeated before observing the page.";
+const unverified = contract("effect_unverified", "after_observe", observe);
+const stale = contract("stale_reference", "after_observe", "Observe the page again to obtain fresh references.");
+const loading = contract("loading", "after_wait", "Wait for the page to finish loading before trying again.");
+const busy = contract("busy", "after_wait", "Wait for the current work to finish before trying again.");
+const deadline = contract("deadline", "after_wait", "Wait briefly before trying the call again.");
+const dispatchedDeadline = contract("deadline", "after_observe", observe);
+const upstream = contract("upstream", "after_wait", "Wait for the upstream service to recover before trying again.");
+const unavailable = contract("unavailable", "after_observe", "Check current availability before deciding whether to try again.");
+const missing = contract("not_found", "after_fix", "Check the available items and correct the requested target.");
+const notObserved = contract("not_found", "after_observe", "Observe again before deciding what to do next.");
+const conflict = contract("conflict", "after_observe", "Check the current state before deciding what to do next.");
+const limit = contract("limit", "after_fix", "Reduce the request or free capacity before trying again.");
+
+export const STATUS_CONTRACTS = Object.freeze({
+  ACCOUNT_RESTRICTED: denied,
+  ADDRESS_REQUIRED: invalid,
+  AMBIGUOUS_SITE: invalid,
+  ARTIFACT_EXPIRED: missing,
+  ARTIFACT_LIMIT: limit,
+  ARTIFACT_READ_BUSY: busy,
+  ARTIFACT_UNAVAILABLE: missing,
+  ASSIGNMENT_MISMATCH: conflict,
+  AUTH_FAILED: signIn,
+  AUTH_REQUIRED: signIn,
+  BAD_CONTROL: invalid,
+  BAD_FRAME: invalid,
+  BAD_SECRET: contract("auth_required", "after_user", "Ask the person to re-enter their credentials."),
+  BROWSER_BUSY: busy,
+  BROWSER_UNAVAILABLE: unavailable,
+  BUSY: busy,
+  CANCELLED: unavailable,
+  CAPTURE_LIMIT: limit,
+  CERTIFICATE_MISMATCH: denied,
+  CLEANUP_FAILED: unverified,
+  CONFLICT: conflict,
+  CONNECT_FAILED: upstream,
+  CONNECT_TIMEOUT: deadline,
+  CONTROL_NOT_OBSERVED: notObserved,
+  CONTROL_NOT_READY: control,
+  CONTROL_UNAVAILABLE: unavailable,
+  DEADLINE_REACHED: deadline,
+  DIALOG_NOT_PENDING: notObserved,
+  DIALOG_PENDING: contract("busy", "after_observe", "Inspect the pending dialog before taking another action."),
+  DIALOG_UNAVAILABLE: unavailable,
+  DIALOG_UNKNOWN: unverified,
+  DISCONNECTED_BY_SERVER: unavailable,
+  DOWNLOAD_CANCELED: unavailable,
+  DOWNLOAD_FAILED: upstream,
+  EFFECT_BLOCKED: denied,
+  EXECUTION_FAILED: unverified,
+  FILE_HASH_MISMATCH: invalid,
+  FILE_QUOTA: limit,
+  FILE_TOO_LARGE: limit,
+  FILE_TRANSFER_FAILED: upstream,
+  FILE_TRANSFER_UNAVAILABLE: unavailable,
+  FORBIDDEN: denied,
+  HUMAN_CONTROL: control,
+  INVALID_CAPTURE: invalid,
+  INVALID_DOWNLOAD: invalid,
+  INVALID_INPUT: invalid,
+  INVALID_OFFSET: invalid,
+  LIMIT_EXCEEDED: limit,
+  LIST_UNAVAILABLE: unavailable,
+  MISSING: missing,
+  NOT_AUTHENTICATING: signIn,
+  NOT_FOUND: missing,
+  NOT_IMPLEMENTED: unavailable,
+  NOT_JSON: upstream,
+  NOT_OBSERVED: notObserved,
+  NOT_READY: unavailable,
+  NOT_RUN: unavailable,
+  NO_LINK: missing,
+  NO_RAW_LINK: missing,
+  NO_README: missing,
+  NO_SEARCH_BOX: missing,
+  OBJECT_IN_USE: conflict,
+  OBSERVATION_FAILED: upstream,
+  OPERATION_TIMEOUT: deadline,
+  OUTCOME_UNKNOWN: unverified,
+  OUTCOME_UNVERIFIED: unverified,
+  OVERRIDE_NOT_SAVED: notObserved,
+  PENDING_READBACK: unverified,
+  PRECONDITION_FAILED: conflict,
+  PREVIEW_TOO_LARGE: limit,
+  PROTOCOL_REJECTED: unavailable,
+  RANGE_NOT_SAVED: notObserved,
+  READ_DENIED_OR_UNAVAILABLE: unavailable,
+  REAUTH_UNAVAILABLE: unavailable,
+  REQUEST_ID_IN_USE: conflict,
+  RETRY_LATER: busy,
+  REVISION_CHANGED: stale,
+  ROLE_MISMATCH: denied,
+  ROUTE_UNAVAILABLE: unavailable,
+  SESSION_BUSY: busy,
+  SESSION_GONE: signIn,
+  SESSION_LIMIT: limit,
+  SESSION_REQUIRED: signIn,
+  SITE_BUSY: busy,
+  SITE_REQUIRED: contract("auth_required", "after_user", "Ask the person to select or register a site."),
+  SITE_SERVER_INIT_FAILED: unavailable,
+  SITE_UNAVAILABLE: unavailable,
+  STALE_REFERENCE: stale,
+  STILL_LOADING: loading,
+  SURFACE_NOT_OBSERVED: notObserved,
+  TARGET_AMBIGUOUS: conflict,
+  TARGET_CHANGED: stale,
+  TARGET_NOT_FOUND: notObserved,
+  TARGET_UNAVAILABLE: unavailable,
+  TARGET_UNCONFIRMED: notObserved,
+  TENANT_UNCONFIRMED: denied,
+  TRANSPORT_CLOSING: unavailable,
+  UNVERIFIED_OPERATION: unverified,
+  UPLOAD_FAILED: unverified,
+  UPLOAD_MULTIPLE_UNSUPPORTED: invalid,
+  UPLOAD_TARGET_UNSUPPORTED: invalid,
+  UPSTREAM_ERROR: upstream,
+  UPSTREAM_TIMEOUT: upstream,
+  VALIDATION_FAILED: invalid,
+  VIEWER_UNAVAILABLE: unavailable,
+  WRITE_IN_PROGRESS: contract("busy", "after_observe", "Check the result of the pending write before taking another action.")
+});
+
+export function errorContract(status, data) {
+  if (OK_LIKE.includes(status)) return undefined;
+  if (status === "AUTH_REQUIRED" && data?.reason === "site_registration_required") return register;
+  if (status === "FORBIDDEN" &&
+      (data?.credential_isolation === "unavailable" || data?.reason === "credential_isolation_unavailable")) return isolation;
+  if ((status === "DEADLINE_REACHED" || status === "OPERATION_TIMEOUT") &&
+      ["dispatched", "unknown"].includes(data?.effect)) return dispatchedDeadline;
+  if (Object.hasOwn(STATUS_CONTRACTS, status)) return STATUS_CONTRACTS[status];
+  if (typeof status === "string" && status.startsWith("INVALID_")) return invalid;
+  // Unrecognized adapter statuses get conservative advice without echoing adapter data.
+  return unavailable;
+}

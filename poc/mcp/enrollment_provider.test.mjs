@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";
@@ -63,7 +64,7 @@ test("SDK OAuth enrollment requires operator approval and enforces PKCE, binding
    await client.connect(transport);
    assert.equal((await client.listTools()).tools.length,4);
    const r=await client.callTool({name:"execute_operation",arguments:{operation_id:"user.current",parameters:{}}});
-   assert.deepEqual(JSON.parse(r.content[0].text),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(JSON.parse(r.content[0].text),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    assert.equal((await post("/token",refresh)).status,400); // reuse of old refresh revokes family
    assert.equal(await e.authorizeToken(last.access_token),null);assert.deepEqual(revoked,[owner]);assert.equal(disposed,1);
    assert.equal((await post("/revoke",{client_id:c.client_id,token:last.refresh_token})).status,200);

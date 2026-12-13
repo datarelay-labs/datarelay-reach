@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
@@ -154,8 +155,9 @@ for(const [mode,status] of [
     const f=await fixture(t,mode),audit=[];
     const mcp=await connectMcp(t,createDesktopTools(f)("one"),event=>audit.push(event));
     const login=await mcp.call("desktop_login",{target:"Example"});
-    assert.deepEqual(Object.keys(login),["status","login_url","expires_in_s"]);
+    assert.deepEqual(Object.keys(login),["status","login_url","expires_in_s","error"]);
     assert.equal(login.status,"AUTH_REQUIRED");
+    assert.deepEqual(login.error,errorContract("AUTH_REQUIRED"));
     assert.equal(login.expires_in_s,600);
     const path=new URL(login.login_url).pathname;
     const {request,signIn}=setupRouter(t,f.login);
@@ -181,13 +183,13 @@ for(const [mode,status] of [
     assert.equal(f.manager.state("one",target).last_result,status);
     if(status==="ACTIVE")assert.deepEqual(await mcp.call("desktop_login",{target:"Example"}),{status:"ACTIVE"});
     if(["AUTH_FAILED","ACCOUNT_RESTRICTED"].includes(status))
-      assert.deepEqual(await mcp.call("desktop_login",{target:"Example"}),{status:"RETRY_LATER",retry_in_s:300});
+      assert.deepEqual(await mcp.call("desktop_login",{target:"Example"}),{status:"RETRY_LATER",retry_in_s:300,error:errorContract("RETRY_LATER")});
     const list=await mcp.call("desktop_list",{});
     assert.equal(list.desktops.length,1);
     assert.equal(list.desktops[0].alias,"Example");
     assert.equal(list.desktops[0].control,"none");
-    assert.deepEqual(await mcp.call("desktop_login",{target:"Private"}),{status:"TARGET_UNAVAILABLE"});
-    assert.deepEqual(await mcp.call("desktop_login",{target:"Example",password:credentials.password}),{status:"INVALID_INPUT"});
+    assert.deepEqual(await mcp.call("desktop_login",{target:"Private"}),{status:"TARGET_UNAVAILABLE",error:errorContract("TARGET_UNAVAILABLE")});
+    assert.deepEqual(await mcp.call("desktop_login",{target:"Example",password:credentials.password}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
     assert.ok(audit.some(event=>event.tool==="desktop_login"&&event.status==="AUTH_REQUIRED"));
     assert.ok(f.journal.some(event=>event.event==="desktop_login_result"&&event.code===status));
     const reused=await request(path,{cookie,form:{csrf,...credentials}});

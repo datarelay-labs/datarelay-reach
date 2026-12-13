@@ -3,6 +3,7 @@
 // serves every target. It checks per-member isolation (own sessions, artifacts and viewer links; a foreign member is
 // refused), original PNG delivery with SHA-256 integrity, the connection cap and slot recovery, member removal, idle
 // disposal and cleanup. A real product login is NOT exercised here.
+import {errorContract} from "../mcp/error_contract.mjs";
 import {waitForSettledPicture} from "./viewer_settle.mjs";
 import {freePorts} from "./free_ports.mjs";
 import {EventEmitter} from "node:events";
@@ -575,7 +576,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
       (async()=>{
        const result=await timedOut;
        assert.equal(result.isError,true);
-       assert.deepEqual(parse(result),{status:"OPERATION_TIMEOUT",site_id,page_id});
+       assert.deepEqual(parse(result),{status:"OPERATION_TIMEOUT",site_id,page_id,error:errorContract("OPERATION_TIMEOUT")});
        const elapsed=performance.now()-started;
        assert.ok(elapsed>=browserOperationTimeoutMs-100&&elapsed<browserOperationTimeoutMs+2500,
         "configured browser operation deadline, observed "+Math.round(elapsed)+" ms");
@@ -723,7 +724,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
       const denied=await call(a,"artifact_fetch",{id:big.data.id,offset});
       assert.equal(denied.isError,true);
       assert.deepEqual(denied.content.map(item=>item.type),["text"]);
-      assert.deepEqual(parse(denied),{status:"INVALID_OFFSET",site_id:big.site_id});
+      assert.deepEqual(parse(denied),{status:"INVALID_OFFSET",site_id:big.site_id,error:errorContract("INVALID_OFFSET")});
      }
      const captureSmall=()=>call(a,"browser_capture",{kind:"region",rect:{x:10,y:10,width:20,height:20}});
      for(let offset=0;offset<big.data.bytes;offset+=chunkSize){
@@ -751,7 +752,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      assert.equal(evicted.isError,true);
      const {expired_at,...expiry}=parse(evicted);
      assert.ok(Number.isFinite(Date.parse(expired_at)));
-     assert.deepEqual(expiry,{status:"ARTIFACT_EXPIRED",message:"Capture it again.",site_id:big.site_id});
+     assert.deepEqual(expiry,{status:"ARTIFACT_EXPIRED",message:"Capture it again.",error:errorContract("ARTIFACT_EXPIRED"),site_id:big.site_id});
     }
     const spoolDirs=()=>owned(pid,{root:process.env.ISOC_FILE_SPOOL_ROOT??"/dev/shm",prefix:"isoc-files-"});
     if(transferRoundTrip){

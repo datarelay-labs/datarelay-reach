@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
@@ -187,11 +188,11 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
    assert.equal(listed.some(name=>name.startsWith("browser_")),false);
    for(const name of ["native_search_events","native_count_events","native_inspect_object","native_preview_query","native_post_install_audit","execute_operation"])
      assert.ok(listed.includes(name),name);
-   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("native_count_events",countWindow),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    assert.equal(aggregations,0);
-   assert.deepEqual(await call("native_inspect_object",{kind:"case",id:"case-1"}),{status:"AUTH_REQUIRED"});
-   assert.deepEqual(await call("native_post_install_audit"),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"case",id:"case-1"}),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
+   assert.deepEqual(await call("native_post_install_audit"),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    assert.equal(await binding.returnControl(),true);
    assert.equal(revoked,true);
    assert.equal(tokens,1);
@@ -208,18 +209,18 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
      status:"New",severity:"Low",alert_count:2}});
    const related={kind:"case",id:"case-1",alert:{id:alertId,index:alertIndex}};
    assert.deepEqual((await call("native_inspect_object",related)).data.related_alert,related.alert);
-   assert.deepEqual(await call("native_inspect_object",{...related,alert:{...related.alert,id:"unrelated"}}),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await call("native_inspect_object",{...related,alert:{...related.alert,id:"unrelated"}}),{status:"NOT_OBSERVED",error:errorContract("NOT_OBSERVED")});
    relatedMode="duplicate";
-   assert.deepEqual(await call("native_inspect_object",related),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"UPSTREAM_ERROR",error:errorContract("UPSTREAM_ERROR")});
    relatedMode="denied";
-   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN",error:errorContract("FORBIDDEN")});
    relatedMode=null;
    alertMode="foreign";
-   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_inspect_object",related),{status:"FORBIDDEN",error:errorContract("FORBIDDEN")});
    alertMode=null;
-   assert.deepEqual(await call("native_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_search_events",{...searchWindow,cust_id:"foreign"}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    assert.equal(searches,0);
-   assert.deepEqual(await call("native_count_events",{...countWindow,aggs:{}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_count_events",{...countWindow,aggs:{}}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    assert.equal(aggregations,0);
    const countResult={window_start:countWindow.start,window_end:countWindow.end,completeness:"unverified"};
    assert.deepEqual(await call("native_count_events",countWindow),
@@ -227,9 +228,9 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
    aggregationMode="empty";
    assert.deepEqual(await call("native_count_events",countWindow),{status:"OK",data:{items:[],...countResult}});
    aggregationMode="denied";
-   assert.deepEqual(await call("native_count_events",countWindow),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"FORBIDDEN",error:errorContract("FORBIDDEN")});
    aggregationMode="partial";
-   assert.deepEqual(await call("native_count_events",countWindow),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await call("native_count_events",countWindow),{status:"UPSTREAM_ERROR",error:errorContract("UPSTREAM_ERROR")});
    assert.equal(aggregations,4);
    const checked=await call("native_search_events",searchWindow);
    assert.equal(checked.status,"OK");
@@ -237,10 +238,10 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
    assert.equal(checked.data.pagination,"unstable_snapshot");
    assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"OK",data:{id:alertId,index:alertIndex,timestamp,score:80}});
    alertMode="foreign";
-   assert.deepEqual(await call("native_search_events",searchWindow),{status:"FORBIDDEN"});
-   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"FORBIDDEN"});
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"FORBIDDEN",error:errorContract("FORBIDDEN")});
+   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"FORBIDDEN",error:errorContract("FORBIDDEN")});
    alertMode="missing";
-   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"NOT_OBSERVED"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"alert",...checked.data.items[0].alert}),{status:"NOT_OBSERVED",error:errorContract("NOT_OBSERVED")});
    alertMode="current";
    const audit=await call("native_post_install_audit",{inventory:false,
      alert:{id:alertId,index:alertIndex,start:timestamp-1000,end:timestamp+1000}});
@@ -273,14 +274,14 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
      {status:"OK",data:{id:"query-1",...evidence}});
    assert.deepEqual(await call("native_preview_query",{kind:"ath",id:"ath-1",...time}),
      {status:"OK",data:{id:"ath-1",...evidence,minimum_hits:3,threshold_met:false}});
-   assert.deepEqual(await call("native_preview_query",{kind:"ath",id:"ath-1",...time,actions:true}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_preview_query",{kind:"ath",id:"ath-1",...time,actions:true}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
    const counter={chart_id:"chart-1",start:timestamp-1000,end:timestamp,density:12};
    assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1"}),{status:"OK",data:{
      id:"dash-1",name:"Fixture custom dashboard",chart_count:1,layout:"v2"}});
    assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter}),{status:"OK",data:{id:"dash-1",
      counter:{dashboard_id:"dash-1",chart_id:"chart-1",value:17,window_start:counter.start,window_end:counter.end}}});
-   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED"});
-   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,chart_id:"unattached"}}),{status:"NOT_OBSERVED",error:errorContract("NOT_OBSERVED")});
+   assert.deepEqual(await call("native_inspect_object",{kind:"dashboard",id:"dash-1",counter:{...counter,dashboard_id:"foreign"}}),{status:"INVALID_INPUT",error:errorContract("INVALID_INPUT")});
 
    // The owner's registered site uses a generic binding at the same origin.
    // Its account label stays in the registry, while the carrier proves that account.
@@ -307,7 +308,7 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
    assert.equal((await call("logout")).status,"OK");
    assert.equal(logouts,1);
    assert.equal(fixturePage.isClosed(),true);
-   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await call("native_search_events",searchWindow),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    assert.equal((await universalBinding.ui.snapshot()).status,"OK");
    assert.equal(await browserPage.evaluate(()=>localStorage.getItem("draft")),"browser draft");
 
