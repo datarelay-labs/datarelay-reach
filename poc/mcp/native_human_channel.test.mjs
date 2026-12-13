@@ -629,3 +629,103 @@ test("a composition left open when the lease ends is cleared, and the next lease
   assert.deepEqual(log,[["type","a"]]);
  }finally{controller.abort();await channel.close();await new Promise(resolve=>listener.close(resolve));}
 });
+
+// C28: a sign-in that moves to its next step on the same origin (Gmail: name step, then password step) must not cut the
+// picture or throw away input the person already sent. Leaving the origin still starts over.
+async function c28Channel(t,{ready=async()=>true,hold=null}={}){
+ const origin="https://fixture.invalid",controller=new AbortController();
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async()=>"owner"});
+ let listener,stops=0;const keys=[];
+ const cast={start:async({onFrame})=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480}),stop:async()=>{stops++;}};
+ const tab={id:crypto.randomUUID(),origin:"https://accounts.example",opener:null,page:{screencast:cast,
+   viewportSize:()=>({width:640,height:480}),keyboard:{press:async key=>{keys.push(key);},type:async text=>{if(hold&&text===hold.text)await hold.until;keys.push(text);}}}};
+ const tabs={find:page=>page===tab.page?tab:null,get:id=>id===tab.id?tab:null,list:()=>[tab],app:()=>[tab],
+   subscribe:fn=>{listener=fn;return ()=>{};}};
+ const lease=channel.attach({page:tab.page,tabs,owner:"owner",signal:controller.signal,ready:()=>ready(()=>listener(tab,false)),
+   returnControl:async()=>true});
+ const app=express();
+ app.use("/native-login",channel.router);
+ const server=app.listen(0,"127.0.0.1");
+ t.after(async()=>{
+   await channel.close();
+   server.closeAllConnections();
+   await new Promise(resolve=>server.close(resolve));
+ });
+ await once(server,"listening");
+ const base="http://127.0.0.1:"+server.address().port+"/native-login/"+lease.id+"/";
+ const post=(path,body,stream)=>fetch(base+path,{method:"POST",
+   headers:{origin,"content-type":"application/json",...(stream?{"x-isoc-viewer-stream":stream}:{})},body:JSON.stringify(body)});
+ const open=async()=>{
+   const response=await fetch(base+"stream");
+   const stream=response.headers.get("x-isoc-viewer-stream"),reader=response.body.getReader();
+   await reader.read();
+   assert.equal((await post("painted",{stream,sequence:1})).status,204);
+   return {stream,reader,shown:response.headers.get("x-isoc-viewer-origin")};
+ };
+ return {tab,keys,post,open,base,navigate:origin=>{tab.origin=origin;listener(tab,false);},stops:()=>stops};
+}
+test("C28 a same-origin step of the sign-in keeps the picture and the input already sent",{timeout:10000},async t=>{
+ const fixture=await c28Channel(t);
+ const {stream,shown}=await fixture.open();
+ assert.equal(shown,"https://accounts.example");
+ assert.equal((await fixture.post("input",{kind:"text",text:"name"},stream)).status,204);
+ fixture.navigate("https://accounts.example");
+ assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,204);
+ assert.equal((await fixture.post("input",{kind:"key",key:"Enter"},stream)).status,204);
+ assert.deepEqual(fixture.keys,["name","secret","Enter"]);
+ assert.equal(fixture.stops(),0,"the stream was restarted on a same-origin step");
+});
+test("C28 a step to another origin still ends the picture and refuses input aimed at the old one",{timeout:10000},async t=>{
+ const fixture=await c28Channel(t);
+ const {stream,reader}=await fixture.open();
+ fixture.navigate("https://other.example");
+ assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,409);
+ assert.deepEqual(fixture.keys,[]);
+ try{for(;;){const {done}=await reader.read();if(done)break;}}catch{}
+ const next=await fixture.open();
+ assert.equal(next.shown,"https://other.example");
+ assert.equal((await fixture.post("input",{kind:"text",text:"ok"},next.stream)).status,204);
+ assert.deepEqual(fixture.keys,["ok"]);
+});
+test("C28 readiness that a same-origin step overtook does not count, so hand-back waits for a fresh answer",{timeout:10000},async t=>{
+ let calls=0;
+ const fixture=await c28Channel(t,{ready:async navigate=>{if(++calls===1)navigate();return true;}});
+ await fixture.open();
+ assert.equal((await fetch(fixture.base+"ready")).status,425);
+ assert.equal((await fetch(fixture.base+"ready")).status,204);
+});
+test("C28 input queued behind a slow one while the sign-in takes a same-origin step is still delivered, in order",{timeout:10000},async t=>{
+ let release;const until=new Promise(resolve=>{release=resolve;});
+ const fixture=await c28Channel(t,{hold:{text:"name",until}});
+ const {stream}=await fixture.open();
+ const first=fixture.post("input",{kind:"text",text:"name"},stream);
+ const second=fixture.post("input",{kind:"text",text:"secret"},stream);
+ await new Promise(resolve=>setTimeout(resolve,100));
+ fixture.navigate("https://accounts.example");
+ release();
+ assert.equal((await first).status,204);
+ assert.equal((await second).status,204);
+ assert.deepEqual(fixture.keys,["name","secret"]);
+ assert.equal(fixture.stops(),0);
+});
+test("C28 input queued behind a slow one is refused when the sign-in leaves for another origin meanwhile",{timeout:10000},async t=>{
+ let release;const until=new Promise(resolve=>{release=resolve;});
+ const fixture=await c28Channel(t,{hold:{text:"name",until}});
+ const {stream}=await fixture.open();
+ const first=fixture.post("input",{kind:"text",text:"name"},stream);
+ const second=fixture.post("input",{kind:"text",text:"secret"},stream);
+ await new Promise(resolve=>setTimeout(resolve,100));
+ fixture.navigate("https://other.example");
+ release();
+ await first;
+ assert.equal((await second).status,409);
+ assert.ok(!fixture.keys.includes("secret"),JSON.stringify(fixture.keys));
+});
+test("C28 a step to a page with no origin of its own (about:blank, data:) starts over",{timeout:10000},async t=>{
+ const fixture=await c28Channel(t);
+ const {stream}=await fixture.open();
+ fixture.navigate(null);
+ assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,409);
+ assert.deepEqual(fixture.keys,[]);
+ assert.equal(fixture.stops(),1);
+});

@@ -33,7 +33,7 @@ form.querySelectorAll("button").forEach(b=>{if(b.textContent==="Save changes")b.
 window.rerender=render;render();`)
 };
 
-async function withPage(path,body){
+async function withPage(path,body,options={}){
  const server=createServer((request,response)=>{
   const route=request.url.split("?")[0];
   if(route==="/slow"){setTimeout(()=>{response.writeHead(200,{"content-type":"text/plain"});response.end("slow done");},700);return;}
@@ -46,7 +46,7 @@ async function withPage(path,body){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),...(typeof options==="function"?options(page):options)});
   await page.goto(origin+path);
   await body({page,ui,origin});
  }finally{await browser.close();server.close();}
@@ -718,4 +718,97 @@ test("C25 a witness that a style rule reveals on focus does not end the wait bef
   assert.equal(await page.evaluate(()=>window.saves),1,"the deferred handler ran before the result was returned");
   assert.ok(facts.waited_ms>=280,JSON.stringify(facts));
  });
+});
+
+// C27: wait and download dispatch no input of their own, but a result named in expect is still watched for, on the same
+// terms as any other action: absent when the call starts, and shown only after the page changed.
+const c27Later=(page,ms)=>page.evaluate(delay=>{setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);},ms);
+test("C27 wait reports a result witness that appears while it waits",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"missing");
+  const observed=await ui.observe({view:"interactive"});
+  await c27Later(page,300);
+  const {result,facts}=await timed(ui,request(observed,item(observed,"Show result"),"wait",{expect:c25Expect}));
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome,"VISIBLE_STABLE");
+  assert.equal(result.data.outcome_detail,"expected_result");
+  assert.equal(facts.expected,true);
+  // The page's timer starts before the call, so the witness lands a little under 300 ms into it.
+  assert.ok(facts.waited_ms>=150&&facts.waited_ms<650,JSON.stringify(facts));
+  assert.equal(await page.evaluate(()=>window.clicks),undefined);
+ });
+});
+test("C27 wait counts a result a page timer shows after the network has gone quiet",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"missing");
+  const observed=await ui.observe({view:"interactive"});
+  await c27Later(page,600);
+  const {result,facts}=await timed(ui,request(observed,item(observed,"Show result"),"wait",{expect:c25Expect}));
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome_detail,"expected_result");
+  assert.equal(facts.expected,true,JSON.stringify(facts));
+ });
+});
+for(const mode of ["missing","already"]){
+ test("C27 wait with a "+mode+" result witness reports it unmet without a long wait",async()=>{
+  await withPage("/quiet",async({page,ui})=>{
+   await installExpectedClick(page,mode);
+   const observed=await ui.observe({view:"interactive"});
+   const {result,facts,total}=await timed(ui,request(observed,item(observed,"Show result"),"wait",{expect:c25Expect}));
+   assert.equal(result.status,"OK");
+   assert.equal(result.data.outcome,"VISIBLE_STABLE");
+   assert.equal(result.data.outcome_detail,undefined);
+   assert.equal(facts.expected,false);
+   assert.deepEqual(facts.unmet_witnesses,[c25Heading]);
+   assert.ok(total<1500,"wait took "+total.toFixed(0)+" ms");
+  });
+ });
+}
+test("C27 wait without expect keeps its plain result",async()=>{
+ await withPage("/quiet",async({page,ui})=>{
+  await installExpectedClick(page,"missing");
+  const observed=await ui.observe({view:"interactive"});
+  const {result,total}=await timed(ui,request(observed,item(observed,"Show result"),"wait"));
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.outcome,"VISIBLE_STABLE");
+  assert.equal(result.data.outcome_facts,undefined);
+  assert.ok(total<1000,"wait took "+total.toFixed(0)+" ms");
+ });
+});
+function c27Download(showAfter){
+ const calls=[];
+ return {calls,options:page=>({downloadBrowserOriginal:async target=>{
+  calls.push(target);
+  if(showAfter!==null)await c27Later(page,showAfter);
+  return {status:"OK",data:{outcome:"DOWNLOADED",outcome_facts:{bytes:4}}};
+ }})};
+}
+async function c27DownloadPage(page){
+ await page.setContent(shell('<h1>Quiet</h1><a href="/report.txt">Owner report</a>',""));
+}
+for(const [label,showAfter,expected] of [["a result the page shows after the transfer",200,true],["no result",null,false]]){
+ test("C27 download reports "+label,async()=>{
+  const stub=c27Download(showAfter);
+  await withPage("/quiet",async({page,ui})=>{
+   await c27DownloadPage(page);
+   const observed=await ui.observe({view:"interactive"});
+   const {result,facts}=await timed(ui,request(observed,item(observed,"Owner report"),"download",{expect:c25Expect}));
+   assert.equal(result.status,"OK");
+   assert.equal(stub.calls.length,1,"the download ran more than once");
+   assert.equal(facts.bytes,4);
+   assert.equal(facts.expected,expected);
+   if(expected)assert.equal(result.data.outcome_detail,"expected_result");
+   else assert.deepEqual(facts.unmet_witnesses,[c25Heading]);
+  },stub.options);
+ });
+}
+test("C27 a failed download is not retried for a witness",async()=>{
+ const calls=[];
+ await withPage("/quiet",async({page,ui})=>{
+  await c27DownloadPage(page);
+  const observed=await ui.observe({view:"interactive"});
+  const {result}=await timed(ui,request(observed,item(observed,"Owner report"),"download",{expect:c25Expect}));
+  assert.equal(result.status,"FILE_TRANSFER_FAILED");
+  assert.equal(calls.length,1);
+ },()=>({downloadBrowserOriginal:async target=>{calls.push(target);return {status:"FILE_TRANSFER_FAILED"};}}));
 });

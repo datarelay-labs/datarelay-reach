@@ -482,13 +482,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   const expectedDetail=facts=>facts.expected===true?{outcome_detail:"expected_result"}:{};
   const unobservedExpectation=expect=>expect?{expected:false,unmet_witnesses:expect.witnesses}:{};
-  async function settleUpload(expect,reservation,perform){
+  // Actions that dispatch no input of their own (wait, download, upload) still let the client name a result to watch for:
+  // the witnesses must be absent when the call starts and the page must change before one counts. The page is then
+  // watched with the same settle windows as a click, so a result a page timer shows a little later counts for both.
+  async function settleExpected(expect,reservation,perform){
     if(!expect)return perform();
+    if(!tracker){
+      const result=await perform();
+      return result.status==="OK"?{...result,data:{...result.data,outcome_facts:{...result.data?.outcome_facts,...unobservedExpectation(expect)}}}:result;
+    }
     const mark=await beginOutcome(expect);
     if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const result=await perform();
     if(result.status!=="OK")return result;
-    const facts=await tracker.settleNetwork(budget(3000,reservation),mark);
+    const facts=await settleOutcome(mark,reservation);
     return {...result,data:{...result.data,...expectedDetail(facts),outcome_facts:{...result.data?.outcome_facts,...facts}}};
   }
   async function settleOutcome(mark,reservation,options){
@@ -1065,9 +1072,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return checkReference();
         };
         if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
-        const result=await downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
-          registeredSite||publicContext?nativeSignIn:async()=>null);
-        return input.expect&&result.status==="OK"?{...result,data:{...result.data,outcome_facts:{...result.data.outcome_facts,...unobservedExpectation(input.expect)}}}:result;
+        return settleExpected(input.expect,reservation,()=>downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
+          registeredSite||publicContext?nativeSignIn:async()=>null));
       }
       if(input.kind==="drag"){
         selectAllTarget=null;
@@ -1079,13 +1085,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"CONTROL_NOT_READY"};
-        return leased(()=>settleUpload(input.expect,reservation,()=>
+        return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
       if(data.capture_only||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
-        try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
-        return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE",...(input.expect?{outcome_facts:unobservedExpectation(input.expect)}:{})}}:staleReference();
+        return settleExpected(input.expect,reservation,async()=>{
+          try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
+          return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:staleReference();
+        });
       }
       if(input.kind==="open"&&data.role==="link"&&await element.evaluate(node=>node.hasAttribute("download")))
         return navigationResult(()=>genericAct({...input,kind:"click"},data,element,stillCurrent,actionTimeout,reservation),reservation);

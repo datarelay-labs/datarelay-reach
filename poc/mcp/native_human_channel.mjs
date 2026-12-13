@@ -112,12 +112,19 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    const wanted=pagesOf({page,tabs});
    for(const other of active.values())
      if(other.enabled&&[...pagesOf(other)].some(candidate=>wanted.has(candidate)))throw Error("Trusted human lease required");
-   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,siteOrigin,
+   const id=randomUUID(),entry={id,page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,navigation:0,signal,owner,returnControl,ready,loadIssue,cancelSignIn,secondary,generic,siteOrigin,
      availability:new AbortController(),created:Date.now(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null,resized:new Map(),viewportFailure:false};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
-     entry.epoch++;
+     entry.navigation++;
      entry.nextReadiness=0;
+     // A navigation that stays on the origin the person is looking at (a sign-in moving from the name step to the
+     // password step) keeps the picture, the stream and input already on its way: the origin they aimed at is unchanged.
+     // Readiness is still asked again. Leaving that origin, or losing the tab, starts over with a new picture, and only
+     // an open stream of this very tab is kept.
+     const kept=entry.stream;
+     if(!removed&&kept?.open()&&kept.tab===changed&&changed.origin!==null&&changed.origin===kept.origin)return;
+     entry.epoch++;
      if(removed)entry.selected=tabs.get(changed.opener)??tabs.list()[0];
      void entry.stream?.stop().catch(()=>{});
    });
@@ -150,14 +157,17 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      return entry.readinessPending.then(()=>readiness(entry,{fresh:true}));
    }
    if(!fresh&&Date.now()<entry.nextReadiness)return Promise.resolve(entry.lastReadiness);
+   let overtaken=false;
    entry.readinessPending=entry.inputTail.then(async()=>{
-     const selected=entry.selected,epoch=entry.epoch;
+     const selected=entry.selected,epoch=entry.epoch,navigation=entry.navigation;
      const ready=entry.enabled&&!entry.signal.aborted&&(!entry.tabs||!!selected)&&
        await entry.ready(selected?.page)===true;
-     return ready&&entry.enabled&&!entry.signal.aborted&&entry.epoch===epoch;
+     overtaken=entry.epoch!==epoch||entry.navigation!==navigation;
+     return ready&&entry.enabled&&!entry.signal.aborted&&!overtaken;
    }).catch(()=>false).then(ready=>{
      entry.lastReadiness=ready;
-     entry.nextReadiness=Date.now()+1000;
+     // An answer that a navigation overtook is not kept: the next poll asks the page again.
+     entry.nextReadiness=overtaken?0:Date.now()+1000;
      entry.readinessPending=null;
      return ready;
    });
@@ -218,7 +228,7 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      void flush();
    };
    let painted=false;
-   const stream={stop,accept:id=>!closed&&current()&&painted&&id===streamId,paint:(id,frame)=>{
+   const stream={stop,tab:selected,origin:selected?selected.origin??null:undefined,open:()=>!closed,accept:id=>!closed&&current()&&painted&&id===streamId,paint:(id,frame)=>{
      if(closed||!current()||id!==streamId||frame>sequence)return false;
      if(!painted){painted=true;note("first_painted",{ms:Date.now()-began,frames:frame});}
      return true;
@@ -420,11 +430,11 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
    if(!entry?.enabled||entry.signal.aborted)return res.sendStatus(404);
    if(entry.returning)return res.sendStatus(409);
    entry.returning=true;
-   const selected=entry.selected,epoch=entry.epoch;
+   const selected=entry.selected,epoch=entry.epoch,navigation=entry.navigation;
    try{
      const ready=await readiness(entry,{fresh:true});
      if(!entry.enabled||entry.signal.aborted)return res.sendStatus(404);
-     if(!ready||entry.epoch!==epoch)return res.sendStatus(425);
+     if(!ready||entry.epoch!==epoch||entry.navigation!==navigation)return res.sendStatus(425);
      const complete=await end(entry);
      const verified=await entry.returnControl(selected?.page);
      return res.sendStatus(complete&&verified===true?204:409);

@@ -69,6 +69,9 @@ body { margin: 0; display: flex; flex-direction: column; }
 #screen[data-cursor="not-allowed"] { cursor: not-allowed; }
 #screen[data-cursor="crosshair"] { cursor: crosshair; }
 #screen[data-cursor="grab"] { cursor: grab; }
+.press { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid #1f6feb; border-radius: 50%; pointer-events: none; animation: press .45s ease-out forwards; }
+@keyframes press { from { opacity: .9; transform: scale(.4); } to { opacity: 0; transform: scale(1.4); } }
+@media (prefers-reduced-motion: reduce) { .press { animation-duration: .01s; } }
 #capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
 #input { flex: none; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0; padding: .35rem .75rem; border-top: 1px solid #8886; font-size: .85rem; }
 #hint { flex: none; margin: 0; padding: 0 .75rem .35rem; font-size: .75rem; opacity: .75; }
@@ -89,6 +92,8 @@ const input = document.getElementById("text");
 const status = document.getElementById("status");
 const waitingForImage = "Viewer connected. Waiting for the first sign-in image…";
 const reconnecting = "Reconnecting to the sign-in screen…";
+// Shown when a click or key has been on its way for a while, so the person knows it was taken and is not lost.
+const sending = "Sending your input to the sign-in page…";
 const submit = document.getElementById("return");
 const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
@@ -302,6 +307,15 @@ async function connect() {
 // Every click, key and piece of text goes out in the order it happened. Nothing is dropped while a screen
 // refresh or an earlier input is still in flight; consecutive text is sent as one piece.
 async function post(action) {
+  const visible = action.kind !== "move" && action.kind !== "compose";
+  const slow = visible ? setTimeout(() => { if (!status.textContent && !stopped) status.textContent = sending; },600) : null;
+  try { return await deliver(action); }
+  finally {
+    clearTimeout(slow);
+    if (status.textContent === sending) status.textContent = "";
+  }
+}
+async function deliver(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
       const {epoch,viewerStream,preview,...inputAction} = action;
@@ -378,13 +392,19 @@ function enqueue(action) {
   const last = queue[queue.length - 1];
   if (action.kind === "text" && last?.kind === "text" && last.viewerStream === action.viewerStream && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
+  // A click moves the pointer itself, so a pointer move still waiting in front of it would only delay it.
+  else if (action.kind === "click" && last?.kind === "move") queue[queue.length - 1] = action;
   else if (action.kind === "compose" && last?.kind === "compose") queue[queue.length - 1] = action;
   else if (queue.length < 500) queue.push(action);
-  else if (action.kind !== "move" && action.kind !== "compose") {
-    failedInputs++;
-    status.textContent = "Input is backed up. Wait a moment, then try again.";
+  else {
+    if (action.kind !== "move" && action.kind !== "compose") {
+      failedInputs++;
+      status.textContent = "Input is backed up. Wait a moment, then try again.";
+    }
+    return false;
   }
   void pump();
+  return true;
 }
 // The product accepts printable text only: line breaks, tabs and other control characters are dropped here
 // (a pasted password often carries a trailing newline).
@@ -427,7 +447,18 @@ stage.addEventListener("pointerleave",clearPointer);
 stage.addEventListener("click",event=>{
   capture.focus({preventScroll:true});
   const point = sourcePoint(event);
-  if (point) enqueue({kind:"click",...point});
+  if (!point) return;
+  // Show the press on the person's own screen at once, and only for a click that was taken; the page's answer follows
+  // in the next picture.
+  if (!enqueue({kind:"click",...point})) return;
+  const bounds = stage.getBoundingClientRect();
+  const mark = document.createElement("div");
+  mark.className = "press";
+  mark.style.left = (event.clientX - bounds.left) + "px";
+  mark.style.top = (event.clientY - bounds.top) + "px";
+  mark.addEventListener("animationend",() => mark.remove(),{once:true});
+  setTimeout(() => mark.remove(),1000);
+  stage.append(mark);
 });
 capture.addEventListener("keydown",event=>{
   // keyCode 229 is the key an input method consumed: Safari reports the one that ends a composition after compositionend.
