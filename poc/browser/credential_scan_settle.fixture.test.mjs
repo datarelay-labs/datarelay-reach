@@ -4,7 +4,8 @@ import http from "node:http";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
-import {protectedBrowserView} from "./playwright_protected_view.mjs";
+import {protectedBrowserView,setNavigationProbe} from "./playwright_protected_view.mjs";
+import {assertAnswerMatchesCause,assertNothingExposed,deniedAction,deniedRead} from "./isolation_invariants.mjs";
 
 // C29: a registered site whose page loads a second document right after an action (a console that reloads itself into
 // its final address) used to answer the action FORBIDDEN credential_isolation:"unavailable" although the click had
@@ -13,21 +14,23 @@ const heavy=(title,extra="")=>`<!doctype html><title>${title}</title><h1>${title
  Array.from({length:150},(_,i)=>`<section><h2>Row ${i}</h2><button>Act ${i}</button><a href="#r${i}">Open ${i}</a>`+
    Array.from({length:12},(_,j)=>`<div><span>cell ${i}.${j}</span></div>`).join("")+`</section>`).join("")+`</main>`;
 async function withSite(routes,body){
+ const hits=[],diagnostics=[];
  const server=http.createServer(async(request,response)=>{
   const url=new URL(request.url,"http://x");
+  hits.push(url.pathname+url.search);
   const route=routes[url.pathname+url.search]??routes[url.pathname];
   if(!route){response.writeHead(404).end();return;}
   if(route.delay)await new Promise(resolve=>setTimeout(resolve,route.delay));
-  response.writeHead(200,{"content-type":"text/html"});response.end(route.html);
+  response.writeHead(200,{"content-type":"text/html"});response.end(typeof route.html==="function"?route.html():route.html);
  });
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const origin="http://127.0.0.1:"+server.address().port;
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),registeredSite:true});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),registeredSite:true,onDiagnostic:event=>diagnostics.push(event)});
   await page.goto(origin+"/list");
-  await body({page,ui,origin});
+  await body({page,ui,origin,hits,diagnostics});
  }finally{await browser.close();server.close();}
 }
 const reload=`<script>if(!location.search)setTimeout(()=>location.replace("/detail?r=1"),150);</script>`;
@@ -68,20 +71,76 @@ for(const [name,delay] of [["at once",0],["slowly",1200]]){
   });
  });
 }
-test("C29 a page that never settles still refuses reads, and an action on it reports the input went in, not a refusal",{timeout:90000},async()=>{
- const churn=`<script>setInterval(()=>history.replaceState(null,"","/churn?"+Math.random()),5);setTimeout(()=>location.replace("/churn?x"),10);</script>`;
- await withSite({"/list":{html:heavy("Cases",`<a href="/churn">Churn</a>`)},"/churn":{html:heavy("Churn",churn)}},async({page,ui})=>{
-  const observed=await ui.observe({view:"interactive"});
-  const link=observed.data.items.find(entry=>entry.name==="Churn"&&entry.ref);
-  const result=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
-  assert.equal(result.status,"OUTCOME_UNVERIFIED",JSON.stringify(result));
-  assert.deepEqual(result.data,{reason:"credential_isolation_unavailable",credential_isolation:"unavailable",effect:"dispatched",
-    outcome_facts:{dispatched:true}});
-  assert.match(page.url(),/\/churn/);
-  // Nothing is read from a page whose check cannot finish.
-  assert.deepEqual(await ui.observe({view:"interactive"}),{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
-  // A read never reports an input that went in.
-  assert.equal((await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Never"}],wait_ms:0})).status,"FORBIDDEN");
+// A page that never settles. Its address keeps being replaced, so the sign-in check cannot finish and nothing may be read.
+// Redesigned (not relaxed): the answer to such a page is one of two, depending on how many documents the main frame was
+// waiting for when the check ran out of time (see isolation_invariants.mjs). Which of the two a real timing gives is not
+// fixed, so the first test checks what must hold for both and ties each answer to the cause the scan journalled; the second
+// pins FORBIDDEN deterministically through the navigation probe, the seam the cause is read from.
+const secret="CANARY-PASSWORD-7";
+const pageWords=["Row ","cell ","Act ","Churn ","CANARY-TEXT"];
+const churn=`<script>setInterval(()=>history.replaceState(null,"","/churn?"+Math.random()),5);setTimeout(()=>location.replace("/churn?x"),10);</script>`;
+const credential=`<p>CANARY-TEXT</p><input type="password" value="${secret}">`;
+async function churnSite(body){
+ const state={quiet:false};
+ await withSite({"/list":{html:heavy("Cases",`<a href="/churn">Churn</a>`)},
+   "/churn":{html:()=>state.quiet?heavy("Churn",`<p id="quiet">quiet</p>`):heavy("Churn",churn+credential)}},
+  context=>body({...context,state}));
+}
+const refusedRuns=async({page,ui,hits,diagnostics,state},expected)=>{
+ const observed=await ui.observe({view:"interactive"});
+ const link=observed.data.items.find(entry=>entry.name==="Churn"&&entry.ref);
+ const answers=[];
+ const check=(kind,mark)=>{
+  if(expected)assert.equal(kind,expected,JSON.stringify(diagnostics.slice(mark).filter(event=>event.kind==="isolation_denied")));
+  assertAnswerMatchesCause(kind,diagnostics,mark);
+ };
+ // The action reached the page and says so; it is never a refusal and never a result.
+ let mark=diagnostics.length;
+ const clicked=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
+ answers.push(clicked);
+ check(deniedAction(clicked),mark);
+ assert.match(page.url(),/\/churn/);
+ assert.equal(hits.filter(path=>path==="/churn").length,1,"the click was delivered once");
+ // Nothing is read from a page whose check cannot finish, and every read says that isolation is unavailable.
+ mark=diagnostics.length;
+ const read=await ui.observe({view:"interactive"});
+ answers.push(read);
+ check(deniedRead(read),mark);
+ mark=diagnostics.length;
+ const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Never"}],wait_ms:0});
+ answers.push(ready);
+ check(deniedRead(ready),mark);
+ // An action on a reference from the page that was left is never run on this one, and nothing is run a second time.
+ mark=diagnostics.length;
+ const stale=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
+ answers.push(stale);
+ assert.notEqual(stale.status,"OK",JSON.stringify(stale));
+ assert.equal(stale.data?.effect,undefined,"an unverified action is not reported as dispatched: "+JSON.stringify(stale));
+ assert.equal(hits.filter(path=>path==="/churn").length,1,"an uncertain action is never replayed");
+ assertNothingExposed(answers,{secrets:[secret],pageWords});
+ // When the document stops being replaced the same session reads normally again: no sign-in, no new browser.
+ state.quiet=true;
+ await page.waitForSelector("#quiet",{state:"attached"});
+ await page.waitForLoadState("load");
+ mark=diagnostics.length;
+ const after=await ui.observe({view:"interactive"});
+ assert.equal(after.status,"OK",JSON.stringify(after).slice(0,300));
+ assert.ok(after.data.items.some(entry=>entry.name==="Act 0"));
+ assertNothingExposed([after],{secrets:[secret]});
+ assert.deepEqual(diagnostics.slice(mark).filter(event=>event.kind==="isolation_denied"),[]);
+};
+test("C29 a page that never settles keeps every safety invariant whichever answer the timing gives, and is read again once it settles",{timeout:150000},async()=>{
+ await churnSite(context=>refusedRuns(context));
+});
+// FORBIDDEN is pinned: the navigation probe reports a different navigation at every call, which is a main frame that keeps
+// changing documents, so even a scan that ends at its deadline can never be taken for one document being awaited.
+// The other answer, STILL_LOADING, is pinned in document_loading.fixture.test.mjs with a document whose response is
+// slow: a page that keeps replacing itself ends the scan by another cause and is never that answer.
+test("C29 a page that never settles answers FORBIDDEN every time when the main frame keeps changing documents",{timeout:150000},async()=>{
+ await churnSite(async context=>{
+  let navigation=0;
+  setNavigationProbe(context.page,()=>++navigation);
+  await refusedRuns(context,"forbidden");
  });
 });
 

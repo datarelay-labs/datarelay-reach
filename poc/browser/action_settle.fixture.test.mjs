@@ -350,6 +350,11 @@ test("C24 a submitting popup can close after dispatch and still report its evide
    assert.equal(route.request().method(),"POST");
    posts++;
    await receiptOpened.promise;
+   // The popup closes only after the click has been delivered: this request is issued once the page's click handler has
+   // yielded, and an answer from the page itself comes after the browser has acknowledged that click. (A close that
+   // arrives while the click is still being delivered is a different, legitimate answer, dispatched "unknown", pinned by
+   // the key-delivery test below.)
+   await popup.evaluate(()=>0);
    return route.fulfill({status:204});
   });
   await context.route("**/consent",route=>route.fulfill({contentType:"text/html",body:shell(

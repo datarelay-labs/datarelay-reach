@@ -195,12 +195,10 @@ async function paintFrames() {
         URL.revokeObjectURL(url);
         continue;
       }
-      image.id = screen.id;
-      image.alt = screen.alt;
-      if (screen.dataset.cursor) image.dataset.cursor = screen.dataset.cursor;
-      image.style.width = screen.style.width;
-      screen.replaceWith(image);
-      screen = image;
+      // The picture already decoded above is shown by changing the source of the element that is on the page. Swapping
+      // the element itself would remove the one a button went down on, and the browser sends no click for a press whose
+      // starting element is gone: a click that spans a new picture would be lost without a word.
+      screen.src = url;
       geometry = {width,height};
       fit();
       scheduleViewport();

@@ -7,6 +7,7 @@ import {chromium} from "playwright";
 import express from "../mcp/node_modules/express/index.js";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+import {waitForSettledViewer} from "./viewer_settle.mjs";
 
 const productHtml=`<!doctype html><meta charset="utf-8"><title>Synthetic product</title>
 <body style="font:20px sans-serif;margin:30px"><input id="user" autocomplete="off" style="font-size:20px;width:260px"><script>user.focus();</script>`;
@@ -42,6 +43,7 @@ async function harness(run){
   const view=await human.newPage();
   await view.goto(origin+"/native-login/"+lease.id+"/");
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:15000});
+  await waitForSettledViewer(view,product);
   // Focus the product's field through the viewer, exactly like a person.
   const box=await product.locator("#user").boundingBox();
   const shot=await view.evaluate(()=>{const r=document.getElementById("screen").getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height};});

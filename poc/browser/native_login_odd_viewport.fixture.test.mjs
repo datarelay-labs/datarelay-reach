@@ -51,12 +51,16 @@ for(const {label,odd,refuseSizing} of scenarios)test("odd original viewport: "+l
   const inputStatuses=[];
   view.on("response",response=>{if(response.request().method()==="POST"&&response.url().endsWith("/input"))inputStatuses.push(response.status());});
   let refused=0;
-  if(refuseSizing)await view.route("**/viewport",route=>{refused++;return route.fulfill({status:422});});
+  const sizingRefused=Promise.withResolvers();
+  if(refuseSizing)await view.route("**/viewport",route=>{refused++;sizingRefused.resolve();return route.fulfill({status:422});});
   await view.goto(origin+"/native-login/"+lease.id+"/");
 
   let viewport;
   if(refuseSizing){
    await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:20000});
+   // The viewer asks to size the page shortly after its picture is laid out; the click below is made once that request
+   // has been refused, so the page really is odd when the person clicks.
+   await sizingRefused.promise;
    viewport=product.viewportSize();
    assert.deepEqual(viewport,odd,"with sizing refused the page keeps its odd viewport");
   }else{
