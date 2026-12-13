@@ -135,6 +135,7 @@ for (const [mode, result] of [
   ["ok", "ACTIVE"], ["auth-failed", "AUTH_FAILED"], ["restricted", "ACCOUNT_RESTRICTED"],
   ["limit", "SESSION_LIMIT"], ["server-disconnect", "DISCONNECTED_BY_SERVER"],
   ["cancelled", "CANCELLED"], ["timeout", "CONNECT_TIMEOUT"], ["failed", "CONNECT_FAILED"],
+  ["pin", "CERTIFICATE_MISMATCH"], ["protocol", "PROTOCOL_REJECTED"],
   ["unimplemented", "NOT_IMPLEMENTED"]
 ]) {
   test(`session settles credentials with ${result} and never resends`, {timeout: 5000}, async t => {
@@ -176,6 +177,17 @@ test("closing during authentication cancels the pending result", {timeout: 5000}
   await session.close();
   assert.equal(await result, "CANCELLED");
   assert.ok(zeroed(buffers[0]));
+});
+
+test("a capture refusal leaves authentication in flight", async t => {
+  const {open} = await setup(t, "hold");
+  const {session, connection} = await open();
+  assert.equal(await connection, "AUTH_REQUIRED");
+  const result = session.submitCredentials(credentials);
+  session.onWorkerMessage({type: "error", code: "NOT_READY"});
+  assert.equal(session.snapshot().connectionState, "AUTHENTICATING");
+  await session.close();
+  assert.equal(await result, "CANCELLED");
 });
 
 test("credential markers stay out of exceptions, snapshots, events and observable worker output", {timeout: 5000}, async t => {

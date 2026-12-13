@@ -82,7 +82,7 @@ const typed = {type: "input_text", text: "한글 English 가 😀"};
 const resize = {type: "resize", width: 640, height: 481};
 const capture = {type: "capture", format: "png"};
 const metadata = {type: "frame", width: 2, height: 3, format: "bgra",
-  capturedAt: "2026-12-12T00:00:00.000Z", bytes: 24};
+  capturedAt: "2026-12-12T00:00:00.000Z", bytes: 24, revision: 1};
 const rejected = {type: "input_result", code: "REJECTED", reason: "OUT_OF_BOUNDS"};
 const delivered = {type: "input_result", code: "DELIVERED"};
 const unknown = {type: "input_result", code: "UNKNOWN"};
@@ -158,6 +158,7 @@ test("resize, capture metadata and input results reject invalid values", () => {
     {...capture, format: "rgba"}, {...metadata, format: "png"}, {...metadata, bytes: 23},
     {...metadata, bytes: "24"}, {...metadata, width: 0, bytes: 0},
     {...metadata, width: 3841, bytes: 3841 * 3 * 4}, {...metadata, height: 2161, bytes: 2 * 2161 * 4},
+    ...[undefined, 0, -1, 1.5, "1", 2 ** 53 + 2].map(revision => ({...metadata, revision})),
     {...metadata, height: 2.5, bytes: 20}, {...metadata, capturedAt: "2026-02-30T00:00:00.000Z"},
     {...metadata, capturedAt: "2026-12-12"}, {...rejected, reason: "other"},
     {...unknown, reason: "OUT_OF_BOUNDS"}, {...delivered, reason: "OUT_OF_BOUNDS"},
@@ -174,7 +175,7 @@ test("capture metadata and pixels round trip together, including 4K above the ge
     {kind: "binary", value: pixels}, {kind: "control", value: unknown}
   ]);
   for (const [width, height] of [[1, 1], [2560, 1440], [3840, 2160]]) {
-    const info = {...metadata, width, height, format: "rgba", bytes: width * height * 4};
+    const info = {...metadata, width, height, revision: 2 ** 53, format: "rgba", bytes: width * height * 4};
     const pixels = Buffer.alloc(info.bytes, 0xa5);
     assert.deepEqual(decode(encodeFrame(info, pixels)), [
       {kind: "control", value: info}, {kind: "binary", value: pixels}

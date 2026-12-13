@@ -1,16 +1,11 @@
 mod connect;
+mod engine;
+mod worker;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
-use std::{
-    env,
-    fs::File,
-    io::{self, Read, Write},
-    net::IpAddr,
-    os::unix::net::UnixStream,
-    process::ExitCode,
-};
+use std::{env, fs::File, io, net::IpAddr, process::ExitCode};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -142,8 +137,8 @@ enum WorkerState {
     Disconnected,
 }
 
-#[allow(dead_code)] // C39 will produce the remaining authentication outcomes.
-#[derive(Serialize)]
+#[allow(dead_code)] // Keep the shared vocabulary, including supervisor-only outcomes.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum ErrorCode {
     BadFrame,
@@ -161,6 +156,7 @@ enum ErrorCode {
     DisconnectedByServer,
     Cancelled,
     NotAuthenticating,
+    NotReady,
 }
 
 impl From<connect::Failure> for ErrorCode {
@@ -271,18 +267,20 @@ enum Reply {
     Error {
         code: ErrorCode,
     },
+    Frame {
+        width: u16,
+        height: u16,
+        format: &'static str,
+        #[serde(rename = "capturedAt")]
+        captured_at: String,
+        bytes: usize,
+        revision: u64,
+    },
     InputResult {
         code: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<&'static str>,
     },
-}
-
-fn write_reply(stream: &mut UnixStream, reply: Reply) -> io::Result<()> {
-    let bytes = serde_json::to_vec(&reply)?;
-    stream.write_all(&((bytes.len() + 1) as u32).to_be_bytes())?;
-    stream.write_all(&[CONTROL])?;
-    stream.write_all(&bytes)
 }
 
 fn valid_host(host: &str) -> bool {
@@ -355,130 +353,6 @@ fn valid_input(command: &Command) -> bool {
     }
 }
 
-fn serve(
-    mut stream: UnixStream,
-    build_sha256: String,
-    verify: impl Fn(&str, u16, &str) -> Result<(), connect::Failure>,
-) -> io::Result<()> {
-    write_reply(
-        &mut stream,
-        Reply::Hello {
-            version: VERSION,
-            build_sha256,
-        },
-    )?;
-    let mut body = Zeroizing::new([0; MAX_CONTROL_BYTES]);
-    let mut state = WorkerState::Idle;
-    let mut secret_received = false;
-    loop {
-        let mut length = [0; 4];
-        if stream.read(&mut length[..1])? == 0 {
-            return Ok(());
-        }
-        stream.read_exact(&mut length[1..])?;
-        let size = u32::from_be_bytes(length) as usize;
-        let bad_frame = Reply::Error {
-            code: ErrorCode::BadFrame,
-        };
-        if !(2..=1 + MAX_CONTROL_BYTES).contains(&size) {
-            return write_reply(&mut stream, bad_frame);
-        }
-        let mut kind = [0];
-        stream.read_exact(&mut kind)?;
-        if kind[0] == SECRET {
-            if state != WorkerState::AuthRequired || secret_received || size + 4 > MAX_SECRET_BYTES
-            {
-                return write_reply(&mut stream, bad_frame);
-            }
-            let mut payload = Zeroizing::new([0; MAX_SECRET_BYTES - 5]);
-            let payload = &mut payload[..size - 1];
-            if stream.read_exact(payload).is_err() {
-                return write_reply(&mut stream, bad_frame);
-            }
-            let Some(secret) = Secret::parse(payload) else {
-                return write_reply(&mut stream, bad_frame);
-            };
-            secret_received = true;
-            state = WorkerState::Disconnected;
-            write_reply(
-                &mut stream,
-                Reply::Status {
-                    state: WorkerState::Authenticating,
-                },
-            )?;
-            drop(secret);
-            write_reply(
-                &mut stream,
-                Reply::Error {
-                    code: ErrorCode::NotImplemented,
-                },
-            )?;
-            continue;
-        }
-        if kind[0] != CONTROL {
-            return write_reply(&mut stream, bad_frame);
-        }
-        let payload = &mut body[..size - 1];
-        stream.read_exact(payload)?;
-        let command = serde_json::from_slice(payload);
-        let reply = match command {
-            Ok(Command::Shutdown {}) => return Ok(()),
-            Ok(Command::Status {}) => Reply::Status { state },
-            // The endpoint and its pinned certificate are verified before anything secret exists; the session
-            // then waits for a one-time secret on the private worker channel.
-            Ok(Command::Connect {
-                host,
-                port,
-                certificate_sha256,
-            }) if valid_host(&host) && port != 0 && valid_digest(&certificate_sha256) => {
-                match verify(&host, port, &certificate_sha256) {
-                    Ok(()) => {
-                        state = WorkerState::AuthRequired;
-                        Reply::Status { state }
-                    }
-                    Err(failure) => {
-                        state = WorkerState::Disconnected;
-                        Reply::Error {
-                            code: failure.into(),
-                        }
-                    }
-                }
-            }
-            Ok(Command::Disconnect {}) => {
-                state = WorkerState::Disconnected;
-                Reply::Error {
-                    code: ErrorCode::NotImplemented,
-                }
-            }
-            // No RDP session exists yet, so valid input is refused before it can reach any target.
-            Ok(
-                command @ (Command::InputPointer { .. }
-                | Command::InputKey { .. }
-                | Command::InputText { .. }),
-            ) if valid_input(&command) => Reply::InputResult {
-                code: "REJECTED",
-                reason: Some("NOT_READY"),
-            },
-            Ok(command @ (Command::Resize { .. } | Command::Capture { .. }))
-                if valid_input(&command) =>
-            {
-                Reply::Error {
-                    code: ErrorCode::NotImplemented,
-                }
-            }
-            _ => {
-                return write_reply(
-                    &mut stream,
-                    Reply::Error {
-                        code: ErrorCode::BadControl,
-                    },
-                );
-            }
-        };
-        write_reply(&mut stream, reply)?;
-    }
-}
-
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let socket_path = args
@@ -490,15 +364,40 @@ fn run() -> io::Result<()> {
     let mut executable = File::open("/proc/self/exe")?;
     let mut digest = Sha256::new();
     io::copy(&mut executable, &mut digest)?;
-    serve(
-        UnixStream::connect(socket_path)?,
-        format!("{:x}", digest.finalize()),
-        connect::verify_endpoint_blocking,
-    )
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        worker::serve(
+            tokio::net::UnixStream::connect(socket_path).await?,
+            format!("{:x}", digest.finalize()),
+            engine::IronRdp,
+        )
+        .await
+    })
+}
+
+fn harden() -> io::Result<()> {
+    // Both calls affect only this process. Fail closed before opening the control socket.
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0
+        || unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn initialize_process() -> io::Result<()> {
+    std::panic::set_hook(Box::new(|_| eprintln!("WORKER_PANIC")));
+    harden()
 }
 
 fn main() -> ExitCode {
-    if run().is_ok() {
+    if initialize_process().and_then(|()| run()).is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -508,6 +407,87 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The blanket implementation is unambiguous only while the type has no formatter.
+    macro_rules! assert_no_formatter {
+        ($type:ty, $formatter:path) => {{
+            trait Probe<T> { fn probe() {} }
+            impl<T> Probe<()> for T {}
+            impl<T: $formatter> Probe<u8> for T {}
+            let _ = <$type as Probe<_>>::probe;
+        }};
+    }
+    pub(crate) use assert_no_formatter;
+
+    #[test]
+    fn the_worker_has_no_logging_subscriber_and_aborts_on_release_panic() {
+        let sources = [
+            include_str!("main.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+            include_str!("engine.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+            include_str!("worker.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+            include_str!("connect.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap(),
+        ];
+        let sink_names = [
+            "tracing_subscriber",
+            "set_global_default",
+            "set_default(",
+            "set_logger",
+            "set_boxed_logger",
+            "env_logger",
+            "LogTracer",
+        ];
+        for source in sources {
+            for sink in sink_names {
+                assert!(!source.contains(sink));
+            }
+        }
+        assert!(sources[0].contains("initialize_process().and_then(|()| run())"));
+        assert!(include_str!("../Cargo.toml").contains("[profile.release]\npanic = \"abort\""));
+    }
+
+    #[test]
+    #[ignore = "subprocess witness for startup hardening and the panic hook"]
+    fn startup_probe() {
+        initialize_process().unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) }, 0);
+        assert_eq!((limit.rlim_cur, limit.rlim_max), (0, 0));
+        println!("HARDENED");
+        panic!("private-test-panic-marker");
+    }
+
+    #[test]
+    fn startup_hardens_before_io_and_the_panic_hook_discards_the_payload() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "tests::startup_probe",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.lines().any(|line| line == "HARDENED"));
+        assert!(!stdout.contains("private-test-panic-marker"));
+        assert_eq!(output.stderr, b"WORKER_PANIC\n");
+    }
 
     fn test_secret(username: &str, password: &str, domain: &str) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
@@ -630,6 +610,7 @@ mod tests {
             DisconnectedByServer,
             Cancelled,
             NotAuthenticating,
+            NotReady,
         ];
         assert_eq!(serde_json::to_value(states).unwrap(), vocabulary["states"]);
         assert_eq!(
@@ -640,22 +621,27 @@ mod tests {
 
     #[test]
     fn secret_is_only_accepted_once_after_auth_required() {
-        fn send(stream: &mut UnixStream, kind: u8, body: &[u8]) {
-            let mut frame = ((body.len() + 1) as u32).to_be_bytes().to_vec();
-            frame.push(kind);
-            frame.extend_from_slice(body);
-            stream.write_all(&frame).unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+        async fn send(stream: &mut DuplexStream, kind: u8, body: &[u8]) {
+            stream.write_u32((body.len() + 1) as u32).await.unwrap();
+            stream.write_u8(kind).await.unwrap();
+            stream.write_all(body).await.unwrap();
         }
 
-        fn receive(stream: &mut UnixStream) -> serde_json::Value {
-            let mut length = [0; 4];
-            stream.read_exact(&mut length).unwrap();
-            let mut frame = vec![0; u32::from_be_bytes(length) as usize];
-            stream.read_exact(&mut frame).unwrap();
-            assert_eq!(frame[0], CONTROL);
-            serde_json::from_slice(&frame[1..]).unwrap()
+        async fn receive(stream: &mut DuplexStream) -> serde_json::Value {
+            let length = stream.read_u32().await.unwrap();
+            let kind = stream.read_u8().await.unwrap();
+            let mut body = vec![0; length as usize - 1];
+            stream.read_exact(&mut body).await.unwrap();
+            assert_eq!(kind, CONTROL);
+            serde_json::from_slice(&body).unwrap()
         }
 
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(3), async {
         for scenario in [
             "idle",
             "connect-failed",
@@ -664,26 +650,16 @@ mod tests {
             "oversized",
             "second",
         ] {
-            let (mut client, worker) = UnixStream::pair().unwrap();
-            client
-                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .unwrap();
-            let thread = std::thread::spawn(move || {
-                serve(worker, "a".repeat(64), |_, _, _| {
-                    if scenario == "connect-failed" {
-                        Err(connect::Failure::ConnectFailed)
-                    } else {
-                        Ok(())
-                    }
-                })
-                .unwrap();
-            });
-            assert_eq!(receive(&mut client)["type"], "hello");
+            let (mut client, worker) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(worker);
+            let task = tokio::spawn(worker::serve_halves(reader, writer, "a".repeat(64),
+                worker::tests::FakeEngine { verify_failure: scenario == "connect-failed", ..Default::default() }));
+            assert_eq!(receive(&mut client).await["type"], "hello");
             if scenario != "idle" {
                 let connect = serde_json::json!({"type": "connect", "host": "rdp.example.test",
                     "port": 3389, "certificateSha256": "a".repeat(64)});
-                send(&mut client, CONTROL, &serde_json::to_vec(&connect).unwrap());
-                let reply = receive(&mut client);
+                send(&mut client, CONTROL, &serde_json::to_vec(&connect).unwrap()).await;
+                let reply = receive(&mut client).await;
                 if scenario == "connect-failed" {
                     assert_eq!(reply["code"], "CONNECT_FAILED");
                 } else {
@@ -691,36 +667,28 @@ mod tests {
                 }
             }
             if scenario == "disconnect" {
-                send(&mut client, CONTROL, br#"{"type":"disconnect"}"#);
-                assert_eq!(receive(&mut client)["code"], "NOT_IMPLEMENTED");
+                send(&mut client, CONTROL, br#"{"type":"disconnect"}"#).await;
+                assert_eq!(receive(&mut client).await["state"], "disconnected");
             }
             let valid = test_secret("u", "p", "");
             if scenario == "second" {
-                send(&mut client, SECRET, &valid);
-                assert_eq!(receive(&mut client)["state"], "authenticating");
-                assert_eq!(receive(&mut client)["code"], "NOT_IMPLEMENTED");
-                // A new connect on the same worker cannot replenish the one-use allowance.
-                let connect = serde_json::json!({"type": "connect", "host": "rdp.example.test",
-                    "port": 3389, "certificateSha256": "a".repeat(64)});
-                send(&mut client, CONTROL, &serde_json::to_vec(&connect).unwrap());
-                assert_eq!(receive(&mut client)["state"], "auth_required");
+                send(&mut client, SECRET, &valid).await;
+                assert_eq!(receive(&mut client).await["state"], "authenticating");
+                // A second secret is refused while authentication is in flight.
+                send(&mut client, SECRET, &valid).await;
+            } else {
+                let payload = match scenario {
+                    "malformed" => b"{}".to_vec(),
+                    "oversized" => vec![b' '; MAX_SECRET_BYTES - 4],
+                    _ => valid,
+                };
+                send(&mut client, SECRET, &payload).await;
             }
-            let payload = match scenario {
-                "malformed" => b"{}".to_vec(),
-                "oversized" => vec![b' '; MAX_SECRET_BYTES - 4],
-                _ => valid,
-            };
-            send(&mut client, SECRET, &payload);
-            assert_eq!(receive(&mut client)["code"], "BAD_FRAME", "{scenario}");
-            let mut tail = [0];
-            // Closing with an unread body can also produce a reset.
-            match client.read(&mut tail) {
-                Ok(0) => {}
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
-                other => panic!("worker remained open: {other:?}"),
-            }
-            thread.join().unwrap();
+            assert_eq!(receive(&mut client).await["code"], "BAD_FRAME", "{scenario}");
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            task.await.unwrap().unwrap();
         }
+        }).await.unwrap() });
     }
 
     fn accepted(json: &str) -> bool {

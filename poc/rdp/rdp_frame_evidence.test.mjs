@@ -155,9 +155,9 @@ test("frame metadata uses browser capture keys and hashes the encoded PNG", () =
   const png = encodeFramePng(single);
   const capturedAt = Date.UTC(2026, 11, 12, 1, 2, 3);
   assert.deepEqual(describeFrame(png, {
-    width: 1, height: 1, capturedAt, session: "internal-binding"
+    width: 1, height: 1, capturedAt, revision: 37, session: "internal-binding"
   }), {
     width: 1, height: 1, bytes: png.length, sha256: createHash("sha256").update(png).digest("hex"),
-    mime_type: "image/png", captured_at: "2026-12-12T01:02:03.000Z", source: "rdp"
+    mime_type: "image/png", captured_at: "2026-12-12T01:02:03.000Z", source: "rdp", revision: 37
   });
 });

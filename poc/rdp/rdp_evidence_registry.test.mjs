@@ -12,7 +12,7 @@ import {encodeFramePng} from "./rdp_frame_evidence.mjs";
 const origin = "https://fixture.invalid";
 const surface = "rdp-test-session";
 const capturedAt = "2025-01-02T03:04:05.000Z";
-const smallFrame = {width: 1, height: 1, format: "bgra", pixels: Buffer.from([1, 2, 3, 0])};
+const smallFrame = {width: 1, height: 1, revision: 27, format: "bgra", pixels: Buffer.from([1, 2, 3, 0])};
 
 function store(t, options = {}) {
   const artifacts = createSessionArtifacts({origin, verify: async () => ({authenticated: true}), ...options});
@@ -25,7 +25,7 @@ function verifyEvidence(result, metadata, png, frame, delivery) {
     mime_type: "image/png", sha256: createHash("sha256").update(png).digest("hex"),
     bytes: png.length, width: frame.width, height: frame.height, captured_at: capturedAt, source: "rdp"
   };
-  assert.deepEqual(result, {status: "OK", artifact_id: metadata.id, ...expected, delivery});
+  assert.deepEqual(result, {status: "OK", artifact_id: metadata.id, ...expected, revision: frame.revision, delivery});
   for (const [key, value] of Object.entries(expected)) assert.equal(metadata[key], value, key);
   assert.deepEqual(metadata.scope, {origin, surface});
 }
@@ -52,7 +52,7 @@ test("registers the exact PNG in binding-scoped viewable capture storage", async
 test("rejects invalid frame input before storing evidence", async t => {
   const artifacts = store(t);
   for (const frame of [
-    null, {...smallFrame, width: 2}, {...smallFrame, height: 0},
+    null, {...smallFrame, revision: undefined}, {...smallFrame, width: 2}, {...smallFrame, height: 0},
     {...smallFrame, format: "rgb"}, {...smallFrame, pixels: [1, 2, 3, 4]}
   ]) {
     assert.deepEqual(registerRdpFrame({artifacts, frame}), {status: "BAD_FRAME"});
@@ -80,7 +80,7 @@ test("spools a PNG above the capture limit, preserving its metadata and every ch
     });
     try {
       const pixels = randomBytes(3840 * 2160 * 4);
-      const frame = {width: 3840, height: 2160, format: "rgba"};
+      const frame = {width: 3840, height: 2160, revision: 28, format: "rgba"};
       const png = encodeFramePng({...frame, pixels});
       assert.ok(png.length > captureArtifactLimits.maxBytes);
       const result = registerRdpFrame({artifacts, frame, pixels, capturedAt, surface});

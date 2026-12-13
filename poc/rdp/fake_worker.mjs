@@ -7,7 +7,7 @@ export function serveSecretFixture(socket, mode) {
   const errors = {
     "auth-failed": "AUTH_FAILED", restricted: "ACCOUNT_RESTRICTED", limit: "SESSION_LIMIT",
     "server-disconnect": "DISCONNECTED_BY_SERVER", cancelled: "CANCELLED", timeout: "CONNECT_TIMEOUT",
-    failed: "CONNECT_FAILED", unimplemented: "NOT_IMPLEMENTED", "echo-marker": "AUTH_FAILED"
+    failed: "CONNECT_FAILED", pin: "CERTIFICATE_MISMATCH", protocol: "PROTOCOL_REJECTED", unimplemented: "NOT_IMPLEMENTED", "echo-marker": "AUTH_FAILED"
   };
   const reply = value => socket.write(encodeControl(value));
   let requested = false;
@@ -107,7 +107,7 @@ function run() {
     if (mode === "echo") {
       // A connected worker: announce a 4x2 framebuffer, then answer inputs in order. Text "FAIL" is answered UNKNOWN.
       const capturedAt = "2026-12-12T00:00:00.000Z";
-      const frame = () => encodeFrame({type: "frame", width: 4, height: 2, format: "rgba", capturedAt, bytes: 32}, Buffer.alloc(32, 7));
+      const frame = () => encodeFrame({type: "frame", width: 4, height: 2, format: "rgba", capturedAt, bytes: 32, revision: 1}, Buffer.alloc(32, 7));
       socket.write(frame());
       const decoder = createDecoder(({kind, value}) => {
         if (kind !== "control") return;

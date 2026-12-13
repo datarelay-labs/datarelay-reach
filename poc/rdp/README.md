@@ -2,7 +2,7 @@
 
 IronRDP is the only RDP engine (O-12). This directory holds the Node side that supervises one worker process per member and target, the
 control protocol, and the Rust worker. `connect` performs only the steps that need no credential (TCP, X.224 negotiation of
-TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`; CredSSP engine integration is pending in C39.
+TLS-based security, TLS with the pinned leaf certificate) and answers `status` `auth_required`.
 
 - `rdp_worker_protocol.mjs`: length-prefixed frames on a unix socket, strict control vocabulary and a dedicated credential frame.
 - `rdp_worker_supervisor.mjs`: spawn, hello handshake, idle and absolute lifetime, capacity, cleanup. The worker gets a socket path in argv and
@@ -12,9 +12,10 @@ TLS-based security, TLS with the pinned leaf certificate) and answers `status` `
   only, toolchain `1.94.1` from `rust-toolchain.toml`, dependencies fixed by `Cargo.lock`.
 
 Build: `cd worker && cargo build --release --locked`, then pin the digest of `target/release/reach-rdp-worker` in the deployment configuration.
-Build record (2026-12-13, dev-atlas, toolchain 1.94.1, after C38 secret frame): sha256
-`2156a55da83a9720277a066f15042f8531ddbc755f958089c8c28e7114c9f25c`. Checked with `cargo test --locked --offline` (21 tests) and the Node suite
-(123 tests). The reproducible-build check (same digest from a clean copy) has not been repeated for this build.
+Build record (2026-12-13, dev-atlas, toolchain 1.94.1, after C39 engine): sha256
+`9492bee18c25cb933739ed5c138f9f42557b82b5841f12d0322813f8f4636dbe`. `cargo test --locked --offline` 30 passed, 1 ignored (the subprocess
+hardening witness, run by its parent test); Node suite 126 passed. No real RDP server was contacted by these tests. The reproducible-build
+check (same digest from a clean copy) has not been repeated for this build.
 The worker requires an IP literal (`ADDRESS_REQUIRED`), rejects a non-TLS negotiation (`PROTOCOL_REJECTED`), and requires the configured
 leaf certificate SHA-256 (`CERTIFICATE_MISMATCH` on TLS or pin failure). TCP failures report `CONNECT_FAILED`, and each network step
 has a 10-second timeout (`CONNECT_TIMEOUT`). The Rust loopback tests use OpenSSL to generate a disposable certificate and exercise
@@ -31,11 +32,27 @@ The UTF-8 JSON object has exactly three string fields. Byte limits are 1–256 f
 fresh human entry. Temporary Node and worker buffers are wiped, and credentials stay out of logs, events,
 snapshots, errors, argv, environment and disk. Node form strings cannot be erased from memory.
 
-Worker states are `idle`, `auth_required`, `authenticating`, `active` and `disconnected`. Worker error codes are
-`BAD_FRAME`, `BAD_CONTROL`, `NOT_IMPLEMENTED`, `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`,
-`PROTOCOL_REJECTED`, `CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `AUTH_REQUIRED`, `ACCOUNT_RESTRICTED`,
-`SESSION_LIMIT`, `DISCONNECTED_BY_SERVER`, `CANCELLED` and `NOT_AUTHENTICATING`. C38's Rust worker
-answers a valid secret with `authenticating` followed by `NOT_IMPLEMENTED`.
+The worker disables core dumps and process dumpability before opening its control socket. It uses a fixed panic message and
+exits after any attempt that accepts a secret. The pinned IronRDP connector and SSPI keep dependency-owned credential copies in
+heap allocations until process exit. The worker wipes the buffers it owns. Wiping dependency-owned copies requires an upstream
+change or patch beyond C39.
+
+## Engine
+
+After `auth_required`, accepting a secret starts one fresh TCP connection. The worker negotiates X.224, upgrades to TLS and checks
+the presented leaf SHA-256 against the same pin before starting CredSSP. Session login requires HYBRID or HYBRID_EX and uses NTLM.
+Each connection transport step has a 10-second limit. CredSSP and connection finalization share a 30-second limit. The supervisor
+owns idle and lifetime limits for active sessions.
+
+The worker requests a 1920 × 1080 desktop at 32-bit colour and registers Display Control. IronRDP decodes graphics into one current
+RGBA image and advances its revision on graphics updates and reactivation. Capture sends the current pixels and their revision.
+It returns `NOT_READY` before activation and `BAD_FRAME` if the pixels plus the kind byte exceed 16 MiB. The engine sends a graceful
+shutdown on active disconnect when the transport permits it. Input, resizing, the viewer, MCP and reconnect are pending.
+
+Connection and session errors use fixed codes: `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`, `PROTOCOL_REJECTED`,
+`CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `ACCOUNT_RESTRICTED`, `SESSION_LIMIT`, `DISCONNECTED_BY_SERVER` and `CANCELLED`.
+A server end after activation produces one terminal error. A local interruption during authentication returns `CANCELLED`.
+A local disconnect while active returns `status disconnected`.
 
 ## Input, resize and capture wire messages (C3)
 
@@ -46,7 +63,7 @@ answers a valid secret with `authenticating` followed by `NOT_IMPLEMENTED`.
 | `input_text` | Supervisor → worker | `text` | 1–512 Unicode code points. Rejects control characters and unpaired surrogates. Preserves the original scalar sequence without NFC normalization. Secret entry belongs to Owner-only Native Login. |
 | `resize` | Supervisor → worker | `width`, `height` | Even integer width 640–3840 and integer height 480–2160. IronRDP Display Control requires even width and accepts odd height. |
 | `capture` | Supervisor → worker | `format` | `png` only. The supervisor can encode the returned raw pixels as PNG. |
-| `frame` | Worker → supervisor | `width`, `height`, `format`, `capturedAt`, `bytes` | 1–3840 × 1–2160, `rgba` or `bgra`, UTC ISO 8601 with milliseconds, and `bytes = width × height × 4`. Exactly one binary frame follows immediately with packed, top-down pixels. |
+| `frame` | Worker → supervisor | `width`, `height`, `format`, `capturedAt`, `bytes`, `revision` | 1–3840 × 1–2160, `rgba` or `bgra`, UTC ISO 8601 with milliseconds, `bytes = width × height × 4`, and integer revision from 1 through 2⁵³. Exactly one binary frame follows immediately with packed, top-down pixels. |
 | `input_result` | Worker → supervisor | `code`, conditional `reason` | `DELIVERED`, `REJECTED`, `UNKNOWN`. Only `REJECTED` requires a reason (`NOT_READY`, `NOT_CONTROLLER`, `OUT_OF_BOUNDS`, `UNSUPPORTED`). `UNKNOWN` means delivery is uncertain and the caller must not replay the input. |
 
 The supervisor checks coordinates against the current session dimensions and
@@ -84,14 +101,13 @@ Late results for settled IDs are ignored. Never replay `UNKNOWN` input.
 ## Framebuffer evidence (NR3-A)
 
 `rdp_frame_evidence.mjs` accepts packed, top-down 8-bit pixels as a Buffer or
-Uint8Array. The current worker has no framebuffer output to establish a channel
-order, so callers pass the order from the IronRDP frame producer explicitly as
-`rgba` or `bgra`. PNG stores RGBA. For BGRA input, encoding swaps red and blue
+Uint8Array. The worker supplies RGBA pixels. The encoder accepts either declared
+channel order and stores RGBA in PNG. For BGRA input, encoding swaps red and blue
 into PNG channel order and copies green and alpha unchanged. The encoder allows
 up to 3840 pixels per axis and 3840 × 2160 total pixels.
 
 `describeFrame` uses the browser capture fields `mime_type` and `captured_at`
-(ISO 8601) and adds `source: "rdp"`. The binding-scoped Artifact store owns
+(ISO 8601) and carries the worker revision into the returned evidence record with `source: "rdp"`. The binding-scoped Artifact store owns
 session association when the PNG is registered.
 
 NR3 registration is implemented in `rdp_evidence_registry.mjs` with socket-free tests against the existing Artifact store.

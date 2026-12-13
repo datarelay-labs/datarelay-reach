@@ -4,7 +4,7 @@ import {prepareRdpConnect} from "./rdp_target.mjs";
 
 const AUTH_RESULTS = new Set([
   "AUTH_FAILED", "ACCOUNT_RESTRICTED", "SESSION_LIMIT", "DISCONNECTED_BY_SERVER",
-  "CANCELLED", "CONNECT_TIMEOUT", "CONNECT_FAILED", "NOT_IMPLEMENTED"
+  "CANCELLED", "CONNECT_TIMEOUT", "CONNECT_FAILED", "CERTIFICATE_MISMATCH", "PROTOCOL_REJECTED", "NOT_IMPLEMENTED"
 ]);
 
 const WORKER_CLOSE_REASONS = new Set([
@@ -174,8 +174,10 @@ export function createRdpSession({channel, gate = createControlGate(), onEvent})
           close("BAD_FRAME");
           return;
         }
-        if (message.type === "error") settleConnect(AUTH_RESULTS.has(message.code) ? message.code : "CONNECT_FAILED");
-        else if (message.state === "active") settleConnect("ACTIVE");
+        if (message.type === "error") {
+          // A capture can be refused while the credential attempt is still running.
+          if (message.code !== "NOT_READY") settleConnect(AUTH_RESULTS.has(message.code) ? message.code : "CONNECT_FAILED");
+        } else if (message.state === "active") settleConnect("ACTIVE");
         else if (message.state === "disconnected") settleConnect("DISCONNECTED_BY_SERVER");
         else if (message.state !== "authenticating") close("BAD_FRAME");
       } else if (connectionState === "CONNECTING" && (message?.type === "status" || message?.type === "error")) {

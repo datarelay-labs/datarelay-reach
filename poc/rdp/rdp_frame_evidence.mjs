@@ -62,7 +62,7 @@ export function encodeFramePng(frame) {
 }
 
 // Session ownership belongs to the binding-scoped Artifact store.
-export function describeFrame(png, {width, height, capturedAt}) {
+export function describeFrame(png, {width, height, capturedAt, revision}) {
   return {
     width,
     height,
@@ -70,6 +70,7 @@ export function describeFrame(png, {width, height, capturedAt}) {
     sha256: createHash("sha256").update(png).digest("hex"),
     mime_type: "image/png",
     captured_at: new Date(capturedAt).toISOString(),
-    source: "rdp"
+    source: "rdp",
+    revision
   };
 }

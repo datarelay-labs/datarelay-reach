@@ -1,0 +1,709 @@
+//! The only RDP engine. Credential-bearing dependency types stay behind this module.
+use std::{
+    error::Error,
+    future::Future,
+    io,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    time::Duration,
+};
+
+use ironrdp::{
+    connector::{
+        AudioPlaybackMode, BitmapConfig, ClientConnector, ClientConnectorState, Config,
+        ConnectionResult, ConnectorError, ConnectorErrorKind, ConnectorResult, Credentials,
+        DesktopSize, Sequence, ServerName,
+        connection_activation::{
+            ConnectionActivationFactory, ConnectionActivationSequence, ConnectionActivationState,
+        },
+        credssp::{CredsspAuth, CredsspSequence},
+        sspi::{credssp::NStatusCode, generator::NetworkRequest},
+    },
+    core::WriteBuf,
+    displaycontrol::client::DisplayControlClient,
+    dvc::DrdynvcClient,
+    graphics::image_processing::PixelFormat,
+    pdu::{
+        self, gcc,
+        nego::SecurityProtocol,
+        rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel},
+    },
+    session::{
+        ActiveStage, ActiveStageBuilder, ActiveStageOutput, DrawingOrdersConfig,
+        image::DecodedImage,
+    },
+};
+use ironrdp_tokio::{
+    Framed, FramedRead, FramedWrite, NetworkClient, StreamWrapper, TokioFramed, TokioStream,
+    bytes::{Bytes, BytesMut},
+};
+use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
+use x509_cert::der::Encode;
+use zeroize::Zeroize;
+
+use crate::{
+    ErrorCode, Secret,
+    connect::{self, STEP_TIMEOUT},
+    worker::{Engine, Frame, Session, Target, bump_revision},
+};
+
+const FINALIZE_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+const TOO_MANY_SESSIONS: NStatusCode = NStatusCode(0xc000_00ce);
+const ACCOUNT_EXPIRED: NStatusCode = NStatusCode(0xc000_0193);
+
+pub(crate) enum Failure {
+    Connect,
+    Timeout,
+    Protocol,
+    Pin,
+    Credssp(Option<NStatusCode>),
+    RemoteDesktopDenied,
+    ServerEnd,
+    Cancelled,
+}
+
+/// Map only typed failures. Generic server denials may hide a session limit, and generic
+/// NTLM errors may hide an account restriction. Neither exposes a reliable discriminator.
+pub(crate) fn classify(failure: Failure) -> ErrorCode {
+    match failure {
+        Failure::Connect => ErrorCode::ConnectFailed,
+        Failure::Timeout => ErrorCode::ConnectTimeout,
+        Failure::Protocol => ErrorCode::ProtocolRejected,
+        Failure::Pin => ErrorCode::CertificateMismatch,
+        Failure::Credssp(Some(TOO_MANY_SESSIONS)) => ErrorCode::SessionLimit,
+        Failure::RemoteDesktopDenied
+        | Failure::Credssp(Some(
+            NStatusCode::ACCOUNT_DISABLED
+            | NStatusCode::ACCOUNT_LOCKED_OUT
+            | NStatusCode::PASSWORD_EXPIRED
+            | NStatusCode::PASSWORD_MUST_CHANGE
+            | NStatusCode::ACCOUNT_RESTRICTION
+            | NStatusCode::INVALID_LOGON_HOURS
+            | NStatusCode::INVALID_WORKSTATION
+            | NStatusCode::LOGON_NOT_GRANTED
+            | NStatusCode::LOGON_TYPE_NOT_GRANTED
+            | NStatusCode::CTX_LOGON_DISABLED
+            | ACCOUNT_EXPIRED,
+        )) => ErrorCode::AccountRestricted,
+        Failure::Credssp(_) => ErrorCode::AuthFailed,
+        Failure::ServerEnd => ErrorCode::DisconnectedByServer,
+        Failure::Cancelled => ErrorCode::Cancelled,
+    }
+}
+
+fn connector_failure(error: ConnectorError, negotiating: bool) -> ErrorCode {
+    if error
+        .source()
+        .and_then(|source| source.downcast_ref::<io::Error>())
+        .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+    {
+        return classify(Failure::Timeout);
+    }
+    classify(match error.kind() {
+        ConnectorErrorKind::Credssp(error) => Failure::Credssp(error.nstatus),
+        ConnectorErrorKind::AccessDenied => Failure::RemoteDesktopDenied,
+        ConnectorErrorKind::Negotiation(_) => Failure::Protocol,
+        _ if negotiating => Failure::Protocol,
+        _ => Failure::Connect,
+    })
+}
+
+struct OfflineNtlm;
+
+impl NetworkClient for OfflineNtlm {
+    async fn send(&mut self, _: &NetworkRequest) -> ConnectorResult<Vec<u8>> {
+        Err(ConnectorError::new(
+            "network authentication is disabled",
+            ConnectorErrorKind::General,
+        ))
+    }
+}
+
+#[allow(deprecated)] // This pinned Config also requires the legacy audio field.
+fn config() -> Config {
+    Config {
+        desktop_size: DesktopSize {
+            width: 1920,
+            height: 1080,
+        },
+        monitor_layout: None,
+        desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_extended_layout: None,
+        relative_mouse_input: false,
+        enable_tls: true,
+        enable_credssp: true,
+        enable_standard_rdp_security: false,
+        credentials: Credentials::UsernamePassword {
+            username: String::new(),
+            password: String::new(),
+        },
+        domain: None,
+        client_build: 0,
+        client_name: "reach-rdp".into(),
+        keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
+        keyboard_subtype: 0,
+        keyboard_functional_keys_count: 12,
+        keyboard_layout: 0x0409,
+        connection_type: gcc::ConnectionType::Lan,
+        ime_file_name: String::new(),
+        bitmap: Some(BitmapConfig {
+            lossy_compression: false,
+            color_depth: 32,
+            codecs: BitmapCodecs(Vec::new()),
+            drawing_orders: true,
+        }),
+        dig_product_id: String::new(),
+        client_dir: String::new(),
+        alternate_shell: String::new(),
+        work_dir: String::new(),
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
+        platform: MajorPlatformType::UNIX,
+        hardware_id: None,
+        request_data: None,
+        autologon: false,
+        enable_audio_playback: false,
+        enable_audio_capture: false,
+        audio_playback_mode: Some(AudioPlaybackMode::Disabled),
+        performance_flags: ironrdp::pdu::rdp::client_info::PerformanceFlags::empty(),
+        license_cache: None,
+        timezone_info: Default::default(),
+        compression_type: None,
+        enable_server_pointer: false,
+        pointer_software_rendering: false,
+        multitransport_flags: None,
+        support_dyn_vc_gfx_protocol: false,
+        rdp_version: gcc::RdpVersion::V5_PLUS,
+    }
+}
+
+struct Connector(ClientConnector);
+
+impl Connector {
+    fn install(&mut self, secret: &mut Secret) {
+        self.0.config.credentials = Credentials::UsernamePassword {
+            username: std::mem::take(&mut *secret._username),
+            password: std::mem::take(&mut *secret._password),
+        };
+        if !secret._domain.is_empty() {
+            self.0.config.domain = Some(std::mem::take(&mut *secret._domain));
+        }
+    }
+}
+
+impl Drop for Connector {
+    fn drop(&mut self) {
+        if let Credentials::UsernamePassword { username, password } = &mut self.0.config.credentials
+        {
+            username.zeroize();
+            password.zeroize();
+        }
+        self.0.config.domain.zeroize();
+    }
+}
+
+fn with_pinned_secret<T>(
+    leaf: &[u8],
+    pin: &str,
+    secret: &mut Secret,
+    on_match: impl FnOnce(&mut Secret) -> T,
+) -> Result<T, ErrorCode> {
+    if !connect::digest_equal(&connect::sha256_hex(leaf), pin) {
+        secret._username.zeroize();
+        secret._password.zeroize();
+        secret._domain.zeroize();
+        return Err(classify(Failure::Pin));
+    }
+    Ok(on_match(secret))
+}
+
+type Tls = ironrdp_tls::TlsStream<TcpStream>;
+
+// The outer CredSSP/finalization deadline bounds the whole exchange. This wrapper also bounds
+// each individual transport operation while allowing an idle active session to await traffic.
+struct HandshakeStream(TokioStream<Tls>);
+
+impl StreamWrapper for HandshakeStream {
+    type InnerStream = Tls;
+    fn from_inner(stream: Tls) -> Self {
+        Self(TokioStream::from_inner(stream))
+    }
+    fn into_inner(self) -> Tls {
+        self.0.into_inner()
+    }
+    fn get_inner(&self) -> &Tls {
+        self.0.get_inner()
+    }
+    fn get_inner_mut(&mut self) -> &mut Tls {
+        self.0.get_inner_mut()
+    }
+}
+
+impl FramedRead for HandshakeStream {
+    type ReadFut<'a> = Pin<Box<dyn Future<Output = io::Result<usize>> + 'a>>;
+    fn read<'a>(&'a mut self, buf: &'a mut BytesMut) -> Self::ReadFut<'a> {
+        Box::pin(async {
+            timeout(STEP_TIMEOUT, self.0.read(buf))
+                .await
+                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        })
+    }
+}
+
+impl FramedWrite for HandshakeStream {
+    type WriteAllFut<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
+    fn write_all<'a>(&'a mut self, buf: &'a [u8]) -> Self::WriteAllFut<'a> {
+        Box::pin(async {
+            timeout(STEP_TIMEOUT, self.0.write_all(buf))
+                .await
+                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        })
+    }
+}
+
+pub(crate) struct IronRdp;
+
+impl Engine for IronRdp {
+    type Active = Desktop;
+
+    async fn verify(&self, target: &Target) -> Result<(), ErrorCode> {
+        connect::verify_endpoint(&target.host, target.port, &target.pin)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn connect(&self, target: Target, mut secret: Secret) -> Result<Desktop, ErrorCode> {
+        let address: IpAddr = target
+            .host
+            .parse()
+            .map_err(|_| ErrorCode::AddressRequired)?;
+        let tcp = timeout(
+            STEP_TIMEOUT,
+            TcpStream::connect(SocketAddr::new(address, target.port)),
+        )
+        .await
+        .map_err(|_| classify(Failure::Timeout))?
+        .map_err(|_| classify(Failure::Connect))?;
+        let local = tcp.local_addr().map_err(|_| classify(Failure::Connect))?;
+        let mut connector = Connector(
+            ClientConnector::new(config(), local).with_static_channel(
+                DrdynvcClient::new()
+                    .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
+            ),
+        );
+        // No username cookie or other credential can appear in the cleartext X.224 request.
+        let mut framed = TokioFramed::new(tcp);
+        let upgrade = timeout(
+            STEP_TIMEOUT,
+            ironrdp_tokio::connect_begin(&mut framed, &mut connector.0),
+        )
+        .await
+        .map_err(|_| classify(Failure::Timeout))?
+        .map_err(|error| connector_failure(error, true))?;
+        let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = connector.0.state
+        else {
+            return Err(classify(Failure::Protocol));
+        };
+        if !matches!(
+            selected_protocol,
+            SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
+        ) {
+            return Err(classify(Failure::Protocol));
+        }
+        let (tcp, leftover) = framed.into_inner();
+        if !leftover.is_empty() {
+            return Err(classify(Failure::Protocol));
+        }
+
+        let (tls, certificate) =
+            connect::pinned_tls(tcp, &target.host, &target.pin, STEP_TIMEOUT).await?;
+        let leaf = certificate.to_der().map_err(|_| classify(Failure::Pin))?;
+        let key = ironrdp_tls::extract_tls_server_public_key(&certificate)
+            .ok_or_else(|| classify(Failure::Pin))?
+            .to_vec();
+        with_pinned_secret(&leaf, &target.pin, &mut secret, |secret| {
+            connector.install(secret)
+        })?;
+        drop(secret);
+
+        ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector.0);
+        let mut framed = Framed::<HandshakeStream>::new(tls);
+        let result = timeout(
+            FINALIZE_TIMEOUT,
+            finalize(&mut connector, &mut framed, target.host.into(), key),
+        )
+        .await
+        .map_err(|_| classify(Failure::Timeout))??;
+        drop(connector);
+        let (tls, leftover) = framed.into_inner();
+
+        let activation = ConnectionActivationFactory::new(
+            config(),
+            result.io_channel_id,
+            result.user_channel_id,
+        );
+        let mut stage = ActiveStageBuilder {
+            static_channels: result.static_channels,
+            io_channel_id: result.io_channel_id,
+            user_channel_id: result.user_channel_id,
+            message_channel_id: result.message_channel_id,
+            share_id: result.share_id,
+            compression_type: result.compression_type,
+            enable_server_pointer: false,
+            pointer_software_rendering: false,
+        }
+        .build();
+        stage.set_window_support_level(result.window_support_level);
+        stage.set_drawing_orders(
+            result
+                .drawing_orders_color_depth
+                .map(|color_depth| DrawingOrdersConfig { color_depth }),
+        );
+        Ok(Desktop {
+            wire: TokioFramed::new_with_leftover(tls, leftover),
+            stage,
+            activation,
+            reactivation: None,
+            reactivation_deadline: None,
+            image: new_image(result.desktop_size)?,
+            revision: 1,
+        })
+    }
+}
+
+// The pinned convenience finalizer consumes the connector. Drive the same sequence with a
+// borrowed connector so our guard keeps ownership of the credential allocations on cancellation.
+async fn finalize(
+    connector: &mut Connector,
+    framed: &mut Framed<HandshakeStream>,
+    server: ServerName,
+    key: Vec<u8>,
+) -> Result<ConnectionResult, ErrorCode> {
+    let mut buf = WriteBuf::new();
+    let (sequence, request) =
+        CredsspSequence::init_for_connector(&connector.0, server, key, CredsspAuth::Ntlm)
+            .map_err(|error| connector_failure(error, false))?;
+    let sequence = ironrdp_tokio::perform_credssp_with_context(
+        framed,
+        &mut OfflineNtlm,
+        &mut buf,
+        sequence,
+        request,
+    )
+    .await
+    .map_err(|error| connector_failure(error, false))?;
+    connector
+        .0
+        .complete_credssp(sequence)
+        .map_err(|error| connector_failure(error, false))?;
+    // CredSSP has already delegated the credentials. Keep only the identity used by licensing.
+    if let Credentials::UsernamePassword { password, .. } = &mut connector.0.config.credentials {
+        password.zeroize();
+    }
+    loop {
+        if connector.0.should_perform_multitransport() {
+            return Err(classify(Failure::Protocol));
+        }
+        ironrdp_tokio::single_sequence_step(framed, &mut connector.0, &mut buf)
+            .await
+            .map_err(|error| connector_failure(error, false))?;
+        if let Some(outcome) = connector.0.state.take_outcome() {
+            return outcome
+                .into_connected()
+                .map_err(|error| connector_failure(error, false));
+        }
+    }
+}
+
+fn new_image(size: DesktopSize) -> Result<DecodedImage, ErrorCode> {
+    if !(1..=3840).contains(&size.width) || !(1..=2160).contains(&size.height) {
+        return Err(classify(Failure::Protocol));
+    }
+    Ok(DecodedImage::new(
+        PixelFormat::RgbA32,
+        size.width,
+        size.height,
+    ))
+}
+
+pub(crate) struct Desktop {
+    wire: TokioFramed<Tls>,
+    stage: ActiveStage,
+    activation: ConnectionActivationFactory,
+    reactivation: Option<ConnectionActivationSequence>,
+    reactivation_deadline: Option<tokio::time::Instant>,
+    image: DecodedImage,
+    revision: u64,
+}
+
+pub(crate) enum Packet {
+    Active(pdu::Action, BytesMut),
+    Reactivation(Bytes),
+}
+
+impl Desktop {
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), ErrorCode> {
+        timeout(STEP_TIMEOUT, self.wire.write_all(bytes))
+            .await
+            .map_err(|_| classify(Failure::Timeout))?
+            .map_err(|_| classify(Failure::Connect))
+    }
+
+    async fn reactivate(&mut self, pdu: Bytes) -> Result<(), ErrorCode> {
+        let Some(sequence) = &mut self.reactivation else {
+            return Err(classify(Failure::Protocol));
+        };
+        let mut buf = WriteBuf::new();
+        let written = sequence
+            .step(&pdu, self.wire.last_read_at(), &mut buf)
+            .map_err(|error| connector_failure(error, false))?;
+        match sequence.connection_activation_state() {
+            ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                static_channel_chunk_size,
+                window_support_level,
+                drawing_orders_color_depth,
+                ..
+            } => {
+                if !self.stage.reactivate(
+                    sequence.io_channel_id(),
+                    sequence.user_channel_id(),
+                    share_id,
+                    false,
+                    false,
+                    static_channel_chunk_size,
+                ) {
+                    return Err(classify(Failure::Protocol));
+                }
+                self.stage.set_window_support_level(window_support_level);
+                self.stage.set_drawing_orders(
+                    drawing_orders_color_depth
+                        .map(|color_depth| DrawingOrdersConfig { color_depth }),
+                );
+                if (self.image.width(), self.image.height())
+                    != (desktop_size.width, desktop_size.height)
+                {
+                    self.image = new_image(desktop_size)?;
+                }
+                bump_revision(&mut self.revision)?;
+                self.reactivation = None;
+                self.reactivation_deadline = None;
+            }
+            ConnectionActivationState::Redirected { .. } => {
+                return Err(classify(Failure::ServerEnd));
+            }
+            _ => self.reactivation_deadline = Some(tokio::time::Instant::now() + STEP_TIMEOUT),
+        }
+        if written.size().is_some() {
+            self.write(buf.filled()).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Session for Desktop {
+    type Packet = Packet;
+
+    async fn read(&mut self) -> Result<Packet, ErrorCode> {
+        if let Some(sequence) = &self.reactivation {
+            let hint = sequence
+                .next_pdu_hint()
+                .ok_or_else(|| classify(Failure::Protocol))?;
+            let read = self.wire.read_by_hint(hint);
+            let bytes = tokio::time::timeout_at(
+                self.reactivation_deadline
+                    .ok_or_else(|| classify(Failure::Protocol))?,
+                read,
+            )
+            .await
+            .map_err(|_| classify(Failure::Timeout))?
+            .map_err(active_read_failure)?;
+            return Ok(Packet::Reactivation(bytes));
+        }
+        self.wire
+            .read_pdu()
+            .await
+            .map(|(action, bytes)| Packet::Active(action, bytes))
+            .map_err(active_read_failure)
+    }
+
+    async fn process(&mut self, packet: Packet) -> Result<(), ErrorCode> {
+        let (action, bytes) = match packet {
+            Packet::Reactivation(bytes) => return self.reactivate(bytes).await,
+            Packet::Active(action, bytes) => (action, bytes),
+        };
+        let outputs = self
+            .stage
+            .process(&mut self.image, action, &bytes, self.wire.last_read_at())
+            .map_err(|_| classify(Failure::Protocol))?;
+        for output in outputs {
+            match output {
+                ActiveStageOutput::ResponseFrame(bytes) => self.write(&bytes).await?,
+                ActiveStageOutput::GraphicsUpdate(_) => bump_revision(&mut self.revision)?,
+                ActiveStageOutput::DeactivateAll => {
+                    self.reactivation = Some(self.activation.create());
+                    self.reactivation_deadline = Some(tokio::time::Instant::now() + STEP_TIMEOUT);
+                }
+                ActiveStageOutput::Terminate(_) | ActiveStageOutput::ServerRedirection(_) => {
+                    return Err(classify(Failure::ServerEnd));
+                }
+                _ => {}
+            }
+        }
+        // Pointer updates and transient damage rectangles are not retained.
+        self.stage.take_damage_regions();
+        Ok(())
+    }
+
+    fn frame(&self) -> Option<Frame<'_>> {
+        Some(Frame {
+            width: self.image.width(),
+            height: self.image.height(),
+            revision: self.revision,
+            pixels: self.image.data(),
+        })
+    }
+
+    async fn close(&mut self) {
+        let _ = timeout(SHUTDOWN_TIMEOUT, async {
+            if let Ok(outputs) = self.stage.graceful_shutdown() {
+                for output in outputs {
+                    if let ActiveStageOutput::ResponseFrame(bytes) = output {
+                        let _ = self.wire.write_all(&bytes).await;
+                    }
+                }
+            }
+            let (tls, _) = self.wire.get_inner_mut();
+            let _ = tls.shutdown().await;
+        })
+        .await;
+    }
+}
+
+fn active_read_failure(error: io::Error) -> ErrorCode {
+    if error
+        .get_ref()
+        .is_some_and(|source| source.is::<pdu::PduError>())
+    {
+        return classify(Failure::Protocol);
+    }
+    classify(match error.kind() {
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted => Failure::ServerEnd,
+        io::ErrorKind::InvalidData => Failure::Protocol,
+        _ => Failure::Connect,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_bearing_connector_guard_has_no_formatter() {
+        crate::tests::assert_no_formatter!(Connector, std::fmt::Debug);
+        crate::tests::assert_no_formatter!(Connector, std::fmt::Display);
+    }
+
+    #[test]
+    fn pin_mismatch_never_calls_the_credential_sink_and_wipes_the_secret() {
+        let mut secret = Secret::parse(
+            br#"{"username":"user-marker","password":"password-marker","domain":"domain-marker"}"#,
+        )
+        .unwrap();
+        struct FakeTransport {
+            leaf: &'static [u8],
+            sent: Vec<u8>,
+        }
+        let mut peer = FakeTransport {
+            leaf: b"presented leaf",
+            sent: Vec::new(),
+        };
+        let result = with_pinned_secret(
+            peer.leaf,
+            &connect::sha256_hex(b"expected leaf"),
+            &mut secret,
+            |_| peer.sent.extend_from_slice(b"CredSSP"),
+        );
+        assert_eq!(result, Err(ErrorCode::CertificateMismatch));
+        assert!(peer.sent.is_empty());
+        assert!(
+            secret._username.is_empty() && secret._password.is_empty() && secret._domain.is_empty()
+        );
+
+        let mut secret = Secret::parse(br#"{"username":"u","password":"p","domain":"d"}"#).unwrap();
+        with_pinned_secret(
+            peer.leaf,
+            &connect::sha256_hex(peer.leaf),
+            &mut secret,
+            |_| {
+                peer.sent.extend_from_slice(b"CredSSP");
+            },
+        )
+        .unwrap();
+        assert_eq!(peer.sent, b"CredSSP");
+    }
+
+    #[test]
+    fn failure_codes_depend_only_on_typed_discriminators() {
+        use Failure::*;
+        for (input, expected) in [
+            (Connect, ErrorCode::ConnectFailed),
+            (Timeout, ErrorCode::ConnectTimeout),
+            (Protocol, ErrorCode::ProtocolRejected),
+            (Pin, ErrorCode::CertificateMismatch),
+            (Credssp(None), ErrorCode::AuthFailed),
+            (
+                Credssp(Some(NStatusCode::NO_SUCH_USER)),
+                ErrorCode::AuthFailed,
+            ),
+            (
+                Credssp(Some(NStatusCode::WRONG_PASSWORD)),
+                ErrorCode::AuthFailed,
+            ),
+            (RemoteDesktopDenied, ErrorCode::AccountRestricted),
+            (Credssp(Some(TOO_MANY_SESSIONS)), ErrorCode::SessionLimit),
+            (ServerEnd, ErrorCode::DisconnectedByServer),
+            (Cancelled, ErrorCode::Cancelled),
+        ] {
+            assert_eq!(classify(input), expected);
+        }
+        for status in [
+            NStatusCode::ACCOUNT_DISABLED,
+            NStatusCode::ACCOUNT_LOCKED_OUT,
+            NStatusCode::PASSWORD_EXPIRED,
+            NStatusCode::INVALID_LOGON_HOURS,
+            NStatusCode::INVALID_WORKSTATION,
+            NStatusCode::LOGON_TYPE_NOT_GRANTED,
+            ACCOUNT_EXPIRED,
+        ] {
+            assert_eq!(
+                classify(Credssp(Some(status))),
+                ErrorCode::AccountRestricted
+            );
+        }
+
+        let denied = ConnectorError::new("private marker", ConnectorErrorKind::AccessDenied);
+        assert_eq!(
+            connector_failure(denied, false),
+            ErrorCode::AccountRestricted
+        );
+        let generic = ConnectorError::new(
+            "private marker",
+            ConnectorErrorKind::Reason("server text".into()),
+        );
+        assert_eq!(connector_failure(generic, false), ErrorCode::ConnectFailed);
+        let timed_out = ConnectorError::new("step", ConnectorErrorKind::Custom)
+            .with_source(io::Error::from(io::ErrorKind::TimedOut));
+        assert_eq!(
+            connector_failure(timed_out, false),
+            ErrorCode::ConnectTimeout
+        );
+    }
+}

@@ -5,13 +5,18 @@ edition = "2024"
 rust-version = "1.94.1"
 publish = false
 
+[profile.release]
+panic = "abort"
+
 [dependencies]
-ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["core", "pdu"] }
+libc = "=0.2.191"
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "svc", "dvc", "displaycontrol"] }
+ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false }
 ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "8858824361c57f75bb7a59bf5854a7cf1e0a6f0c", default-features = false, features = ["rustls-ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10.9"
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "io-util"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "io-util", "sync"] }
 x509-cert = { version = "0.3.1", default-features = false, features = ["std"] }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 

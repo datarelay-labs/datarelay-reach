@@ -6,12 +6,12 @@ Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANC
 
 | Case | Required witness |
 |---|---|
-| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. The C38 marker test checks that credential markers stay out of snapshots, events, errors and worker output, and that sent buffers are zero-filled. |
+| NR-T01 | Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. The C38 marker test checks that credential markers stay out of snapshots, events, errors and worker output, and that sent buffers are zero-filled. C39 witnesses reject a changed leaf before the credential sink, wipe the rejected worker-owned secret, check fixed NTLM failure codes and verify startup dump protection and panic redaction. Dependency-owned heap copies can persist until worker exit. Wiping those copies requires an upstream change or patch. |
 | NR-T02 | Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. |
 | NR-T03 | Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. |
 | NR-T04 | True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. |
 | NR-T05 | Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. |
-| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. |
+| NR-T06 | Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. Capture witnesses check the revision against the corresponding raw pixels and reject an oversized frame. |
 | NR-T07 | Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. |
 | NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. |
 

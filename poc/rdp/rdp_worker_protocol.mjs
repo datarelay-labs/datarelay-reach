@@ -33,6 +33,7 @@ function isHost(value) {
 }
 
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+export const isFrameRevision = value => integerIn(value, 1, 2 ** 53);
 
 function isKey(value) {
   return typeof value === "string" &&
@@ -111,7 +112,7 @@ export function validateControl(value) {
       valid = exact("format") && value.format === "png";
       break;
     case "frame":
-      valid = exact("width", "height", "format", "capturedAt", "bytes") &&
+      valid = exact("width", "height", "format", "capturedAt", "bytes", "revision") && isFrameRevision(value.revision) &&
         integerIn(value.width, 1, MAX_WIDTH) && integerIn(value.height, 1, MAX_HEIGHT) &&
         (value.format === "rgba" || value.format === "bgra") && isCapturedAt(value.capturedAt) &&
         value.bytes === value.width * value.height * 4;

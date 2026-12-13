@@ -6,7 +6,6 @@ use ironrdp::pdu::nego::{ConnectionConfirm, ConnectionRequest, RequestFlags, Sec
 use ironrdp::pdu::x224::X224;
 use sha2::{Digest, Sha256};
 use std::{
-    io,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -36,13 +35,18 @@ pub enum Failure {
     CertificateMismatch,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Constant-time comparison of two lowercase hex digests of equal length.
-fn digest_equal(left: &str, right: &str) -> bool {
-    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+pub(crate) fn digest_equal(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 /// Ask for TLS-based security only. Standard RDP security (no TLS) is never requested, so it cannot be negotiated.
@@ -84,7 +88,11 @@ async fn read_confirm(stream: &mut TcpStream) -> Result<Vec<u8>, Failure> {
 
 /// Connect, negotiate and verify the pinned certificate. The TLS stream is dropped afterwards: with no credential
 /// channel yet, the caller can only learn that the endpoint is the pinned one.
-pub async fn verify_endpoint(host: &str, port: u16, certificate_sha256: &str) -> Result<(), Failure> {
+pub async fn verify_endpoint(
+    host: &str,
+    port: u16,
+    certificate_sha256: &str,
+) -> Result<(), Failure> {
     verify_endpoint_with_timeout(host, port, certificate_sha256, STEP_TIMEOUT).await
 }
 
@@ -95,44 +103,76 @@ async fn verify_endpoint_with_timeout(
     step_timeout: Duration,
 ) -> Result<(), Failure> {
     let address: IpAddr = host.parse().map_err(|_| Failure::AddressRequired)?;
-    let mut stream = match timeout(step_timeout, TcpStream::connect(SocketAddr::new(address, port))).await {
+    let mut stream = match timeout(
+        step_timeout,
+        TcpStream::connect(SocketAddr::new(address, port)),
+    )
+    .await
+    {
         Err(_) => return Err(Failure::ConnectTimeout),
         Ok(Err(_)) => return Err(Failure::ConnectFailed),
         Ok(Ok(stream)) => stream,
     };
     let negotiation = async {
-        stream.write_all(&connection_request()).await.map_err(|_| Failure::ProtocolRejected)?;
+        stream
+            .write_all(&connection_request())
+            .await
+            .map_err(|_| Failure::ProtocolRejected)?;
         accept_confirm(&read_confirm(&mut stream).await?)
     };
-    timeout(step_timeout, negotiation).await.map_err(|_| Failure::ConnectTimeout)??;
+    timeout(step_timeout, negotiation)
+        .await
+        .map_err(|_| Failure::ConnectTimeout)??;
 
+    pinned_tls(
+        stream,
+        &address.to_string(),
+        certificate_sha256,
+        step_timeout,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn pinned_tls(
+    stream: TcpStream,
+    server_name: &str,
+    certificate_sha256: &str,
+    step_timeout: Duration,
+) -> Result<(ironrdp_tls::TlsStream<TcpStream>, x509_cert::Certificate), Failure> {
     // Strict validation runs first. The callback is only reached when the platform trust store rejects the chain
     // (the usual self-signed RDP certificate) and accepts nothing but the pinned leaf. The pin is checked again
     // after the handshake, because a chain that the trust store accepts never reaches the callback.
     let pin = certificate_sha256.to_owned();
     let callback: ironrdp_tls::CertificateValidationCallback =
         Arc::new(move |leaf: &[u8], _: &str, _: &str| digest_equal(&sha256_hex(leaf), &pin));
-    let server_name = address.to_string();
-    let handshake = ironrdp_tls::upgrade_with_certificate_validation_callback(stream, &server_name, callback);
-    let (_tls, certificate) = match timeout(step_timeout, handshake).await {
+    let handshake =
+        ironrdp_tls::upgrade_with_certificate_validation_callback(stream, server_name, callback);
+    let (tls, certificate) = match timeout(step_timeout, handshake).await {
         Err(_) => return Err(Failure::ConnectTimeout),
         Ok(Err(_)) => return Err(Failure::CertificateMismatch),
         Ok(Ok(result)) => result,
     };
-    let leaf = certificate.to_der().map_err(|_| Failure::CertificateMismatch)?;
+    let leaf = certificate
+        .to_der()
+        .map_err(|_| Failure::CertificateMismatch)?;
     if !digest_equal(&sha256_hex(&leaf), certificate_sha256) {
         return Err(Failure::CertificateMismatch);
     }
-    Ok(())
+    Ok((tls, certificate))
 }
 
-/// Run one pre-authentication attempt on a private single-thread runtime, so the blocking control loop stays simple.
-pub fn verify_endpoint_blocking(host: &str, port: u16, certificate_sha256: &str) -> Result<(), Failure> {
+#[cfg(test)]
+pub fn verify_endpoint_blocking(
+    host: &str,
+    port: u16,
+    certificate_sha256: &str,
+) -> Result<(), Failure> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|_: io::Error| Failure::ConnectFailed)?;
+        .map_err(|_| Failure::ConnectFailed)?;
     runtime.block_on(verify_endpoint(host, port, certificate_sha256))
 }
 
