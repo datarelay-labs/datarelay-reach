@@ -288,7 +288,7 @@ const viewportCandidates='a[href], area[href], button, input:not([type=hidden]),
 function denseViewportProjection(root,args){
  // Page.evaluateHandle supplies just the argument object. A locator can also
  // supply its document root as the first argument.
- const {selector,credentials,scanLimit,targetLimit,budgetMs,prior,mixed,valueLimit}=args??root;
+ const {selector,credentials,scanLimit,targetLimit,budgetMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
  const documentRoot=args?root:document.documentElement;
  const until=performance.now()+budgetMs;
  const walker=document.createTreeWalker(document.body??documentRoot,NodeFilter.SHOW_ELEMENT);
@@ -398,9 +398,45 @@ function denseViewportProjection(root,args){
    }
    return text;
  }
+ // A pointer-cursor div or span without a role is a clickable generic: the AX snapshot reports it as `generic` with no name, its
+ // text is read from the DOM text nodes outside form controls (readProjection), its identity is fastElementIdentity's. Anything
+ // with a role or a name source the page does not model (aria-label, title) goes through the AX path.
+ function genericTarget(element,rect,tag){
+   if(!["div","span"].includes(tag)||element.hasAttribute("aria-label")||element.hasAttribute("title"))return {fallback:"role"};
+   const box={x:Math.round(rect.x),y:Math.round(rect.y),width:Math.round(rect.width),height:Math.round(rect.height)};
+   if(!box.width||!box.height||getComputedStyle(element).pointerEvents==="none")return {fallback:"unreferenced_geometry"};
+   for(let node=element;node;node=node.parentElement){
+     if(node.shadowRoot||node.assignedSlot||node.matches(credentials+', [hidden], [inert], [aria-hidden], [contenteditable]'))
+       return {fallback:"ancestry"};
+   }
+   // The AX snapshot drops a generic wrapper that only holds one element (its child becomes the node), so a wrapper without
+   // text of its own is left to the AX path.
+   if(element.childElementCount&&![...element.childNodes].some(child=>child.nodeType===Node.TEXT_NODE&&child.nodeValue.trim()))
+     return {fallback:"wrapper"};
+   const skip=credentials+", input, textarea, select, [contenteditable], [role=textbox], [hidden], [aria-hidden=true], script, style";
+   const walker=document.createTreeWalker(element,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT,{
+     acceptNode:node=>node.nodeType===Node.ELEMENT_NODE&&node.matches(skip)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT
+   });
+   let text="",truncated=false,visited=0;
+   for(let node=walker.nextNode();node;node=walker.nextNode()){
+     if(++visited>detailLimit){truncated=true;break;}
+     let nesting=0;
+     for(let parent=node.parentNode;parent!==element;parent=parent.parentNode){
+       if(++nesting>=detailDepth){truncated=true;break;}
+     }
+     if(node.nodeType===Node.TEXT_NODE&&text.length<detailLimit)text+=" "+node.nodeValue.slice(0,detailLimit-text.length);
+   }
+   const identity={tag,attributes:["role","aria-label","aria-labelledby","title","tabindex","contenteditable","type","href"]
+     .map(name=>name==="href"?element.hasAttribute(name):element.getAttribute(name)),
+     landmarkContext:element.closest("article, aside, main, nav, section, [role=article], [role=complementary], [role=main], [role=navigation], [role=region]")!==null,
+     cursor:getComputedStyle(element).cursor};
+   return {node:{role:"generic",cursor:"pointer",box},field:null,identity,
+     detail:{text:text.replace(/\s+/gu," ").trim(),truncated,safeName:true}};
+ }
  function project(element,rect){
    if(hasReferences(element))return {fallback:"aria_reference"};
    const tag=element.localName;
+   if(!element.matches(selector))return genericTarget(element,rect,tag);
    const explicit=element.getAttribute("role");
    const nativeRoles={button:"button",textarea:"textbox",select:element.multiple||element.size>1?"listbox":"combobox"};
    const inputRoles={text:"textbox",email:"textbox",tel:"textbox",url:"textbox",search:"searchbox",
@@ -493,8 +529,8 @@ function denseViewportProjection(root,args){
  const rows=[],elements=[];
  const guardDependencies=mixed||document.querySelector(credentials)!==null;
  for(const {node,box,selector} of [...disclosed,...candidates].slice(0,targetLimit)){
-   if(guardDependencies&&credentialDependency(node))continue;
-   const projected=project(node,box);
+   // The AX path decides what a control that depends on a credential subtree may show; the page read never does.
+   const projected=guardDependencies&&credentialDependency(node)?{fallback:"credential_dependency"}:project(node,box);
    rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
    elements.push(node);
  }
@@ -1281,7 +1317,8 @@ export function createSemanticObserver(page,fileTransfer=false,
        [{key,element:selected.pinned}]:[]);
      const viewport=await readDenseViewport(page,{
        selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
-       budgetMs:Math.min(250,remaining()),mixed:!!top.count,valueLimit:controlValueOptions.limit,prior
+       budgetMs:Math.min(250,remaining()),mixed:!!top.count,valueLimit:controlValueOptions.limit,
+       detailLimit:caps.visited,detailDepth:caps.depth,prior
      },remaining());
      if(!viewport){
        snapshotMs=Math.ceil(performance.now()-started);

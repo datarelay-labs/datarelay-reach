@@ -135,3 +135,50 @@ test("dense deltas reuse refs only for the same pinned element",{timeout:120000}
      assert.equal((await ui.inspect_ref({revision:update.revision,ref})).status,"OK");
  });
 });
+
+// A2-2: a pointer-cursor element without a role (a div or span a script wired) is a clickable generic. Its text comes from the
+// DOM text nodes outside form controls and its identity from the same facts the AX path reads, so it needs no snapshot.
+test("dense pointer targets without a role are projected in page and equal the AX path",{timeout:120000},async t=>{
+ await fixture(denseObservationHtml({filler:6000}),async(page,ui)=>{
+   const rows=await assertDenseParity(t,page,ui);
+   const generic=rows.filter(row=>row.node?.role==="generic"||row.fallback==="role");
+   assert.equal(generic.length,11,"toolbar and row actions of the fixture");
+   assert.deepEqual(rows.filter(row=>row.needs_ax).map(row=>row.fallback),[],"no control of the fixture needs a snapshot");
+ });
+});
+
+test("dense pointer targets keep nesting, empty text and attribute rules identical to the AX path",{timeout:120000},async t=>{
+ await fixture(padded(`
+   <div id="toolbar" style="cursor:pointer;display:inline-block">Refresh <span>data</span></div>
+   <div id="outer" style="cursor:pointer;display:block"><div id="inner">Inner text</div><input aria-label="Nested field" value="nested"></div>
+   <span id="empty" style="cursor:pointer;display:inline-block;width:20px;height:20px"></span>
+   <div id="labelled" aria-label="Author label" style="cursor:pointer">Labelled</div>
+   <div id="titled" title="Title" style="cursor:pointer">Titled</div>
+   <div id="hiddenText" style="cursor:pointer">Shown <span hidden>Hidden</span><script>1</script></div>
+   <li id="listitem" style="cursor:pointer">Item</li>
+ `),async(page,ui)=>{
+   const rows=await assertDenseParity(t,page,ui);
+   const byId=await page.evaluate(selectors=>Object.fromEntries(selectors.map(selector=>[document.querySelector(selector).id,selector])),rows.map(row=>row.selector));
+   const row=id=>rows.find(entry=>entry.selector===byId[id]);
+   for(const id of ["toolbar","hiddenText"])assert.equal(row(id)?.needs_ax,false,id);
+   for(const id of ["labelled","titled","listitem"])assert.equal(row(id)?.needs_ax,true,id+" has a role or a name source the page read does not model");
+   assert.equal(row("outer")?.needs_ax,true,"a wrapper with no text of its own may collapse into its child in the AX tree, so the AX path decides");
+   assert.equal(row("inner"),undefined,"only the outermost pointer target is a candidate");
+ });
+});
+
+test("dense candidates that depend on a credential subtree stay candidates and go through the AX path",{timeout:120000},async t=>{
+ await fixture(padded(`
+   <input id="password" type="password" value="PasswordCanary823">
+   <div id="holder" style="cursor:pointer;display:inline-block">Wraps <input id="inside" type="password" value="InsideCanary114"></div>
+   <button id="plain">Plain</button>
+   <button>Outside one</button><button>Outside two</button><button>Outside three</button>
+   <button>Outside four</button><button>Outside five</button><button>Outside six</button>
+ `),async(page,ui)=>{
+   await assertDenseParity(t,page,ui);
+   const observed=await ui.observe({view:"interactive"});
+   assert.equal(observed.status,"OK");
+   assert.doesNotMatch(JSON.stringify(observed.data.items),/PasswordCanary823|InsideCanary114/u);
+   assert.ok(observed.data.items.some(item=>item.name==="Plain"));
+ });
+});

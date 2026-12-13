@@ -13,7 +13,11 @@ import {denseOrigin,denseObservationHtml} from "./observe_fixture_page.mjs";
 // the control is dropped). These tests keep that boundary visible: one snapshot at a time, every control found, references usable.
 const nested=Array.from({length:6},(_,index)=>
  `<div role="group" tabindex="0" aria-label="Group ${index}" style="margin:4px"><button type="button">Inner button ${index}</button><a href="/inner/${index}">Inner link ${index}</a></div>`).join("");
-const page=()=>denseObservationHtml({filler:700,natives:60}).replace("<span></span>",nested+"<span></span>");
+// Three buttons named through aria-labelledby: the page read does not model that name source, so each goes down the serial AX path
+// (one snapshot, one handle found by reference) and is the witness that the fallback still resolves its control correctly.
+const labelled=Array.from({length:3},(_,index)=>
+ `<span id="ext${index}">External name ${index}</span><button type="button" aria-labelledby="ext${index}" style="margin:4px">Visible ${index}</button>`).join("");
+const page=()=>denseObservationHtml({filler:700,natives:60}).replace("<span></span>",nested+labelled+"<span></span>");
 
 async function withPage(body){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
@@ -61,7 +65,7 @@ test("D3 the dense projection takes one control snapshot at a time",{timeout:120
    assert.equal(pages[0].reason,"viewport_scope","the fixture must take the dense path");
    // Six role=group wrappers and eleven generic pointer targets require AX.
    // The 60 native controls and twelve nested buttons/links are projected in page.
-   assert.equal(watch.seen.calls,17,"only fallback rows take control snapshots");
+   assert.equal(watch.seen.calls,9,"only the six role=group wrappers and the three aria-labelledby buttons (which the page read does not model) take control snapshots; pointer targets and native controls are read in page");
    assert.equal(watch.seen.most,1,"a snapshot that overlaps another one takes its references away");
   }finally{watch.stop();}
  });
@@ -112,7 +116,8 @@ test("D3 a control's handle is found by its reference and checked against its se
    for(const prefix of ["Inner button ","Inner link "])
     for(let index=0;index<6;index++)assert.equal(names.filter(name=>name===prefix+index).length,1,prefix+index);
    assert.equal(intersections,0,"selector intersections: "+intersections);
-   assert.ok(referenceResolutions>=11,"fallback handles are resolved by reference");
+   assert.ok(referenceResolutions>=3,"fallback handles are resolved by reference: "+referenceResolutions);
+   for(let index=0;index<3;index++)assert.equal(names.filter(name=>name==="External name "+index).length,1,"External name "+index);
   }finally{prototype.and=original;prototype.elementHandle=originalHandle;}
  });
 });
