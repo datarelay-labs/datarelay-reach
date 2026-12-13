@@ -8,7 +8,7 @@ import {createTokenRateGuard} from "./token_rate_guard.mjs";
 import {createEnrollmentProvider} from "./enrollment_provider.mjs";
 import {openBrowserHttp} from "./browser_http.mjs";
 import {bindingReadiness,waitBindingReady} from "./native_login_ready.mjs";
-import {createBrowserWorkspace,memberConnectionProfile} from "./browser_workspace.mjs";
+import {createBrowserWorkspace,forgetParkedSites,memberConnectionProfile} from "./browser_workspace.mjs";
 import {createBrowserConsent} from "./browser_consent.mjs";
 export async function openBrowserGateway({resource,createProductMcpServer,redirects=[],clientMetadata={},consentResumeTtlMs=600000,approve,createNativeBinding,prepareNativeBinding=null,createExecutionBackend=null,port=0,maxSessions=1,maxConnectionsPerMember=3,consentRouter=null,nativeLoginRouter=null,siteConsentRouter=null,registry=null,sessionPersistence=null,prepareRegistered=null,preparePublic=null,revokeSessionState=member=>sessionPersistence?.store.removeMember(member),attachWorkingSites=null,browserConsent=false,consentIdentify=null,consentSignInPath=null,consentLoginLink=null,adoptionKey=null,approvedProfileKey=null,matchSiteProfile=null,enrollmentClock=Date.now,onDiagnostic=null,approvalTimeoutMs=60000,validationTimeoutMs=15000,cleanupTimeoutMs=5000,closeDrainMs=20000,readTimeoutMs=30000,browserOperationTimeoutMs,auditCapacity=256,nativeLoginWaitMs=0,nativeLoginPollMs=500,maxSitesPerConnection=3,maxActiveSitesPerConnection=maxSitesPerConnection,maxActiveSitesPerService=20,maxAdditionalSites=maxSessions*(maxActiveSitesPerConnection-1),siteRequestTtlMs=600000,grantStore=null,memberFingerprint=null}){
  if(!Number.isSafeInteger(maxConnectionsPerMember)||maxConnectionsPerMember<1||maxConnectionsPerMember>20)throw Error("Invalid member connection capacity");
@@ -342,6 +342,7 @@ export async function openBrowserGateway({resource,createProductMcpServer,redire
        finally{await disposeNative(owner,"closed_revoked");}
      }));
      if(sessionPersistence)await revokeSessionState(member);
+     forgetParkedSites(siteOwners,member);
      return owners.length;
    });
    revokingMembers.set(member,cleanup);

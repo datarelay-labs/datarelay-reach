@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
-import {createBrowserWorkspace} from "./browser_workspace.mjs";
+import {createBrowserWorkspace,forgetParkedSites} from "./browser_workspace.mjs";
 import {createBrowserMcpServer,openSessionPersistence} from "./browser_mcp_server.mjs";
 import {createMemberChannel} from "./member_channel.mjs";
 
@@ -1125,4 +1125,87 @@ test("C30 a redirect loop or an unknown failure during restore still falls back 
  assert.ok(loop.login_url,"a redirect loop may come from the saved state, so the person can sign in again");
  const ended=await workspace.registered.activate(f.second.site_id);
  assert.equal(ended.status,"AUTH_REQUIRED");
+});
+
+// C31 (N-12, Issue #2 P0-01): a site closed to make room keeps its saved sign-in, but the caller and site_list said nothing about it
+// (auth_state "none", as if never signed in). The caller that caused the closure now hears which of its sites closed and that the
+// sign-in is kept; site_list shows the same until the site opens again, which restores it without a person.
+test("C31 a site closed for capacity is named to the caller and listed as kept until it opens again",async t=>{
+ const f=await setup(t);
+ const workspace=f.build({capacity:1,siteCapacity:{limit:20,usage:0},prepareRegistered:async({onRestoreResult,onViewer})=>{
+   await onRestoreResult({outcome:"RESTORED"});
+   onViewer("https://gateway.example.test/native-login/fixture/");
+   return fake("ai");
+ }});
+ t.after(()=>workspace.close());
+ assert.equal(await (await begin(f,workspace,f.first,fake())).handBack(),true);
+ const second=await workspace.registered.activate(f.second.site_id);
+ assert.equal(second.auth_state,"login_required");
+ assert.deepEqual(second.closed_to_make_room,[{site_id:f.first.site_id,alias:workspace.registered.status(f.first.site_id).alias,saved_sign_in:true}]);
+ const listed=workspace.registered.status(f.first.site_id);
+ assert.equal(listed.auth_state,"none","no live session, so not ready");
+ assert.equal(listed.saved_sign_in,true);
+ assert.equal(listed.closed_reason,"capacity");
+ assert.equal(JSON.stringify(second).includes(secret),false);
+ await workspace.registered.close(f.second.site_id,"closed_logout");
+ const again=await workspace.registered.activate(f.first.site_id);
+ assert.equal(again.auth_state,"ready","the kept sign-in restores without a person");
+ assert.equal(again.saved_sign_in,undefined);
+ assert.equal(again.closed_reason,undefined);
+ assert.equal(again.closed_to_make_room,undefined,"nothing else was closed");
+});
+
+test("C31 a site whose saved sign-in was removed is no longer listed as kept",async t=>{
+ const f=await setup(t);
+ const workspace=f.build({capacity:1,siteCapacity:{limit:20,usage:0}});
+ t.after(()=>workspace.close());
+ assert.equal(await (await begin(f,workspace,f.first,fake())).handBack(),true);
+ await workspace.registered.activate(f.second.site_id);
+ assert.equal(workspace.registered.status(f.first.site_id).saved_sign_in,true);
+ await workspace.registered.close(f.second.site_id,"closed_logout");
+ assert.equal((await workspace.registered.activate(f.first.site_id,"redo")).auth_state,"login_required");
+ assert.equal(workspace.registered.status(f.first.site_id).saved_sign_in,undefined);
+ assert.equal(await workspace.registered.close(f.first.site_id,"closed_by_request"),true);
+ assert.equal(workspace.registered.status(f.first.site_id).session_state,"none");
+ assert.equal(workspace.registered.status(f.first.site_id).saved_sign_in,undefined,"the redo removed the saved sign-in, so nothing is kept");
+});
+
+test("C31 every connection of the member sees a kept sign-in; another member's closed site is never named; revocation forgets it",async t=>{
+ const f=await setup(t);
+ const siteOwners=new Map(),siteCapacity={limit:2,usage:0};
+ const third=(await f.registry.add(member,[{origin,kind:"dp",account:"c"}])).sites[0];
+ const shared={siteOwners,siteCapacity,capacity:2};
+ const a=f.build(shared);
+ const aPeer=f.build({...shared,owner:"second-connection"});
+ const b=f.build({...shared,owner:"bob-connection",member:"bob"});
+ t.after(async()=>{await Promise.all([a.close(),aPeer.close(),b.close()]);});
+ assert.equal(await (await begin(f,a,f.first,fake())).handBack(),true);
+ assert.equal(await (await begin(f,aPeer,f.second,fake(),"second-connection")).handBack(),true);
+ const opened=await aPeer.registered.activate(third.site_id);
+ assert.deepEqual(opened.closed_to_make_room?.map(entry=>[entry.site_id,entry.saved_sign_in]),[[f.first.site_id,true]],
+   "the other connection's site of the same member was closed, and its sign-in was saved");
+ for(const view of [a,aPeer]){
+   assert.equal(view.registered.status(f.first.site_id).saved_sign_in,true);
+   assert.equal(view.registered.status(f.first.site_id).closed_reason,"capacity");
+ }
+ const foreign=await b.registered.activate(f.other.site_id);
+ assert.equal(foreign.closed_to_make_room,undefined,"bob's call closed alice's site, which is never named to bob");
+ assert.equal(JSON.stringify(b.registered.list()).includes(f.second.site_id),false);
+ assert.equal(b.registered.list().some(site=>site.saved_sign_in),false);
+ assert.equal(aPeer.registered.status(f.second.site_id).saved_sign_in,true,"alice still sees her own site as kept");
+ forgetParkedSites(siteOwners,member);
+ assert.equal(a.registered.status(f.first.site_id).saved_sign_in,undefined);
+ assert.equal(aPeer.registered.status(f.second.site_id).saved_sign_in,undefined);
+});
+
+test("C31 a logout of a closed, kept site removes its saved sign-in and the kept mark",async t=>{
+ const f=await setup(t);
+ const workspace=f.build({capacity:1,siteCapacity:{limit:20,usage:0}});
+ t.after(()=>workspace.close());
+ assert.equal(await (await begin(f,workspace,f.first,fake())).handBack(),true);
+ await workspace.registered.activate(f.second.site_id);
+ assert.equal(workspace.registered.status(f.first.site_id).saved_sign_in,true);
+ assert.equal(await workspace.registered.close(f.first.site_id,"closed_logout"),true);
+ assert.equal(await f.store.exists(key(f.first)),false);
+ assert.equal(workspace.registered.status(f.first.site_id).saved_sign_in,undefined);
 });
