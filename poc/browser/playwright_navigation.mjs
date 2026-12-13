@@ -1,7 +1,7 @@
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
-import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
+import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
@@ -160,7 +160,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});

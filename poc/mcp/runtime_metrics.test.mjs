@@ -46,6 +46,22 @@ test("process tree totals include nested children and tolerate a disappearing PI
   assert.ok(!calls.includes("/proc/30/status"));
 });
 
+test("the scan bound is 40 ms by default and a benchmark harness can pass a longer one", () => {
+  // A reader that spends 50 ms on the directory listing: the service's bound truncates the scan, a longer one completes it.
+  const {files} = fakeProc();
+  const slowRead = path => {
+    if (path === "/proc") for (const end = performance.now() + 50; performance.now() < end;);
+    if (!files.has(path)) throw Error("unreadable");
+    return files.get(path);
+  };
+  const bounded = sampleProcessTree(slowRead, 10);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.tree_process_count, 0, "a truncated scan reached none of the tree");
+  const longer = sampleProcessTree(slowRead, 10, {maxScanMs: 5000});
+  assert.equal(longer.truncated, undefined);
+  assert.equal(longer.tree_cpu_ticks, 69);
+});
+
 test("unreadable proc files omit unavailable metrics", () => {
   const {readProc, files} = fakeProc();
   for (const path of ["/proc/self/fd", "/proc/10/smaps_rollup", "/proc/11/fd", "/proc/12/status"])

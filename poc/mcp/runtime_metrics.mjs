@@ -27,11 +27,11 @@ function procStat(raw) {
   return {parent, ticks: user + system, threads, start};
 }
 
-function scanProcessTree(readProc, rootPid, now, started) {
+function scanProcessTree(readProc, rootPid, now, started, maxScanMs = MAX_SCAN_MS) {
   const stats = new Map(), children = new Map(), cpuByProcess = new Map();
   let truncated = false;
   const inBudget = () => {
-    if (now() - started < MAX_SCAN_MS) return true;
+    if (now() - started < maxScanMs) return true;
     truncated = true;
     return false;
   };
@@ -117,9 +117,11 @@ function scanProcessTree(readProc, rootPid, now, started) {
 
 // Absolute CPU ticks for a point-in-time benchmark sample. Pair with a monotonic
 // wall clock. The journal uses per-process intervals to avoid subtracting exited PIDs.
-export function sampleProcessTree(readProc = readProcFile, rootPid = process.pid) {
+// The service's own journal sampler keeps the 40 ms bound so that it never takes time from requests. A benchmark harness
+// samples from its own process, outside any request, and passes a longer bound so that a busy host does not truncate it.
+export function sampleProcessTree(readProc = readProcFile, rootPid = process.pid, {maxScanMs = MAX_SCAN_MS} = {}) {
   const now = () => performance.now();
-  return scanProcessTree(readProc, rootPid, now, now()).values;
+  return scanProcessTree(readProc, rootPid, now, now(), maxScanMs).values;
 }
 
 export function createRuntimeMetrics({intervalMs = 60000, onSample = () => {},

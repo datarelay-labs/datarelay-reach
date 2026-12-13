@@ -17,7 +17,9 @@ const captureRoles=new Set(["table","grid","img","figure","region","group","tabp
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
-const caps={nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000};
+export const observationLimits=Object.freeze({nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000});
+export const defaultDenseNodeThreshold=6000;
+const caps=observationLimits;
 const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
@@ -438,7 +440,7 @@ function createReadAhead(concurrency){
 const candidateLimit=8;
 
 export function createSemanticObserver(page,fileTransfer=false,
- {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=6000,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse}={}){
+ {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse}={}){
  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
    throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)

@@ -57,6 +57,33 @@ Targets are provisional until A0 freezes the comparison conditions; a result is 
 
 Hardware sizing is re-derived from A0 measurements with wall time recorded; the audit's fixture figures (about 4.2 cores average, peak PSS 1.24 GiB, 71 processes, 2,254 FD at ten members and no think time) are lower bounds only.
 
+### C47 equivalent-function benchmark (ARCH-02 and ARCH-04, NOT RUN)
+
+On one Linux host with sandboxed Chromium and loopback available, run the following from the repository root. Use a fresh output directory for the matrix and keep the same source, Node version and Chromium build for all nine runs.
+
+```sh
+npm --prefix poc/browser ci --ignore-scripts --no-audit --no-fund
+(cd poc/browser && npx --no-install playwright install chromium)
+out="$PWD/c47-results"
+npm --prefix poc/browser run bench:equivalent -- --mode reach      --members 1  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw        --members 1  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw-shared --members 1  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode reach      --members 5  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw        --members 5  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw-shared --members 5  --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode reach      --members 10 --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw        --members 10 --out "$out" --json
+npm --prefix poc/browser run bench:equivalent -- --mode raw-shared --members 10 --out "$out" --json
+```
+
+Defaults are ten members, five rounds and 1,500 ms of think time between rounds. `--members` accepts an explicit positive integer for diagnostics. `--rounds` accepts 1–100 and `--think-ms` accepts 0–60,000. Members run concurrently within each round. Rounds rotate through the 6k-node observation fixture, the overflowing grid and the grid with both pinned panes. Each member navigates, observes interactive controls, clicks a bound reference, waits for a visible witness, observes compact and reads an original viewport PNG. Capture timing includes delivery and byte-count and SHA-256 verification. Reach uses the browser navigation object directly. Reach and raw use a separate Chromium process per member. Raw-shared uses one Chromium with separate member contexts.
+
+Each launch checks Reach against raw on all three fixtures before timing. The check compares control sets, truncation and scope, navigation and click decisions, stale-reference refusal and readiness with present and missing witnesses. A difference invalidates the comparison. Measured runs also check successful operation results against the fixture reference. Keep the fixture layouts and all six operations when investigating a difference. This fixture-only raw adapter withholds content when a credential scan is incomplete or detects a credential field.
+
+Record ARCH-02 from `comparison.arch_02` in `raw-10-5-1500.json` after both separate-process modes complete. The combined p95 compact-observe ratio must be at most 3. Per-fixture latency summaries retain the dense interactive p50 for ARCH-01. Raw-shared measures the effect of Chromium sharing and has its own report. The browser-level benchmark records total action latency. ARCH-03 requires separate settle-phase evidence.
+
+For ARCH-04, record the paired run's Reach and raw CPU-seconds, wall time and average cores, plus the reported comparison to 92.42 CPU-seconds and the 46.21 CPU-second target. The historical audit used a ten-member fixture workload. Confirm that its operation mix and measurement window match before treating the numeric flag as architecture acceptance. The timed window includes think time and excludes fixture preflight, launch and cleanup. Process-tree CPU uses Linux clock ticks, with the harness and its Chromium descendants sampled at the start, end and every 250 ms. A process born inside the window is charged from zero. A process lost before the end contributes through its last sampled tick, so CPU is a lower bound. Short-lived processes between any two samples may be missed. An incomplete endpoint leaves CPU unavailable. Partial CPU evidence can establish a miss if the measured lower bound already exceeds the target. PSS and descriptor peaks are sampled and may be unavailable when Linux denies reads. Record any mismatch, metric gaps or missed targets alongside the reports. ARCH-02 and ARCH-04 remain NOT RUN until Chromium measurements are recorded and audited.
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
