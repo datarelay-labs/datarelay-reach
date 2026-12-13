@@ -1469,3 +1469,142 @@ test("C24 explicit navigation waits for an application fetch scheduled after loa
   assert.equal(await page.locator("h1").textContent(),"Fresh results");
  }finally{await browser.close();}
 });
+
+function richTextLines(root){
+ const out=[];
+ let cur=null;
+ const open=()=>{if(cur===null)cur="";};
+ const close=()=>{if(cur!==null){out.push(cur);cur=null;}};
+ function walk(node){
+  for(const child of node.childNodes){
+   if(child.nodeType===3&&child.data!==""){
+    open();
+    cur+=child.data;
+   }else if(child.nodeType===1){
+    const style=getComputedStyle(child);
+    if(child.hidden||style.display==="none"||style.visibility==="hidden")continue;
+    if(child.nodeName==="BR"){open();close();continue;}
+    const block=!style.display.startsWith("inline");
+    if(block)close();
+    walk(child);
+    if(block)close();
+   }
+  }
+ }
+ walk(root);
+ close();
+ return out;
+}
+
+test("C33 fill verifies rendered rich text and ordinary values while detecting dropped characters",{timeout:30000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await (await browser.newContext({serviceWorkers:"block"})).newPage();
+  const body=`<!doctype html><main>
+    <div aria-label="Plain editor" role="textbox" contenteditable="true" style="min-height:2em"></div>
+    <div aria-label="Editor" role="textbox" aria-multiline="true" contenteditable="true" style="white-space:pre-wrap;min-height:2em"></div>
+    <div aria-label="Native editor" role="textbox" contenteditable="true" style="min-height:2em"></div>
+    <div aria-label="Hidden-only editor" role="textbox" contenteditable="true" style="min-height:2em"></div>
+    <div aria-label="Truncating editor" role="textbox" contenteditable="true" style="min-height:2em"></div>
+    <textarea aria-label="Notes"></textarea><input aria-label="Title">
+    </main><script>
+    ${richTextLines.toString()}
+    let pending=false;
+    document.querySelector('[aria-label="Editor"]').addEventListener("input",event=>{
+      if(pending)return;
+      pending=true;
+      const editor=event.currentTarget;
+      requestAnimationFrame(()=>{
+        pending=false;
+        const text=richTextLines(editor).join("\\n").replaceAll("\\u00a0"," ");
+        editor.replaceChildren(...text.split("\\n").map(line=>{
+          const block=document.createElement("div");
+          block.textContent=line.replaceAll(" ","\\u00a0");
+          if(!line)block.append(document.createElement("br"));
+          return block;
+        }));
+        if(editor.lastElementChild && !editor.lastElementChild.lastElementChild)
+          editor.lastElementChild.append(document.createElement("br"));
+        const hidden=document.createElement("span");
+        hidden.hidden=true;
+        hidden.textContent="editor metadata";
+        editor.prepend(hidden);
+      });
+    });
+    document.querySelector('[aria-label="Truncating editor"]').addEventListener("input",event=>{
+      const editor=event.currentTarget;
+      editor.textContent=editor.innerText.slice(0,-2);
+    });
+    document.querySelector('[aria-label="Hidden-only editor"]').addEventListener("input",event=>{
+      const editor=event.currentTarget;
+      const hidden=document.createElement("span");
+      hidden.hidden=true;
+      hidden.textContent=editor.textContent;
+      editor.replaceChildren(hidden);
+    });
+    </script>`;
+  await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
+  await page.goto(origin+"/compose");
+  for(const [html,expected] of [
+   ["<div>a<br></div>",["a"]],
+   ["<div><br></div>",[""]],
+   ["a<div><br></div><div>b</div>",["a","","b"]],
+   ["a<br>b",["a","b"]],
+   ["<div>a</div><div>b</div>",["a","b"]],
+   ["<p>a</p><p>b</p>",["a","b"]],
+   ['<span hidden>metadata</span>a<span style="display:none">hidden</span><span style="visibility:hidden">hidden</span>b',["ab"]]
+  ]){
+   const actual=await page.evaluate(html=>{
+    const root=document.createElement("div");
+    root.innerHTML=html;
+    document.body.append(root);
+    const lines=richTextLines(root);
+    root.remove();
+    return lines;
+   },html);
+   assert.deepEqual(actual,expected,html);
+  }
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  for(const [name,text,outcome] of [
+   ["Plain editor","Two  spaces and a trailing space ","VALUE_CONFIRMED"],
+   ["Editor","One  line ","VALUE_CONFIRMED"],
+   ["Editor","First  line\n\nSecond line","VALUE_CONFIRMED"],
+   ["Native editor","First  line\n\nSecond line","VALUE_CONFIRMED"],
+   ["Hidden-only editor","Hidden value","OUTCOME_UNVERIFIED"],
+   ["Notes","Line one\n\tLine two","VALUE_CONFIRMED"],
+   ["Title","Exact title","VALUE_CONFIRMED"],
+   ["Truncating editor","Keep all characters","OUTCOME_UNVERIFIED"]
+  ]){
+   const observation=await ui.observe({view:"interactive"});
+   const field=observation.data.items.find(item=>item.name===name);
+   assert.ok(field,name);
+   const result=await ui.act_ref({kind:"fill",revision:observation.data.revision,ref:field.ref,text});
+   const locator=page.getByRole("textbox",{name,exact:true});
+   if(outcome==="OUTCOME_UNVERIFIED"){
+    assert.equal(result.status,outcome,JSON.stringify(result));
+    assert.equal(result.data.outcome_facts.value_confirmed,false);
+    assert.equal(result.data.outcome_facts.dispatched,true);
+    assert.equal(result.data.outcome_facts.field_state,name==="Hidden-only editor"?"emptied":"changed");
+    if(name==="Hidden-only editor")assert.equal(await locator.textContent(),text);
+   }else{
+    assert.equal(result.status,"OK",JSON.stringify([name,result]));
+    assert.equal(result.data.outcome,outcome);
+    if(name==="Plain editor"){
+     assert.equal((await locator.textContent()).replaceAll("\u00a0"," "),text);
+    }else if(name==="Editor"){
+     const readback=await locator.evaluate(node=>({
+      raw:node.textContent.replaceAll("\u00a0"," "),
+      lines:richTextLines(node).map(line=>line.replaceAll("\u00a0"," ")),
+      trailingBreak:node.lastElementChild?.lastChild?.nodeName==="BR"
+     }));
+     assert.notEqual(readback.raw,text);
+     assert.ok(readback.trailingBreak);
+     assert.deepEqual(readback.lines,text.split("\n"));
+    }else if(name==="Native editor"){
+     const lines=await locator.evaluate(node=>richTextLines(node).map(line=>line.replaceAll("\u00a0"," ")));
+     assert.deepEqual(lines,text.split("\n"));
+    }else assert.equal(await locator.inputValue(),text);
+   }
+  }
+ }finally{await browser.close();}
+});

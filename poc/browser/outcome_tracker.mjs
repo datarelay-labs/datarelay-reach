@@ -1,15 +1,15 @@
 import {credentialSelector} from "./page_extract.mjs";
 // Action outcome facts for one page. Reports what was observed after a native dispatch; it never decides that
-// an action "succeeded". Facts: document_changed (new document), route_changed (same document, new URL),
+// an action "succeeded". Facts: document_changed (new document), route_changed (new address, including document loads for destination reports),
 // dom_changed (mutations were seen), loading (settle evidence is still pending).
 // A same-document History API change fires framenavigated but does not change performance.timeOrigin, so the
-// time origin, not the navigation event, separates a route change from a document change.
+// time origin identifies a document change independently of the address.
 const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
 const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key].count;
 const state={count:0,last:performance.now()};const stamp=()=>{state.count+=1;state.last=performance.now();};
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
-const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
+const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
 const read=`(${readActivity})()`;
 
 // Fixed vocabulary shared by explicit navigation and reference activation.
@@ -351,7 +351,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
 
  async function settleDestination(mark,{matches,rewritten=()=>false,maxMs,dispatchMs,waitForReady=false}){
   const deadline=performance.now()+maxMs;
-  let url,readinessState,activity,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
+  let url,readinessState,activity,activityAddress,activityRoute,ready=false,urlMs=null,unmet=unmetAtDispatch(mark),expected=false;
   const recordUrl=address=>{
    if(address!==mark.url&&urlMs===null)urlMs=Math.max(0,(lastRoute?.url===address?lastRoute.at:now())-mark.startedAt);
   };
@@ -361,9 +361,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    const remaining=Math.max(0,deadline-performance.now());
    if(page.isClosed?.())break;
    if(lastDownloadAt>=mark.startedAt&&url===mark.url&&!navigating.has(page.mainFrame?.()))break;
+   const sampledRoute=lastRoute;
    readinessState=remaining?await readiness({since:-Infinity,maxMs:remaining}):null;
    if(!readinessState)break;
-   if(readinessState.activity)activity=readinessState.activity;
+   if(readinessState.activity){
+    activity=readinessState.activity;
+    activityAddress=activity.address??url;
+    activityRoute=sampledRoute;
+   }
    const routeAt=lastRoute?.url===url?lastRoute.at:mark.startedAt;
    const quietLeft=Math.max(0,fallbackQuietMs-Math.min(readinessState.readinessQuietFor,
      activity?.idle??0,now()-Math.max(mark.startedAt,routeAt)));
@@ -385,7 +390,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    }
    // A matched route is already conclusive. Report readiness if available without
    // holding the action behind unrelated resources or a slow application fetch.
-   if(page.url()===url&&matches(url)&&(!waitForReady||ready))break;
+   if(page.url()===url&&matches(url)&&!readinessState.navigation&&(!waitForReady||ready))break;
    if(!matches(url)&&url!==mark.url&&ready)break;
    // A link answered with a file starts a download in place of a document: once that navigation has ended and the page
    // kept its address, nothing will arrive and waiting only runs out the budget. The destination stays unverified; the
@@ -397,15 +402,25 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    if(!mark.expect?.absent?.every(Boolean)&&contentReady(readinessState)&&quietLeft>0&&(matches(url)||url!==mark.url))
     await waitForChange(readinessState.revision,Math.min(left,quietLeft));
    // While the original address is still shown, wait for a navigation event.
-   else if(page.url()===url&&(!matches(url)&&url===mark.url||!readinessState.surface))
+   else if(page.url()===url&&(!matches(url)&&url===mark.url||!readinessState.surface||readinessState.navigation))
     await waitForChange(readinessState.revision,left);
    else if(readinessState.surface?.framesAvailable===false)
     await waitForProbe(readinessState.revision,left);
   }while(performance.now()<deadline);
-  const lastUrl=page.url();
+  let lastUrl=page.url();
+  if(!activity||activityAddress!==lastUrl||activityRoute!==lastRoute){
+   // A frame sample can straddle a commit, even when the URL is restated by a reload.
+   ready=expected=false;
+   if(!page.isClosed?.()&&performance.now()<deadline){
+    activityRoute=lastRoute;
+    activity=await sample(probe(),deadline-performance.now());
+    activityAddress=activity?.address??lastUrl;
+    lastUrl=page.url();
+   }
+  }
   recordUrl(lastUrl);
   if(lastUrl!==url)ready=expected=false;
-  activity??=!page.isClosed?.()&&performance.now()<deadline?await sample(probe(),deadline-performance.now()):null;
+  if(activityAddress!==lastUrl||activityRoute!==lastRoute||page.isClosed?.())activity=null;
   const documentChanged=activity!=null&&mark.origin!==null&&activity.origin!==mark.origin;
   const response=mainDocumentResponse(activity?.documentUrl);
   const navigationPending=navigating.has(page.mainFrame?.());
@@ -414,7 +429,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
-   route_changed:activity!=null&&mark.origin!==null&&activity.origin===mark.origin&&lastUrl!==mark.url,
+   route_changed:activity!=null&&lastUrl!==mark.url,
    ...(!matches(lastUrl)&&rewritten(lastUrl)?{address_rewritten:true}:{}),
    dom_changed:!documentChanged&&activity!=null&&activity.count>mark.count,
    loading:page.isClosed?.()?null:expected?!!(pending||activity?.loading||readinessState.surface.images||readinessState.surface.fonts):!ready,

@@ -157,7 +157,7 @@ test("D2 Chromium outcome facts distinguish documents, redirects, and same-docum
   for(const [label,status,redacted] of [["Redirect",200,true],["New document",200],["HTTP 418",418],["HTTP 403",403],["HTTP 502",502]]){
    await navigate("/outcome-facts");
    check((await act(ui,"link",label,"click")).data.outcome_facts,
-    {document:true,status,path:"/outcome-document/"+status,redacted});
+    {document:true,route:true,status,path:"/outcome-document/"+status,redacted});
   }
   const login=await navigate("/outcome-login");
   assert.deepEqual(login.data,{http_status:200,url_after:app.origin+"/login",url_redacted:true});

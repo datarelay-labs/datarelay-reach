@@ -121,3 +121,83 @@ test("C32 a parameter the site re-values is unverified, never reached and never 
   }
  });
 });
+
+test("C33 destination facts track the committed address across History API, hash and document navigation",async()=>{
+ const {createOutcomeTracker}=await import("./outcome_tracker.mjs");
+ await withSite(async({page,origin})=>{
+  const tracker=createOutcomeTracker(page);
+  try{
+   for(const [variant,address,replaced] of [
+    ["pushState","/cases?status=open",false],
+    ["replaceState","/cases?status=open",false],
+    ["hash","/start#/cases",false],
+    ["push and reload","/cases?status=open",true],
+    ["link","/cases?status=open",true]
+   ]){
+    await page.goto(origin+"/start");
+    const mark=await tracker.begin();
+    if(variant==="link"){
+     await Promise.all([page.waitForURL(origin+address,{waitUntil:"load"}),page.locator("#full").click()]);
+    }else if(variant==="push and reload"){
+     await page.evaluate(path=>history.pushState(null,"",path),address);
+     await page.reload();
+    }else{
+     await page.evaluate(({variant,address})=>{
+      if(variant==="hash")location.hash=new URL(address,location.href).hash;
+      else history[variant](null,"",address);
+      document.querySelector("h1").textContent="Current route";
+     },{variant,address});
+    }
+    const result=await tracker.settleDestination(mark,{matches:url=>url===origin+address,maxMs:1000,dispatchMs:0});
+    assert.equal(result.facts.url_after,origin+address,variant);
+    assert.equal(result.facts.document_changed,replaced,variant);
+    assert.equal(result.facts.route_changed,true,variant);
+   }
+  }finally{tracker.dispose();}
+ });
+});
+
+test("C33 readiness follows a same-address app reload and preserves existing refusals",async()=>{
+ await withSite(async({page,ui,origin})=>{
+  const foreign="https://other.fixture.invalid";
+  let replacement=null;
+  await page.route(foreign+"/**",route=>route.fulfill({contentType:"text/html",body:shell("Foreign","<h1>Replacement</h1>")}));
+  await page.route(origin+"/bootstrap",route=>route.fulfill({contentType:"text/html",
+   body:replacement==="credential"?shell("Sign in",'<input type="password" aria-label="Password">'):
+    replacement?shell("Final",'<h1>Replacement</h1><button>Continue</button>'):
+      shell("Initial",'<h1>Initial</h1><button>Continue</button>',
+       'window.finishBootstrap=destination=>destination?location.assign(destination):location.reload();')}));
+  await page.route(origin+"/different",route=>route.fulfill({contentType:"text/html",body:shell("Different","<h1>Replacement</h1>")}));
+  for(const [destination,expected] of [[null,"READY"],["/different","document_changed"],[foreign+"/","document_changed"],[null,"FORBIDDEN"]]){
+   replacement=null;
+   await page.goto(origin+"/start");
+   const target={surface:"page",path:"/bootstrap"};
+   const navigation=await ui.navigate(target);
+   assert.equal(navigation.status,"OK",JSON.stringify(navigation));
+   assert.ok(reached(navigation.data.outcome_detail),JSON.stringify(navigation));
+   const observation=await ui.observe({view:"interactive"});
+   const ref=observation.data.items.find(item=>item.name==="Continue").ref;
+   replacement=expected==="FORBIDDEN"?"credential":"ready";
+   // Start the application's replacement after the readiness sample starts, while its witness is still missing.
+   const evaluate=page.evaluate;
+   page.evaluate=async function(expression,...args){
+    if(typeof expression==="string"&&expression.includes("requestAnimationFrame")){
+     page.evaluate=evaluate;
+     const sample=evaluate.call(this,expression,...args);
+     const trigger=evaluate.call(this,path=>{window.finishBootstrap(path);},destination);
+     return (await Promise.all([sample,trigger]))[0];
+    }
+    return evaluate.call(this,expression,...args);
+   };
+   let result;
+   try{
+    result=await ui.ready({target,witnesses:[{role:"heading",name:"Replacement"}],wait_ms:3000});
+   }finally{page.evaluate=evaluate;}
+   assert.equal(result.data?.state??result.data?.reason??result.status,expected,JSON.stringify(result));
+   if(expected==="READY"){
+    const stale=await ui.act_ref({kind:"click",revision:observation.data.revision,ref});
+    assert.equal(stale.status,"STALE_REFERENCE",JSON.stringify(stale));
+   }
+  }
+ });
+});

@@ -1822,3 +1822,129 @@ test("C24 the browser audit retains the page-close reason",()=>{
  assert.equal(browserOutcomeReason("browser_ready","BROWSER_UNAVAILABLE","page_closed"),"page_closed");
  assert.equal(browserOutcomeReason("browser_act_ref","OUTCOME_UNVERIFIED","page_closed"),"page_closed");
 });
+
+test("C33 readiness resamples a same-address replacement and refuses other destinations",async()=>{
+ const origin="https://fixture.invalid",original=origin+"/requested";
+ for(const [destination,expected] of [[original,"READY"],[origin+"/other","document_changed"],
+   ["https://other.invalid/requested","document_changed"],[original,"FORBIDDEN"]]){
+  let address=original,epoch=1,replaced=false;
+  const main={url:()=>address};
+  const page=Object.assign(new EventEmitter(),{
+   url:()=>address,mainFrame:()=>main,
+   evaluate:async()=>({origin:epoch,count:0,domLoaded:true,loading:false,idle:1000}),
+   locator:selector=>({
+    count:async()=>selector===credentialFields&&epoch===2&&expected==="FORBIDDEN"?1:0,
+    evaluateAll:async()=>[]
+   }),
+   getByRole:()=>({filter:()=>({and:()=>({count:async()=>1}),count:async()=>{
+    if(!replaced){
+     replaced=true;epoch++;address=destination;
+     page.emit("response",{request:()=>({
+      isNavigationRequest:()=>true,resourceType:()=>"document",frame:()=>main
+     })});
+     page.emit("framenavigated",main);
+    }
+    return 1;
+   }})})
+  });
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+  const result=await ui.ready({target:{surface:"page",path:"/requested"},level:"document",
+   witnesses:[{role:"heading",name:"Ready"}],wait_ms:1000});
+  assert.equal(result.data?.state??result.data?.reason??result.status,expected,JSON.stringify(result));
+ }
+});
+
+test("C33 readiness retries only navigation interruptions on a live page",async()=>{
+ const origin="https://fixture.invalid";
+ for(const [message,destination,closed,wait,expected] of [
+  ["locator.evaluateAll: Execution context was destroyed, most likely because of a navigation",origin,false,1000,
+   {status:"OK",state:"READY"}],
+  ["locator.evaluateAll: Target closed during navigation",origin,false,1000,{status:"OK",state:"READY"}],
+  ["locator.evaluateAll: Target closed during navigation",origin,true,1000,{status:"BROWSER_UNAVAILABLE",reason:"page_closed"}],
+  ["locator.evaluateAll: Execution context was destroyed",origin+"/other",false,1000,
+   {status:"SURFACE_NOT_OBSERVED",reason:"document_changed"}],
+  ["locator.evaluateAll: Execution context was destroyed",origin,false,0,{status:"SURFACE_NOT_OBSERVED",reason:"document_changed"}],
+  ["locator.evaluateAll: Target page, context or browser has been closed",origin,false,1000,{status:"BROWSER_UNAVAILABLE"}],
+  ["locator.evaluateAll: Unexpected message: Execution context was destroyed",origin,false,1000,{status:"BROWSER_UNAVAILABLE"}]
+ ]){
+  let address=origin,reads=0;
+  const found={count:async()=>1};
+  const page={url:()=>address,isClosed:()=>closed&&reads>0,
+   getByRole:()=>({filter:()=>({...found,and:()=>found})}),
+   locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
+    {evaluateAll:async()=>{
+     if(reads++===0){address=destination;throw Error(message);}
+     return [];
+    }}:{})})};
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+  const result=await ui.ready({target:{surface:"page",path:"/"},level:"document",
+   witnesses:[{role:"heading",name:"Ready"}],wait_ms:wait});
+  assert.deepEqual({status:result.status,state:result.data?.state,reason:result.data?.reason},
+   {state:undefined,reason:undefined,...expected},message);
+  assert.equal(reads,expected.status==="OK"?2:1,message);
+ }
+});
+
+test("C33 committed destination can change both the route and the document",async()=>{
+ const {createOutcomeTracker}=await import("./outcome_tracker.mjs");
+ const page=new EventEmitter(),main={};
+ const start="https://fixture.invalid/start",destination="https://fixture.invalid/next";
+ let address=start,epoch=1;
+ Object.assign(page,{url:()=>address,mainFrame:()=>main,evaluate:async()=>({
+  address,origin:epoch,count:0,documentUrl:address,idle:1000,loading:false
+ })});
+ const tracker=createOutcomeTracker(page);
+ const mark=await tracker.begin();
+ address=destination;epoch++;
+ page.emit("framenavigated",main);
+ const result=await tracker.settleDestination(mark,{matches:url=>url===destination,maxMs:500,dispatchMs:1});
+ assert.equal(result.outcome,"destination_reached");
+ assert.equal(result.facts.document_changed,true);
+ assert.equal(result.facts.route_changed,true);
+});
+
+test("C33 rich fill compares structural lines and retains exact DOM-text checks",async t=>{
+ const origin="https://fixture.invalid",frame={},page=new EventEmitter();
+ const textNode=data=>({nodeType:3,data});
+ const elementNode=(nodeName,childNodes=[],hidden=false)=>({nodeType:1,nodeName,childNodes,hidden});
+ globalThis.getComputedStyle=child=>({display:child.nodeName==="DIV"?"block":"inline",visibility:"visible"});
+ t.after(()=>{delete globalThis.getComputedStyle;});
+ const node={isConnected:true,isContentEditable:true,childNodes:[],textContent:""};
+ let fills=0;
+ const element={
+  ownerFrame:async()=>frame,dispose:async()=>{},isEnabled:async()=>true,isEditable:async()=>true,
+  fill:async()=>{
+   fills++;
+   const visible=fills===1?"A\u00a0B":fills===2?"A\u00a0":"A\u00a0C";
+   node.childNodes=[elementNode("SPAN",[textNode("editor metadata")],true),
+    elementNode("DIV",[textNode(visible),elementNode("BR")])];
+   node.textContent="editor metadata"+visible;
+   if(fills===3){
+    node.childNodes=[elementNode("DIV",[textNode("two  spaces")]),
+     elementNode("DIV",[textNode(" and a trailing space\u00a0")])];
+    node.textContent="two  spaces and a trailing space\u00a0";
+   }
+  },
+  evaluate:async(fn,arg)=>fn(node,arg)
+ };
+ Object.assign(page,{url:()=>origin+"/editor",mainFrame:()=>frame,
+  evaluate:async code=>({origin:1,count:fills,idle:1000,loading:false,
+   ...(typeof code==="string"&&code.includes("requestAnimationFrame")?{surface:{document:true,stable:true}}:{})}),
+  locator:selector=>selector==="aria-ref=e1"?{count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,
+   evaluate:async()=>null}:{count:async()=>0},
+  ariaSnapshotJSON:async()=>[{role:"textbox",name:"Editor",ref:"e1",box:{x:1,y:1,width:100,height:24}}]});
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}));
+ const observed=await ui.observe({view:"interactive"});
+ const input={revision:observed.data.revision,ref:observed.data.items[0].ref,kind:"fill",text:"A B"};
+ const confirmed=await ui.act_ref(input);
+ assert.equal(confirmed.data?.outcome,"VALUE_CONFIRMED",JSON.stringify(confirmed));
+ const changed=await ui.act_ref(input);
+ assert.equal(changed.status,"OUTCOME_UNVERIFIED",JSON.stringify(changed));
+ assert.equal(changed.data.outcome_facts.value_confirmed,false);
+ const exact=await ui.act_ref({...input,text:"two  spaces and a trailing space "});
+ assert.equal(exact.data?.outcome,"VALUE_CONFIRMED",JSON.stringify(exact));
+ const rewritten=await ui.act_ref(input);
+ assert.equal(rewritten.status,"OUTCOME_UNVERIFIED",JSON.stringify(rewritten));
+ assert.equal(rewritten.data.outcome_facts.value_confirmed,false);
+ assert.equal(fills,4);
+});

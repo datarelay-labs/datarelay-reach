@@ -1,5 +1,5 @@
 import {measurePhase,startPhase,timedStep} from "../mcp/call_timing.mjs";
-import {baselineMainDocument,credentialFields,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
@@ -11,6 +11,7 @@ import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
+const fillText=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
@@ -95,7 +96,8 @@ const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["tex
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
   exact(input,["kind","revision","ref",...(actionFields[input.kind]??[]),
     ...(input.kind==="press"&&Object.hasOwn(input,"modifiers")?["modifiers"]:[])])&&
-  opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&((input.kind!=="fill"&&input.kind!=="choose")||text(input.text))&&
+  opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&
+  (input.kind!=="fill"||fillText(input.text))&&(input.kind!=="choose"||text(input.text))&&
   (input.kind!=="type"||typeof input.text==="string"&&input.text.length>0&&
     input.text.length<=2*refTypeMaxLength&&Array.from(input.text).length<=refTypeMaxLength)&&
   (input.kind!=="drag"||opaque(input.target_ref))&&(input.kind!=="slide"||Number.isFinite(input.value))&&
@@ -1019,15 +1021,43 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return box.width>0&&box.height>0&&box.left<innerWidth&&box.right>0&&box.top<innerHeight&&box.bottom>0;
         })))return unverified(facts);
         if(kind==="fill"){
-          // A rich-text field stores a typed space as a no-break space, so a trailing or doubled space never reads back
-          // as typed. Compare the characters, not that substitution. The facts carry no field content.
           const filled=await element.evaluate((node,expected)=>{
-            const plain=text=>text.replace(/\u00a0/g," ");
             // `state` says what the field holds now without saying its content: the page may have consumed the value (a recipient
             // chip empties the input) or rewritten it.
             if(node.isContentEditable){
-              const now=plain(node.textContent);
-              return {rich:true,match:now===plain(expected),state:now===plain(expected)?"same":now.trim()===""?"emptied":"changed"};
+              const spaces=text=>text.replace(/\u00a0/g," ");
+              const plain=text=>spaces(text).replace(/\r\n/g,"\n");
+              function lines(root){
+                const out=[];
+                let cur=null;
+                const open=()=>{if(cur===null)cur="";};
+                const close=()=>{if(cur!==null){out.push(cur);cur=null;}};
+                function walk(node){
+                  for(const child of node.childNodes){
+                    if(child.nodeType===3&&child.data!==""){
+                      open();
+                      cur+=child.data;
+                    }else if(child.nodeType===1){
+                      const style=getComputedStyle(child);
+                      if(child.hidden||style.display==="none"||style.visibility==="hidden")continue;
+                      if(child.nodeName==="BR"){open();close();continue;}
+                      const block=!style.display.startsWith("inline");
+                      if(block)close();
+                      walk(child);
+                      if(block)close();
+                    }
+                  }
+                }
+                walk(root);
+                close();
+                return out;
+              }
+              const exactText=spaces(node.textContent)===spaces(expected);
+              const now=plain(lines(node).join("\n")),wanted=plain(expected);
+              const blank=now.trim()==="";
+              // Hidden-only text cannot confirm a visible fill.
+              const match=now===wanted||exactText&&(!blank||wanted==="");
+              return {rich:true,match,state:match?"same":blank?"emptied":"changed"};
             }
             const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
             return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
@@ -1202,9 +1232,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return run(()=>measurePhase("ready_wait",async()=>{
       if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
       baselineMainDocument(page);
-      let navigated=false;
+      const addressed=input.target.path!==undefined||input.target.url!==undefined;
+      const startingOrigin=new URL(page.url()).origin;
+      let navigation=0,leftTarget=false;
+      const recordNavigation=()=>{
+        navigation++;
+        if(!addressed||new URL(page.url()).origin!==startingOrigin||!targetIsCurrent(input.target,true))leftTarget=true;
+      };
       const documentChanged=frame=>{
-        if(frame===page.mainFrame?.()&&!restatedMainDocument(page,frame))navigated=true;
+        if(frame!==page.mainFrame?.()||!addressed&&restatedMainDocument(page,frame))return;
+        recordNavigation();
       };
       page.on?.("framenavigated",documentChanged);
 
@@ -1223,55 +1260,72 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
           })),credentialFields);
         const started=performance.now(),until=started+budget(input.wait_ms,reservation);
+        const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
         let results,regions,witnessesReady,reached,rendering,appData,pending;
         for(;;){
           if(page.isClosed?.())return pageClosed();
-          const budgetLeft=Math.max(0,until-performance.now());
-          const signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
-            maxMs:budgetLeft>0?budgetLeft:undefined});
-          if(page.isClosed?.())return pageClosed();
-          const surface=signals?.surface;
-          const documentReady=!tracker||!signals.navigation&&
-            (signals.activity?.domLoaded??signals.activity?.loading===false);
-          [results,regions]=await Promise.all([measure(),busyRegions()]);
-          witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
-          // A hand-back or other untracked page has no dispatch evidence. Keep observing it
-          // for the original quiet period, including mutation bursts with gaps between frames.
-          const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
-            input.quiet_ms??(signals.confirmedEffect?0:400)):0;
-          // Time this tracker already observed counts only for the document it watched settle, or end on the caller's
-          // expected result while no request of any origin has started since, with no mutation since and frames to
-          // sample. Explicit quiet_ms always waits within this call.
-          const priorQuiet=input.quiet_ms===undefined&&surface?.framesAvailable!==false&&
-            (signals?.settledQuiet||signals?.expectedQuiet&&signals.quietFor>=quietMs);
-          const observationAge=priorQuiet?Infinity:performance.now()-started;
-          const quietLeft=Math.max(0,quietMs-Math.min(signals?.activity?.idle??0,
-            signals?.readinessQuietFor??0,observationAge));
-          const stable=!tracker||signals.stable&&quietLeft===0&&await tracker.stillCurrent(signals);
-          rendering=documentReady&&stable&&!surface?.images&&!surface?.fonts&&signals?.activity?.loading!==true;
-          appData=rendering&&!regions.length&&!surface?.indicator&&!signals?.requests&&!signals?.navigation;
-          reached=appData&&witnessesReady?"task_semantic":appData?"app_data":rendering?"rendering":documentReady?"document":null;
-          pending=[
-            ...(!documentReady||signals?.navigation?["document"]:[]),...(!stable?["layout"]:[]),
-            ...(surface?.fonts?["fonts"]:[]),...(surface?.images?["images"]:[]),
-            ...(signals?.requests?["app_requests"]:[]),...(regions.length||surface?.indicator?["loading_indicators"]:[]),
-            ...(quietLeft>0?["quiet_window"]:[]),
-            ...(!witnessesReady?["semantic_witness"]:[])
-          ];
-          const remaining=until-performance.now();
-          const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
-          const needsWitness=input.level===undefined||requested==="task_semantic";
-          if(navigated||met&&(!needsWitness||witnessesReady)||remaining<=0)break;
-          if(surface?.framesAvailable===false)await tracker.waitForProbe(signals.revision,remaining);
-          else if(tracker&&!surface)await tracker.waitForChange(signals.revision,remaining);
-          else if(!tracker)await new Promise(resolve=>setTimeout(resolve,remaining));
+          const sampledNavigation=navigation;
+          try{
+            const budgetLeft=Math.max(0,until-performance.now());
+            const signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
+              maxMs:budgetLeft>0?budgetLeft:undefined});
+            if(page.isClosed?.())return pageClosed();
+            if(leftTarget)return changed;
+            const surface=signals?.surface;
+            const documentReady=!tracker||!signals.navigation&&
+              (signals.activity?.domLoaded??signals.activity?.loading===false);
+            [results,regions]=await Promise.all([measure(),busyRegions()]);
+            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
+            // A hand-back or other untracked page has no dispatch evidence. Keep observing it
+            // for the original quiet period, including mutation bursts with gaps between frames.
+            const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
+              input.quiet_ms??(signals.confirmedEffect?0:400)):0;
+            // Time this tracker already observed counts only for the document it watched settle, or end on the caller's
+            // expected result while no request of any origin has started since, with no mutation since and frames to
+            // sample. Explicit quiet_ms always waits within this call.
+            const priorQuiet=input.quiet_ms===undefined&&surface?.framesAvailable!==false&&
+              (signals?.settledQuiet||signals?.expectedQuiet&&signals.quietFor>=quietMs);
+            const observationAge=priorQuiet?Infinity:performance.now()-started;
+            const quietLeft=Math.max(0,quietMs-Math.min(signals?.activity?.idle??0,
+              signals?.readinessQuietFor??0,observationAge));
+            const stable=!tracker||signals.stable&&quietLeft===0&&await tracker.stillCurrent(signals);
+            rendering=documentReady&&stable&&!surface?.images&&!surface?.fonts&&signals?.activity?.loading!==true;
+            appData=rendering&&!regions.length&&!surface?.indicator&&!signals?.requests&&!signals?.navigation;
+            reached=appData&&witnessesReady?"task_semantic":appData?"app_data":rendering?"rendering":documentReady?"document":null;
+            pending=[
+              ...(!documentReady||signals?.navigation?["document"]:[]),...(!stable?["layout"]:[]),
+              ...(surface?.fonts?["fonts"]:[]),...(surface?.images?["images"]:[]),
+              ...(signals?.requests?["app_requests"]:[]),...(regions.length||surface?.indicator?["loading_indicators"]:[]),
+              ...(quietLeft>0?["quiet_window"]:[]),
+              ...(!witnessesReady?["semantic_witness"]:[])
+            ];
+            const remaining=until-performance.now();
+            const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
+            const needsWitness=input.level===undefined||requested==="task_semantic";
+            if(leftTarget)return changed;
+            if(sampledNavigation!==navigation||met&&(!needsWitness||witnessesReady)||remaining<=0){
+              const final=await protectedView();
+              if(final.denial)return final.denial;
+              if(leftTarget||navigation&&!targetIsCurrent(input.target,true)||
+                 !addressed&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
+              if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
+              // A replacement at the same requested address needs its own readiness and witness sample.
+              if(sampledNavigation===navigation)break;
+              if(performance.now()>=until)return changed;
+              continue;
+            }
+            if(surface?.framesAvailable===false)await tracker.waitForProbe(signals.revision,remaining);
+            else if(tracker&&!surface)await tracker.waitForChange(signals.revision,remaining);
+            else if(!tracker)await new Promise(resolve=>setTimeout(resolve,remaining));
+          }catch(error){
+            if(page.isClosed?.())return pageClosed();
+            if(!isDocumentReplacementError(error))throw error;
+            // The context can disappear before Playwright reports the main frame navigation.
+            recordNavigation();
+            if(leftTarget||performance.now()>=until)return changed;
+          }
         }
         if(page.isClosed?.())return pageClosed();
-        const final=await protectedView();
-        if(final.denial)return final.denial;
-        const replaced=mark&&(await tracker.settle(mark,{quietMs:0,maxMs:0})).document_changed;
-        if(navigated||replaced||!targetIsCurrent(input.target,true))
-          return {status:"SURFACE_NOT_OBSERVED",data:{reason:navigated||replaced?"document_changed":"target_mismatch"}};
         const confirmed=results.filter(result=>result.ready).length;
         const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
         const needsWitness=input.level===undefined||requested==="task_semantic";

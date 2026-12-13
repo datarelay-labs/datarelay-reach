@@ -554,3 +554,27 @@ test("a concurrent artifact_fetch that finds the store reading says it is busy, 
   const again = await client.callTool({name: "artifact_fetch", arguments: {id}});
   assert.equal(again.isError, false);
 });
+
+test("C33 fill accepts line feeds and tabs through both schema and runtime", async () => {
+  const ui = createBrowserNavigation({url: () => origin}, origin,
+    async () => ({authenticated: false}), {effectGate: createEffectGate()});
+  const ajv = new AjvJsonSchemaValidator();
+  const ref = {revision: id, ref: id};
+  const target = {role: "textbox", name: "Message"};
+  for (const {name, operation, inputSchema} of browserTools.filter(tool =>
+    ["act_ref", "batch"].includes(tool.operation))) {
+    const validate = ajv.getValidator(inputSchema);
+    for (const [text, allowed] of [["first\nsecond\tend", true], ["\n", true],
+      ["a".repeat(254) + "\n\t", true], ["a".repeat(255) + "\n\t", false],
+      ["line\r\n", false], ["\u0000\n", false], ["\u0085", false]]) {
+      const args = {kind: "fill", text};
+      const cases = operation === "act_ref" ? [{...ref, ...args}] :
+        ["act_ref", "act_target"].map(op => ({steps: [{op, args: op === "act_ref" ?
+          {...ref, ...args} : {target, ...args}}]}));
+      for (const input of cases) {
+        assert.equal(validate(input).valid, allowed, JSON.stringify([name, input]));
+        assert.equal((await ui[operation](input)).status, allowed ? "AUTH_REQUIRED" : "INVALID_INPUT");
+      }
+    }
+  }
+});

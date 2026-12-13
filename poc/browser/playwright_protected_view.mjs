@@ -2,7 +2,12 @@ import {credentialSelector} from "./page_extract.mjs";
 
 const frames="iframe, frame";
 // Playwright's answer when the document it was reading was replaced by a navigation.
-const replacedDocument=error=>/Execution context was destroyed/.test(String(error?.message));
+export function isDocumentReplacementError(error){
+ const message=error?.message;
+ if(typeof message!=="string")return false;
+ return /^(?:[A-Za-z]+\.[A-Za-z]+: )?(?:Execution context was destroyed(?:, most likely because of a navigation)?|Target closed during navigation)\.?$/
+   .test(message.split("\n",1)[0]);
+}
 export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
@@ -152,7 +157,7 @@ async function scanUniversal(page,main,deadline){
            else loose.set(frame,{...entry,locator,count});
          }
        }catch(error){
-         if(frame===main&&(replacedDocument(error)||frameVersion(page,frame)!==version))mainReplaced=true;
+         if(frame===main&&(isDocumentReplacementError(error)||frameVersion(page,frame)!==version))mainReplaced=true;
          // A detached frame drops out of the next enumeration. A live frame that stalls is not asked again
          // for the same document; an unreadable one is retried and, if it stays unreadable, left out.
          if(error?.message==="Frame scan stalled")stalled.set(frame,version);
@@ -230,7 +235,7 @@ async function scanProtectedView(page,options,deadline){
        }catch(error){
          // The document was replaced while it was read (its context is gone before the navigation event arrives):
          // scan the new one. Any other failure refuses.
-         if(frameVersion(page,top.frame)!==top.version||replacedDocument(error)){
+         if(frameVersion(page,top.frame)!==top.version||isDocumentReplacementError(error)){
            // Let the new document parse before it is scanned, so a static sign-in form in it is already there.
            const left=deadline-performance.now();
            if(left>0)await main.waitForLoadState?.("domcontentloaded",{timeout:Math.min(2000,left)})?.catch(()=>{});

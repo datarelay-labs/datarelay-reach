@@ -454,6 +454,12 @@ async function rendererProbe({frames,animations=[]}){
  finally{tracker.dispose();}
 }
 
+test("C33 activity remains readable without a location in the page context",async()=>{
+ const signals=await rendererProbe({frames:true});
+ assert.ok(signals.activity);
+ assert.equal(signals.activity.address,undefined);
+});
+
 test("a suspended frame produces a readable surface probe",async()=>{
  const signals=await rendererProbe({frames:false});
  assert.equal(signals.surface?.framesAvailable,false);
