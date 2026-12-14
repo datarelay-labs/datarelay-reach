@@ -300,6 +300,17 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-DEC-01 | A parked decision is answered for the member whose worker asked; registered origins come only from that member's registry and a failed lookup is never "not registered". | `reach-supervisor/tests/node_worker.rs` (member decision), `reach-compose` unit tests |
 | CORE-DEC-02 | With real Chromium, destinations follow the netproxy policy, a refused destination is never dialled and a member's registered site is AUTH_REQUIRED for that member only. | `cargo test -p reach-compose --test chromium -- --ignored` on a Chromium/loopback host |
 
+#### MS-2g Core binary composition
+
+| ID | Check | Evidence |
+|---|---|---|
+| CORE-BIN-01 | Strict nested configuration rejects unknown and inline secret keys, non-loopback bind and non-private secret files. | `crates/reach-core/src/config.rs` |
+| CORE-BIN-02 | A missing, foreign or expired viewer session refuses hand-back. An unavailable registry leaves the worker parked. A rejected hand-back sends a false verdict without dispatching return control. | `crates/reach-core/src/workers.rs` |
+| CORE-BIN-03 | Health, owner refusal and member routes use the composed Gateway. Shutdown stops admission, ends leases, closes workers and flushes state even when a stage fails. | `crates/reach-core/src/lib.rs` |
+| CORE-BIN-04 | Start the binary on an ephemeral loopback port, check health and owner-secret refusal, sign in to the member console, register and open a pinned HTTPS Chromium fixture, close the worker and send SIGTERM. | `crates/reach-core/tests/chromium.rs` (ignored by default, requires Node, Chromium, OpenSSL and loopback) |
+
+Run the Cargo build, fmt, clippy and test gate with the binary crate's manifest until the binary is added to the parent workspace. Run the opt-in smoke with `cargo test --locked --offline --manifest-path crates/reach-core/Cargo.toml --test chromium -- --ignored` from `poc/reach-core`.
+
 #### MS-3b Gateway browser and metadata contracts
 
 | ID | Check | Evidence |

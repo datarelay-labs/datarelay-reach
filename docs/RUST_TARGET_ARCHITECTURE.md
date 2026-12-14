@@ -85,3 +85,42 @@ At integration milestones (MS-3 merge, MS-6): full regression, independent audit
 - 2026-12-14 MS-3c gateway composition candidate. The owner channel verifies the operator secret in constant time, stores only proof and session digests, and publishes cancellable same-origin login links. `Viewer::for_owner_channel` mounts the console and uses its authenticator with the existing socket driver. `Gateway::router_with_desktop` and `serve_with_desktop` mount the one-use, console-bound desktop login form and scope the referrerless POST exception to that form. `SiteTickets` mounts registered-site direct links and the existing activation and open POSTs. Trusted workspace adapters select a member's connection, prepare and claim tickets, and report binding and restoration separately. The shared workspace bookkeeping serializes one member/site saved record, parks by registration origin, and releases a lease after confirmed binding cleanup. Site management can inject `OpenSslProber`; it dials the approved numeric address and validates the original name using the configured absolute OpenSSL executable under one deadline and output caps. The candidate uses unchanged Node reference vectors. Live supervisor adapters, loopback/Chromium qualification, and endpoint cutover remain integration work. The Rust form parsers support the browser's identity-encoded forms. The Express parser also accepts compressed forms. The legacy unregistered-site review and confirmation flow remains with the Node router.
 - 2026-12-14 MS-4 A1-2c step c: the Browser Worker serves one registered site (see WORKER_PROTOCOL, "Registered site in a Browser Worker"). The Rust supervisor stages a saved state (`WorkerHandle::stage_state`), forwards `hand_back_requested` and answers `site_destination` decisions per member through `DecisionPolicy::site_destination_for`, which refuses by default. The Core, not the worker, decides whether a person's return of control reaches the AI; the worker's profile lives inside its own marked directory. Not done: artifacts and file transfer for registered pages (step d), the Core's idle timer and its snapshot call, the Gateway composition that connects `hand_back_requested` to the session verification.
 - 2026-12-14 MS-4 A1-2c step d: the registered Browser Worker serves `capture`, `preview`, `artifact_list`, `file_put` (inline or staged `inputSpool` input) and `read_artifact` over the result spool, on its own artifact store with the existing authorization; a public worker refuses them. The Core adopting those artifacts into `reach-artifact` is part of the MS-2g composition.
+
+- 2026-12-14 MS-2g candidate. The `reach-core` binary composes the private loopback Gateway, member site registry, lease manager, resource scheduler, Node Browser Worker supervisor, destination policy and per-binding artifact stores. The Gateway verifies the member's live viewer session around worker hand-back. An unsolicited request, a missing or foreign session, or an unavailable registry fails closed. The Core expires idle registered-site bindings and sends a snapshot and dispose request. It sets preserve only after committing an eligible encrypted saved sign-in. SIGTERM stops admission, ends leases, closes workers and synchronizes state.
+
+### MS-2g private binary configuration
+
+Run `reach-core /absolute/path/core.toml` or pass a JSON file with the same fields. With no argument, use the corresponding uppercase `REACH_CORE_` variables, such as `REACH_CORE_LISTEN`. Use JSON for the environment values of `OWNER`, `NETWORK`, `MAX_WORKERS`, `IDLE_MS` and `HEADED`. Unknown keys are rejected. The listener accepts loopback addresses. Port zero selects an ephemeral port and the binary prints the bound address. The scheduler uses the shared worker limit defaults and the existing `ISOC_BROWSER_WORKER_MAX`, `ISOC_BROWSER_WORKER_MAX_FDS` and `ISOC_BROWSER_WORKER_RETRY_AFTER_S` variables. An explicit `max_workers` takes precedence over `ISOC_BROWSER_WORKER_MAX`.
+
+```toml
+listen = "127.0.0.1:8080"
+origin = "https://reach.example"
+state_dir = "/var/lib/reach-core"
+state_key_file = "/etc/reach/core-state.key"
+members_file = "/etc/reach/members.json"
+node = "/usr/bin/node"
+openssl = "/usr/bin/openssl"
+worker_script = "/opt/reach/poc/worker-host/worker_main.mjs"
+idle_ms = 900000
+max_workers = 4
+headed = false
+
+[owner]
+secret_file = "/etc/reach/owner.secret"
+target_origin = "https://site.example"
+target_pin_file = "/etc/reach/owner-target.pin"
+account = "owner"
+
+[network]
+allow_cidrs = []
+# allow_hosts = ["site.example"]
+
+# [[network.approved_pins]]
+# address = "site.example:443"
+# pin_file = "/etc/reach/site.pin"
+```
+
+Use absolute paths. The secret, pin, key and roster files must be regular files owned by the Core's effective user with mode 0600. The state key is 32 raw bytes. The roster is a JSON array of gateway member records with `id` and `code_hash` fields. The operator supplies the existing trusted TLS reverse proxy for the configured HTTPS origin. The Core holds an exclusive lock for its mode-0700 state directory. State metadata and per-binding artifact spool directories live under that directory.
+
+The private `GET /health` route returns `200` with `{"status":"ok"}` when the gateway is serving. The binary mounts the gateway's existing member, owner, registered-site, viewer, MCP, OAuth and desktop routes. Member-authenticated direct site activation can establish a console-owned browser lease without MCP. Trusted MCP bearer binding, OAuth native proof and CIMD, assistant-scoped site tickets, owner browser allocation, desktop worker credential delivery and browser artifact delivery remain integration work. Requests requiring those adapters fail closed. The per-binding artifact stores currently have lifecycle wiring and quota enforcement at the store, while the Browser Worker protocol has yet to expose registered artifact operations.
+- 2026-12-14 MS-2g note (Claude): the scheduler reads memory.current of the process cgroup as the tree RSS, and that counter includes page cache. On a host whose service cgroup carries a large cache (the dev server: about 21 GiB of 30 GiB) every worker admission is refused as "memory" until the cache is reclaimed or the Core runs in its own cgroup (a systemd unit with MemoryAccounting). The rule is unchanged, as ported from Node; whether to count only anonymous memory is a product decision for the owner at MS-6. The reach-core Chromium test runs in a transient scope for this reason.
