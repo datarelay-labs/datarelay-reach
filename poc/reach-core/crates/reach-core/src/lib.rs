@@ -32,7 +32,7 @@ use reach_gateway::{
     Gateway, GatewayConfig,
 };
 use reach_lease::LeaseManager;
-use reach_scheduler::{BackendConfig, Limits, LinuxUsageReader, Scheduler};
+use reach_scheduler::{BackendConfig, Limits, LinuxUsageReader, Scheduler, StressLimits};
 use reach_state::StateStore;
 use reach_supervisor::{process_environment, Launch, Supervisor, SupervisorConfig};
 use serde_json::json;
@@ -199,7 +199,9 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     )
     .map_err(invalid)?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let scheduler = Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?;
+    // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache.
+    let scheduler = Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
+        .with_memory_stress(StressLimits::default());
     let supervisor = Supervisor::new(
         Arc::new(scheduler),
         SupervisorConfig {

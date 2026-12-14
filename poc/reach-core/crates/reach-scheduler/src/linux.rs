@@ -1,4 +1,4 @@
-use crate::{js_whitespace, Usage, UsageReader};
+use crate::{js_whitespace, memory, MemoryStress, Usage, UsageReader};
 use std::{fs, io, mem::MaybeUninit};
 
 pub(crate) fn cgroup_directory(contents: &str) -> Option<String> {
@@ -70,13 +70,24 @@ fn cpu_usage(cpu_stat: &str) -> Option<u64> {
 }
 
 impl UsageReader for LinuxUsageReader {
+    fn stress(&self) -> io::Result<Option<MemoryStress>> {
+        let cgroup =
+            cgroup_directory(&fs::read_to_string("/proc/self/cgroup")?).ok_or_else(unavailable)?;
+        let view = memory::memory_view(std::path::Path::new(&cgroup))?;
+        Ok(Some(MemoryStress {
+            pressure_some_avg10: view.pressure_some_avg10,
+            events: view.stress_events,
+            at_ceiling: view.at_ceiling(),
+        }))
+    }
+
     fn read(&self, cpu_enabled: bool) -> io::Result<Usage> {
         let mem_available_bytes =
             mem_available(&fs::read_to_string("/proc/meminfo")?).ok_or_else(unavailable)?;
         let cgroup =
             cgroup_directory(&fs::read_to_string("/proc/self/cgroup")?).ok_or_else(unavailable)?;
-        let memory = fs::read_to_string(format!("{cgroup}/memory.current"))?;
-        let tree_rss_bytes = memory.trim().parse::<u64>().map_err(|_| unavailable())?;
+        // The worker tree's memory: what it holds, not the clean file cache the kernel lent the group.
+        let tree_rss_bytes = memory::memory_view(std::path::Path::new(&cgroup))?.footprint;
         let open_fds =
             fs::read_dir("/proc/self/fd")?.try_fold(0, |count, entry| entry.map(|_| count + 1))?;
         let mut stat = MaybeUninit::<libc::statfs>::uninit();
