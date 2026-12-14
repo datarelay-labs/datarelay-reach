@@ -79,6 +79,33 @@ test("CANCEL before a request and after its committed reply has no wire effect",
  assert.deepEqual(terminals,[[1n,{status:"OK",result:{status:"ROUTE_UNAVAILABLE"}}]]);
 });
 
+test("a public worker has no artifacts to hand over: export and drop are not routed",async t=>{
+ const worker=fileURLToPath(new URL("./worker_main.mjs",import.meta.url));
+ const child=spawn(process.execPath,[worker],{stdio:["pipe","pipe","ignore"]});
+ t.after(()=>{if(child.exitCode===null)child.kill("SIGKILL");});
+ const exit=once(child,"close");
+ const hello=Promise.withResolvers(),replies=Promise.withResolvers();
+ const decoder=new FrameDecoder(),terminals=new Map(),operations=[["artifact_export",{id:"00000000-0000-4000-8000-000000000000"}],
+   ["artifact_drop",{id:"00000000-0000-4000-8000-000000000000"}],["artifact_export",{id:7}],["artifact_drop",{}]];
+ child.stdout.on("data",bytes=>decoder.feed(bytes,frame=>{
+   if(frame.kind===Kind.HELLO_ACK)hello.resolve(frame.payload);
+   if(frame.kind===Kind.RESPONSE){
+     terminals.set(frame.id,frame.payload);
+     if(terminals.size===operations.length)replies.resolve();
+   }
+ }));
+ const frame=(kind,payload,id=0n,deadline=0n)=>encodeFrame({version:1,kind,flags:0,id,generation:1n,deadline},
+   Buffer.from(JSON.stringify(payload)));
+ child.stdin.write(frame(Kind.HELLO,{versions:[1],clock,workerKind:"browser",capabilities:[capability],credit,maxPayload:MAX_PAYLOAD}));
+ assert.equal((await hello.promise).accepted,true);
+ operations.forEach(([operation,args],index)=>child.stdin.write(frame(Kind.REQUEST,{operation,args},BigInt(index+1),now()+1000n)));
+ await replies.promise;
+ child.stdin.end(frame(Kind.GOODBYE,{}));
+ await exit;
+ for(let index=1;index<=operations.length;index+=1)
+   assert.deepEqual(terminals.get(BigInt(index)),{status:"OK",result:{status:"ROUTE_UNAVAILABLE"}},operations[index-1][0]);
+});
+
 test("out-of-line projected results are verified, consumed and discarded by generation",async t=>{
  const directory=await mkdtemp(join(tmpdir(),"worker-result-"));
  t.after(()=>rm(directory,{recursive:true,force:true}));

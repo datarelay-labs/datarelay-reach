@@ -2,7 +2,7 @@ use crate::{config::private_dir, now};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
-use reach_compose::{SiteDirectory, SiteLookup};
+use reach_compose::{adopt_artifact, Adopted, SiteDirectory, SiteLookup};
 use reach_gateway::{
     member::{
         console::{SiteActivation, Workspace},
@@ -608,6 +608,19 @@ impl Workers {
         })
         .await
         .unwrap_or(false)
+    }
+
+    /// The Core takes over an artifact of the member's open worker: the bytes move as a verified file, never as base64, into
+    /// the lease's own store; the worker's copy is released only after the store holds it. The MCP tools that call this
+    /// arrive with MS-6C. The lease lock is held for the transfer (bounded by the worker's 60 s take deadline): tick,
+    /// close and a second open of the same member wait for it, so a transfer never races a lease that ends.
+    #[allow(dead_code)]
+    pub async fn adopt_artifact(&self, member: &str, worker_artifact: &str) -> Option<Adopted> {
+        let mut live = self.live.lock().await;
+        let entry = live.get_mut(member)?;
+        Some(tokio::task::block_in_place(|| {
+            adopt_artifact(&*entry.worker, &mut entry.artifacts, worker_artifact)
+        }))
     }
 
     pub async fn drain_admission(&self) {

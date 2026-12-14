@@ -18,6 +18,10 @@ use std::{
 
 pub const MEDIA_TYPE: &str = "application/json";
 pub const MAX_RESULT_BYTES: u64 = 4 * 1024 * 1024;
+/// An artifact the Core takes over travels as raw bytes: no encoding, no frame.
+pub const EXPORT_MEDIA_TYPE: &str = "application/octet-stream";
+/// The artifact store's per-file limit.
+pub const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum SpoolError {
@@ -67,7 +71,12 @@ struct Handle<'a> {
     size: u64,
 }
 
-fn parse<'a>(spool: &'a Value, generation: u64) -> Result<Handle<'a>, SpoolError> {
+fn parse<'a>(
+    spool: &'a Value,
+    generation: u64,
+    media: &str,
+    max: u64,
+) -> Result<Handle<'a>, SpoolError> {
     let text = |key: &str| spool.get(key).and_then(Value::as_str);
     let id = text("id").filter(|id| lower_uuid(id));
     let sha256 = text("sha256").filter(|s| {
@@ -77,10 +86,10 @@ fn parse<'a>(spool: &'a Value, generation: u64) -> Result<Handle<'a>, SpoolError
     });
     let size = text("byteLength")
         .and_then(canonical_u64)
-        .filter(|n| *n <= MAX_RESULT_BYTES);
+        .filter(|n| *n <= max);
     let owner = text("ownerGeneration") == Some(generation.to_string().as_str());
     match (id, sha256, size) {
-        (Some(id), Some(sha256), Some(size)) if owner && text("mediaType") == Some(MEDIA_TYPE) => {
+        (Some(id), Some(sha256), Some(size)) if owner && text("mediaType") == Some(media) => {
             Ok(Handle { id, sha256, size })
         }
         _ => Err(SpoolError::InvalidHandle),
@@ -94,7 +103,7 @@ pub fn read_result(
     generation: u64,
     discard: bool,
 ) -> Result<Option<Value>, SpoolError> {
-    let handle = parse(spool, generation)?;
+    let handle = parse(spool, generation, MEDIA_TYPE, MAX_RESULT_BYTES)?;
     let path = directory.join(handle.id);
     let result = (|| {
         if discard {
@@ -125,6 +134,69 @@ pub fn read_result(
     })();
     let _ = fs::remove_file(&path);
     result
+}
+
+/// An artifact a worker hands to the Core: the verified open file (a regular file of this UID, opened without following
+/// links, of exactly the stated length) and the digest the worker states. The digest is checked by whoever reads the bytes
+/// (the artifact store hashes while it copies), so nothing is read twice. The file is deleted when this is dropped.
+pub struct Export {
+    file: fs::File,
+    path: std::path::PathBuf,
+    size: u64,
+    sha256: String,
+}
+
+impl Export {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+impl Read for Export {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Drop for Export {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Open an exported artifact. A handle that does not parse names no file and deletes nothing; a parsed handle whose file
+/// is not what it states is deleted (a link is unlinked, never followed).
+pub fn open_export(directory: &Path, spool: &Value, generation: u64) -> Result<Export, SpoolError> {
+    let handle = parse(spool, generation, EXPORT_MEDIA_TYPE, MAX_EXPORT_BYTES)?;
+    let path = directory.join(handle.id);
+    let opened = (|| {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(SpoolError::Io)?;
+        let info = file.metadata().map_err(SpoolError::Io)?;
+        if !info.is_file() || info.uid() != current_uid() || info.size() != handle.size {
+            return Err(SpoolError::InvalidFile);
+        }
+        Ok(file)
+    })();
+    match opened {
+        Ok(file) => Ok(Export {
+            file,
+            path,
+            size: handle.size,
+            sha256: handle.sha256.to_owned(),
+        }),
+        Err(error) => {
+            let _ = fs::remove_file(&path);
+            Err(error)
+        }
+    }
 }
 
 /// Producer side (worker or test double): publish `result` as a spool handle when it
@@ -343,6 +415,88 @@ mod tests {
         let d = dir("oversize");
         let huge = json!({ "blob": "x".repeat(5 * 1024 * 1024) });
         assert!(publish_result(&d, &huge, 5, 4096, ID).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn export_handle(d: &std::path::Path, bytes: &[u8]) -> Value {
+        fs::write(d.join(ID), bytes).unwrap();
+        json!({
+            "id": ID, "sha256": digest_hex(bytes), "byteLength": bytes.len().to_string(),
+            "mediaType": EXPORT_MEDIA_TYPE, "ownerGeneration": "5",
+        })
+    }
+
+    #[test]
+    fn an_export_opens_as_a_verified_open_file_and_is_deleted_when_the_taker_is_done() {
+        let d = dir("export");
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        let handle = export_handle(&d, &bytes);
+        let mut export = open_export(&d, &handle, 5).unwrap();
+        assert_eq!(export.size(), bytes.len() as u64);
+        assert_eq!(export.sha256(), digest_hex(&bytes));
+        let mut read = Vec::new();
+        export.read_to_end(&mut read).unwrap();
+        assert_eq!(read, bytes);
+        assert!(d.join(ID).exists());
+        drop(export);
+        assert!(!d.join(ID).exists(), "the export file goes with its taker");
+        assert!(
+            open_export(&d, &handle, 5).is_err(),
+            "an export is taken once"
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_export_handle_from_another_generation_or_with_bad_fields_is_refused() {
+        let d = dir("export-handle");
+        let handle = export_handle(&d, b"payload");
+        assert!(matches!(
+            open_export(&d, &handle, 6),
+            Err(SpoolError::InvalidHandle)
+        ));
+        for (key, value) in [
+            ("id", json!("../../etc/passwd")),
+            ("sha256", json!("abc")),
+            ("byteLength", json!("0123")),
+            ("byteLength", json!((MAX_EXPORT_BYTES + 1).to_string())),
+            ("mediaType", json!(MEDIA_TYPE)),
+            ("ownerGeneration", json!("05")),
+        ] {
+            let mut bad = handle.clone();
+            bad[key] = value;
+            assert!(
+                matches!(open_export(&d, &bad, 5), Err(SpoolError::InvalidHandle)),
+                "{key}"
+            );
+        }
+        assert!(
+            d.join(ID).exists(),
+            "a refused handle names no file the Core may delete"
+        );
+        // A result handle is not an export handle, and the reverse.
+        let mut result = handle.clone();
+        result["mediaType"] = json!(MEDIA_TYPE);
+        assert!(open_export(&d, &result, 5).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_length_or_a_link_is_refused_and_the_export_is_deleted() {
+        let d = dir("export-tamper");
+        let handle = export_handle(&d, b"payload");
+        fs::write(d.join(ID), b"short").unwrap();
+        assert!(matches!(
+            open_export(&d, &handle, 5),
+            Err(SpoolError::InvalidFile)
+        ));
+        assert!(!d.join(ID).exists());
+        let handle = export_handle(&d, b"payload");
+        fs::remove_file(d.join(ID)).unwrap();
+        fs::write(d.join("target"), b"payload").unwrap();
+        std::os::unix::fs::symlink(d.join("target"), d.join(ID)).unwrap();
+        assert!(open_export(&d, &handle, 5).is_err());
+        assert!(d.join("target").exists(), "the link target is untouched");
         fs::remove_dir_all(&d).unwrap();
     }
 }

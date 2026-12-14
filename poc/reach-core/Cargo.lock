@@ -698,6 +698,7 @@ dependencies = [
 name = "reach-compose"
 version = "0.1.0"
 dependencies = [
+ "reach-artifact",
  "reach-netproxy",
  "reach-scheduler",
  "reach-supervisor",
@@ -794,6 +795,7 @@ name = "reach-supervisor"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "reach-artifact",
  "reach-scheduler",
  "serde_json",
  "sha2",

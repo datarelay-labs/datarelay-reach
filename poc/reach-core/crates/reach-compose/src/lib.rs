@@ -5,6 +5,8 @@
 //! and [`CoreDecisions`] answers from the destination policy of `reach-netproxy` and the
 //! member's own site directory.
 
+mod artifacts;
 mod decisions;
 
+pub use artifacts::{adopt_artifact, Adopted, ArtifactSource};
 pub use decisions::{CoreDecisions, SiteDirectory, SiteLookup};

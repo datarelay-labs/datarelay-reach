@@ -371,6 +371,26 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     return {status:"OK",data:{artifacts:[...entries.values()]
       .filter(entry=>entry.metadata&&entry.expiresAt>Date.now()).map(entry=>entry.metadata)}};
   }
+  // For the Core, which takes over an artifact: the stored bytes (a capture) or the spool file's path (a file) and the
+  // metadata, with no delivery bookkeeping and no change to expiry, so the artifact stays exactly as the AI last saw it
+  // until the Core has it and asks for the drop.
+  async function exportEntry(id){
+    if(!fileId(id))return {status:"INVALID_INPUT"};
+    const expected=generation;
+    if(!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+    const entry=entries.get(id);
+    if(!entry||!entry.metadata||entry.expiresAt<=Date.now())return {status:"NOT_OBSERVED"};
+    return {status:"OK",data:{metadata:entry.metadata,...(entry.path?{path:entry.path}:{bytes:Buffer.from(entry.data)})}};
+  }
+  async function dropEntry(id){
+    if(!fileId(id))return {status:"INVALID_INPUT"};
+    const expected=generation;
+    if(!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
+    const entry=entries.get(id);
+    if(!entry||!entry.metadata)return {status:"NOT_OBSERVED"};
+    remove(id);
+    return {status:"OK"};
+  }
   async function put(input){
     const expected=generation;
     if(!spool||!await authorized(expected)||expected!==generation)return {status:"AUTH_REQUIRED"};
@@ -516,5 +536,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,list,put,ingest,attachments,clear,close,fileUsage});
+  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,exportEntry,dropEntry,list,put,ingest,attachments,clear,close,fileUsage});
 }

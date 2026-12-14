@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {existsSync} from "node:fs";
 import {mkdtemp,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
@@ -185,4 +186,45 @@ test("D6 captures record validated source url and title in capture and list resu
      {url:"https://x.test/"+"a".repeat(2100),title:null},"text"])
      assert.deepEqual(put(bad),{status:"INVALID_CAPTURE"},JSON.stringify(bad));
  }finally{store.close();}
+});
+
+test("an artifact can be exported for the Core without delivery bookkeeping and then dropped",async t=>{
+ const spool=await mkdtemp(join(tmpdir(),"isoc-export-artifact-"));
+ t.after(()=>rm(spool,{recursive:true,force:true}));
+ let authenticated=true;
+ const artifacts=createSessionArtifacts({origin,spool:{directory:spool,usage:()=>({binding:0,global:0})},verify:async()=>({authenticated})});
+ const other=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
+ t.after(()=>{artifacts.close();other.close();});
+ const sha256=createHash("sha256").update(png).digest("hex");
+ const capture=artifacts.store(png,"dashboard").data;
+ const file=artifacts.storeDownload([png],{url:origin+"/a.png",kind:"image",mime_type:"image/png",bytes:png.length,sha256},"page",{original:true}).data;
+ // A capture is exported as its bytes, a file as the path of its spool file; neither is a delivery.
+ const exportedCapture=await artifacts.exportEntry(capture.id);
+ assert.equal(exportedCapture.status,"OK");
+ assert.deepEqual(exportedCapture.data.bytes,png);
+ assert.deepEqual(exportedCapture.data.metadata,capture);
+ assert.equal(exportedCapture.data.path,undefined);
+ const exportedFile=await artifacts.exportEntry(file.id);
+ assert.equal(exportedFile.status,"OK");
+ assert.equal(exportedFile.data.bytes,undefined);
+ assert.equal(typeof exportedFile.data.path,"string");
+ assert.equal(exportedFile.data.path.startsWith(spool),true);
+ assert.deepEqual(exportedFile.data.metadata,file);
+ // Exporting changes nothing the store reports: both artifacts are still listed, unchanged.
+ assert.deepEqual((await artifacts.list()).data.artifacts.map(item=>item.id).sort(),[capture.id,file.id].sort());
+ // Refusals: a malformed or unknown id, another store's id, a session that is no longer the AI's.
+ assert.deepEqual(await artifacts.exportEntry("not-an-id"),{status:"INVALID_INPUT"});
+ assert.deepEqual(await artifacts.exportEntry("00000000-0000-4000-8000-000000000000"),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await other.exportEntry(capture.id),{status:"NOT_OBSERVED"});
+ authenticated=false;
+ assert.deepEqual(await artifacts.exportEntry(capture.id),{status:"AUTH_REQUIRED"});
+ assert.deepEqual(await artifacts.dropEntry(capture.id),{status:"AUTH_REQUIRED"});
+ authenticated=true;
+ // Dropping removes the artifact and its spool file, once; the id is then unknown.
+ assert.deepEqual(await artifacts.dropEntry(capture.id),{status:"OK"});
+ assert.deepEqual(await artifacts.dropEntry(file.id),{status:"OK"});
+ assert.deepEqual(await artifacts.dropEntry(file.id),{status:"NOT_OBSERVED"});
+ assert.deepEqual((await artifacts.list()).data.artifacts,[]);
+ assert.deepEqual(await artifacts.exportEntry(file.id),{status:"NOT_OBSERVED"});
+ assert.equal(existsSync(exportedFile.data.path),false);
 });

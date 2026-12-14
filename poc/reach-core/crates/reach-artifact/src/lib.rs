@@ -7,5 +7,5 @@ pub mod text;
 
 pub use store::{
     ArtifactStore, AttachOutcome, AttachedFile, Capture, Env, Limits, OriginalDownload, Payload,
-    ReadOptions, ReadOutcome, Reply, SharedUsage, Spool, StoreConfig, Ticket,
+    ReadOptions, ReadOutcome, Reply, SharedUsage, Spool, StoreConfig, Ticket, FILE_CHUNK,
 };

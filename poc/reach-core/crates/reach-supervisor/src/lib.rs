@@ -38,7 +38,10 @@ pub use crate::{
         reap_browser_processes, sweep_worker_profiles, system_kill, system_reap, OwnerIdentity,
         ProcessRow, ReapError, ReapOps, Sweep, OWNER_MARKER, WORKER_MARKER,
     },
-    spool::{digest_hex, publish_result, read_result, SpoolError, MAX_RESULT_BYTES},
+    spool::{
+        digest_hex, open_export, publish_result, read_result, Export, SpoolError,
+        EXPORT_MEDIA_TYPE, MAX_EXPORT_BYTES, MAX_RESULT_BYTES,
+    },
 };
 
 use crate::core::Core;
@@ -294,6 +297,59 @@ impl WorkerHandle {
             .ok_or(SpoolError::InvalidHandle)
     }
 
+    /// Take over an artifact the worker exported (`artifact_export`): the handle is checked against this
+    /// worker's verified directory and generation; see [`open_export`].
+    pub fn open_export(&self, handle: &Value) -> Result<Export, SpoolError> {
+        let directory = self
+            .core
+            .verified_profile()
+            .ok_or(SpoolError::InvalidHandle)?;
+        spool::open_export(&directory, handle, self.generation())
+    }
+
+    /// Ask a registered worker to hand over one of its artifacts (`artifact_export`): the worker's description of it and the
+    /// verified exported file. The worker keeps its copy until [`WorkerHandle::drop_artifact`], so a failed take-over loses
+    /// nothing. Errors are the worker's own status (`NOT_OBSERVED`, `AUTH_REQUIRED`, `ARTIFACT_UNAVAILABLE`, ...).
+    pub fn take_artifact(&self, id: &str, options: RequestOptions) -> Result<Taken, String> {
+        let reply = self.request("artifact_export", serde_json::json!({ "id": id }), options);
+        if !reply.is_ok() {
+            return Err(reply.status);
+        }
+        let result = self
+            .read_result(&reply)
+            .map_err(|_| "ARTIFACT_UNAVAILABLE".to_owned())?;
+        let body = &result["body"];
+        if body["status"] != "OK" {
+            return Err(body["status"].as_str().unwrap_or("FAILED").to_owned());
+        }
+        let metadata = body["data"]["metadata"].clone();
+        let export = self
+            .open_export(&body["data"]["export"])
+            .map_err(|_| "ARTIFACT_UNAVAILABLE".to_owned())?;
+        // The handle and the description are the same worker's statement about the same bytes.
+        let same = metadata["sha256"].as_str() == Some(export.sha256())
+            && metadata["bytes"].as_u64() == Some(export.size());
+        if !same {
+            return Err("ARTIFACT_UNAVAILABLE".to_owned());
+        }
+        Ok(Taken { metadata, export })
+    }
+
+    /// Tell a registered worker that the Core now holds the artifact, so the worker releases its copy (`artifact_drop`).
+    pub fn drop_artifact(&self, id: &str, options: RequestOptions) -> Result<(), String> {
+        let reply = self.request("artifact_drop", serde_json::json!({ "id": id }), options);
+        if !reply.is_ok() {
+            return Err(reply.status);
+        }
+        let result = self
+            .read_result(&reply)
+            .map_err(|_| "ARTIFACT_UNAVAILABLE".to_owned())?;
+        match result["body"]["status"].as_str() {
+            Some("OK") => Ok(()),
+            other => Err(other.unwrap_or("FAILED").to_owned()),
+        }
+    }
+
     /// Stage a saved browser state for the worker's next `open` (its `restore` argument) and
     /// return the handle. The worker's directory must already exist (`allocate`) and be
     /// verified; the worker reads the file once and deletes it.
@@ -324,6 +380,12 @@ impl WorkerHandle {
     pub fn wait_ended(&self, timeout: Duration) -> Option<bool> {
         self.core.wait_ended_for(timeout)
     }
+}
+
+/// An artifact a worker has handed over: its own description and the exported file.
+pub struct Taken {
+    pub metadata: Value,
+    pub export: Export,
 }
 
 impl Drop for WorkerHandle {

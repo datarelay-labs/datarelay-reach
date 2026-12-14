@@ -1,12 +1,15 @@
 import {createHash,randomUUID} from "node:crypto";
 import {constants} from "node:fs";
-import {open,unlink,writeFile} from "node:fs/promises";
+import {copyFile,open,unlink,writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {MAX_PAYLOAD} from "../worker-protocol/codec.mjs";
 import {decimal,object} from "./channel.mjs";
 
 const mediaType="application/json";
 const maxBytes=4*1024*1024;
+const fileMediaType="application/octet-stream";
+// The largest artifact the Core takes over in one export: the per-file limit of the artifact store.
+export const maxExportBytes=64*1024*1024;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 
 export async function publishResult(directory,result,generation,maxPayload=MAX_PAYLOAD){
@@ -42,4 +45,30 @@ export async function readResult(directory,spool,generation,discard){
      return result;
    }finally{await file.close();}
  }finally{await unlink(path).catch(()=>{});}
+}
+
+// An artifact the Core takes over: the bytes (a capture held in memory) or the path of a spool file travel as a file in the
+// worker's private directory plus a small handle; nothing is encoded and no copy passes through a frame. The Core reads the
+// file once, verifies length and digest while it takes it over, and deletes it.
+export async function publishExport(directory,{bytes,path,sha256,byteLength},generation){
+ if(!Number.isSafeInteger(byteLength)||byteLength<0||byteLength>maxExportBytes||typeof sha256!=="string"||!/^[0-9a-f]{64}$/u.test(sha256))
+   throw Error("Invalid export");
+ const id=randomUUID(),target=join(directory,id);
+ try{
+   if(bytes){
+     if(bytes.length!==byteLength||digest(bytes)!==sha256)throw Error("Invalid export bytes");
+     await writeFile(target,bytes,{mode:0o600,flag:"wx"});
+   }else{
+     await copyFile(path,target,constants.COPYFILE_EXCL);
+     const file=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW);
+     try{
+       const stat=await file.stat();
+       if(!stat.isFile()||stat.size!==byteLength)throw Error("Invalid export file");
+     }finally{await file.close();}
+   }
+ }catch(error){
+   await unlink(target).catch(()=>{});
+   throw error;
+ }
+ return {id,sha256,byteLength:String(byteLength),mediaType:fileMediaType,ownerGeneration:String(generation)};
 }

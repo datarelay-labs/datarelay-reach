@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test worker_host.test.mjs worker_browser.test.mjs capacity.test.mjs usage.test.mjs worker_admission.test.mjs worker_backend.test.mjs bench/worker_bench.test.mjs",
+    "test": "node --test worker_host.test.mjs worker_browser.test.mjs capacity.test.mjs result_spool.test.mjs usage.test.mjs worker_admission.test.mjs worker_backend.test.mjs bench/worker_bench.test.mjs",
     "bench:worker": "node bench/worker_bench.mjs"
   }
 }

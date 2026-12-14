@@ -530,3 +530,163 @@ fn a_registered_site_captures_previews_and_serves_artifact_bytes_by_the_worker()
         "{malformed:?}"
     );
 }
+
+/// The artifact store of one binding, authenticated for the test's duration.
+struct Open;
+
+impl reach_artifact::Env for Open {
+    fn now_ms(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    fn new_id(&self) -> String {
+        let mut bytes = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut bytes)
+            .unwrap();
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let h: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        format!(
+            "{}-{}-{}-{}-{}",
+            &h[0..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..32]
+        )
+    }
+
+    fn authenticated(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn the_core_takes_over_a_registered_workers_capture_without_encoding_and_the_worker_lets_go() {
+    use reach_artifact::{
+        ArtifactStore, Limits, ReadOptions, ReadOutcome, SharedUsage, StoreConfig,
+    };
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let sup = worker_supervisor(Arc::clone(&policy));
+    let worker = spawn(&sup);
+    assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+    let directory = worker.verified_profile().expect("directory");
+    let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+    assert!(open.is_ok(), "open: {open:?}");
+    hand_back(&worker, &directory.join("viewer.sock"));
+    let pages = worker.request("pages", json!({}), opts(10_000));
+    let page = pages.result.expect("pages")["pageIds"][0]
+        .as_str()
+        .expect("a page")
+        .to_owned();
+    let capture = worker.request(
+        "capture",
+        json!({ "pageId": page, "input": { "kind": "viewport", "resolution": "fhd" } }),
+        opts(60_000),
+    );
+    let result = capture.result.expect("capture result");
+    assert_eq!(result["body"]["status"], "OK", "{result}");
+    let id = result["body"]["data"]["id"]
+        .as_str()
+        .expect("an artifact id")
+        .to_owned();
+    let before: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+
+    // Take it: the description is the worker's own, the bytes are an open file, verified, not base64.
+    let mut taken = worker.take_artifact(&id, opts(60_000)).expect("taken");
+    assert_eq!(taken.metadata["id"], id.as_str());
+    assert_eq!(taken.metadata["bytes"].as_u64(), Some(taken.export.size()));
+    assert_eq!(
+        taken.metadata["sha256"].as_str(),
+        Some(taken.export.sha256())
+    );
+    // Its own copy is still the worker's until it is released: the worker still reads it.
+    let still = worker.request("read_artifact", json!({ "id": id }), opts(30_000));
+    assert_eq!(
+        worker.read_result(&still).expect("read")["body"]["status"],
+        "OK"
+    );
+    // The Core's store takes it over: its own id, the exact bytes, read back by range.
+    let shared = Arc::new(SharedUsage::default());
+    let spool = std::env::temp_dir().join(format!("reach-take-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&spool);
+    std::fs::create_dir_all(&spool).unwrap();
+    let mut store = ArtifactStore::new(
+        Open,
+        StoreConfig {
+            origin: site.origin(),
+            evict_delivered: false,
+            spool: Some(reach_artifact::Spool::new(spool.clone(), shared.clone())),
+            limits: Limits::default(),
+            shared,
+        },
+    );
+    let (size, sha) = (taken.export.size(), taken.export.sha256().to_owned());
+    let adopted = store.adopt(&taken.metadata, &mut taken.export, size, &sha);
+    assert_eq!(adopted.status, "OK", "{adopted:?}");
+    drop(taken);
+    let data = adopted.data.unwrap();
+    let core_id = data["id"].as_str().unwrap().to_owned();
+    assert_ne!(core_id, id, "the Core issues its own identity");
+    assert_eq!(data["sha256"].as_str(), Some(sha.as_str()));
+    assert_eq!(data["mime_type"], "image/png");
+    match store.read(&core_id, &ReadOptions::default()) {
+        ReadOutcome::Data { bytes, .. } => {
+            assert_eq!(bytes[..8], [137, 80, 78, 71, 13, 10, 26, 10]);
+            assert_eq!(bytes.len() as u64, size);
+            assert_eq!(reach_supervisor::digest_hex(&bytes), sha);
+        }
+        other => panic!("{other:?}"),
+    }
+    // The worker lets go; the id is then unknown to it, and the exported file is gone.
+    worker.drop_artifact(&id, opts(10_000)).expect("dropped");
+    assert_eq!(
+        worker.take_artifact(&id, opts(10_000)).err().as_deref(),
+        Some("NOT_OBSERVED")
+    );
+    let gone = worker.request("read_artifact", json!({ "id": id }), opts(30_000));
+    assert_ne!(
+        worker.read_result(&gone).expect("read")["body"]["status"],
+        "OK"
+    );
+    assert_eq!(
+        worker.drop_artifact(&id, opts(10_000)).err().as_deref(),
+        Some("NOT_OBSERVED")
+    );
+    // A malformed id never reaches the store; an unknown one is not observed.
+    assert_eq!(
+        worker.take_artifact("../x", opts(10_000)).err().as_deref(),
+        Some("INVALID_INPUT")
+    );
+    assert_eq!(
+        worker
+            .take_artifact("00000000-0000-4000-8000-000000000000", opts(10_000))
+            .err()
+            .as_deref(),
+        Some("NOT_OBSERVED")
+    );
+    let after: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        before, after,
+        "no export file stays in the worker's directory"
+    );
+    let _ = std::fs::remove_dir_all(&spool);
+    assert!(worker.close(CloseMode::Graceful));
+}

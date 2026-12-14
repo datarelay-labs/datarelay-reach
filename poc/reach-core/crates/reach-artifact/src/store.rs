@@ -148,6 +148,11 @@ impl Reply {
         Reply { status, data: None }
     }
 
+    /// A refusal from outside the store (a worker that would not hand its artifact over).
+    pub fn refused(status: &'static str) -> Reply {
+        Reply::status(status)
+    }
+
     fn ok(data: Value) -> Reply {
         Reply {
             status: "OK",
@@ -335,6 +340,53 @@ fn read_range(path: &Path, buffer: &mut [u8], start: u64) -> std::io::Result<()>
 
 fn private_directory(path: &Path) -> std::io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Largest description (in JSON bytes) a worker may attach to an artifact it hands over.
+const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
+/// Fields the store always issues itself; whatever a worker says about them is dropped.
+const STORE_FIELDS: &[&str] = &[
+    "id",
+    "uri",
+    "kind",
+    "name",
+    "name_adjusted",
+    "bytes",
+    "sha256",
+    "scope",
+    "expires_at",
+    "evicted_artifact_ids",
+];
+
+/// Copy exactly `size` bytes from `source` to `sink`. A source that is short, long or fails is `DOWNLOAD_FAILED`; a sink
+/// that fails with "no space" is `FILE_QUOTA`, any other sink failure `DOWNLOAD_FAILED`.
+fn pump(
+    source: &mut dyn Read,
+    size: u64,
+    mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<(), &'static str> {
+    let mut buffer = vec![0u8; FILE_CHUNK as usize];
+    let mut counted = 0u64;
+    loop {
+        // One byte past the stated size is read so that a longer source is noticed, never stored.
+        let want = (size + 1 - counted).min(buffer.len() as u64) as usize;
+        let read = source
+            .read(&mut buffer[..want])
+            .map_err(|_| "DOWNLOAD_FAILED")?;
+        if read == 0 {
+            break;
+        }
+        counted += read as u64;
+        if counted > size {
+            return Err("DOWNLOAD_FAILED");
+        }
+        sink(&buffer[..read]).map_err(|e| storage_error(&e, "DOWNLOAD_FAILED"))?;
+    }
+    if counted == size {
+        Ok(())
+    } else {
+        Err("DOWNLOAD_FAILED")
+    }
 }
 
 fn storage_error(error: &std::io::Error, fallback: &'static str) -> &'static str {
@@ -1195,6 +1247,179 @@ impl<E: Env> ArtifactStore<E> {
         mime.insert("mime_source".into(), json!(mime_source));
         let scope = self.scope(None);
         self.commit(id, "download", name, mime, hex(&hasher.finalize()), scope)
+    }
+
+    // ---- taking over what a worker holds ------------------------------------------------------
+
+    /// Take over an artifact a worker produced. The bytes come from `source` (an exported file of the worker, read once);
+    /// the store checks that they are exactly `size` bytes with digest `sha256` while it copies, so nothing is read twice
+    /// and no frame carries them. Identity, size, hash and expiry are the store's own; the worker's descriptive fields
+    /// (name, mime, picture facts, source) are carried, within the scope of this binding. A capture's dimensions are read
+    /// from the picture, never taken from the worker's claim.
+    pub fn adopt(
+        &mut self,
+        described: &Value,
+        source: &mut dyn Read,
+        size: u64,
+        sha256: &str,
+    ) -> Reply {
+        if !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let Some(described) = described.as_object() else {
+            return Reply::status("INVALID_INPUT");
+        };
+        // A capture's description names its kind only in its URI (`isoc-artifact://capture/<id>`); a file's also says it.
+        let named = described
+            .get("uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| uri.strip_prefix("isoc-artifact://"))
+            .and_then(|rest| rest.split('/').next());
+        let kind: &'static str = match (named, described.get("kind").and_then(Value::as_str)) {
+            (Some("capture"), None | Some("capture")) => "capture",
+            (Some("download"), None | Some("download")) => "download",
+            (Some("upload"), None | Some("upload")) => "upload",
+            _ => return Reply::status("INVALID_INPUT"),
+        };
+        let scope = described.get("scope").and_then(Value::as_object);
+        let surface = scope
+            .and_then(|scope| scope.get("surface"))
+            .and_then(Value::as_str)
+            .filter(|surface| !surface.is_empty() && surface.len() <= 256);
+        if scope
+            .and_then(|scope| scope.get("origin"))
+            .and_then(Value::as_str)
+            != Some(self.origin.as_str())
+            || serde_json::to_vec(described).map_or(true, |text| text.len() > MAX_DESCRIPTION_BYTES)
+            || sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Reply::status("INVALID_INPUT");
+        }
+        let mut carried = described.clone();
+        for key in STORE_FIELDS {
+            carried.remove(*key);
+        }
+        if kind == "capture" {
+            self.adopt_capture(carried, surface, source, size, sha256)
+        } else {
+            let Some(name) = described
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty() && name.len() <= 255)
+            else {
+                return Reply::status("INVALID_INPUT");
+            };
+            let name = name.to_owned();
+            self.adopt_file(kind, &name, carried, surface, source, size, sha256)
+        }
+    }
+
+    fn adopt_capture(
+        &mut self,
+        mut fields: Map<String, Value>,
+        surface: Option<&str>,
+        source: &mut dyn Read,
+        size: u64,
+        sha256: &str,
+    ) -> Reply {
+        if size > MAX_CAPTURE_BYTES as u64 {
+            return Reply::status("ARTIFACT_LIMIT");
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        let mut hasher = Sha256::new();
+        if let Err(status) = pump(source, size, |chunk| {
+            hasher.update(chunk);
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        }) {
+            return Reply::status(status);
+        }
+        if hex(&hasher.finalize()) != sha256 {
+            return Reply::status("FILE_HASH_MISMATCH");
+        }
+        let Some((width, height)) = png::dimensions(&bytes) else {
+            return Reply::status("INVALID_CAPTURE");
+        };
+        let Some(evicted) = self.reserve_memory(1, size) else {
+            return Reply::status("ARTIFACT_LIMIT");
+        };
+        fields.insert("mime_type".into(), json!("image/png"));
+        fields.insert("width".into(), json!(width));
+        fields.insert("height".into(), json!(height));
+        if !fields
+            .get("captured_at")
+            .and_then(Value::as_str)
+            .is_some_and(|at| at.len() <= 40)
+        {
+            fields.remove("captured_at");
+        }
+        fields.insert("scope".into(), self.scope(surface));
+        let mut data = self.save_memory(&bytes, "capture", fields);
+        if !evicted.is_empty() {
+            if let Value::Object(map) = &mut data {
+                map.insert("evicted_artifact_ids".into(), json!(evicted));
+            }
+        }
+        Reply::ok(data)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adopt_file(
+        &mut self,
+        kind: &'static str,
+        name: &str,
+        mut fields: Map<String, Value>,
+        surface: Option<&str>,
+        source: &mut dyn Read,
+        size: u64,
+        sha256: &str,
+    ) -> Reply {
+        if self.spool.is_none() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        if !fields
+            .get("mime_type")
+            .and_then(Value::as_str)
+            .is_some_and(is_mime_value)
+        {
+            let (mime_type, mime_source) = download_mime(name, None);
+            fields.insert("mime_type".into(), json!(mime_type));
+            fields.insert("mime_source".into(), json!(mime_source));
+        }
+        let scope = self.scope(surface);
+        let id = self.env.new_id();
+        let reply = (|| -> Result<Reply, &'static str> {
+            if let Err(reply) = self.create_entry(id.clone(), name) {
+                return Ok(reply);
+            }
+            let status = self.reserve(0, size, None);
+            if status != "OK" {
+                return Ok(Reply::status(status));
+            }
+            self.set_reserved(&id, size);
+            if size == 0 {
+                self.append(&id, &[])
+                    .map_err(|e| storage_error(&e, "DOWNLOAD_FAILED"))?;
+            }
+            pump(source, size, |chunk| self.append(&id, chunk))?;
+            let Some(at) = self.position(&id) else {
+                return Ok(Reply::status("DOWNLOAD_FAILED"));
+            };
+            let digest = hex(&self.entries[at].hash.clone().finalize());
+            if self.entries[at].size != size {
+                return Ok(Reply::status("DOWNLOAD_FAILED"));
+            }
+            if digest != sha256 {
+                return Ok(Reply::status("FILE_HASH_MISMATCH"));
+            }
+            Ok(self.commit(&id, kind, name, fields, digest, scope))
+        })()
+        .unwrap_or_else(Reply::status);
+        self.discard_unfinished(&id);
+        reply
     }
 
     // ---- reading ------------------------------------------------------------------------------

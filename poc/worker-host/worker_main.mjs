@@ -9,7 +9,7 @@ import {serveViewerDriver} from "../browser/viewer_socket.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {workerStdio} from "./stdio.mjs";
-import {publishResult,readResult} from "./result_spool.mjs";
+import {publishExport,publishResult,readResult} from "./result_spool.mjs";
 
 const {input,output}=workerStdio();
 // Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
@@ -221,6 +221,24 @@ async function operation(name,args,signal){
    if(typeof id!=="string"||offset!==undefined&&!Number.isSafeInteger(offset))return {status:"INVALID_INPUT"};
    const read=await binding.readArtifact(id,offset===undefined?{}:{offset});
    return {body:jsonSafe({status:read.status,...(read.data?{data:read.data}:{})})};
+ }
+ if(registered&&name==="artifact_export"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id}=args;
+   if(typeof id!=="string")return {status:"INVALID_INPUT"};
+   const exported=await binding.exportArtifact(id);
+   if(exported.status!=="OK")return {body:{status:exported.status}};
+   const {metadata,bytes,path}=exported.data;
+   try{
+     const handle=await publishExport(directory,{bytes,path,sha256:metadata.sha256,byteLength:metadata.bytes},workerGeneration);
+     return {body:jsonSafe({status:"OK",data:{metadata,export:handle}})};
+   }catch{return {body:{status:"ARTIFACT_UNAVAILABLE"}};}
+ }
+ if(registered&&name==="artifact_drop"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id}=args;
+   if(typeof id!=="string")return {status:"INVALID_INPUT"};
+   return {body:{status:(await binding.dropArtifact(id)).status}};
  }
  if(registered&&siteOperations.has(name)){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};

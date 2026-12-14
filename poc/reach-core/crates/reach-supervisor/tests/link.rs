@@ -644,10 +644,18 @@ fn parked_destination_decisions_are_answered_bound_and_single_use() {
         3000,
     );
     assert!(eventually(2000, || decisions(&l).len() == 3));
+    // Each decision is answered by its own thread, so the order of the answers on the wire is not part of the contract;
+    // every answer names its correlation and the answers are matched by it.
     let all = decisions(&l);
-    assert_eq!(all[1].payload["args"]["value"], Value::Null);
-    assert_eq!(all[2].payload["args"]["value"], Value::Null);
-    assert_eq!(all[1].payload["args"]["correlation"], "2");
+    let answered = |correlation: &str| -> Vec<Value> {
+        all.iter()
+            .filter(|message| message.payload["args"]["correlation"] == correlation)
+            .map(|message| message.payload["args"]["value"].clone())
+            .collect()
+    };
+    assert_eq!(answered("1"), vec![json!(["203.0.113.7"])]);
+    assert_eq!(answered("2"), vec![Value::Null]);
+    assert_eq!(answered("3"), vec![Value::Null]);
 }
 
 #[test]
