@@ -909,3 +909,121 @@ fn a_browser_worker_neither_takes_credentials_nor_forwards_rdp_events() {
     assert_eq!(l.fake.received.lock().unwrap().len(), before);
     assert!(handle.status().live);
 }
+
+// ---- an RDP worker's frames -------------------------------------------------------------------
+
+/// A capture answer: the frame's description and the handle of the PNG the worker wrote, for the request `id`.
+fn frame_answer(out: &Arc<common::Out>, id: u64, spool: Value) {
+    out.send(
+        Kind::Response,
+        id,
+        &json!({"status": "OK", "result": {"width": 1920}, "spool": spool}),
+    );
+}
+
+fn frame_handle(id: u64, generation: u64) -> Value {
+    json!({"id": format!("{id:016x}"), "ownerGeneration": generation.to_string(),
+           "mediaType": "image/png", "sha256": "ab".repeat(32), "byteLength": "10"})
+}
+
+/// A worker that answers every request named `operation` with a capture whose handle is made by `handle`.
+fn capture_double(operation: &'static str, handle: fn(u64, u64) -> Value) -> common::Handler {
+    Arc::new(move |out, msg| {
+        if msg.payload["operation"].as_str() == Some(operation) {
+            let generation = out.generation.load(std::sync::atomic::Ordering::SeqCst);
+            frame_answer(out, msg.id, handle(msg.id, generation));
+        }
+    })
+}
+
+#[test]
+fn an_rdp_capture_may_carry_its_description_and_its_frame_handle_for_that_request_only() {
+    let sup = supervisor(2);
+    let l = launch_rdp(
+        &sup,
+        "m1",
+        capture_double("capture", frame_handle),
+        limits(),
+    );
+    let handle = ok_handle(&l);
+    let reply = handle.request("capture", json!({}), opts(2000));
+    assert!(reply.is_ok());
+    assert_eq!(reply.result.unwrap()["width"], 1920);
+    assert_eq!(reply.spool.unwrap()["byteLength"], "10");
+    // Anything else about the handle is a worker that cannot be trusted, and ends it.
+    type Handle = fn(u64, u64) -> Value;
+    let wrong: [(&str, Handle); 3] = [
+        ("another request's handle", |id, generation| {
+            frame_handle(id + 1, generation)
+        }),
+        ("another generation's handle", |id, generation| {
+            frame_handle(id, generation + 1)
+        }),
+        ("a handle with another field", |id, generation| {
+            let mut handle = frame_handle(id, generation);
+            handle["path"] = json!("/etc/passwd");
+            handle
+        }),
+    ];
+    for (name, handle_of) in wrong {
+        let sup = supervisor(2);
+        let l = launch_rdp(&sup, "m1", capture_double("capture", handle_of), limits());
+        let handle = ok_handle(&l);
+        let reply = handle.request("capture", json!({}), opts(2000));
+        assert_eq!(reply.status, "WORKER_LOST", "{name}");
+        assert!(reply.result.is_none() && reply.spool.is_none(), "{name}");
+        assert!(eventually(2000, || handle.ended() == Some(true)), "{name}");
+    }
+    // A refusal never carries a frame.
+    let sup = supervisor(2);
+    let refusing: common::Handler = Arc::new(|out, msg| {
+        let generation = out.generation.load(std::sync::atomic::Ordering::SeqCst);
+        out.send(
+            Kind::Response,
+            msg.id,
+            &json!({"status": "BUSY", "spool": frame_handle(msg.id, generation)}),
+        );
+    });
+    let l = launch_rdp(&sup, "m1", refusing, limits());
+    let handle = ok_handle(&l);
+    let reply = handle.request("capture", json!({}), opts(2000));
+    assert_eq!(reply.status, "WORKER_LOST");
+    assert!(eventually(2000, || handle.ended() == Some(true)));
+}
+
+#[test]
+fn a_refused_input_keeps_its_reason_and_a_browser_worker_cannot_send_a_description_with_a_handle() {
+    let sup = supervisor(2);
+    let handler: common::Handler =
+        Arc::new(
+            |out, msg| match msg.payload["operation"].as_str().unwrap_or("") {
+                "input" => out.respond(
+                    msg.id,
+                    "REJECTED",
+                    Some(json!({"reason": "NOT_CONTROLLER"})),
+                ),
+                "refuse" => out.respond(msg.id, "BAD_THING", Some(json!({"reason": "leak"}))),
+                _ => {}
+            },
+        );
+    let l = launch_rdp(&sup, "m1", handler, limits());
+    let handle = ok_handle(&l);
+    let reply = handle.request("input", json!({}), opts(2000));
+    assert_eq!(reply.status, "REJECTED");
+    assert_eq!(reply.result, Some(json!({"reason": "NOT_CONTROLLER"})));
+    // Only a rejected input keeps what the worker said; every other failure is a bare status.
+    let reply = handle.request("refuse", json!({}), opts(2000));
+    assert_eq!(reply.status, "BAD_THING");
+    assert!(reply.result.is_none());
+    // A browser worker answers with a result or a handle, never both.
+    let sup = supervisor(2);
+    let both: common::Handler = Arc::new(|out, msg| {
+        let generation = out.generation.load(std::sync::atomic::Ordering::SeqCst);
+        frame_answer(out, msg.id, frame_handle(msg.id, generation));
+    });
+    let l = launch(&sup, "m1", Hello::default(), both, limits());
+    let handle = ok_handle(&l);
+    let reply = handle.request("capture", json!({}), opts(2000));
+    assert_eq!(reply.status, "WORKER_LOST");
+    assert!(eventually(2000, || handle.ended() == Some(true)));
+}

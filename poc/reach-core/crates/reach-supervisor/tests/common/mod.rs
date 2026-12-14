@@ -221,6 +221,49 @@ pub fn launch_as(
     limits: reach_supervisor::WorkerLimits,
     process: Arc<VirtualProcess>,
 ) -> Launched {
+    launch_kind(
+        WorkerKind::Browser,
+        sup,
+        member,
+        hello,
+        handler,
+        limits,
+        process,
+    )
+}
+
+/// An RDP worker double: it says what an RDP worker says in its HELLO.
+pub fn launch_rdp(
+    sup: &Supervisor<UsageFn>,
+    member: &str,
+    handler: Handler,
+    limits: reach_supervisor::WorkerLimits,
+) -> Launched {
+    let hello = Hello {
+        kind: "rdp",
+        capability: "rdp-control",
+        ..Hello::default()
+    };
+    launch_kind(
+        WorkerKind::Rdp,
+        sup,
+        member,
+        hello,
+        handler,
+        limits,
+        VirtualProcess::new(),
+    )
+}
+
+pub fn launch_kind(
+    kind: WorkerKind,
+    sup: &Supervisor<UsageFn>,
+    member: &str,
+    hello: Hello,
+    handler: Handler,
+    limits: reach_supervisor::WorkerLimits,
+    process: Arc<VirtualProcess>,
+) -> Launched {
     let (c2w_r, c2w_w) = io::pipe().unwrap();
     let (w2c_r, w2c_w) = io::pipe().unwrap();
     let out = Arc::new(Out {
@@ -237,7 +280,7 @@ pub fn launch_as(
         thread::spawn(move || worker_loop(c2w_r, out, received, hello, handler));
     }
     let handle = sup.attach(
-        WorkerKind::Browser,
+        kind,
         member,
         limits,
         Box::new(w2c_r),
