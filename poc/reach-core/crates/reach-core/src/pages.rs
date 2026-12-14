@@ -10,6 +10,7 @@ use crate::tools::{
     Plane, ALIAS_LIMIT,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use reach_compose::{Lending, Lent};
 use reach_gateway::{catalog, mcp::BindingReply, member::console::SiteActivation};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, time::Instant};
@@ -325,6 +326,63 @@ pub(crate) async fn page_tool(
     } else {
         "unknown"
     };
+    let scoped = |body: Value| reply(annotate(body, &id, Some(&page)));
+
+    // A file the browser is to upload is one the Core holds: the browser is lent its own copy for the call and gives it
+    // back afterwards, and what it says about the copy is said about the Core's file.
+    let mut wanted: Vec<String> = Vec::new();
+    for ids in upload_lists(operation, &mut input) {
+        for entry in ids.iter() {
+            let Some(file) = entry.as_str() else {
+                return Some(reply(invalid()));
+            };
+            if !wanted.iter().any(|known| known == file) {
+                wanted.push(file.to_owned());
+            }
+        }
+    }
+    let mut lent: Option<Lent> = None;
+    let mut names: Vec<(String, String)> = Vec::new();
+    if !wanted.is_empty() {
+        let given = match plane
+            .artifact(
+                member,
+                &id,
+                ArtifactOp::Lend {
+                    ids: wanted.clone(),
+                },
+            )
+            .await
+        {
+            Some(ArtifactAnswer::Lending(Lending::Lent(given))) => given,
+            Some(ArtifactAnswer::Lending(Lending::Status(code))) => {
+                return Some(scoped(json!({"status": code})))
+            }
+            _ => return Some(unavailable()),
+        };
+        let own: Vec<Option<&str>> = given.files.iter().map(|file| file["id"].as_str()).collect();
+        if own.len() != wanted.len() || own.iter().any(Option::is_none) {
+            plane
+                .artifact(member, &id, ArtifactOp::Return { lent: given })
+                .await;
+            return Some(scoped(json!({"status": "UPLOAD_FAILED"})));
+        }
+        names = own
+            .iter()
+            .zip(&wanted)
+            .map(|(lent, file)| (lent.unwrap().to_owned(), file.clone()))
+            .collect();
+        for ids in upload_lists(operation, &mut input) {
+            for entry in ids.iter_mut() {
+                let file = entry.as_str().unwrap_or_default();
+                if let Some((lent, _)) = names.iter().find(|(_, own)| own == file) {
+                    *entry = json!(lent);
+                }
+            }
+        }
+        lent = Some(given);
+    }
+
     let remaining = bounds
         .deadline
         .saturating_duration_since(Instant::now())
@@ -343,7 +401,22 @@ pub(crate) async fn page_tool(
         )
         .await;
     use crate::tools::PageOutcome::*;
-    let scoped = |body: Value| reply(annotate(body, &id, Some(&page)));
+    // The copies go back once the browser has answered or never started. After a timeout or a cancellation the browser
+    // may still be reading them, so they stay until its own expiry or close lets them go.
+    if let Some(lent) = lent {
+        if !matches!(outcome, Timeout | Cancelled) {
+            plane
+                .artifact(member, &id, ArtifactOp::Return { lent })
+                .await;
+        }
+    }
+    let outcome = match outcome {
+        Done { mut body, pages } => {
+            restore_names(&mut body, &names);
+            Done { body, pages }
+        }
+        other => other,
+    };
     Some(match outcome {
         Bare(body) if body["status"] == "AUTH_REQUIRED" => {
             return Some(requires_login(plane, member, &id).await)
@@ -379,6 +452,52 @@ pub(crate) async fn page_tool(
             scoped(body)
         }
     })
+}
+
+/// The `file_ids` of every upload action in a call: those of an `act_ref` that uploads, and of each such step of a batch.
+fn upload_lists<'a>(operation: &str, input: &'a mut Map<String, Value>) -> Vec<&'a mut Vec<Value>> {
+    fn list(action: &mut Map<String, Value>) -> Option<&mut Vec<Value>> {
+        if action.get("kind").and_then(Value::as_str) != Some("upload") {
+            return None;
+        }
+        match action.get_mut("file_ids") {
+            Some(Value::Array(ids)) => Some(ids),
+            _ => None,
+        }
+    }
+    match operation {
+        "act_ref" => list(input).into_iter().collect(),
+        "batch" => match input.get_mut("steps") {
+            Some(Value::Array(steps)) => steps
+                .iter_mut()
+                .filter_map(|step| {
+                    let step = step.as_object_mut()?;
+                    if false {
+                        return None;
+                    }
+                    list(step.get_mut("args")?.as_object_mut()?)
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Puts the Core's own name back wherever the browser named one of the files it was lent.
+fn restore_names(value: &mut Value, pairs: &[(String, String)]) {
+    match value {
+        Value::String(text) => {
+            for (lent, own) in pairs {
+                if text.contains(lent.as_str()) {
+                    *text = text.replace(lent.as_str(), own);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| restore_names(item, pairs)),
+        Value::Object(map) => map.values_mut().for_each(|item| restore_names(item, pairs)),
+        _ => {}
+    }
 }
 
 /// A preview is a small JPEG the model can look at, with the facts about it beside it.
@@ -821,6 +940,174 @@ mod tests {
         assert_eq!(
             call(&plane, "browser_capture", json!({})).await["status"],
             "ARTIFACT_UNAVAILABLE"
+        );
+    }
+
+    /// A file of the member's, staged in the Core's store as an upload; the store's id for it.
+    async fn staged(plane: &Fake, name: &str, content: &[u8]) -> String {
+        let upload = format!("11111111-1111-4111-8111-{:012x}", content.len());
+        let chunk = json!({
+            "upload_id": upload, "name": name, "mime_type": "text/plain", "total_bytes": content.len(),
+            "sha256": crate::tools::tests::hex(content), "offset": 0, "data_base64": STANDARD.encode(content),
+        });
+        let put = crate::artifacts::artifact_tool(plane, "alice", "file_put", chunk)
+            .await
+            .unwrap();
+        let (BindingReply::Status(put) | BindingReply::Result(put)) = put;
+        assert_eq!(put["status"], "OK", "{put}");
+        put["data"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn upload(files: &[&str]) -> Value {
+        json!({"kind": "upload", "revision": "r", "ref": "e", "file_ids": files})
+    }
+
+    #[tokio::test]
+    async fn a_file_the_browser_uploads_is_lent_for_the_call_and_named_by_the_cores_id_afterwards()
+    {
+        let (_, plane) = open_site();
+        let plane = plane.with_store();
+        let first = staged(&plane, "a.txt", b"alpha").await;
+        let second = staged(&plane, "bb.txt", b"beta!!").await;
+        let (one, two) = (
+            crate::tools::tests::lent_id(1),
+            crate::tools::tests::lent_id(2),
+        );
+        let plane = plane.then(done(json!({
+            "status": "OK",
+            "data": {"outcome": "FILES_ATTACHED", "files": [
+                {"id": one, "name": "a.txt", "uri": format!("isoc-artifact://upload/{one}")},
+                {"id": two, "name": "bb.txt"}]},
+        })));
+        let result = call(
+            &plane,
+            "browser_act_ref",
+            upload(&[&first, &second, &first]),
+        )
+        .await;
+        assert_eq!(result["status"], "OK", "{result}");
+        // The browser saw its own names for what it was lent, once each; the caller is told the Core's names.
+        let seen = plane.world.lock().unwrap().page_calls.clone();
+        assert_eq!(seen[0].2["file_ids"], json!([one, two, one]));
+        let files = &result["data"]["files"];
+        assert_eq!(
+            (files[0]["id"].clone(), files[1]["id"].clone()),
+            (json!(first), json!(second))
+        );
+        // The file list is not an artifact list of the result, so (as in the Node server) its URIs are not site-qualified.
+        assert_eq!(files[0]["uri"], format!("isoc-artifact://upload/{first}"));
+        let calls = plane.store_calls.lock().unwrap().clone();
+        let lent: Vec<_> = calls
+            .iter()
+            .filter(|call| !call.starts_with("put") || call.contains(&one) || call.contains(&two))
+            .cloned()
+            .collect();
+        let lend = lent.iter().filter(|call| call.starts_with("lend")).count();
+        assert_eq!(lend, 1, "{calls:?}");
+        assert!(
+            lent.contains(&format!("lend {first},{second}")),
+            "{calls:?}"
+        );
+        for id in [&one, &two] {
+            assert!(
+                lent.contains(&format!("put {id}")) && lent.contains(&format!("drop {id}")),
+                "{calls:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_uploads_of_each_step_of_a_batch_are_lent_and_an_ordinary_call_lends_nothing() {
+        let (_, plane) = open_site();
+        let plane = plane.with_store();
+        let file = staged(&plane, "a.txt", b"alpha").await;
+        let lent = crate::tools::tests::lent_id(1);
+        let plane = plane
+            .then(done(json!({"status": "OK", "data": {"results": []}})))
+            .then(done(json!({"status": "OK"})));
+        let steps = json!({"steps": [
+            {"op": "act_ref", "args": upload(&[&file])},
+            {"op": "act_ref", "args": {"kind": "click", "revision": "r", "ref": "e", "file_ids": ["left-alone"]}},
+            {"op": "observe", "args": {"kind": "upload", "file_ids": ["not-an-upload"]}},
+        ]});
+        assert_eq!(call(&plane, "browser_batch", steps).await["status"], "OK");
+        assert_eq!(
+            call(
+                &plane,
+                "browser_act_ref",
+                json!({"kind": "click", "revision": "r", "ref": "e"})
+            )
+            .await["status"],
+            "OK"
+        );
+        let seen = plane.world.lock().unwrap().page_calls.clone();
+        assert_eq!(seen[0].2["steps"][0]["args"]["file_ids"], json!([lent]));
+        assert_eq!(
+            seen[0].2["steps"][1]["args"]["file_ids"],
+            json!(["left-alone"]),
+            "only an upload names files"
+        );
+        assert_eq!(
+            seen[0].2["steps"][2]["args"]["file_ids"],
+            json!(["not-an-upload"]),
+            "only an act_ref uploads"
+        );
+        let calls = plane.store_calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().filter(|call| call.starts_with("lend")).count(),
+            1,
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_cannot_be_lent_is_not_attempted() {
+        let (_, plane) = open_site();
+        let plane = plane.with_store().then(done(json!({"status": "OK"})));
+        let file = staged(&plane, "a.txt", b"alpha").await;
+        // A file the Core does not hold.
+        let unknown = "dddddddd-2222-4222-8222-000000000001";
+        let refused = call(&plane, "browser_act_ref", upload(&[&file, unknown])).await;
+        assert_eq!(refused["status"], "NOT_OBSERVED", "{refused}");
+        // A browser that refuses what it is lent: nothing is left with it and the page is not asked.
+        *plane.lend_refused.lock().unwrap() = Some("FILE_HASH_MISMATCH".into());
+        let refused = call(&plane, "browser_act_ref", upload(&[&file])).await;
+        assert_eq!(refused["status"], "FILE_HASH_MISMATCH", "{refused}");
+        *plane.lend_refused.lock().unwrap() = Some("NO_ID".into());
+        let nameless = call(&plane, "browser_act_ref", upload(&[&file])).await;
+        assert_eq!(nameless["status"], "UPLOAD_FAILED", "{nameless}");
+        // Names that are no names.
+        let bad = call(
+            &plane,
+            "browser_act_ref",
+            json!({"kind": "upload", "file_ids": [7]}),
+        )
+        .await;
+        assert_eq!(bad, crate::tools::invalid());
+        assert!(plane.world.lock().unwrap().page_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn lent_files_stay_with_a_browser_that_may_still_be_reading_them() {
+        let (_, plane) = open_site();
+        let plane = plane.with_store().then(PageOutcome::Timeout);
+        let file = staged(&plane, "a.txt", b"alpha").await;
+        let answer = call(&plane, "browser_act_ref", upload(&[&file])).await;
+        assert_eq!(answer["status"], "OPERATION_TIMEOUT");
+        let calls = plane.store_calls.lock().unwrap().clone();
+        assert!(
+            calls.iter().all(|call| !call.starts_with("drop")),
+            "{calls:?}"
+        );
+        // Any other end gives them back, a refusal of the page included.
+        let plane = plane.then(PageOutcome::Busy);
+        let answer = call(&plane, "browser_act_ref", upload(&[&file])).await;
+        assert_eq!(answer["status"], "BROWSER_BUSY");
+        let calls = plane.store_calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().filter(|call| call.starts_with("drop")).count(),
+            1,
+            "{calls:?}"
         );
     }
 

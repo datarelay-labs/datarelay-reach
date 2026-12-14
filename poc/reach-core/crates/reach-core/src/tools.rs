@@ -8,6 +8,7 @@
 use crate::workers::{LiveState, Workers};
 use futures_util::future::BoxFuture;
 use reach_artifact::{ReadOptions, ReadOutcome, Reply, Ticket};
+use reach_compose::{Lending, Lent};
 use reach_gateway::{
     member::console::{SiteActivation, Workspace},
     sites::{Change, Entry, Kind, Registry, Site, Status},
@@ -101,11 +102,21 @@ pub(crate) enum ArtifactOp {
     Put {
         input: Value,
     },
+    /// Lend files the Core holds to the browser as its own uploads (all or nothing).
+    Lend {
+        ids: Vec<String>,
+    },
+    /// Let go of what was lent once the browser is done with it.
+    Return {
+        lent: Lent,
+    },
 }
 
 pub(crate) enum ArtifactAnswer {
     Reply(Reply),
     Read(ReadOutcome),
+    Lending(Lending),
+    Returned,
     Done,
 }
 
@@ -839,6 +850,52 @@ pub(crate) mod tests {
         pub(crate) store_calls: Mutex<Vec<String>>,
         /// The store's clock, in milliseconds.
         pub(crate) clock: std::sync::Arc<AtomicI64>,
+        /// The browser refuses to take lent files (its status).
+        pub(crate) lend_refused: Mutex<Option<String>>,
+        /// How many files the stand-in browser has been lent.
+        pub(crate) lent_serial: AtomicU64,
+    }
+
+    /// The browser as the receiver of lent files: records what it is given and keeps nothing.
+    struct StandIn<'a> {
+        events: std::cell::RefCell<Vec<String>>,
+        serial: &'a AtomicU64,
+        refuse: Option<String>,
+    }
+
+    impl reach_compose::ArtifactSink for StandIn<'_> {
+        fn put(
+            &self,
+            name: &str,
+            mime_type: &str,
+            source: &mut dyn std::io::Read,
+            size: u64,
+            sha256: &str,
+        ) -> Result<Value, String> {
+            match self.refuse.as_deref() {
+                // A browser that takes the file and names nothing the page could attach.
+                Some("NO_ID") => return Ok(json!({"name": name})),
+                Some(status) => return Err(status.to_owned()),
+                None => {}
+            }
+            let mut bytes = Vec::new();
+            source.read_to_end(&mut bytes).unwrap();
+            assert_eq!((bytes.len() as u64, hex(&bytes).as_str()), (size, sha256));
+            let id = lent_id(self.serial.fetch_add(1, Ordering::SeqCst) + 1);
+            self.events.borrow_mut().push(format!("put {id}"));
+            Ok(
+                json!({"id": id, "name": name, "mime_type": mime_type, "bytes": size, "sha256": sha256}),
+            )
+        }
+        fn drop_lent(&self, id: &str) -> Result<(), String> {
+            self.events.borrow_mut().push(format!("drop {id}"));
+            Ok(())
+        }
+    }
+
+    /// The identity the stand-in browser gives its `n`th lent file.
+    pub(crate) fn lent_id(n: u64) -> String {
+        format!("eeeeeeee-4444-4444-8444-{n:012x}")
     }
 
     impl Fake {
@@ -856,6 +913,8 @@ pub(crate) mod tests {
                 worker_files: Mutex::new(HashMap::new()),
                 store_calls: Mutex::new(Vec::new()),
                 clock: std::sync::Arc::new(AtomicI64::new(1_700_000_000_000)),
+                lend_refused: Mutex::new(None),
+                lent_serial: AtomicU64::new(0),
             }
         }
         /// Lets `ms` milliseconds pass for the store.
@@ -1170,6 +1229,27 @@ pub(crate) mod tests {
                     ArtifactOp::Put { input } => {
                         calls.push("put".into());
                         ArtifactAnswer::Reply(store.put(&input))
+                    }
+                    ArtifactOp::Lend { ids } => {
+                        calls.push(format!("lend {}", ids.join(",")));
+                        let sink = StandIn {
+                            events: Default::default(),
+                            serial: &self.lent_serial,
+                            refuse: self.lend_refused.lock().unwrap().clone(),
+                        };
+                        let lending = reach_compose::lend_artifacts(&sink, store, &ids);
+                        calls.extend(sink.events.into_inner());
+                        ArtifactAnswer::Lending(lending)
+                    }
+                    ArtifactOp::Return { lent } => {
+                        let sink = StandIn {
+                            events: Default::default(),
+                            serial: &self.lent_serial,
+                            refuse: None,
+                        };
+                        reach_compose::return_lent(&sink, &lent);
+                        calls.extend(sink.events.into_inner());
+                        ArtifactAnswer::Returned
                     }
                 })
             })
