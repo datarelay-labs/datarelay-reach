@@ -6,6 +6,7 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
+base64 = "=0.22.1"
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 futures-util = "=0.3.34"
 libc = "=0.2.191"
@@ -26,7 +27,6 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 zeroize = "=1.9.0"
 
 [dev-dependencies]
-base64 = "=0.22.1"
 sha2.workspace = true
 tempfile = "=3.27.0"
 url = "=2.5.8"

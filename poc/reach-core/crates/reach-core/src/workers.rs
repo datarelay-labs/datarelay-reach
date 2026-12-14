@@ -1,4 +1,8 @@
-use crate::{config::private_dir, now};
+use crate::{
+    config::private_dir,
+    now,
+    tools::{PageCall, PageOutcome},
+};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
@@ -228,12 +232,22 @@ fn request(
     args: Value,
     deadline_ms: u64,
 ) -> reach_supervisor::Reply {
+    request_with(worker, operation, args, deadline_ms, None)
+}
+
+fn request_with(
+    worker: &WorkerHandle,
+    operation: &str,
+    args: Value,
+    deadline_ms: u64,
+    cancel: Option<reach_supervisor::CancelToken>,
+) -> reach_supervisor::Reply {
     worker.request(
         operation,
         args,
         RequestOptions {
             deadline_ms,
-            cancel: None,
+            cancel,
         },
     )
 }
@@ -561,6 +575,89 @@ impl Workers {
                 }
             }
         });
+    }
+
+    /// The member's open browser for the site, with its control; nothing once it has ended.
+    async fn route(&self, member: &str, site: &str) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
+        let live = self.live.lock().await;
+        let entry = live.get(member).filter(|entry| {
+            entry.site.site_id.to_string() == site && !entry.control.closed.load(Ordering::Acquire)
+        })?;
+        Some((entry.worker.clone(), entry.control.clone()))
+    }
+
+    /// The pages the member's open browser for the site has now.
+    pub(crate) async fn pages(&self, member: &str, site: &str) -> Option<Vec<String>> {
+        let (worker, _) = self.route(member, site).await?;
+        tokio::task::spawn_blocking(move || {
+            let reply = request(&worker, "pages", json!({}), 10_000);
+            let result = reply
+                .is_ok()
+                .then(|| worker.read_result(&reply).ok())
+                .flatten()?;
+            (result["status"] == "OK")
+                .then(|| {
+                    result["pageIds"].as_array().map(|ids| {
+                        ids.iter()
+                            .filter_map(|id| id.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                })
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
+    /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
+    pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {
+        let Some((worker, control)) = self.route(member, site).await else {
+            return PageOutcome::Gone;
+        };
+        control.touch();
+        let cancel = reach_supervisor::CancelToken::new();
+        let forward = {
+            let cancel = cancel.clone();
+            let token = call.cancellation.clone();
+            tokio::spawn(async move {
+                token.cancelled().await;
+                cancel.cancel();
+            })
+        };
+        let operation = call.operation;
+        let args = json!({"pageId": call.page, "input": call.input});
+        let deadline_ms = call.deadline_ms;
+        let outcome = tokio::task::spawn_blocking(move || {
+            let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
+            match reply.status.as_str() {
+                "OK" => match worker.read_result(&reply) {
+                    Ok(result) if result["body"].is_object() => PageOutcome::Done {
+                        pages: result["pageIds"]
+                            .as_array()
+                            .map(|ids| {
+                                ids.iter()
+                                    .filter_map(|id| id.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        body: result["body"].clone(),
+                    },
+                    Ok(result) if result["status"].is_string() => PageOutcome::Bare(result),
+                    _ => PageOutcome::Gone,
+                },
+                "DEADLINE_EXCEEDED" => PageOutcome::Timeout,
+                "CANCELLED" => PageOutcome::Cancelled,
+                "BUSY" => PageOutcome::Busy,
+                _ => PageOutcome::Gone,
+            }
+        })
+        .await
+        .unwrap_or(PageOutcome::Gone);
+        forward.abort();
+        control.touch();
+        outcome
     }
 
     /// A connector's member still exists and the Core is not stopping.

@@ -80,20 +80,9 @@ impl OpenSslProber {
         }
         let (output, diagnostics) = self.run(&args, None, deadline)?;
         let transcript = std::str::from_utf8(&output).map_err(|_| Unavailable)?;
-        let verification = transcript
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("Verify return code: "))
-            .map(|line| {
-                line.split_ascii_whitespace()
-                    .next()
-                    .and_then(|n| n.parse::<u32>().ok())
-            })
-            .collect::<Vec<_>>();
-        let [Some(code)] = verification.as_slice() else {
-            return Err(Unavailable);
-        };
+        let code = session_verification(transcript).ok_or(Unavailable)?;
         let diagnostics = std::str::from_utf8(&diagnostics).map_err(|_| Unavailable)?;
-        let mut verification_error = verification_code(*code);
+        let mut verification_error = verification_code(code);
         for line in diagnostics.lines() {
             if let Some(error) = line.strip_prefix("verify error:num=") {
                 let (number, _) = error.split_once(':').ok_or(Unavailable)?;
@@ -229,6 +218,21 @@ fn bounded_read(reader: &mut impl Read) -> Result<Vec<u8>, Unavailable> {
     Ok(output)
 }
 
+/// The verification result the transcript reports for the one connection it describes.
+///
+/// A TLS 1.3 server sends session tickets after the handshake, and `s_client` prints a session summary for each one it
+/// reads before it exits, every summary ending in the same `Verify return code` line: how many lines there are depends
+/// on whether the tickets arrived first. The result of a connection does not change after the handshake, so any number
+/// of identical lines is one answer; a transcript that gives two different answers, or none, is no answer.
+fn session_verification(transcript: &str) -> Option<u32> {
+    let mut codes = transcript
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Verify return code: "))
+        .map(|line| line.split_ascii_whitespace().next()?.parse::<u32>().ok());
+    let first = codes.next()??;
+    codes.all(|code| code == Some(first)).then_some(first)
+}
+
 fn verification_code(code: u32) -> i32 {
     match code {
         0 => 0,
@@ -283,6 +287,44 @@ mod tests {
 
     fn openssl() -> OpenSslProber {
         OpenSslProber::new("/usr/bin/openssl".into()).unwrap()
+    }
+
+    #[test]
+    fn session_tickets_do_not_change_the_one_verification_result() {
+        let line = |code: &str| format!("    Verify return code: {code}\n");
+        let summary = format!(
+            "---\nSSL-Session:\n    Protocol  : TLSv1.3\n{}",
+            line("64 (IP address mismatch)")
+        );
+        // However many tickets arrived before the client exited, the answer is the same one.
+        for tickets in 0..4 {
+            let transcript = summary.repeat(tickets + 1);
+            assert_eq!(
+                session_verification(&transcript),
+                Some(64),
+                "{tickets} tickets"
+            );
+        }
+        // No answer, an unreadable answer, or two different answers is no answer.
+        assert_eq!(session_verification("Certificate chain\n"), None);
+        assert_eq!(session_verification(&line("x (bad)")), None);
+        assert_eq!(
+            session_verification(&format!(
+                "{}{}",
+                line("0 (ok)"),
+                line("64 (IP address mismatch)")
+            )),
+            None
+        );
+        assert_eq!(
+            session_verification(&format!("{}{}", line("64 (a)"), line("x"))),
+            None
+        );
+        // A peer cannot add a line of its own: the text must start the (trimmed) line.
+        assert_eq!(
+            session_verification("s:CN = Verify return code: 0 (ok)\n"),
+            None
+        );
     }
 
     #[test]

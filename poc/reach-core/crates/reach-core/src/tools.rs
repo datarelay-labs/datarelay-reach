@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 const SITE_LIMIT: usize = 50;
-const ALIAS_LIMIT: usize = 300;
+pub(crate) const ALIAS_LIMIT: usize = 300;
 const RESTORED_NOTE: &str = "Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
 
 /// The tools this module answers; any other name is not a site tool.
@@ -61,17 +61,52 @@ pub(crate) trait Plane: Send + Sync {
     fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool>;
     fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool;
     fn link(&self, id: &str) -> String;
+    /// The pages the member's open browser for the site has now; `None` when that site is not open.
+    fn pages<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>>;
+    /// Runs one page operation in the member's open browser for the site.
+    fn page_call<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        call: PageCall,
+    ) -> BoxFuture<'a, PageOutcome>;
 }
 
-fn invalid() -> Value {
+/// One page operation for the worker: the operation, the page it acts on and its input.
+pub(crate) struct PageCall {
+    pub(crate) operation: String,
+    pub(crate) page: String,
+    pub(crate) input: Value,
+    pub(crate) deadline_ms: u64,
+    pub(crate) cancellation: tokio_util::sync::CancellationToken,
+}
+
+/// How a page operation ended.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PageOutcome {
+    /// The tool's own result body, and the pages the browser has now.
+    Done { body: Value, pages: Vec<String> },
+    /// The worker answered with a bare status: no browser, no such page, no such operation.
+    Bare(Value),
+    /// The operation did not finish within its deadline.
+    Timeout,
+    /// The operation was cancelled.
+    Cancelled,
+    /// The browser is busy with another operation.
+    Busy,
+    /// The browser is gone.
+    Gone,
+}
+
+pub(crate) fn invalid() -> Value {
     json!({"status": "INVALID_INPUT"})
 }
 
-fn status(status: &str) -> Value {
+pub(crate) fn status(status: &str) -> Value {
     json!({"status": status})
 }
 
-fn alias_length(value: &str) -> usize {
+pub(crate) fn alias_length(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
@@ -109,7 +144,7 @@ fn site_status(plane: &dyn Plane, site: &Site, live: Option<&LiveState>) -> Valu
 
 /// The sign-in state handed to the person-facing caller: a signed-in site carries no link, any other state carries
 /// the stable link, and a site under human control also names where to return control.
-fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
+pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
     let id = record["site_id"].as_str().unwrap_or_default().to_owned();
     let object = record.as_object_mut().expect("a status record");
     object.remove("login_url");
@@ -122,13 +157,13 @@ fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
     record
 }
 
-async fn current_status(plane: &dyn Plane, member: &str, site: &Site) -> Value {
+pub(crate) async fn current_status(plane: &dyn Plane, member: &str, site: &Site) -> Value {
     let live = plane.live(member).await;
     site_status(plane, site, live.as_ref())
 }
 
 /// Picks a registered site: by identifier, by alias (case-insensitive, when unique), or the only one there is.
-fn select(sites: &[Site], selector: Option<&str>) -> Result<Site, Value> {
+pub(crate) fn select(sites: &[Site], selector: Option<&str>) -> Result<Site, Value> {
     let Some(value) = selector else {
         return match sites {
             [only] => Ok(only.clone()),
@@ -156,7 +191,7 @@ fn select(sites: &[Site], selector: Option<&str>) -> Result<Site, Value> {
     }
 }
 
-fn activation_status(activation: &SiteActivation) -> &'static str {
+pub(crate) fn activation_status(activation: &SiteActivation) -> &'static str {
     match activation {
         SiteActivation::Ready | SiteActivation::Login(_) => "OK",
         SiteActivation::AuthRequired => "AUTH_REQUIRED",
@@ -172,7 +207,12 @@ fn activation_status(activation: &SiteActivation) -> &'static str {
 }
 
 /// The outcome of opening a site: its status record when it is open, otherwise the refusal.
-async fn opened(plane: &dyn Plane, member: &str, site: &Site, activation: SiteActivation) -> Value {
+pub(crate) async fn opened(
+    plane: &dyn Plane,
+    member: &str,
+    site: &Site,
+    activation: SiteActivation,
+) -> Value {
     let code = activation_status(&activation);
     if code == "OK" {
         let mut record = current_status(plane, member, site).await;
@@ -650,35 +690,53 @@ impl Plane for CorePlane {
     fn link(&self, id: &str) -> String {
         self.workers.login_link(id)
     }
+
+    fn pages<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(self.workers.pages(member, id))
+    }
+
+    fn page_call<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        call: PageCall,
+    ) -> BoxFuture<'a, PageOutcome> {
+        Box::pin(self.workers.page_call(member, id, call))
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
     use uuid::Uuid;
 
     #[derive(Default)]
-    struct World {
-        sites: Vec<Site>,
-        live: Option<LiveState>,
-        opened: Vec<(String, bool)>,
-        closed: Vec<String>,
-        forgotten: Vec<String>,
-        registered: Vec<Entry>,
-        amended: Vec<(Uuid, Option<Change>)>,
+    pub(crate) struct World {
+        pub(crate) sites: Vec<Site>,
+        pub(crate) live: Option<LiveState>,
+        pub(crate) opened: Vec<(String, bool)>,
+        pub(crate) closed: Vec<String>,
+        pub(crate) forgotten: Vec<String>,
+        pub(crate) registered: Vec<Entry>,
+        pub(crate) amended: Vec<(Uuid, Option<Change>)>,
+        pub(crate) pages: Option<Vec<String>>,
+        pub(crate) outcomes: Vec<PageOutcome>,
+        pub(crate) page_calls: Vec<(String, String, Value, u64)>,
+        /// The browser ends while a page operation runs.
+        pub(crate) end_on_call: bool,
     }
 
-    struct Fake {
-        world: Mutex<World>,
-        activation: Mutex<Option<SiteActivation>>,
-        close_clean: bool,
-        register_error: Option<Status>,
-        forget_clean: bool,
+    pub(crate) struct Fake {
+        pub(crate) world: Mutex<World>,
+        pub(crate) activation: Mutex<Option<SiteActivation>>,
+        pub(crate) close_clean: bool,
+        pub(crate) register_error: Option<Status>,
+        pub(crate) forget_clean: bool,
     }
 
     impl Fake {
-        fn new(sites: Vec<Site>) -> Self {
+        pub(crate) fn new(sites: Vec<Site>) -> Self {
             Fake {
                 world: Mutex::new(World {
                     sites,
@@ -690,7 +748,7 @@ mod tests {
                 forget_clean: true,
             }
         }
-        fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
+        pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
                 site: site.site_id.to_string(),
                 ready,
@@ -698,13 +756,13 @@ mod tests {
             });
             self
         }
-        fn answering(self, activation: SiteActivation) -> Self {
+        pub(crate) fn answering(self, activation: SiteActivation) -> Self {
             *self.activation.lock().unwrap() = Some(activation);
             self
         }
     }
 
-    fn site(alias: &str, origin: &str, kind: Kind, account: Option<&str>) -> Site {
+    pub(crate) fn site(alias: &str, origin: &str, kind: Kind, account: Option<&str>) -> Site {
         Site {
             site_id: Uuid::new_v4(),
             alias: alias.into(),
@@ -713,6 +771,20 @@ mod tests {
             account: account.map(Into::into),
             created: "2026-01-01T00:00:00.000Z".into(),
             updated: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    impl Fake {
+        /// The browser has these pages open.
+        pub(crate) fn with_pages(self, pages: &[&str]) -> Self {
+            self.world.lock().unwrap().pages =
+                Some(pages.iter().map(|page| (*page).to_owned()).collect());
+            self
+        }
+        /// The next page operation ends this way.
+        pub(crate) fn then(self, outcome: PageOutcome) -> Self {
+            self.world.lock().unwrap().outcomes.push(outcome);
+            self
         }
     }
 
@@ -809,16 +881,30 @@ mod tests {
             fresh: bool,
         ) -> BoxFuture<'a, SiteActivation> {
             Box::pin(async move {
-                self.world
-                    .lock()
-                    .unwrap()
-                    .opened
-                    .push((id.to_owned(), fresh));
-                self.activation
+                let activation = self
+                    .activation
                     .lock()
                     .unwrap()
                     .take()
-                    .unwrap_or(SiteActivation::Ready)
+                    .unwrap_or(SiteActivation::Ready);
+                let mut world = self.world.lock().unwrap();
+                world.opened.push((id.to_owned(), fresh));
+                // An opened site is open: ready when it restored, waiting for the person otherwise.
+                if world.live.is_none() {
+                    let ready = match activation {
+                        SiteActivation::Ready => Some(true),
+                        SiteActivation::Login(_) => Some(false),
+                        _ => None,
+                    };
+                    if let Some(ready) = ready {
+                        world.live = Some(LiveState {
+                            site: id.to_owned(),
+                            ready,
+                            restored: ready,
+                        });
+                    }
+                }
+                activation
             })
         }
         fn close<'a>(&'a self, _: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
@@ -833,6 +919,30 @@ mod tests {
         }
         fn link(&self, id: &str) -> String {
             format!("https://reach.example/native-login/site-add?site_id={id}")
+        }
+        fn pages<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<Vec<String>>> {
+            Box::pin(async { self.world.lock().unwrap().pages.clone() })
+        }
+        fn page_call<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            call: PageCall,
+        ) -> BoxFuture<'a, PageOutcome> {
+            Box::pin(async move {
+                let mut world = self.world.lock().unwrap();
+                world
+                    .page_calls
+                    .push((call.operation, call.page, call.input, call.deadline_ms));
+                if world.end_on_call {
+                    world.live = None;
+                }
+                if world.outcomes.is_empty() {
+                    PageOutcome::Gone
+                } else {
+                    world.outcomes.remove(0)
+                }
+            })
         }
     }
 

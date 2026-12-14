@@ -4,7 +4,10 @@
 //! that resumes the authorization (the trusted consent page has already put the member's decision in front of that
 //! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
 //! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
-use crate::tools::{self, Plane};
+use crate::{
+    pages,
+    tools::{self, Plane},
+};
 use futures_util::future::BoxFuture;
 use reach_gateway::{
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
@@ -163,16 +166,26 @@ impl BindingRuntime for CoreRuntime {
             }
             // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
             // them, and until then they are served by nothing and act on nothing.
-            if let Some(plane) = &self.plane {
-                if let Some(result) = tools::site_tool(
-                    plane.as_ref(),
-                    &call.identity.member,
-                    call.name,
-                    call.arguments,
-                )
-                .await
+            let Some(plane) = &self.plane else {
+                return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
+            };
+            let member = &call.identity.member;
+            if tools::is_site_tool(call.name) {
+                if let Some(result) =
+                    tools::site_tool(plane.as_ref(), member, call.name, call.arguments).await
                 {
                     return BindingReply::Status(result);
+                }
+            } else if pages::is_page_tool(call.name) {
+                let bounds = pages::Bounds {
+                    deadline: call.deadline,
+                    cancellation: call.cancellation,
+                };
+                if let Some(reply) =
+                    pages::page_tool(plane.as_ref(), member, call.name, call.arguments, bounds)
+                        .await
+                {
+                    return reply;
                 }
             }
             BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}))

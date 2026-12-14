@@ -1,5 +1,6 @@
 //! Single-process Reach Core assembly.
 mod config;
+mod pages;
 mod runtime;
 mod tools;
 mod workers;
@@ -817,12 +818,18 @@ mod tests {
                 json!({"site_id": "nowhere"}),
                 "SITE_UNAVAILABLE",
             ),
-            // The page tools are not bound yet: they are served by nothing and act on nothing.
+            // A page tool needs a site to act in; the artifact tools are not bound yet and act on nothing.
             (
                 "browser_navigate",
                 json!({"url": "https://example.org"}),
+                "SITE_REQUIRED",
+            ),
+            (
+                "browser_observe",
+                json!({"page_id": "p1"}),
                 "ROUTE_UNAVAILABLE",
             ),
+            ("artifact_list", json!({}), "ROUTE_UNAVAILABLE"),
         ] {
             let reply = tool(name, arguments).0.await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
