@@ -2,6 +2,7 @@
 mod artifacts;
 mod config;
 mod pages;
+mod publicweb;
 mod runtime;
 mod tools;
 mod workers;
@@ -819,11 +820,11 @@ mod tests {
                 json!({"site_id": "nowhere"}),
                 "SITE_UNAVAILABLE",
             ),
-            // A page tool needs a site to act in; the artifact tools are not bound yet and act on nothing.
+            // An address that is not a public web address is refused before any browser is involved.
             (
                 "browser_navigate",
-                json!({"url": "https://example.org"}),
-                "SITE_REQUIRED",
+                json!({"url": "ftp://example.org"}),
+                "INVALID_INPUT",
             ),
             (
                 "browser_observe",

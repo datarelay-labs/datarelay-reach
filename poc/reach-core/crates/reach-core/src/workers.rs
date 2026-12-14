@@ -3,6 +3,7 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
+mod public;
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
@@ -84,6 +85,8 @@ pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
     live: tokio::sync::Mutex<HashMap<String, Live>>,
+    /// The members' public Web contexts (see [`public`]).
+    public: tokio::sync::Mutex<HashMap<String, public::PublicLive>>,
     artifact_usage: Arc<SharedUsage>,
 }
 
@@ -287,6 +290,7 @@ impl Workers {
             settings,
             stopping,
             live: Default::default(),
+            public: Default::default(),
             artifact_usage: Default::default(),
         })
     }
@@ -578,11 +582,16 @@ impl Workers {
 
     /// The member's open browser for the site, with its control; nothing once it has ended.
     async fn route(&self, member: &str, site: &str) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
-        let live = self.live.lock().await;
-        let entry = live.get(member).filter(|entry| {
-            entry.site.site_id.to_string() == site && !entry.control.closed.load(Ordering::Acquire)
-        })?;
-        Some((entry.worker.clone(), entry.control.clone()))
+        {
+            let live = self.live.lock().await;
+            if let Some(entry) = live.get(member).filter(|entry| {
+                entry.site.site_id.to_string() == site
+                    && !entry.control.closed.load(Ordering::Acquire)
+            }) {
+                return Some((entry.worker.clone(), entry.control.clone()));
+            }
+        }
+        self.route_public(member, site).await
     }
 
     /// The pages the member's open browser for the site has now.
@@ -703,6 +712,7 @@ impl Workers {
     }
 
     pub async fn tick(&self) {
+        self.tick_public().await;
         let Ok(mut live) = self.live.try_lock() else {
             return;
         };
@@ -832,25 +842,29 @@ impl Workers {
 
     pub async fn drain_admission(&self) {
         drop(self.live.lock().await);
+        drop(self.public.lock().await);
     }
 
     pub async fn close_all(&self) -> bool {
+        let public = self.close_all_public().await;
         let mut live = self.live.lock().await;
         let results =
             futures_util::future::join_all(live.drain().map(|(_, entry)| self.close(entry, true)))
                 .await;
-        results.into_iter().all(|result| result)
+        public && results.into_iter().all(|result| result)
     }
 }
 
 impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            let public = self.close_public(member).await;
             let mut live = self.live.lock().await;
-            let clean = match live.remove(member) {
-                Some(entry) => self.close(entry, false).await,
-                None => true,
-            };
+            let clean = public
+                && match live.remove(member) {
+                    Some(entry) => self.close(entry, false).await,
+                    None => true,
+                };
             let deleted = (|| {
                 let sites = self
                     .settings

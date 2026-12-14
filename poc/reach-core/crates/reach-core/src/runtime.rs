@@ -22,8 +22,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// The profile a signed-in member's tools are listed under until the public context and native catalogs are bound.
-const PROFILE: &str = "registered_workspace";
+/// The profile a signed-in member's tools are listed under until the native catalogs are bound.
+const PROFILE: &str = "registered_workspace_with_public_context";
 
 pub(crate) struct CoreRuntime {
     auth: MemberAuth,

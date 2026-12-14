@@ -5,6 +5,7 @@
 //! the person must have control returned and be signed in, the operation runs in the member's one browser for that
 //! site, and its result is stamped with the site and page it came from. The Core never touches the page itself: the
 //! worker runs the operation and the Core routes, bounds and labels it.
+use crate::publicweb::{public_web_url, registered_site, Plan};
 use crate::tools::{
     activation_status, alias_length, invalid, opened, select, status, ArtifactAnswer, ArtifactOp,
     Plane, ALIAS_LIMIT,
@@ -42,6 +43,7 @@ pub(crate) fn is_page_tool(name: &str) -> bool {
 }
 
 /// The call's own bounds: when it must be over and what ends it early.
+#[derive(Clone)]
 pub(crate) struct Bounds {
     pub(crate) deadline: Instant,
     pub(crate) cancellation: CancellationToken,
@@ -280,6 +282,26 @@ pub(crate) async fn page_tool(
         Some(Value::String(id)) => Some(id),
         Some(_) => return Some(reply(invalid())),
     };
+    // A registered site's browser or the public Web context's: the URL, the names and what is open decide.
+    let site_id = match crate::publicweb::plan(
+        plane,
+        member,
+        operation,
+        &mut input,
+        site_id.as_deref(),
+        page_id.as_deref(),
+    )
+    .await
+    {
+        Plan::Refused(refusal) => return Some(reply(refusal)),
+        Plan::Public { context, page } => {
+            return Some(
+                public_call(plane, member, name, operation, input, context, page, bounds).await,
+            )
+        }
+        Plan::Registered { site: Some(site) } => Some(site),
+        Plan::Registered { site: None } => site_id,
+    };
     let sites = match plane.sites(member) {
         Ok(sites) => sites,
         Err(code) => return Some(reply(status(code))),
@@ -498,6 +520,128 @@ fn restore_names(value: &mut Value, pairs: &[(String, String)]) {
         Value::Object(map) => map.values_mut().for_each(|item| restore_names(item, pairs)),
         _ => {}
     }
+}
+
+/// A call in the member's public Web context: no sign-in, no artifacts, no hand-over of control.
+#[allow(clippy::too_many_arguments)]
+async fn public_call(
+    plane: &dyn Plane,
+    member: &str,
+    name: &str,
+    operation: &str,
+    input: Map<String, Value>,
+    context: String,
+    page: Option<String>,
+    bounds: Bounds,
+) -> BindingReply {
+    let unavailable = || reply(json!({"status": "ROUTE_UNAVAILABLE"}));
+    let Some(pages) = plane.pages(member, &context).await else {
+        return unavailable();
+    };
+    let page = match &page {
+        Some(page) if pages.contains(page) => page.clone(),
+        None if pages.len() == 1 => pages[0].clone(),
+        _ => return unavailable(),
+    };
+    let effect = if read_only(name, operation, &input) {
+        "none"
+    } else {
+        "unknown"
+    };
+    let remaining = bounds
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    let expect = input.get("expect").cloned();
+    let outcome = plane
+        .page_call(
+            member,
+            &context,
+            crate::tools::PageCall {
+                operation: operation.to_owned(),
+                page: page.clone(),
+                input: Value::Object(input),
+                deadline_ms: remaining.saturating_sub(MARGIN_MS).max(1),
+                cancellation: bounds.cancellation.clone(),
+            },
+        )
+        .await;
+    use crate::tools::PageOutcome::*;
+    let scoped = |mut body: Value| {
+        let facts = (name == "browser_navigate")
+            .then(|| body.get("data").cloned())
+            .flatten();
+        let mut body = annotate(body.take(), &context, Some(&page));
+        body["context_id"] = json!(context);
+        if let Some(facts) = facts {
+            body["facts"] = facts;
+        }
+        reply(body)
+    };
+    match outcome {
+        Bare(mut body) => {
+            body["site_id"] = json!(context);
+            body["context_id"] = json!(context);
+            reply(body)
+        }
+        Timeout => scoped(json!({"status": "OPERATION_TIMEOUT", "data": {"effect": effect}})),
+        Cancelled => scoped(json!({"status": "CANCELLED", "data": {"effect": effect}})),
+        Busy => scoped(json!({"status": "BROWSER_BUSY"})),
+        Gone => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
+        Done { body, .. } => {
+            // An answer from a context that has meanwhile ended is not an answer.
+            if plane.public_context(member).await.as_deref() != Some(context.as_str()) {
+                return unavailable();
+            }
+            match body["registered_site_id"].as_str() {
+                Some(site) => registered_redirect(plane, member, site, &body, expect, bounds).await,
+                None => scoped(body),
+            }
+        }
+    }
+}
+
+/// The public page reached an origin the member has registered: the registered site's own browser takes the page.
+async fn registered_redirect(
+    plane: &dyn Plane,
+    member: &str,
+    site: &str,
+    body: &Value,
+    expect: Option<Value>,
+    bounds: Bounds,
+) -> BindingReply {
+    let unavailable = || reply(json!({"status": "ROUTE_UNAVAILABLE"}));
+    let Ok(sites) = plane.sites(member) else {
+        return unavailable();
+    };
+    let Some(record) = sites.iter().find(|known| known.site_id.to_string() == site) else {
+        return unavailable();
+    };
+    let destination = body["registered_url"].as_str().and_then(public_web_url);
+    if let Some(url) =
+        destination.filter(|url| registered_site(&sites, url).as_deref() == Some(site))
+    {
+        let mut arguments = json!({"site_id": site, "surface": "page", "url": url.as_str()});
+        if let Some(expect) = expect {
+            arguments["expect"] = expect;
+        }
+        return Box::pin(page_tool(
+            plane,
+            member,
+            "browser_navigate",
+            arguments,
+            bounds,
+        ))
+        .await
+        .unwrap_or_else(unavailable);
+    }
+    if let Err(answer) = ready_site(plane, member, record).await {
+        return answer;
+    }
+    let pages = plane.pages(member, site).await.unwrap_or_default();
+    reply(json!({
+        "status": "ROUTE_UNAVAILABLE", "site_id": site, "reason": "use_registered_context", "page_ids": pages,
+    }))
 }
 
 /// A preview is a small JPEG the model can look at, with the facts about it beside it.
@@ -1116,6 +1260,342 @@ mod tests {
         bytes.extend(std::iter::repeat_n(7u8, extra));
         bytes.extend([0xff, 0xd9]);
         STANDARD.encode(bytes)
+    }
+
+    use crate::tools::tests::PUBLIC;
+
+    fn stamped(body: &Value) -> (Value, Value) {
+        (body["site_id"].clone(), body["page_id"].clone())
+    }
+
+    #[tokio::test]
+    async fn a_public_address_opens_the_public_context_and_its_result_is_stamped_with_it() {
+        let plane = Fake::new(vec![]).then(done(json!({
+            "status": "OK", "data": {"title": "Example", "url": "https://example.org/"},
+        })));
+        let result = call(
+            &plane,
+            "browser_navigate",
+            json!({"url": "https://example.org/"}),
+        )
+        .await;
+        assert_eq!(result["status"], "OK", "{result}");
+        assert_eq!(result["site_id"], PUBLIC);
+        assert_eq!(result["context_id"], PUBLIC);
+        assert_eq!(result["page_id"], "w1");
+        assert_eq!(result["facts"], result["data"]);
+        assert_eq!(result["facts"]["title"], "Example");
+        let world = plane.world.lock().unwrap();
+        assert_eq!(world.public_opened, 1);
+        assert!(world.opened.is_empty(), "no registered site is opened");
+        let (operation, page, input, _) = &world.page_calls[0];
+        assert_eq!((operation.as_str(), page.as_str()), ("navigate", "w1"));
+        assert_eq!(
+            *input,
+            json!({"url": "https://example.org/", "surface": "page"})
+        );
+    }
+
+    #[tokio::test]
+    async fn only_navigation_carries_facts_and_other_results_keep_their_data() {
+        let plane = Fake::new(vec![])
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK", "data": {"nodes": 3}})));
+        let result = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(stamped(&result), (json!(PUBLIC), json!("w1")));
+        assert!(result.get("facts").is_none(), "{result}");
+        assert_eq!(result["data"]["nodes"], 3);
+    }
+
+    #[tokio::test]
+    async fn an_address_of_a_registered_origin_goes_to_the_registered_site() {
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK", "data": {}})));
+        let result = call(
+            &plane,
+            "browser_navigate",
+            json!({"url": "https://docs.example/a?b=1"}),
+        )
+        .await;
+        assert_eq!(result["status"], "OK", "{result}");
+        assert_eq!(result["site_id"], json!(docs.site_id));
+        assert!(result.get("context_id").is_none());
+        {
+            let world = plane.world.lock().unwrap();
+            assert_eq!(world.public_opened, 0);
+            assert_eq!(world.page_calls[0].1, "p1");
+        }
+        // Another origin that merely contains the registered host is not that site.
+        let other = call(
+            &plane,
+            "browser_navigate",
+            json!({"url": "https://docs.example.evil.test/"}),
+        )
+        .await;
+        assert_eq!(other["site_id"], PUBLIC, "{other}");
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_public_when_it_starts_with_a_public_navigation() {
+        let (docs, plane) = open_site();
+        let steps_public = json!({"steps": [
+            {"op": "navigate", "args": {"url": "https://example.org/"}},
+            {"op": "observe", "args": {}},
+        ]});
+        let plane = plane
+            .then(done(json!({"status": "OK", "data": {}})))
+            .then(done(json!({"status": "OK", "data": {}})));
+        let result = call(&plane, "browser_batch", steps_public).await;
+        assert_eq!(result["site_id"], PUBLIC, "{result}");
+        let steps_registered = json!({"steps": [
+            {"op": "navigate", "args": {"url": "https://docs.example/"}},
+        ]});
+        let result = call(&plane, "browser_batch", steps_registered).await;
+        assert_eq!(result["site_id"], json!(docs.site_id), "{result}");
+        // A batch that does not begin with a navigation stays where the browser is open.
+        let not_first = json!({"steps": [
+            {"op": "observe", "args": {}},
+            {"op": "navigate", "args": {"url": "https://example.org/"}},
+        ]});
+        let plane = Fake::new(vec![]).then(done(json!({"status": "OK"})));
+        let result = call(&plane, "browser_batch", not_first).await;
+        assert_ne!(result["site_id"], PUBLIC, "{result}");
+        assert_eq!(plane.world.lock().unwrap().public_opened, 0);
+    }
+
+    #[tokio::test]
+    async fn the_names_of_a_call_decide_which_browser_takes_it() {
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_public(&["w1", "w2"])
+            .then(done(json!({"status": "OK"})))
+            .then(done(json!({"status": "OK"})))
+            .then(done(json!({"status": "OK"})))
+            .then(done(json!({"status": "OK"})));
+        // A page names its owner.
+        let public = call(&plane, "browser_observe", json!({"page_id": "w2"})).await;
+        assert_eq!(stamped(&public), (json!(PUBLIC), json!("w2")));
+        let registered = call(&plane, "browser_observe", json!({"page_id": "p1"})).await;
+        assert_eq!(stamped(&registered), (json!(docs.site_id), json!("p1")));
+        // The context's own identifier names it.
+        let by_context = call(
+            &plane,
+            "browser_observe",
+            json!({"site_id": PUBLIC, "page_id": "w1"}),
+        )
+        .await;
+        assert_eq!(stamped(&by_context), (json!(PUBLIC), json!("w1")));
+        // A page nobody has open is not routed anywhere.
+        let nowhere = call(&plane, "browser_observe", json!({"page_id": "zz"})).await;
+        assert_eq!(nowhere["status"], "ROUTE_UNAVAILABLE");
+        let empty = Fake::new(vec![]);
+        let nowhere = call(&empty, "browser_observe", json!({"page_id": "zz"})).await;
+        assert_eq!(nowhere["status"], "ROUTE_UNAVAILABLE");
+        // A navigation of a named page of the context stays on that page.
+        let plane = plane
+            .then(done(json!({"status": "OK", "data": {}})))
+            .then(done(json!({"status": "OK", "data": {}})));
+        let moved = call(
+            &plane,
+            "browser_navigate",
+            json!({"page_id": "w2", "url": "https://example.org/"}),
+        )
+        .await;
+        assert_eq!(stamped(&moved), (json!(PUBLIC), json!("w2")), "{moved}");
+        let moved = call(
+            &plane,
+            "browser_navigate",
+            json!({"site_id": PUBLIC, "page_id": "w2", "url": "https://example.org/"}),
+        )
+        .await;
+        assert_eq!(stamped(&moved), (json!(PUBLIC), json!("w2")), "{moved}");
+        // When both browsers have a page of that name, the open registered site's page is meant.
+        let (docs2, both) = open_site();
+        let both = both
+            .with_public(&["p1"])
+            .then(done(json!({"status": "OK"})));
+        let owned = call(&both, "browser_observe", json!({"page_id": "p1"})).await;
+        assert_eq!(
+            stamped(&owned),
+            (json!(docs2.site_id), json!("p1")),
+            "{owned}"
+        );
+        // A context with two pages needs the page named.
+        let ambiguous = call(&plane, "browser_observe", json!({"site_id": PUBLIC})).await;
+        assert_eq!(ambiguous["status"], "ROUTE_UNAVAILABLE", "{ambiguous}");
+        // A page of the other browser is not a page of the one named.
+        let crossed = call(
+            &plane,
+            "browser_observe",
+            json!({"site_id": PUBLIC, "page_id": "p1"}),
+        )
+        .await;
+        assert_eq!(crossed["status"], "ROUTE_UNAVAILABLE", "{crossed}");
+        let last = call(&plane, "browser_observe", json!({"site_id": "Docs"})).await;
+        assert_eq!(stamped(&last), (json!(docs.site_id), json!("p1")));
+    }
+
+    #[tokio::test]
+    async fn with_nothing_named_and_no_registered_site_open_the_public_context_is_the_browser() {
+        let plane = Fake::new(vec![])
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK"})));
+        let result = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(stamped(&result), (json!(PUBLIC), json!("w1")));
+        // With a registered site open, the registered site is.
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK"})));
+        let result = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(stamped(&result), (json!(docs.site_id), json!("p1")));
+        // With no context and no site the call is refused as before.
+        let none = Fake::new(vec![]);
+        assert_eq!(
+            call(&none, "browser_observe", json!({})).await["status"],
+            "SITE_REQUIRED"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_that_is_not_a_public_web_address_is_refused_before_anything_opens() {
+        let plane = Fake::new(vec![]);
+        for arguments in [
+            json!({"url": "ftp://example.org/"}),
+            json!({"url": "https://user:pw@example.org/"}),
+            json!({"url": "https://example.org/", "surface": "frame"}),
+            json!({"url": "https://example.org/", "extra": true}),
+            json!({"url": 7}),
+        ] {
+            let result = call(&plane, "browser_navigate", arguments.clone()).await;
+            assert_eq!(result["status"], "INVALID_INPUT", "{arguments}");
+        }
+        assert_eq!(plane.world.lock().unwrap().public_opened, 0);
+        // What opening the context answers is what the caller is told.
+        for refusal in ["AUTH_REQUIRED", "LIMIT_EXCEEDED", "BROWSER_UNAVAILABLE"] {
+            let plane = Fake::new(vec![]);
+            plane.world.lock().unwrap().public_refusal = Some(refusal);
+            let result = call(
+                &plane,
+                "browser_navigate",
+                json!({"url": "https://example.org/"}),
+            )
+            .await;
+            assert_eq!(result["status"], refusal);
+            assert!(plane.world.lock().unwrap().page_calls.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_page_that_reaches_a_registered_origin_is_taken_by_the_registered_site() {
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_public(&["w1"])
+            .then(done(json!({
+                "status": "REGISTERED_SITE",
+                "registered_site_id": docs.site_id.to_string(),
+                "registered_url": "https://docs.example/inside",
+            })))
+            .then(done(
+                json!({"status": "OK", "data": {"url": "https://docs.example/inside"}}),
+            ));
+        let result = call(
+            &plane,
+            "browser_navigate",
+            json!({"site_id": PUBLIC, "page_id": "w1", "url": "https://example.org/hop"}),
+        )
+        .await;
+        assert_eq!(result["status"], "OK", "{result}");
+        assert_eq!(result["site_id"], json!(docs.site_id));
+        let world = plane.world.lock().unwrap();
+        assert_eq!(world.page_calls.len(), 2);
+        assert_eq!(world.page_calls[1].0, "navigate");
+        assert_eq!(world.page_calls[1].1, "p1");
+        assert_eq!(world.page_calls[1].2["url"], "https://docs.example/inside");
+    }
+
+    #[tokio::test]
+    async fn a_public_page_on_a_registered_origin_without_an_address_asks_for_the_registered_context(
+    ) {
+        let (docs, plane) = open_site();
+        let plane = plane.with_public(&["w1"]).then(done(json!({
+            "status": "REGISTERED_SITE",
+            "registered_site_id": docs.site_id.to_string(),
+        })));
+        let result = call(&plane, "browser_observe", json!({"page_id": "w1"})).await;
+        assert_eq!(result["status"], "ROUTE_UNAVAILABLE", "{result}");
+        assert_eq!(result["reason"], "use_registered_context");
+        assert_eq!(result["site_id"], json!(docs.site_id));
+        assert_eq!(result["page_ids"], json!(["p1"]));
+        // An address that is not on the registered site's origin is not navigated to under that site.
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_public(&["w1"])
+            .then(done(json!({
+                "status": "REGISTERED_SITE",
+                "registered_site_id": docs.site_id.to_string(),
+                "registered_url": "https://elsewhere.example/x",
+            })))
+            .then(done(json!({"status": "OK", "data": {}})));
+        let result = call(&plane, "browser_observe", json!({"page_id": "w1"})).await;
+        assert_eq!(result["status"], "ROUTE_UNAVAILABLE", "{result}");
+        assert_eq!(result["reason"], "use_registered_context");
+        assert_eq!(plane.world.lock().unwrap().page_calls.len(), 1);
+        // A registered site that is not a site of the member is not reached.
+        let (_, plane) = open_site();
+        let plane = plane.with_public(&["w1"]).then(done(json!({
+            "status": "REGISTERED_SITE",
+            "registered_site_id": "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        })));
+        let result = call(&plane, "browser_observe", json!({"page_id": "w1"})).await;
+        assert_eq!(result["status"], "ROUTE_UNAVAILABLE");
+        assert!(result.get("reason").is_none(), "{result}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_a_context_that_ended_meanwhile_is_not_delivered() {
+        let plane = Fake::new(vec![])
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK", "data": {"secret": 1}})));
+        plane.world.lock().unwrap().end_on_call = true;
+        let result = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(result["status"], "ROUTE_UNAVAILABLE", "{result}");
+        assert!(result.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_public_outcomes_carry_the_context_and_say_whether_the_page_may_have_changed() {
+        let plane = Fake::new(vec![])
+            .with_public(&["w1"])
+            .then(PageOutcome::Timeout)
+            .then(PageOutcome::Cancelled)
+            .then(PageOutcome::Busy)
+            .then(PageOutcome::Gone)
+            .then(PageOutcome::Timeout);
+        let timeout = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(timeout["status"], "OPERATION_TIMEOUT");
+        assert_eq!(timeout["data"]["effect"], "none");
+        assert_eq!(stamped(&timeout), (json!(PUBLIC), json!("w1")));
+        let cancelled = call(&plane, "browser_observe", json!({})).await;
+        assert_eq!(cancelled["status"], "CANCELLED");
+        assert_eq!(
+            call(&plane, "browser_observe", json!({})).await["status"],
+            "BROWSER_BUSY"
+        );
+        assert_eq!(
+            call(&plane, "browser_observe", json!({})).await["status"],
+            "BROWSER_UNAVAILABLE"
+        );
+        let click = call(
+            &plane,
+            "browser_act_ref",
+            json!({"kind": "click", "ref": "r1", "revision": 1}),
+        )
+        .await;
+        assert_eq!(click["status"], "OPERATION_TIMEOUT", "{click}");
+        assert_eq!(click["data"]["effect"], "unknown");
     }
 
     #[tokio::test]

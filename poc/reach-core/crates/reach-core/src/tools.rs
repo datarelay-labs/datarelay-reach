@@ -72,6 +72,12 @@ pub(crate) trait Plane: Send + Sync {
         id: &'a str,
         call: PageCall,
     ) -> BoxFuture<'a, PageOutcome>;
+    /// The identifier of the member's public Web context while its browser is open.
+    fn public_context<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// Opens the member's public context if it is not open; its identifier, or the status that refused it.
+    fn open_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Result<String, &'static str>>;
+    /// Ends the member's public context; `true` when nothing of it remains.
+    fn close_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool>;
     /// One operation on the artifact store of the member's open browser for the site; `None` when that site is not open.
     fn artifact<'a>(
         &'a self,
@@ -413,6 +419,11 @@ pub(crate) async fn site_tool(
                 Some(Value::String(id)) if alias_length(&id) <= ALIAS_LIMIT => Some(id),
                 Some(_) => return Some(invalid()),
             };
+            if matches!(name, "site_close" | "logout") {
+                if let Some(answer) = ending(plane, member, name, &selector, &args).await {
+                    return Some(answer);
+                }
+            }
             managed(plane, member, name, selector, args).await
         }
     })
@@ -427,18 +438,43 @@ async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Val
         Err(code) => return status(code),
     };
     let live = plane.live(member).await;
-    let sites: Vec<Value> = sites
-        .iter()
-        .map(|site| {
-            let record = site_status(plane, site, live.as_ref());
-            if record.get("login_url").is_some() {
-                sign_in_state(plane, record)
-            } else {
-                record
-            }
-        })
-        .collect();
-    json!({"status": "OK", "sites": sites})
+    let mut records: Vec<Value> = Vec::new();
+    for site in &sites {
+        let mut record = site_status(plane, site, live.as_ref());
+        if record["active"] == true {
+            let pages = plane.pages(member, &site.site_id.to_string()).await;
+            record["page_ids"] = json!(pages.unwrap_or_default());
+        }
+        records.push(if record.get("login_url").is_some() {
+            sign_in_state(plane, record)
+        } else {
+            record
+        });
+    }
+    // The public Web context, and every page of every browser the member has open.
+    let context = plane.public_context(member).await;
+    let public_pages = match &context {
+        Some(context) => plane.pages(member, context).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let public = match &context {
+        Some(context) => json!({
+            "context_id": context,
+            "state": if public_pages.is_empty() { "unavailable" } else { "ready" },
+            "page_ids": public_pages,
+        }),
+        None => json!({"state": "idle", "page_ids": []}),
+    };
+    let mut pages: Vec<Value> = Vec::new();
+    for record in &records {
+        for page in record["page_ids"].as_array().into_iter().flatten() {
+            pages.push(json!({"page_id": page, "site_id": record["site_id"]}));
+        }
+    }
+    for page in &public_pages {
+        pages.push(json!({"page_id": page, "context_id": context}));
+    }
+    json!({"status": "OK", "sites": records, "public_context": public, "pages": pages})
 }
 
 async fn add(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Value {
@@ -519,6 +555,53 @@ async fn login_origin(plane: &dyn Plane, member: &str, mut args: Map<String, Val
         let mut result = result;
         result["site_id"] = json!(site.site_id);
         result
+    }
+}
+
+/// Ending the public Web context: `site_close` of its identifier, `logout` that names no site (which also ends the
+/// registered site the call selects, if any). `None` leaves the call to the registered sites.
+async fn ending(
+    plane: &dyn Plane,
+    member: &str,
+    name: &str,
+    selector: &Option<String>,
+    args: &Map<String, Value>,
+) -> Option<Value> {
+    let context = plane.public_context(member).await;
+    let outcome = |clean: bool| if clean { "OK" } else { "OUTCOME_UNKNOWN" };
+    match (name, selector) {
+        ("site_close", Some(id)) if context.as_deref() == Some(id.as_str()) => {
+            if !args.is_empty() {
+                return Some(invalid());
+            }
+            let clean = plane.close_public(member).await;
+            Some(json!({"status": outcome(clean), "site_id": id}))
+        }
+        ("logout", None) => {
+            let sites = match plane.sites(member) {
+                Ok(sites) => sites,
+                Err(code) => return Some(status(code)),
+            };
+            if select(&sites, None).is_ok() {
+                // The selected site's logout runs, and the connection's whole browser state goes with it.
+                let mut answer = managed(plane, member, name, None, args.clone()).await;
+                if !plane.close_public(member).await && answer["status"] == "OK" {
+                    answer["status"] = json!("OUTCOME_UNKNOWN");
+                }
+                return Some(answer);
+            }
+            if plane.live(member).await.is_some() {
+                return None;
+            }
+            // No site is open to say which one: the connection's public context is what there is to end.
+            // Nothing public to end: the registered sites' own answer (none, or which one) stands.
+            context.as_ref()?;
+            if !args.is_empty() {
+                return Some(invalid());
+            }
+            Some(status(outcome(plane.close_public(member).await)))
+        }
+        _ => None,
     }
 }
 
@@ -743,6 +826,18 @@ impl Plane for CorePlane {
         Box::pin(self.workers.pages(member, id))
     }
 
+    fn public_context<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.workers.public_context(member))
+    }
+
+    fn open_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Result<String, &'static str>> {
+        Box::pin(self.workers.open_public(member))
+    }
+
+    fn close_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.workers.close_public(member))
+    }
+
     fn page_call<'a>(
         &'a self,
         member: &'a str,
@@ -832,7 +927,18 @@ pub(crate) mod tests {
         pub(crate) page_calls: Vec<(String, String, Value, u64)>,
         /// The browser ends while a page operation runs.
         pub(crate) end_on_call: bool,
+        /// The member's public context, once it is open, and its pages.
+        pub(crate) public: Option<String>,
+        pub(crate) public_pages: Vec<String>,
+        /// What opening the public context answers instead of opening it.
+        pub(crate) public_refusal: Option<&'static str>,
+        pub(crate) public_opened: u32,
+        pub(crate) public_closed: u32,
+        /// Ending the public context leaves something behind.
+        pub(crate) public_unclean: bool,
     }
+
+    pub(crate) const PUBLIC: &str = "99999999-9999-4999-8999-999999999999";
 
     pub(crate) const STORE_ORIGIN: &str = "https://docs.example";
 
@@ -984,6 +1090,15 @@ pub(crate) mod tests {
             );
             assert_eq!(reply.status, "OK", "{reply:?}");
             reply.data.unwrap()["id"].as_str().unwrap().to_owned()
+        }
+        /// The member's public context is open with these pages.
+        pub(crate) fn with_public(self, pages: &[&str]) -> Self {
+            {
+                let mut world = self.world.lock().unwrap();
+                world.public = Some("99999999-9999-4999-8999-999999999999".to_owned());
+                world.public_pages = pages.iter().map(|page| (*page).to_owned()).collect();
+            }
+            self
         }
         pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
@@ -1157,8 +1272,41 @@ pub(crate) mod tests {
         fn link(&self, id: &str) -> String {
             format!("https://reach.example/native-login/site-add?site_id={id}")
         }
-        fn pages<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<Vec<String>>> {
-            Box::pin(async { self.world.lock().unwrap().pages.clone() })
+        fn pages<'a>(&'a self, _: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>> {
+            Box::pin(async move {
+                let world = self.world.lock().unwrap();
+                if world.public.as_deref() == Some(id) {
+                    return Some(world.public_pages.clone());
+                }
+                world.pages.clone()
+            })
+        }
+        fn public_context<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { self.world.lock().unwrap().public.clone() })
+        }
+        fn open_public<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<String, &'static str>> {
+            Box::pin(async {
+                let mut world = self.world.lock().unwrap();
+                if let Some(refusal) = world.public_refusal {
+                    return Err(refusal);
+                }
+                if world.public.is_none() {
+                    world.public = Some("99999999-9999-4999-8999-999999999999".to_owned());
+                    world.public_pages = vec!["w1".to_owned()];
+                    world.public_opened += 1;
+                }
+                Ok(world.public.clone().unwrap())
+            })
+        }
+        fn close_public<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+            Box::pin(async {
+                let mut world = self.world.lock().unwrap();
+                if world.public.take().is_some() {
+                    world.public_closed += 1;
+                    world.public_pages.clear();
+                }
+                !world.public_unclean
+            })
         }
         fn page_call<'a>(
             &'a self,
@@ -1173,6 +1321,8 @@ pub(crate) mod tests {
                     .push((call.operation, call.page, call.input, call.deadline_ms));
                 if world.end_on_call {
                     world.live = None;
+                    world.public = None;
+                    world.public_pages.clear();
                 }
                 if world.outcomes.is_empty() {
                     PageOutcome::Gone
@@ -1615,6 +1765,103 @@ pub(crate) mod tests {
         assert_eq!(
             call(&plane, "site_close", json!({"site_id": "Docs", "x": 1})).await,
             invalid()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_list_names_the_public_context_and_every_page_of_every_browser() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let idle = Fake::new(vec![docs.clone()]);
+        let listed = call(&idle, "site_list", json!({})).await;
+        assert_eq!(
+            listed["public_context"],
+            json!({"state": "idle", "page_ids": []})
+        );
+        assert_eq!(listed["pages"], json!([]));
+        let both = Fake::new(vec![docs.clone()])
+            .with_live(true, false, &docs)
+            .with_pages(&["p1", "p2"])
+            .with_public(&["w1"]);
+        let listed = call(&both, "site_list", json!({})).await;
+        assert_eq!(listed["sites"][0]["page_ids"], json!(["p1", "p2"]));
+        assert_eq!(
+            listed["public_context"],
+            json!({"context_id": PUBLIC, "state": "ready", "page_ids": ["w1"]})
+        );
+        assert_eq!(
+            listed["pages"],
+            json!([
+                {"page_id": "p1", "site_id": docs.site_id},
+                {"page_id": "p2", "site_id": docs.site_id},
+                {"page_id": "w1", "context_id": PUBLIC},
+            ])
+        );
+        // A context whose browser shows no page is not usable.
+        let blank = Fake::new(vec![]).with_public(&[]);
+        let listed = call(&blank, "site_list", json!({})).await;
+        assert_eq!(listed["public_context"]["state"], "unavailable");
+        // A site that is not open lists no pages.
+        let closed = Fake::new(vec![docs.clone()]).with_pages(&["p9"]);
+        let listed = call(&closed, "site_list", json!({})).await;
+        assert!(
+            listed["sites"][0]["page_ids"].is_null() || listed["sites"][0]["page_ids"] == json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_public_context_ends_by_its_identifier_and_with_a_logout_that_names_no_site() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let mail = site("Mail", "https://mail.example", Kind::Generic, None);
+        // Closing it by its identifier takes nothing but the context.
+        let plane = Fake::new(vec![docs.clone()]).with_public(&["w1"]);
+        let closed = call(&plane, "site_close", json!({"site_id": PUBLIC})).await;
+        assert_eq!(closed, json!({"status": "OK", "site_id": PUBLIC}));
+        assert!(plane.world.lock().unwrap().closed.is_empty());
+        assert_eq!(plane.world.lock().unwrap().public_closed, 1);
+        // The same call with a second argument is refused and leaves the context.
+        let plane = Fake::new(vec![docs.clone()]).with_public(&["w1"]);
+        assert_eq!(
+            call(&plane, "site_close", json!({"site_id": PUBLIC, "x": 1})).await,
+            invalid()
+        );
+        assert_eq!(plane.world.lock().unwrap().public_closed, 0);
+        // A context that does not end cleanly is an unknown outcome.
+        let plane = Fake::new(vec![]).with_public(&["w1"]);
+        plane.world.lock().unwrap().public_unclean = true;
+        assert_eq!(
+            call(&plane, "site_close", json!({"site_id": PUBLIC})).await["status"],
+            "OUTCOME_UNKNOWN"
+        );
+        // A logout with a site also ends the public context.
+        let plane = Fake::new(vec![docs.clone()]).with_public(&["w1"]);
+        let out = call(&plane, "logout", json!({})).await;
+        assert_eq!(out["status"], "OK");
+        assert_eq!(plane.world.lock().unwrap().forgotten.len(), 1);
+        assert_eq!(plane.world.lock().unwrap().public_closed, 1);
+        // A logout that names a site is that site's alone.
+        let plane = Fake::new(vec![docs.clone(), mail.clone()]).with_public(&["w1"]);
+        let out = call(&plane, "logout", json!({"site_id": "Docs"})).await;
+        assert_eq!(out["status"], "OK");
+        assert_eq!(plane.world.lock().unwrap().public_closed, 0);
+        // Several sites and none open: the logout is the public context's.
+        let plane = Fake::new(vec![docs.clone(), mail.clone()]).with_public(&["w1"]);
+        assert_eq!(call(&plane, "logout", json!({})).await["status"], "OK");
+        assert!(plane.world.lock().unwrap().forgotten.is_empty());
+        assert_eq!(plane.world.lock().unwrap().public_closed, 1);
+        let plane = Fake::new(vec![docs.clone(), mail.clone()]).with_public(&["w1"]);
+        assert_eq!(call(&plane, "logout", json!({"x": 1})).await, invalid());
+        // With no context there is nothing public to end, and the sites answer as before.
+        let plane = Fake::new(vec![docs.clone(), mail.clone()]);
+        assert_eq!(
+            call(&plane, "logout", json!({})).await["status"],
+            "SITE_REQUIRED"
+        );
+        // An unclean public end turns a clean logout into an unknown outcome.
+        let plane = Fake::new(vec![docs.clone()]).with_public(&["w1"]);
+        plane.world.lock().unwrap().public_unclean = true;
+        assert_eq!(
+            call(&plane, "logout", json!({})).await["status"],
+            "OUTCOME_UNKNOWN"
         );
     }
 
