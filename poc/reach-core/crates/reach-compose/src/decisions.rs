@@ -58,6 +58,22 @@ impl<R: Resolver + Send + Sync + 'static> DecisionPolicy for CoreDecisions<R> {
         self.addresses(hostname)
     }
 
+    /// A resource of a registered site's page: the member's own site dials exactly one address,
+    /// decided by the same address policy in its default (non-public) form, the form the Node
+    /// registered-site path uses. Any refusal is `null`; the browser does not dial.
+    fn site_destination_for(&self, _member: &str, hostname: &str) -> Value {
+        match self
+            .policy
+            .resolve_destination(&self.resolver, hostname, false, false)
+        {
+            Ok(addresses) => addresses
+                .into_iter()
+                .next()
+                .map_or(Value::Null, Value::String),
+            Err(_) => Value::Null,
+        }
+    }
+
     /// Without a member there is no registry to ask, and an unknown member is never allowed to
     /// look like "not registered".
     fn registered_origin(&self, _origin: &str) -> Value {
@@ -164,6 +180,33 @@ mod tests {
         let core = decisions(&["127.0.0.1/32"]);
         assert_eq!(core.destination("loop.test", 8080), json!(["127.0.0.1"]));
         assert_eq!(core.destination("metadata.test", 80), Value::Null);
+    }
+
+    #[test]
+    fn a_site_resource_dials_one_checked_address_or_nothing() {
+        let core = decisions(&[]);
+        assert_eq!(
+            core.site_destination_for("alice", "public.test"),
+            json!("93.184.216.34")
+        );
+        for host in [
+            "internal.test",
+            "metadata.test",
+            "mixed.test",
+            "loop.test",
+            "unknown.test",
+        ] {
+            assert_eq!(
+                core.site_destination_for("alice", host),
+                Value::Null,
+                "{host}"
+            );
+        }
+        let open = decisions(&["10.0.0.5/32"]);
+        assert_eq!(
+            open.site_destination_for("alice", "internal.test"),
+            json!("10.0.0.5")
+        );
     }
 
     #[test]
