@@ -14,6 +14,7 @@
 //! stream.
 use crate::config::{invalid, private_dir, DesktopRoster, DesktopRuntime};
 use futures_util::future::BoxFuture;
+use reach_artifact::{ArtifactStore, Env, SharedUsage};
 use reach_gateway::desktop_login::{self, Credentials, DesktopLogin, Issue, Outcome};
 use reach_gateway::member::MemberRecord;
 use reach_netproxy::ip::{any_contains, Cidr, Ip};
@@ -32,7 +33,10 @@ use std::{
         net::UnixListener,
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -270,14 +274,26 @@ pub(crate) enum Failure {
 pub(crate) struct Live {
     handle: WorkerHandle,
     dir: Option<PathBuf>,
+    /// The worker's process, for reading its use of memory and files.
+    pid: Option<u32>,
     outcome: Mutex<Option<bool>>,
 }
 
 impl Live {
+    #[cfg(test)]
     pub(crate) fn new(handle: WorkerHandle, dir: Option<PathBuf>) -> Arc<Self> {
+        Self::with_pid(handle, dir, None)
+    }
+
+    pub(crate) fn with_pid(
+        handle: WorkerHandle,
+        dir: Option<PathBuf>,
+        pid: Option<u32>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             handle,
             dir,
+            pid,
             outcome: Mutex::new(None),
         })
     }
@@ -499,7 +515,7 @@ impl WorkerSpawner {
             process.clone(),
         );
         match attached {
-            Ok(handle) => Ok(Live::new(handle, Some(dir.to_owned()))),
+            Ok(handle) => Ok(Live::with_pid(handle, Some(dir.to_owned()), process.id())),
             Err(error) => {
                 abandon(&process);
                 Err(match error {
@@ -593,17 +609,51 @@ struct Session {
     touched: u64,
     /// How the credential attempt ended, reported by the worker's events.
     auth: Option<&'static str>,
+    /// Who may send input to the desktop, and which inputs are still waiting for an answer.
+    gate: control::Gate,
+    /// `state == "active"`, readable without the session lock (by the artifact store's environment).
+    active: Arc<AtomicBool>,
+    /// When the last resize went to the worker.
+    last_resize: Option<u64>,
+}
+
+/// The most inputs that may wait for the worker's answer at once.
+const MAX_PENDING_INPUTS: usize = 8;
+
+/// What the artifact store of one desktop session needs to know.
+struct SessionEnv {
+    active: Arc<AtomicBool>,
+}
+
+impl Env for SessionEnv {
+    fn now_ms(&self) -> i64 {
+        crate::now() as i64
+    }
+
+    fn new_id(&self) -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    fn authenticated(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
 }
 
 struct Entry {
     notify: Notify,
     state: Mutex<Session>,
+    /// Held while an input or a hand-over is in flight, so what reaches the worker keeps its order.
+    order: Mutex<()>,
+    /// Captured frames, kept as artifacts for as long as the session lives.
+    store: Mutex<Option<ArtifactStore<SessionEnv>>>,
 }
 
 impl Entry {
     fn new(last_result: Option<&'static str>, now: u64) -> Arc<Self> {
         Arc::new(Self {
             notify: Notify::new(),
+            order: Mutex::new(()),
+            store: Mutex::new(None),
             state: Mutex::new(Session {
                 state: "connecting",
                 last_result,
@@ -613,6 +663,9 @@ impl Entry {
                 started: now,
                 touched: now,
                 auth: None,
+                gate: control::Gate::new(MAX_PENDING_INPUTS),
+                active: Arc::new(AtomicBool::new(false)),
+                last_resize: None,
             }),
         })
     }
@@ -624,6 +677,11 @@ impl Entry {
 
 fn transition(session: &mut Session, state: &'static str, result: Option<&'static str>) {
     session.state = state;
+    session.active.store(state == "active", Ordering::Release);
+    if state == "disconnected" {
+        // Inputs that were waiting end as unknown; nothing more is let through.
+        session.gate.close();
+    }
     if result.is_some() {
         session.last_result = result;
     }
@@ -657,6 +715,9 @@ pub(crate) struct Manager {
     auth_wait_ms: std::sync::atomic::AtomicU64,
     counts: Arc<Counts>,
     inner: Mutex<Inner>,
+    /// Byte counters the session artifact stores share.
+    usage: Arc<SharedUsage>,
+    meter: Mutex<Arc<dyn budget::Meter>>,
 }
 
 impl Manager {
@@ -685,7 +746,14 @@ impl Manager {
             auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
             counts: Arc::default(),
             inner: Mutex::default(),
+            usage: Arc::default(),
+            meter: Mutex::new(Arc::new(budget::ProcMeter)),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_meter(&self, meter: Arc<dyn budget::Meter>) {
+        *self.meter.lock().unwrap() = meter;
     }
 
     #[cfg(test)]
@@ -750,6 +818,9 @@ impl Manager {
             let mut session = entry.session();
             (session.live.take(), session.reservation.take())
         };
+        if let Some(mut store) = entry.store.lock().unwrap().take() {
+            store.close();
+        }
         let Some(live) = live else {
             return true;
         };
@@ -1180,6 +1251,7 @@ impl Manager {
             entry.notify.notify_one();
             self.retire(&entry, true).await;
         }
+        self.enforce_budgets().await;
     }
 
     /// Stops accepting sessions and ends every worker. `true` when all cleanups are confirmed.
@@ -1385,5 +1457,14 @@ impl Desktop {
     }
 }
 
+mod budget;
+/// Input, hand-over, capture and resize, and the vocabularies they use, are what the native viewer API (M-NATIVE) calls;
+/// until it exists the tests are their only caller.
+#[allow(dead_code)]
+mod control;
+#[allow(dead_code)]
+mod drive;
+#[allow(dead_code)]
+mod frame;
 #[cfg(test)]
 mod tests;

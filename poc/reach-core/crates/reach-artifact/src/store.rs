@@ -193,6 +193,20 @@ pub struct Capture {
     pub tile: Option<Value>,
 }
 
+/// What the RDP worker reported about a frame it captured.
+#[derive(Clone, Debug)]
+pub struct RdpEvidence {
+    /// The captured picture's own size (the region's when the capture was cropped).
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+    pub captured_at: String,
+    /// The cropped region and the whole desktop's size.
+    pub region: Option<Value>,
+    pub desktop_width: u32,
+    pub desktop_height: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct OriginalDownload {
     pub url: String,
@@ -958,6 +972,65 @@ impl<E: Env> ArtifactStore<E> {
             contract.bytes,
             &contract.sha256,
             fields,
+            scope,
+        )
+    }
+
+    /// Keeps a frame the RDP worker captured (`storeRdpEvidence`). `png` is the worker's own encoded PNG, checked by
+    /// the caller against the digest the worker reported; a frame within the capture limit is held in memory like a
+    /// browser capture, a larger one as an original file in the spool.
+    pub fn store_rdp_evidence(
+        &mut self,
+        png: &[u8],
+        surface: &str,
+        evidence: &RdpEvidence,
+    ) -> Reply {
+        if self.closed {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        if surface.is_empty() {
+            return Reply::status("INVALID_CAPTURE");
+        }
+        let scope = self.scope(Some(surface));
+        let mut source = Map::new();
+        source.insert("mime_type".into(), json!("image/png"));
+        source.insert("width".into(), json!(evidence.width));
+        source.insert("height".into(), json!(evidence.height));
+        source.insert("captured_at".into(), json!(evidence.captured_at));
+        source.insert("source".into(), json!("rdp"));
+        if let Some(region) = &evidence.region {
+            source.insert("region".into(), region.clone());
+            source.insert("desktop_width".into(), json!(evidence.desktop_width));
+            source.insert("desktop_height".into(), json!(evidence.desktop_height));
+        }
+        if png.len() <= MAX_CAPTURE_BYTES {
+            let capture = Capture {
+                bytes: png.to_vec(),
+                expected: Some((evidence.width, evidence.height)),
+                tile: None,
+            };
+            let Some(mut fields) = png::capture_fields(&capture, &scope, None, &Map::new()) else {
+                return Reply::status("INVALID_CAPTURE");
+            };
+            if self.reserve_memory(1, png.len() as u64).is_none() {
+                return Reply::status("ARTIFACT_LIMIT");
+            }
+            fields.extend(source);
+            return Reply::ok(self.save_memory(png, "capture", fields));
+        }
+        if png.len() as u64 > self.limits.file.min(64 * 1024 * 1024) {
+            return Reply::status("ARTIFACT_LIMIT");
+        }
+        if self.spool.is_none() {
+            return Reply::status("INVALID_DOWNLOAD");
+        }
+        source.insert("complete".into(), json!(true));
+        self.store_original_file(
+            &[png.to_vec()],
+            "rdp-frame.png",
+            png.len() as u64,
+            &evidence.sha256,
+            source,
             scope,
         )
     }

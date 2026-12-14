@@ -1141,10 +1141,12 @@ impl Core {
         let status = payload.get("status").and_then(Value::as_str);
         let result = payload.get("result");
         let spool = payload.get("spool");
+        // An RDP worker's capture answers with both: the frame's description and the handle of the PNG it wrote.
+        let rdp = self.cfg.kind == WorkerKind::Rdp;
         let valid = status.is_some()
             && result.is_none_or(object)
             && spool.is_none_or(object)
-            && !(result.is_some() && spool.is_some());
+            && (rdp || !(result.is_some() && spool.is_some()));
         Self::require(valid, ErrorCode::BAD_CONTROL)?;
         let status = status.expect("validated");
         let mut st = lock(&self.st);
@@ -1158,7 +1160,24 @@ impl Core {
             }
             return Ok(());
         }
-        if spool.is_some() && !(status == "OK" && st.profile_ok) {
+        if let (Some(spool), true) = (spool, rdp) {
+            // The frame files sit in the session's private directory, which the Core owns, not in a verified worker
+            // profile: the handle must be the one for this very request and generation, nothing else.
+            let sound = status == "OK"
+                && result.is_some()
+                && spool.as_object().is_some_and(|fields| {
+                    fields.len() == 5
+                        && fields.get("id").and_then(Value::as_str)
+                            == Some(format!("{id:016x}").as_str())
+                        && fields.get("ownerGeneration").and_then(Value::as_str)
+                            == Some(self.cfg.generation.to_string().as_str())
+                });
+            if !sound {
+                drop(st);
+                self.lose(true);
+                return Ok(());
+            }
+        } else if spool.is_some() && !(status == "OK" && st.profile_ok) {
             // A spool handle is trusted only from a worker whose profile directory is
             // verified, and only with an OK answer: anything else is a broken worker.
             drop(st);
@@ -1177,15 +1196,20 @@ impl Core {
             let positive = matches!(status, "BUSY" | "DRAINING")
                 || (status == "DEADLINE_EXCEEDED"
                     && result.and_then(|r| r.get("dispatched")) == Some(&Value::Bool(false)));
-            // A failure never carries a partial payload.
-            Reply::failed(
+            // A failure never carries a partial payload. The one exception is an RDP worker refusing an input: its
+            // reason (`NOT_READY`, `NOT_CONTROLLER`, `OUT_OF_BOUNDS`, `UNSUPPORTED`) is how the caller learns why.
+            let mut failed = Reply::failed(
                 status,
                 if positive {
                     Dispatched::No
                 } else {
                     Dispatched::Unknown
                 },
-            )
+            );
+            if rdp && status == "REJECTED" {
+                failed.result = result.cloned();
+            }
+            failed
         };
         item.slot.fill(reply);
         Ok(())

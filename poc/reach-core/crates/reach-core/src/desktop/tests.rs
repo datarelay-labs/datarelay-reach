@@ -212,6 +212,7 @@ fn the_secret_record_is_the_workers_exact_format_and_refuses_bad_fields() {
 /// A protocol-v1 RDP worker on in-memory pipes: it answers HELLO, requests and GOODBYE like the real one and takes
 /// the one-use credential record that is not a v1 frame.
 struct Probe {
+    dir: PathBuf,
     requests: Mutex<Vec<(String, Value)>>,
     secrets: Mutex<Vec<Vec<u8>>>,
     writer: Mutex<Option<std::io::PipeWriter>>,
@@ -221,10 +222,69 @@ struct Probe {
     script: Script,
 }
 
+/// What a scripted worker answers to one request.
+struct Answer {
+    status: String,
+    result: Option<Value>,
+    spool: Option<Value>,
+}
+
+impl Answer {
+    fn bare(status: &str) -> Answer {
+        Answer {
+            status: status.to_owned(),
+            result: None,
+            spool: None,
+        }
+    }
+
+    fn with(status: &str, result: Value) -> Answer {
+        Answer {
+            result: Some(result),
+            ..Answer::bare(status)
+        }
+    }
+}
+
+type Handler = Arc<dyn Fn(&Probe, &str, &Value, u64) -> Option<Answer> + Send + Sync>;
+
 #[derive(Clone)]
 struct Script {
     connect: Arc<dyn Fn() -> (String, Option<Value>) + Send + Sync>,
     secret: Arc<dyn Fn(&Probe) + Send + Sync>,
+    /// Answers to the operations of an active session; `None` leaves the default answer.
+    request: Handler,
+}
+
+/// A PNG as far as the artifact store looks: its signature and header.
+fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut out = vec![7u8; 4096];
+    out[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    out[8..12].copy_from_slice(&13u32.to_be_bytes());
+    out[12..16].copy_from_slice(b"IHDR");
+    out[16..20].copy_from_slice(&width.to_be_bytes());
+    out[20..24].copy_from_slice(&height.to_be_bytes());
+    out
+}
+
+/// The answers of a worker that behaves: it takes every input, every hand-over and every resize, and captures a
+/// 1920x1080 desktop whose newest revision is 7.
+fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option<Answer> {
+    match operation {
+        "input_pointer" | "input_key" | "input_text" => Some(Answer::bare("DELIVERED")),
+        "set_controller" | "resize" => Some(Answer::bare("OK")),
+        "capture" => Some(probe.frame(id, args, 1920, 1080, &png_bytes_for(args))),
+        _ => None,
+    }
+}
+
+/// The picture a capture of `args` holds: the damaged corner when cropped, the whole desktop otherwise.
+fn png_bytes_for(args: &Value) -> Vec<u8> {
+    if args.get("damage_only") == Some(&json!(true)) {
+        png_bytes(64, 32)
+    } else {
+        png_bytes(1920, 1080)
+    }
 }
 
 impl Script {
@@ -235,7 +295,16 @@ impl Script {
                 probe.event("status", json!({"state": "authenticating"}));
                 probe.event("status", json!({"state": "active"}));
             }),
+            request: Arc::new(well_behaved),
         }
+    }
+
+    fn handling(
+        mut self,
+        handler: impl Fn(&Probe, &str, &Value, u64) -> Option<Answer> + Send + Sync + 'static,
+    ) -> Self {
+        self.request = Arc::new(handler);
+        self
     }
 
     fn connect(mut self, status: &str, result: Option<Value>) -> Self {
@@ -272,6 +341,40 @@ impl Probe {
 
     fn event(&self, name: &str, data: Value) {
         self.send(Kind::Event, 0, &json!({"event": name, "data": data}));
+    }
+
+    /// Writes `png` as the frame file of request `id` and answers as the worker does for a capture.
+    fn frame(&self, id: u64, args: &Value, width: u64, height: u64, png: &[u8]) -> Answer {
+        use std::os::unix::fs::PermissionsExt;
+        if args.get("since_revision").and_then(Value::as_u64) == Some(7) {
+            return Answer::bare("NOT_MODIFIED");
+        }
+        let cropped = args.get("damage_only") == Some(&json!(true));
+        let damage = if cropped {
+            json!({"x": 10, "y": 20, "width": 64, "height": 32})
+        } else {
+            json!({"x": 0, "y": 0, "width": width, "height": height})
+        };
+        let name = format!("{id:016x}");
+        let path = self.dir.join("frames").join(&name);
+        std::fs::write(&path, png).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut result = json!({"width": width, "height": height, "format": "png",
+            "capturedAt": "2026-12-15T01:02:03.004Z",
+            "revision": args.get("revision").and_then(Value::as_u64).unwrap_or(7),
+            "damage": damage});
+        if cropped {
+            result["region"] = damage;
+        }
+        Answer {
+            status: "OK".into(),
+            result: Some(result),
+            spool: Some(json!({"id": name,
+                "ownerGeneration": self.generation.load(Ordering::SeqCst).to_string(),
+                "mediaType": "image/png",
+                "sha256": format!("{:x}", Sha256::digest(png)),
+                "byteLength": png.len().to_string()})),
+        }
     }
 
     fn die(&self) {
@@ -359,15 +462,26 @@ fn worker_loop(mut input: std::io::PipeReader, probe: Arc<Probe>) {
                     .requests
                     .lock()
                     .unwrap()
-                    .push((operation.clone(), args));
-                let (status, result) = if operation == "connect" {
-                    (probe.script.connect)()
+                    .push((operation.clone(), args.clone()));
+                let scripted = (probe.script.request)(&probe, &operation, &args, frame.header.id);
+                let (status, result, spool) = if let Some(answer) = scripted {
+                    (answer.status, answer.result, answer.spool)
+                } else if operation == "connect" {
+                    let (status, result) = (probe.script.connect)();
+                    (status, result, None)
                 } else {
-                    ("OK".to_owned(), Some(json!({"state": "disconnected"})))
+                    (
+                        "OK".to_owned(),
+                        Some(json!({"state": "disconnected"})),
+                        None,
+                    )
                 };
                 let mut payload = json!({"status": status});
                 if let Some(result) = result {
                     payload["result"] = result;
+                }
+                if let Some(spool) = spool {
+                    payload["spool"] = spool;
                 }
                 probe.send(Kind::Response, frame.header.id, &payload);
             } else if kind == Kind::Goodbye as u8 {
@@ -381,6 +495,8 @@ fn worker_loop(mut input: std::io::PipeReader, probe: Arc<Probe>) {
 }
 
 struct Fake {
+    /// One private directory per worker, as the real spawner makes them.
+    root: tempfile::TempDir,
     script: Mutex<Script>,
     probes: Mutex<Vec<Arc<Probe>>>,
     refuse: Mutex<Option<Failure>>,
@@ -390,6 +506,7 @@ struct Fake {
 impl Fake {
     fn new() -> Arc<Self> {
         Arc::new(Fake {
+            root: tempfile::tempdir().unwrap(),
             script: Mutex::new(Script::standard()),
             probes: Mutex::default(),
             refuse: Mutex::default(),
@@ -418,7 +535,17 @@ impl Spawner for Fake {
         let (c2w_r, c2w_w) = std::io::pipe().unwrap();
         let (w2c_r, w2c_w) = std::io::pipe().unwrap();
         let process = VirtualProcess::new();
+        let dir = self
+            .root
+            .path()
+            .join(self.spawned.load(Ordering::SeqCst).to_string());
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.join("frames"))
+            .unwrap();
         let probe = Arc::new(Probe {
+            dir: dir.clone(),
             requests: Mutex::default(),
             secrets: Mutex::default(),
             writer: Mutex::new(Some(w2c_w)),
@@ -460,7 +587,7 @@ impl Spawner for Fake {
                 process,
             )
             .map_err(|_| Failure::Hello)?;
-        Ok(Live::new(handle, None))
+        Ok(Live::new(handle, Some(dir)))
     }
 }
 
@@ -555,6 +682,715 @@ impl Harness {
     fn state(&self, member: &str, alias: &str) -> (&'static str, Option<&'static str>) {
         self.manager.state(member, &self.row(member, alias))
     }
+}
+
+// ---- an active session: input, control, capture, resize, budget -------------------------------------
+
+use super::control::{Actor, Controller, Input};
+use super::drive::{CaptureRequest, Captured, Delivery};
+
+/// A session that is active, with its row.
+async fn active(h: &Harness, alias: &str) -> Arc<Row> {
+    assert_eq!(h.login("rick", alias).await.status, "AUTH_REQUIRED");
+    assert_eq!(
+        h.submit("rick", alias, b"alice", b"pw").await.status,
+        "ACTIVE"
+    );
+    h.row("rick", alias)
+}
+
+fn pointer(x: u64, y: u64) -> Input {
+    Input::from_json(&json!({"type": "input_pointer", "action": "move", "x": x, "y": y})).unwrap()
+}
+
+fn keystroke() -> Input {
+    Input::from_json(
+        &json!({"type": "input_key", "action": "press", "key": "Enter", "modifiers": []}),
+    )
+    .unwrap()
+}
+
+fn typing() -> Input {
+    Input::from_json(&json!({"type": "input_text", "text": "hello"})).unwrap()
+}
+
+fn requests_of(probe: &Probe, operation: &str) -> Vec<Value> {
+    probe
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(op, _)| op == operation)
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+async fn first_frame(h: &Harness, row: &Arc<Row>) {
+    let Captured::Stored { .. } = h
+        .manager
+        .capture("rick", row, CaptureRequest::default())
+        .await
+    else {
+        panic!("the first capture should be kept");
+    };
+}
+
+#[tokio::test]
+async fn inputs_wait_for_the_first_frame_and_then_reach_the_worker_under_the_controllers_epoch() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    // The desktop's size is not known before a frame: nothing is let through.
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(5, 5))
+            .await,
+        Delivery::Rejected(control::Rejection::NotReady)
+    );
+    assert!(requests_of(&probe, "input_pointer").is_empty());
+    first_frame(&h, &row).await;
+    assert_eq!(
+        h.manager.controller("rick", &row),
+        Some(Controller {
+            owner: Actor::Ai,
+            epoch: 0
+        })
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(100, 200))
+            .await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        requests_of(&probe, "input_pointer"),
+        [json!({"action": "move", "x": 100, "y": 200, "controller": {"owner": "ai", "epoch": 0}})]
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, keystroke())
+            .await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        h.manager.input("rick", &row, Actor::Ai, 0, typing()).await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        requests_of(&probe, "input_text"),
+        [json!({"text": "hello", "controller": {"owner": "ai", "epoch": 0}})]
+    );
+    // Outside the desktop, from the wrong party, or at the wrong epoch: refused here, never sent.
+    let sent = probe.operations().len();
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1920, 0))
+            .await,
+        Delivery::Rejected(control::Rejection::OutOfBounds)
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Human, 0, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 1, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+    assert_eq!(probe.operations().len(), sent);
+    // Another member never reaches this member's desktop.
+    assert_eq!(
+        h.manager
+            .input("tester2", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotReady)
+    );
+    assert_eq!(h.state("rick", "Jump").0, "active");
+}
+
+#[tokio::test]
+async fn control_moves_at_the_next_epoch_and_the_old_controller_is_refused() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let probe = h.fake.probe(0);
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Human).await,
+        Ok(Controller {
+            owner: Actor::Human,
+            epoch: 1
+        })
+    );
+    // The worker was told first.
+    assert_eq!(
+        requests_of(&probe, "set_controller"),
+        [json!({"owner": "human", "epoch": 1})]
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Human, 1, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        requests_of(&probe, "input_pointer"),
+        [json!({"action": "move", "x": 1, "y": 1, "controller": {"owner": "human", "epoch": 1}})]
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 1, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+    // Asking for what is already so changes nothing and tells the worker nothing.
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Human).await,
+        Ok(Controller {
+            owner: Actor::Human,
+            epoch: 1
+        })
+    );
+    assert_eq!(requests_of(&probe, "set_controller").len(), 1);
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Ai).await,
+        Ok(Controller {
+            owner: Actor::Ai,
+            epoch: 2
+        })
+    );
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 2, keystroke())
+            .await,
+        Delivery::Delivered
+    );
+    // A session that is not active has nobody to hand control to.
+    assert_eq!(
+        h.manager
+            .transfer("rick", &h.row("rick", "Lab"), Actor::Human)
+            .await,
+        Err("NOT_READY")
+    );
+}
+
+#[tokio::test]
+async fn a_hand_over_the_worker_cannot_confirm_ends_the_session_but_a_busy_worker_keeps_it() {
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "set_controller" {
+                return Some(Answer::bare(if args["epoch"] == 1 {
+                    "BUSY"
+                } else {
+                    "BAD_CONTROL"
+                }));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    // Refused before it was dispatched: control stays where it was and the session goes on.
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Human).await,
+        Err("NOT_READY")
+    );
+    assert_eq!(
+        h.manager.controller("rick", &row),
+        Some(Controller {
+            owner: Actor::Ai,
+            epoch: 0
+        })
+    );
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    // After the epoch moves on in the worker's answers it is no longer "busy": the answer is not known to be sound,
+    // so the desktop is not kept.
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "set_controller" {
+                return Some(Answer::bare("WORKER_FAULT"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let other = active(&h, "Lab").await;
+    first_frame(&h, &other).await;
+    assert_eq!(
+        h.manager.transfer("rick", &other, Actor::Human).await,
+        Err("BAD_CONTROL")
+    );
+    assert_eq!(
+        h.state("rick", "Lab"),
+        ("disconnected", Some("BAD_CONTROL"))
+    );
+    eventually(|| h.fake.probe(1).gone.load(Ordering::SeqCst)).await;
+    assert_eq!(
+        h.manager
+            .input("rick", &other, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotReady)
+    );
+}
+
+#[tokio::test]
+async fn what_the_worker_says_about_an_input_is_reported_as_it_is_and_never_guessed() {
+    let h = harness(4, 2);
+    h.fake.script(
+        Script::standard().handling(|probe, operation, args, id| match operation {
+            "input_key" => Some(Answer::bare("UNKNOWN")),
+            "input_text" => Some(Answer::with("REJECTED", json!({"reason": "UNSUPPORTED"}))),
+            "input_pointer" => Some(match args["x"].as_u64() {
+                Some(1) => Answer::bare("BUSY"),
+                Some(2) => Answer::bare("DEADLINE_EXCEEDED"),
+                Some(3) => Answer::with("REJECTED", json!({"reason": "NOT_CONTROLLER"})),
+                _ => Answer::with("REJECTED", json!({"reason": "because"})),
+            }),
+            _ => well_behaved(probe, operation, args, id),
+        }),
+    );
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let send = |input: Input| h.manager.input("rick", &row, Actor::Ai, 0, input);
+    assert_eq!(send(keystroke()).await, Delivery::Unknown);
+    assert_eq!(
+        send(typing()).await,
+        Delivery::Rejected(control::Rejection::Unsupported)
+    );
+    // Refused before dispatch is a refusal; a deadline may have followed effects, so it is unknown.
+    assert_eq!(
+        send(pointer(1, 0)).await,
+        Delivery::Rejected(control::Rejection::NotReady)
+    );
+    assert_eq!(send(pointer(2, 0)).await, Delivery::Unknown);
+    assert_eq!(
+        send(pointer(3, 0)).await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    // A refusal that gives no reason the worker may give is a worker that cannot be trusted.
+    assert_eq!(send(pointer(4, 0)).await, Delivery::Unknown);
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("BAD_CONTROL"))
+    );
+}
+
+#[tokio::test]
+async fn a_capture_is_checked_against_what_was_asked_and_the_file_the_worker_wrote() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let Captured::Stored {
+        frame,
+        stored,
+        delivery,
+    } = h
+        .manager
+        .capture("rick", &row, CaptureRequest::default())
+        .await
+    else {
+        panic!("kept");
+    };
+    assert_eq!((frame.width, frame.height, frame.revision), (1920, 1080, 7));
+    assert_eq!((stored.status, delivery), ("OK", "capture"));
+    assert!(stored.data.is_some());
+    assert_eq!(requests_of(&probe, "capture"), [json!({"format": "png"})]);
+    // The file was consumed: a frame is read once.
+    assert!(std::fs::read_dir(probe.dir.join("frames"))
+        .unwrap()
+        .next()
+        .is_none());
+    // Nothing newer than revision 7.
+    assert!(matches!(
+        h.manager
+            .capture(
+                "rick",
+                &row,
+                CaptureRequest {
+                    since: Some(7),
+                    ..CaptureRequest::default()
+                }
+            )
+            .await,
+        Captured::NotModified
+    ));
+    // The damaged part alone.
+    let Captured::Stored { frame, stored, .. } = h
+        .manager
+        .capture(
+            "rick",
+            &row,
+            CaptureRequest {
+                revision: Some(9),
+                damage_only: true,
+                ..CaptureRequest::default()
+            },
+        )
+        .await
+    else {
+        panic!("kept");
+    };
+    assert_eq!(stored.status, "OK");
+    assert_eq!(frame.revision, 9);
+    assert_eq!(
+        requests_of(&probe, "capture")[2],
+        json!({"format": "png", "revision": 9, "damage_only": true})
+    );
+    assert_eq!(
+        frame.region.map(|region| (region.width, region.height)),
+        Some((64, 32))
+    );
+    // A request that contradicts itself never reaches the worker.
+    let sent = probe.operations().len();
+    for bad in [
+        CaptureRequest {
+            revision: Some(1),
+            since: Some(1),
+            ..CaptureRequest::default()
+        },
+        CaptureRequest {
+            revision: Some(0),
+            ..CaptureRequest::default()
+        },
+        CaptureRequest {
+            since: Some(1 << 54),
+            ..CaptureRequest::default()
+        },
+    ] {
+        assert!(matches!(
+            h.manager.capture("rick", &row, bad).await,
+            Captured::Failed("BAD_CONTROL")
+        ));
+    }
+    assert_eq!(probe.operations().len(), sent);
+    assert_eq!(h.state("rick", "Jump").0, "active");
+}
+
+#[tokio::test]
+async fn a_frame_that_is_not_what_the_worker_announced_ends_the_session() {
+    // Each of these is a worker saying something it may not say.
+    type Tamper = fn(&Probe, &Value, u64) -> Answer;
+    let tampers: [(&str, Tamper); 3] = [
+        ("a different digest", |probe, args, id| {
+            let mut answer = probe.frame(id, args, 1920, 1080, &png_bytes(1920, 1080));
+            answer.spool.as_mut().unwrap()["sha256"] = json!("00".repeat(32));
+            answer
+        }),
+        ("a file of another size", |probe, args, id| {
+            let mut answer = probe.frame(id, args, 1920, 1080, &png_bytes(1920, 1080));
+            answer.spool.as_mut().unwrap()["byteLength"] = json!("4095");
+            answer
+        }),
+        (
+            "a picture of another size than it said",
+            |probe, args, id| probe.frame(id, args, 1920, 1080, &png_bytes(800, 600)),
+        ),
+    ];
+    // A handle that is not this request's or this worker's is refused by the link itself, which drops the worker.
+    let foreign: [(&str, Tamper); 2] = [
+        ("a handle of another request", |probe, args, id| {
+            let mut answer = probe.frame(id, args, 1920, 1080, &png_bytes(1920, 1080));
+            answer.spool.as_mut().unwrap()["id"] = json!(format!("{:016x}", id + 1));
+            answer
+        }),
+        ("another worker's generation", |probe, args, id| {
+            let mut answer = probe.frame(id, args, 1920, 1080, &png_bytes(1920, 1080));
+            answer.spool.as_mut().unwrap()["ownerGeneration"] = json!("999999");
+            answer
+        }),
+    ];
+    for (what, tamper) in foreign {
+        let h = harness(4, 2);
+        h.fake.script(
+            Script::standard().handling(move |probe, operation, args, id| {
+                if operation == "capture" {
+                    return Some(tamper(probe, args, id));
+                }
+                well_behaved(probe, operation, args, id)
+            }),
+        );
+        let row = active(&h, "Jump").await;
+        assert!(
+            matches!(
+                h.manager
+                    .capture("rick", &row, CaptureRequest::default())
+                    .await,
+                Captured::Failed(_)
+            ),
+            "{what}"
+        );
+        eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+        eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+    }
+    for (what, tamper) in tampers {
+        let h = harness(4, 2);
+        h.fake.script(
+            Script::standard().handling(move |probe, operation, args, id| {
+                if operation == "capture" {
+                    return Some(tamper(probe, args, id));
+                }
+                well_behaved(probe, operation, args, id)
+            }),
+        );
+        let row = active(&h, "Jump").await;
+        let probe = h.fake.probe(0);
+        assert!(
+            matches!(
+                h.manager
+                    .capture("rick", &row, CaptureRequest::default())
+                    .await,
+                Captured::Failed("BAD_FRAME")
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            h.state("rick", "Jump"),
+            ("disconnected", Some("BAD_FRAME")),
+            "{what}"
+        );
+        eventually(|| probe.gone.load(Ordering::SeqCst)).await;
+    }
+    // The worker answered a capture it was not asked to answer with "not modified".
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "capture" {
+                return Some(Answer::bare("NOT_MODIFIED"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    assert!(matches!(
+        h.manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await,
+        Captured::Failed("BAD_FRAME")
+    ));
+    assert_eq!(h.state("rick", "Jump"), ("disconnected", Some("BAD_FRAME")));
+    // A revision other than the one asked for.
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "capture" {
+                let mut answer = probe.frame(id, args, 1920, 1080, &png_bytes(1920, 1080));
+                answer.result.as_mut().unwrap()["revision"] = json!(3);
+                return Some(answer);
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    assert!(matches!(
+        h.manager
+            .capture(
+                "rick",
+                &row,
+                CaptureRequest {
+                    revision: Some(4),
+                    ..CaptureRequest::default()
+                }
+            )
+            .await,
+        Captured::Failed("BAD_FRAME")
+    ));
+}
+
+#[tokio::test]
+async fn a_frame_over_the_capture_limit_is_kept_as_a_file_in_the_session() {
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "capture" {
+                let mut big = png_bytes(1920, 1080);
+                big.resize(9 * 1024 * 1024, 5);
+                return Some(probe.frame(id, args, 1920, 1080, &big));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let Captured::Stored {
+        stored, delivery, ..
+    } = h
+        .manager
+        .capture("rick", &row, CaptureRequest::default())
+        .await
+    else {
+        panic!("kept");
+    };
+    assert_eq!((stored.status, delivery), ("OK", "file"));
+    assert!(std::fs::read_dir(probe.dir.join("artifacts"))
+        .unwrap()
+        .next()
+        .is_some());
+    // The session's files go with the session.
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    assert!(!probe.dir.exists());
+    assert!(matches!(
+        h.manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await,
+        Captured::Failed("NOT_READY")
+    ));
+}
+
+#[tokio::test]
+async fn a_resize_is_validated_spaced_and_leaves_the_gate_to_the_next_frame() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let probe = h.fake.probe(0);
+    for (width, height) in [
+        (639, 480),
+        (641, 480),
+        (640, 479),
+        (3842, 480),
+        (640, 2162),
+        (0, 0),
+    ] {
+        assert_eq!(
+            h.manager.resize("rick", &row, width, height).await,
+            Err("BAD_CONTROL"),
+            "{width}x{height}"
+        );
+    }
+    assert!(requests_of(&probe, "resize").is_empty());
+    assert_eq!(h.manager.resize("rick", &row, 1280, 720).await, Ok(()));
+    assert_eq!(
+        requests_of(&probe, "resize"),
+        [json!({"width": 1280, "height": 720})]
+    );
+    assert_eq!(
+        h.manager.resize("rick", &row, 1024, 768).await,
+        Err("RETRY_LATER")
+    );
+    assert_eq!(requests_of(&probe, "resize").len(), 1);
+    advance(1_000);
+    assert_eq!(h.manager.resize("rick", &row, 1024, 768).await, Ok(()));
+    // Until a frame says otherwise the desktop is the size the gate last saw.
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1919, 1079))
+            .await,
+        Delivery::Delivered
+    );
+    // A server that ended the session while the resize was on its way.
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "resize" {
+                return Some(Answer::bare("DISCONNECTED_BY_SERVER"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let other = active(&h, "Lab").await;
+    assert_eq!(
+        h.manager.resize("rick", &other, 1280, 720).await,
+        Err("DISCONNECTED_BY_SERVER")
+    );
+    assert_eq!(
+        h.state("rick", "Lab"),
+        ("disconnected", Some("DISCONNECTED_BY_SERVER"))
+    );
+}
+
+#[tokio::test]
+async fn input_and_capture_keep_a_session_from_going_idle_but_not_past_its_lifetime() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    advance(IDLE - 1);
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    advance(IDLE - 1);
+    first_frame(&h, &row).await;
+    advance(IDLE - 1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    // Left alone it goes idle ...
+    advance(1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    // ... and however busy, it does not outlive its lifetime.
+    let row = active(&h, "Lab").await;
+    first_frame(&h, &row).await;
+    let mut elapsed = 0;
+    while elapsed + IDLE - 1 < LIFETIME {
+        advance(IDLE - 1);
+        elapsed += IDLE - 1;
+        first_frame(&h, &row).await;
+        h.manager.tick().await;
+        assert_eq!(h.state("rick", "Lab").0, "active");
+    }
+    advance(LIFETIME - elapsed);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+}
+
+struct Gauge {
+    over: AtomicBool,
+    seen: Mutex<Vec<(Option<u32>, Vec<PathBuf>)>>,
+}
+
+impl budget::Meter for Gauge {
+    fn measure(&self, pid: Option<u32>, spool: &[PathBuf]) -> budget::Usage {
+        self.seen.lock().unwrap().push((pid, spool.to_vec()));
+        budget::Usage {
+            memory: Some(if self.over.load(Ordering::SeqCst) {
+                budget::MEMORY_BYTES + 1
+            } else {
+                1
+            }),
+            files: Some(3),
+            spool: 0,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_session_over_its_budget_is_ended_by_the_tick_and_the_others_are_not() {
+    let h = harness(4, 2);
+    let gauge = Arc::new(Gauge {
+        over: AtomicBool::new(false),
+        seen: Mutex::default(),
+    });
+    h.manager.set_meter(gauge.clone());
+    let row = active(&h, "Jump").await;
+    // A session still waiting for its credentials is not measured: it holds no desktop yet.
+    h.login("rick", "Lab").await;
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    {
+        let seen = gauge.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1.len(), 2);
+        assert!(seen[0].1[0].ends_with("frames") && seen[0].1[1].ends_with("artifacts"));
+    }
+    gauge.over.store(true, Ordering::SeqCst);
+    h.manager.tick().await;
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("SESSION_LIMIT"))
+    );
+    assert_eq!(h.state("rick", "Lab").0, "auth_required");
+    eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotReady)
+    );
+    // The slot is free again.
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
 }
 
 // ---- sessions -----------------------------------------------------------------------------------
