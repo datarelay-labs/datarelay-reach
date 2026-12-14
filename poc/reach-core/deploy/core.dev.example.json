@@ -1,0 +1,17 @@
+{
+  "listen": "127.0.0.1:18548",
+  "origin": "https://dp.isoc.ooo",
+  "state_dir": "/var/lib/isoc-mcp-core/state",
+  "state_key_file": "/etc/reach-core/session-state.key",
+  "members_file": "/home/aella/isoc-mcp-dev/members.json",
+  "node": "/usr/bin/node",
+  "openssl": "/usr/bin/openssl",
+  "worker_script": "/home/aella/o14-obs/poc/worker-host/worker_main.mjs",
+  "redirects": [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://claude.com/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect"
+  ],
+  "max_workers": 10,
+  "idle_ms": 900000
+}
