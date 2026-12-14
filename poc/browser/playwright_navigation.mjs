@@ -1564,6 +1564,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false,expect){
+    const fileMark=transfer?.mark();
     try{
       const destination=publicContext?publicWebUrl(path):new URL(path,origin);
       if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
@@ -1626,6 +1627,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const redirected=followed&&!sameAddress(page.url(),destination.href);
       return {status:"OK",data:{...scope(),...outcomeFacts,...(redirected?{redirected:true,url_after:reportedUrl(page.url())}:{}),...(publicContext&&response?{http_status:response.status()}:{})}};
     }catch(error){
+      // The browser reports a download on a different channel than the failed navigation, so the announcement can
+      // still be on its way: wait for it, so that the download is settled with the call that started it.
+      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message)))
+        await transfer.arrival(fileMark,budget(3000,reservation));
       if(publicContext){
         const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));
         if(nativeError)return {status:"UPSTREAM_ERROR",reason:nativeError[1]};

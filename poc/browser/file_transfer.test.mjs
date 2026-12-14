@@ -34,3 +34,34 @@ test("native attachment errors survive cleanup and chooser attachments recheck t
  assert.equal(page.listenerCount("filechooser"),0);
  assert.equal(releases,2);
 });
+
+function announcedDownload(outcome){
+ return {path:async()=>"/spool/file",suggestedFilename:()=>"file.bin",url:()=>"https://fixture.invalid/file",
+   cancel:async()=>{},delete:async()=>{},failure:async()=>null,outcome};
+}
+
+test("a caller that knows a download began waits for its announcement and settles its result",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"FILE_QUOTA"})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ const arrived=transfer.arrival(mark,2000);
+ let announced=false;
+ setTimeout(()=>{announced=true;context.emit("download",announcedDownload());},50);
+ assert.equal(await arrived,true);
+ assert.equal(announced,true,"the wait ended on the announcement, not before it");
+ const settled=await transfer.settle(mark,2000);
+ assert.deepEqual(settled,{downloads:[],failures:["FILE_QUOTA"]});
+});
+
+test("waiting for a download announcement is bounded and ignores downloads announced before the mark",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"OK",data:{}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ context.emit("download",announcedDownload());
+ const mark=transfer.mark();
+ const started=performance.now();
+ assert.equal(await transfer.arrival(mark,60),false);
+ assert.ok(performance.now()-started<1000);
+ assert.equal(await transfer.arrival(mark-1,60),true,"an earlier announcement already counts for an earlier mark");
+});

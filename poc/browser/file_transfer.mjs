@@ -34,8 +34,28 @@ export function createDownloadResponses(){
 }
 
 export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
- let serial=0, generation=0,poll;
+ let serial=0, generation=0,poll,arrivals=[];
  const pending=new Map(),completed=new Map();
+ // The browser announces a download on its own session, so it can arrive after the navigation that started it has
+ // already failed. A caller that knows a download began waits here for the announcement instead of settling on nothing.
+ function announce(){
+   for(const waiter of arrivals.filter(item=>serial>item.mark)){
+     clearTimeout(waiter.timer);
+     waiter.resolve(true);
+   }
+   arrivals=arrivals.filter(item=>serial<=item.mark);
+ }
+ function arrival(mark,ms){
+   if(serial>mark)return Promise.resolve(true);
+   return new Promise(resolve=>{
+     const waiter={mark,resolve,timer:setTimeout(()=>{
+       arrivals=arrivals.filter(item=>item!==waiter);
+       resolve(false);
+     },Math.max(1,ms))};
+     waiter.timer.unref?.();
+     arrivals.push(waiter);
+   });
+ }
  function startMonitor(){
    if(poll||!spool)return;
    poll=setTimeout(async()=>{
@@ -59,6 +79,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      const sequence=++serial,epoch=generation;
      if(!canReceive()){
        void download.cancel().catch(()=>{}).then(()=>download.delete()).catch(()=>{});
+       announce();
        return;
      }
      const state={download,downloading:true,status:null,work:null};
@@ -76,6 +97,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      state.work=work;
      pending.set(sequence,state);
      startMonitor();
+     announce();
    });
  }
  async function receive(state){
@@ -186,5 +208,5 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      selected?.release?.();
    }
  }
- return {listen,settle,mark:()=>serial,clear,attach};
+ return {listen,settle,arrival,mark:()=>serial,clear,attach};
 }

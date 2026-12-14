@@ -8,6 +8,7 @@ import {createCallTiming,finishCallTiming,runCallTiming} from "../mcp/call_timin
 import {createEffectGate} from "./effect_gate.mjs";
 import {browserOutcomeReason} from "../mcp/browser_outcome_reason.mjs";
 import {publicSiteMatcher} from "./same_site.mjs";
+import {createBrowserFileTransfer} from "./file_transfer.mjs";
 
 const createBrowserNavigation=(page,origin,verify,options={})=>{
  return createNavigation(page,origin,verify,{effectGate:createEffectGate(),...options});
@@ -1967,4 +1968,32 @@ test("C35 ready attributes time waiting for a busy region only in the journal",a
  assert.equal(result.data.phase_ms,undefined);
  const phases=finishCallTiming(call).phase_ms;
  assert.ok(phases.settle_content>0&&phases.settle_content<=phases.ready_wait,JSON.stringify(phases));
+});
+
+test("a navigation that becomes a download reports the download outcome even when the browser announces it late",async()=>{
+ const origin="https://fixture.invalid",context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"FILE_QUOTA"})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const page={url:()=>origin+"/home",goto:async()=>{
+   // The failed navigation is reported on the page channel; the download is announced on the browser channel afterwards.
+   setTimeout(()=>context.emit("download",{path:async()=>"/spool/file",suggestedFilename:()=>"file.bin",
+     url:()=>origin+"/file",cancel:async()=>{},delete:async()=>{},failure:async()=>null}),150);
+   throw new Error("page.goto: Download is starting");
+ }};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{transfer,artifacts:{list:()=>({status:"OK",data:{}}),put:async()=>({status:"OK"})}});
+ const result=await ui.navigate({surface:"page",path:"/file"});
+ assert.equal(result.status,"FILE_QUOTA",JSON.stringify(result));
+ assert.deepEqual(result.data.download_failures,["FILE_QUOTA"]);
+});
+
+test("a navigation that fails without a download does not wait for a download announcement",async()=>{
+ const origin="https://fixture.invalid",context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"OK",data:{}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const page={url:()=>origin+"/home",goto:async()=>{throw new Error("page.goto: net::ERR_CONNECTION_RESET");}};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{transfer,artifacts:{list:()=>({status:"OK",data:{}}),put:async()=>({status:"OK"})}});
+ const started=performance.now();
+ const result=await ui.navigate({surface:"page",path:"/file"});
+ assert.equal(result.status,"UPSTREAM_ERROR");
+ assert.ok(performance.now()-started<1500,"an ordinary failure is not delayed by the download wait");
 });
