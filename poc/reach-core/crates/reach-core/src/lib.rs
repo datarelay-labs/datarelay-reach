@@ -1,5 +1,6 @@
 //! Single-process Reach Core assembly.
 mod artifacts;
+mod check;
 mod config;
 mod desktop;
 mod migrate;
@@ -17,6 +18,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
+pub use check::{check_config, CheckReport};
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;

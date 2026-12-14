@@ -4,77 +4,218 @@
 #   deploy-core.sh SHA
 #
 # Follows the development deploy rules: it refuses to run while a client is connected or an E2E marker exists, backs
-# up /var/lib/isoc-mcp first, and keeps the OAuth grants, registered sites and saved sign-ins by adopting them into the
-# Core's own state directory (never writing to the legacy one). `rollback-core.sh` returns to the Node gateway.
-# Production is never touched by this script.
-set -euo pipefail
+# up /var/lib/isoc-mcp first (verified byte for byte), and keeps the OAuth grants, registered sites and saved sign-ins
+# by adopting them into the Core's own state directory (never writing to the legacy one). Production is never touched.
+#
+# Order of work, and what a failure at each point leaves behind:
+#   1. rules, baseline health, lock          nothing changed
+#   2. build in a separate worktree          nothing changed (the live work tree is not touched)
+#   3. configuration + `check-config`        nothing changed except the release/config files
+#   4. verified backup                       nothing changed except the backup
+#   5. stop Node, adopt state, start Core    any failure from here on RESTORES the previous service (see recover)
+#   6. readiness + stability window          the same
+#
+# `rollback-core.sh` returns to the Node gateway later on demand. A second run with a new SHA while the Core is
+# serving is an upgrade: the Core state is backed up instead, and a failed upgrade restores the previous release.
+set -eEuo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy-lib.sh
+source "$HERE/deploy-lib.sh"
 
 SHA=${1:?usage: deploy-core.sh SHA}
-[[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "SHA must be 40 lowercase hex digits" >&2; exit 2; }
+[[ $SHA =~ ^[0-9a-f]{40}$ ]] || {
+  echo "SHA must be 40 lowercase hex digits" >&2
+  exit 2
+}
 
 WORK=${WORK:-/home/aella/o14-obs}
-CRATES=$WORK/poc/reach-core
-PORT=${PORT:-18548}
-LEGACY=/var/lib/isoc-mcp
-CORE_STATE=/var/lib/isoc-mcp-core
-CONFIG_DIR=/etc/reach-core
-RELEASE_DIR=/home/aella/reach-core-release
-BACKUPS=/home/aella/backups
-E2E_MARKER=${E2E_MARKER:-/home/aella/isoc-reports/e2e-active}
-STAMP=$(date -u +%Y%m%dT%H%MZ)
-as_aella() { /usr/sbin/runuser -u aella -- env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+BUILD_ROOT=${BUILD_ROOT:-/home/aella/reach-core-build}
+BUILD_TARGET=${BUILD_TARGET:-/home/aella/cargo-target-release}
+PREBUILT_BINARY=${PREBUILT_BINARY:-}
+RUN_AS=${RUN_AS-/usr/sbin/runuser -u aella --}
+as_aella() { $RUN_AS env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }
 
-# 1. Rules: no connection, no E2E in progress.
-connections=$(ss -Htn state established "( sport = :$PORT )" | wc -l)
-if [[ $connections -ne 0 ]]; then
-  echo "refusing: $connections connection(s) on port $PORT" >&2
-  exit 3
+PHASE=prepare   # prepare -> switching -> done; only "switching" has something to undo
+MODE=initial    # initial (Node -> Core) or upgrade (Core -> newer Core)
+PREVIOUS_RELEASE=""
+RECOVERING=0
+WORKTREE=""
+
+cleanup() {
+  if [[ -n $WORKTREE && -d $WORKTREE ]]; then
+    as_aella git -C "$WORK" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || rm -rf -- "$WORKTREE"
+    as_aella git -C "$WORK" worktree prune >/dev/null 2>&1 || true
+  fi
+}
+
+# ---- Recovery ------------------------------------------------------------------------------------------------------
+recover() {
+  local reason=$1
+  [[ $RECOVERING == 0 ]] || return 0
+  RECOVERING=1
+  set +e
+  trap - ERR
+  log "FAILED during the switch: $reason; restoring the previous service" >&2
+  "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1
+  "$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1
+  wait_stopped "$CORE_UNIT" || log "the Core did not stop cleanly; continuing" >&2
+  mkdir -p "$BACKUPS" 2>/dev/null
+  if [[ $MODE == upgrade && -n $PREVIOUS_RELEASE && -x $PREVIOUS_RELEASE ]]; then
+    ln -sfn "$PREVIOUS_RELEASE" "$RELEASE_DIR/reach-core"
+    "$SYSTEMCTL" start "$CORE_UNIT"
+    if wait_ready "$CORE_UNIT" core_ready; then
+      log "the previous Core release is serving again ($PREVIOUS_RELEASE)" >&2
+      exit 4
+    fi
+    log "the previous Core release did not come back ($READY_WHY); falling back to the Node gateway" >&2
+    "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1
+    wait_stopped "$CORE_UNIT"
+  fi
+  if [[ -s $RELEASE_DIR/legacy.manifest ]] && [[ -d $LEGACY ]]; then
+    if [[ $(manifest "$LEGACY") != "$(cat "$RELEASE_DIR/legacy.manifest")" ]]; then
+      log "WARNING: the legacy state changed after the Node gateway was stopped; the pre-deploy backup is ${BACKUP:-none}" >&2
+    fi
+  fi
+  "$SYSTEMCTL" start "$NODE_UNIT"
+  if wait_ready "$NODE_UNIT" gateway_ready; then
+    log "the Node gateway is serving again; nothing was lost (backup: ${BACKUP:-none})" >&2
+    exit 4
+  fi
+  log "CRITICAL: the Node gateway did not come back ($READY_WHY). Backup: ${BACKUP:-none}; see journalctl -u $NODE_UNIT" >&2
+  exit 5
+}
+
+on_error() {
+  local line=$1
+  if [[ $PHASE == switching ]]; then
+    recover "command failed at line $line"
+  fi
+  log "ERROR: command failed at line $line (nothing had been switched yet)" >&2
+}
+on_signal() {
+  if [[ $PHASE == switching ]]; then
+    recover "interrupted"
+  fi
+  exit 130
+}
+on_exit() {
+  local status=$?
+  # A deliberate `exit` (a refusal, a verification failure) while the Node gateway is stopped must not leave it down.
+  if [[ $PHASE == switching && $RECOVERING == 0 ]]; then
+    recover "stopped with status $status"
+  fi
+  cleanup
+}
+trap on_exit EXIT
+trap 'on_error $LINENO' ERR
+trap on_signal INT TERM HUP
+
+# ---- 1. Rules, baseline, lock --------------------------------------------------------------------------------------
+take_lock
+connections=$(port_connections)
+[[ $connections -eq 0 ]] || die "refusing: $connections connection(s) on port $PORT" 3
+[[ ! -e $E2E_MARKER ]] || die "refusing: an E2E is in progress ($E2E_MARKER)" 3
+
+if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
+  MODE=upgrade
+  PREVIOUS_RELEASE=$(readlink -f "$RELEASE_DIR/reach-core" || true)
+  core_ready || die "refusing: the running Core is not healthy ($READY_WHY); fix or roll back first" 5
+else
+  "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || die "refusing: neither gateway is running; start the Node gateway first" 5
+  gateway_ready || die "refusing: the Node gateway is not ready ($READY_WHY)" 5
 fi
-if [[ -e $E2E_MARKER ]]; then
-  echo "refusing: an E2E is in progress ($E2E_MARKER)" >&2
-  exit 3
+log "mode: $MODE"
+
+# ---- 2. Exact revision, built in a separate worktree ---------------------------------------------------------------
+BIN=$RELEASE_DIR/reach-core.$SHA
+install_owned -d -m 0755 "$RELEASE_DIR"
+if [[ -n $PREBUILT_BINARY ]]; then
+  install_owned -m 0755 "$PREBUILT_BINARY" "$BIN"
+else
+  as_aella git -C "$WORK" fetch -q origin
+  as_aella git -C "$WORK" cat-file -e "$SHA^{commit}" || die "unknown revision $SHA" 2
+  [[ -n $(as_aella git -C "$WORK" branch -r --contains "$SHA") ]] || die "revision $SHA is not pushed to origin" 2
+  install_owned -d -m 0755 "$BUILD_ROOT"
+  WORKTREE=$BUILD_ROOT/$SHA
+  [[ ! -e $WORKTREE ]] || as_aella git -C "$WORK" worktree remove --force "$WORKTREE" || rm -rf -- "$WORKTREE"
+  as_aella git -C "$WORK" worktree add -q --detach "$WORKTREE" "$SHA"
+  as_aella env CARGO_TARGET_DIR="$BUILD_TARGET" bash -c \
+    "cd '$WORKTREE/poc/reach-core' && cargo build --release --locked --offline -p reach-core"
+  install_owned -m 0755 "$BUILD_TARGET/release/reach-core" "$BIN.new"
+  mv -f "$BIN.new" "$BIN"
 fi
+[[ -x $BIN ]] || die "release binary missing: $BIN" 6
+(cd "$RELEASE_DIR" && sha256sum "reach-core.$SHA" >"reach-core.$SHA.sha256")
+log "release $BIN ($(cut -c1-12 "$RELEASE_DIR/reach-core.$SHA.sha256"))"
 
-# 2. Exact revision, built before anything is stopped.
-as_aella git -C "$WORK" fetch -q origin
-as_aella git -C "$WORK" checkout -q --detach "$SHA"
-as_aella bash -c "cd '$CRATES' && cargo build --release --locked --offline -p reach-core"
-install -d -o aella -g aella -m 0755 "$RELEASE_DIR"
-install -o aella -g aella -m 0755 "$CRATES/target/release/reach-core" "$RELEASE_DIR/reach-core.$SHA"
-[[ -x $RELEASE_DIR/reach-core.$SHA ]]
-
-# 3. Backup of the legacy state before the switch.
-install -d -o aella -g aella -m 0700 "$BACKUPS"
-BACKUP=$BACKUPS/isoc-mcp-state-$STAMP-predeploy-core-${SHA:0:7}
-cp -a "$LEGACY" "$BACKUP"
-echo "backup $BACKUP"
-
-# 4. Configuration. The session key must be the legacy one so saved sign-ins stay readable.
-install -d -o aella -g aella -m 0700 "$CONFIG_DIR"
+# ---- 3. Configuration and pre-flight -------------------------------------------------------------------------------
+install_owned -d -m 0700 "$CONFIG_DIR"
+# The Core's state parent is what StateDirectory= creates at first start; the pre-flight needs it now.
+install_owned -d -m 0700 "$CORE_STATE"
 if [[ ! -e $CONFIG_DIR/session-state.key ]]; then
-  install -o aella -g aella -m 0600 "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key"
+  # The session key must be the legacy one so saved sign-ins stay readable.
+  install_owned -m 0600 "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key"
 fi
 if [[ ! -e $CONFIG_DIR/core.json ]]; then
-  install -o aella -g aella -m 0600 "$CRATES/deploy/core.dev.example.json" "$CONFIG_DIR/core.json"
+  install_owned -m 0600 "$HERE/core.dev.example.json" "$CONFIG_DIR/core.json"
 fi
-install -m 0644 "$CRATES/deploy/reach-core-dev.service.example" /etc/systemd/system/reach-core-dev.service
-systemctl daemon-reload
-
-# 5. Stop the Node gateway (nothing is connected), adopt its state, start the Core.
-systemctl stop isoc-mcp-dev.service
-ln -sfn "$RELEASE_DIR/reach-core.$SHA" "$RELEASE_DIR/reach-core"
-MIGRATION_BACKUP=$BACKUPS/reach-core-state-$STAMP-premigrate
-as_aella "$RELEASE_DIR/reach-core" migrate-state "$CONFIG_DIR/core.json" "$LEGACY" "$MIGRATION_BACKUP"
-systemctl start reach-core-dev.service
-
-# 6. The Core must answer before this is called done; otherwise go back to the Node gateway.
-for _ in $(seq 1 30); do
-  if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-    echo "reach-core $SHA is serving on $PORT; roll back with rollback-core.sh"
-    exit 0
-  fi
-  sleep 1
+for secret in "$CONFIG_DIR/session-state.key" "$CONFIG_DIR/core.json"; do
+  [[ $(stat -c %a "$secret") == 600 ]] || die "$secret must have mode 0600" 6
 done
-echo "the Core did not become healthy; rolling back" >&2
-"$(dirname "$0")/rollback-core.sh"
-exit 4
+[[ $(stat -c %s "$CONFIG_DIR/session-state.key") == 32 ]] || die "the session key must be exactly 32 bytes" 6
+if [[ -e $LEGACY/session-state/state.key ]]; then
+  cmp -s "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key" ||
+    die "the Core session key differs from the legacy one; saved sign-ins would be unreadable" 6
+fi
+as_aella "$BIN" check-config "$CONFIG_DIR/core.json"
+node_bin=$(jq -er '.node' "$CONFIG_DIR/core.json")
+worker_script=$(jq -er '.worker_script' "$CONFIG_DIR/core.json")
+"$node_bin" --check "$worker_script" || die "the browser worker script does not parse" 6
+install -m 0644 "$HERE/reach-core-dev.service.example" "$UNIT_DIR/reach-core-dev.service"
+"$SYSTEMCTL" daemon-reload
+
+# ---- 4. Verified backup --------------------------------------------------------------------------------------------
+install_owned -d -m 0700 "$BACKUPS"
+if [[ $MODE == initial ]]; then
+  BACKUP=$BACKUPS/isoc-mcp-state-$STAMP-predeploy-core-${SHA:0:7}
+  backup_verified "$LEGACY" "$BACKUP"
+else
+  BACKUP=$BACKUPS/reach-core-state-$STAMP-preupgrade-${SHA:0:7}
+fi
+
+# ---- 5. Switch -----------------------------------------------------------------------------------------------------
+# Nothing may have connected or started an E2E while the build and the backup ran.
+[[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "refusing: a client connected or an E2E started during preparation" 3
+PHASE=switching
+if [[ $MODE == initial ]]; then
+  "$SYSTEMCTL" stop "$NODE_UNIT"
+  wait_stopped "$NODE_UNIT" || {
+    READY_WHY="the Node gateway did not stop cleanly"
+    false
+  }
+  # The state as the Node gateway left it. The Core never writes it; rollback checks that it is still the same.
+  manifest "$LEGACY" >"$RELEASE_DIR/legacy.manifest"
+  ln -sfn "$BIN" "$RELEASE_DIR/reach-core"
+  MIGRATION_BACKUP=$BACKUPS/reach-core-state-$STAMP-premigrate
+  as_aella "$BIN" migrate-state "$CONFIG_DIR/core.json" "$LEGACY" "$MIGRATION_BACKUP"
+else
+  "$SYSTEMCTL" stop "$CORE_UNIT"
+  wait_stopped "$CORE_UNIT" || {
+    READY_WHY="the running Core did not stop cleanly"
+    false
+  }
+  # The Core is stopped, so this copy is quiet; it is what a failed upgrade or a later rollback keeps.
+  backup_verified "$CORE_STATE" "$BACKUP"
+  ln -sfn "$BIN" "$RELEASE_DIR/reach-core"
+fi
+"$SYSTEMCTL" start "$CORE_UNIT"
+
+# ---- 6. Ready and stable, or back ----------------------------------------------------------------------------------
+wait_ready "$CORE_UNIT" core_ready || recover "the Core did not become ready: $READY_WHY"
+stable_for "$CORE_UNIT" core_ready || recover "the Core was not stable: $READY_WHY"
+PHASE=done
+trap - ERR
+printf '%s\n' "$SHA" >"$RELEASE_DIR/current-sha"
+log "reach-core $SHA is serving on $PORT (backup: $BACKUP); return to the Node gateway with rollback-core.sh"

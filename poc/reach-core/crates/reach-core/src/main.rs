@@ -1,4 +1,4 @@
-use reach_core::{migrate_state, restore_state, run, Config};
+use reach_core::{check_config, migrate_state, restore_state, run, Config};
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -40,6 +40,23 @@ fn restore(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn check(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    let [config] = arguments else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core check-config CONFIG",
+        ));
+    };
+    let report = check_config(&Config::load(Path::new(config))?)?;
+    println!(
+        "Configuration OK: {} member(s); desktop targets: {}; owner channel: {}",
+        report.members,
+        if report.desktop_targets { "yes" } else { "no" },
+        if report.owner_channel { "yes" } else { "no" }
+    );
+    Ok(())
+}
+
 async fn serve() -> io::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments
@@ -53,6 +70,9 @@ async fn serve() -> io::Result<()> {
         .is_some_and(|name| name == "restore-state")
     {
         return restore(&arguments[1..]);
+    }
+    if arguments.first().is_some_and(|name| name == "check-config") {
+        return check(&arguments[1..]);
     }
     let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
@@ -86,10 +106,9 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
-            if std::env::args_os()
-                .nth(1)
-                .is_some_and(|name| name == "migrate-state" || name == "restore-state")
-            {
+            if std::env::args_os().nth(1).is_some_and(|name| {
+                name == "migrate-state" || name == "restore-state" || name == "check-config"
+            }) {
                 eprintln!("State command refused: {error}");
             } else {
                 eprintln!("Reach Core startup or shutdown failed");
