@@ -99,6 +99,8 @@ A worker that serves one registered site uses the same wire and these additional
 | `pages` REQUEST | Core to worker | The page IDs the AI may use now. |
 | `close` `phase:"snapshot"` | Core to worker | For a registered site returns `state` (cookies and localStorage scoped to the site, null when not capturable), `storage` usage counts and `sessionExpiresAt` (a number or null). A large state travels by the result spool. |
 | `close` `phase:"dispose"` with `preserve` | Core to worker | `preserve:true` keeps the site's sign-in (a shared session); `false` signs out through the tunnel before disposal. |
+| `capture`, `preview`, `artifact_list`, `file_put` REQUESTs | Core to worker | Registered site only (a public worker answers `ROUTE_UNAVAILABLE`). Same page-ID selection and results as the page operations, run on the worker's own artifact store, so capture authorization, scope checks, quotas and the AI-phase check are the existing ones. A `preview` image and any byte field travel as base64 text (`image_base64`) inside the result, which uses the result spool when it exceeds the frame. `file_put` takes its input either inline or as `inputSpool`, a Core-staged JSON handle (generation-bound, digest-checked, read once and deleted); both together are `INVALID_INPUT`. |
+| `read_artifact` REQUEST `{id, offset?}` | Core to worker | Registered site only. Reads one stored artifact range by its server-generated ID through the existing store read (verification, expiry and delivery bookkeeping unchanged) and returns `{body:{status,data:{metadata,bytes_base64,range_start}}}`. A malformed ID is `INVALID_INPUT` before the store is reached. Chunks are at most 512 KiB, so a reply fits the result spool. |
 
 ## RDP worker mapping
 

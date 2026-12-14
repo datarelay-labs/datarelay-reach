@@ -226,6 +226,29 @@ fn the_rust_supervisor_drives_the_real_browser_worker() {
         "the refused destination was not dialled"
     );
 
+    // A public page has no artifact store: captures, previews and file transfer are not routes of
+    // a public worker, and no artifact can be read back from it.
+    for (operation, args) in [
+        (
+            "capture",
+            json!({ "pageId": page, "input": { "kind": "viewport", "resolution": "fhd" } }),
+        ),
+        ("preview", json!({ "pageId": page, "input": {} })),
+        ("artifact_list", json!({ "pageId": page, "input": {} })),
+        ("file_put", json!({ "pageId": page, "input": {} })),
+        (
+            "read_artifact",
+            json!({ "id": "00000000-0000-4000-8000-000000000000" }),
+        ),
+    ] {
+        let refused = handle.request(operation, args, opts(10_000));
+        let refused = refused.result.expect("refusal result");
+        assert_eq!(
+            refused["status"], "ROUTE_UNAVAILABLE",
+            "{operation}: {refused}"
+        );
+    }
+
     assert!(handle.close(CloseMode::Graceful));
     assert_eq!(handle.ended(), Some(true));
     assert!(

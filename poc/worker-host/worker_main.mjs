@@ -14,6 +14,10 @@ const {input,output}=workerStdio();
 // Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
 // has no artifact store, so those stay refused in process too (captureAllowed is false).
 const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
+// A registered site also has captures, previews and file transfer (step d). They are refused in a public context. Bytes never
+// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input arrives as a staged
+// spool handle (`inputSpool`).
+const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
 let retired=false;
@@ -22,6 +26,16 @@ let registered=false,allocating=null,handBack=null,bindingReturn=null,preserveFl
 const handBackLimitMs=120000;
 const text=(value,limit)=>typeof value==="string"&&value.length>0&&value.length<=limit;
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+// Bytes become base64 text so a result is plain JSON for the result spool.
+function jsonSafe(result){
+ if(!result||typeof result!=="object")return result;
+ const copy={...result};
+ if(Buffer.isBuffer(copy.image)){copy.image_base64=copy.image.toString("base64");delete copy.image;}
+ if(copy.data&&typeof copy.data==="object"&&Buffer.isBuffer(copy.data.bytes)){
+   copy.data={...copy.data,bytes_base64:copy.data.bytes.toString("base64")};delete copy.data.bytes;
+ }
+ return copy;
+}
 function registeredArguments(args){
  const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId}=args;
  return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
@@ -197,6 +211,25 @@ async function operation(name,args,signal){
      await dispose();
      return {status:"OK"};
    }
+ }
+ if(registered&&name==="read_artifact"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id,offset}=args;
+   if(typeof id!=="string"||offset!==undefined&&!Number.isSafeInteger(offset))return {status:"INVALID_INPUT"};
+   const read=await binding.readArtifact(id,offset===undefined?{}:{offset});
+   return {body:jsonSafe({status:read.status,...(read.data?{data:read.data}:{})})};
+ }
+ if(registered&&siteOperations.has(name)){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
+   if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
+   let input=args.input;
+   if(args.inputSpool!==undefined){
+     if(args.input!==undefined)return {status:"INVALID_INPUT"};
+     try{input=await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return {status:"INVALID_INPUT"};}
+   }
+   const outcome=await ui[name](input);
+   return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
  if(!binding||retired)return {status:"AUTH_REQUIRED"};

@@ -441,3 +441,92 @@ fn a_hand_back_the_core_refuses_never_gives_the_ai_the_page() {
     );
     assert!(worker.close(CloseMode::Graceful));
 }
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn a_registered_site_captures_previews_and_serves_artifact_bytes_by_the_worker() {
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let sup = worker_supervisor(Arc::clone(&policy));
+    let worker = spawn(&sup);
+    assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+    let directory = worker.verified_profile().expect("directory");
+    let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+    assert!(open.is_ok(), "open: {open:?}");
+    let socket = directory.join("viewer.sock");
+
+    // While the person holds the browser the AI has no page, so a capture has nothing to act on.
+    let early = worker.request(
+        "capture",
+        json!({ "pageId": "none", "input": { "kind": "viewport", "resolution": "fhd" } }),
+        opts(10_000),
+    );
+    assert_eq!(
+        early.result.as_ref().map(|r| r["status"].clone()),
+        Some(json!("AUTH_REQUIRED")),
+        "{early:?}"
+    );
+
+    hand_back(&worker, &socket);
+    let pages = worker.request("pages", json!({}), opts(10_000));
+    let page = pages.result.expect("pages")["pageIds"][0]
+        .as_str()
+        .expect("a page after the hand-back")
+        .to_owned();
+
+    let capture = worker.request(
+        "capture",
+        json!({ "pageId": page, "input": { "kind": "viewport", "resolution": "fhd" } }),
+        opts(60_000),
+    );
+    let result = capture.result.expect("capture result");
+    let body = &result["body"];
+    assert_eq!(body["status"], "OK", "{result}");
+    let id = body["data"]["id"]
+        .as_str()
+        .or_else(|| body["id"].as_str())
+        .unwrap_or_else(|| panic!("an artifact id in {body}"))
+        .to_owned();
+
+    let read = worker.request("read_artifact", json!({ "id": id }), opts(30_000));
+    let read = worker.read_result(&read).expect("read result");
+    assert_eq!(read["body"]["status"], "OK", "{read}");
+    let encoded = read["body"]["data"]["bytes_base64"]
+        .as_str()
+        .unwrap_or_else(|| panic!("bytes in {read}"));
+    // 0x89 'P' 'N' 'G' in base64: the stored original is the PNG the page rendered.
+    assert!(encoded.starts_with("iVBORw0KGgo"), "{}", &encoded[..16]);
+
+    let preview = worker.request(
+        "preview",
+        json!({ "pageId": page, "input": {} }),
+        opts(30_000),
+    );
+    let preview = worker.read_result(&preview).expect("preview result");
+    assert_eq!(preview["body"]["status"], "OK", "{preview}");
+    let image = preview["body"]["image_base64"].as_str().expect("image");
+    assert!(image.starts_with("/9j/"), "a JPEG preview");
+
+    // An id that is not a stored artifact is refused, and a malformed one never reaches the store.
+    let missing = worker.request(
+        "read_artifact",
+        json!({ "id": "00000000-0000-4000-8000-000000000000" }),
+        opts(10_000),
+    );
+    assert_ne!(
+        missing.result.as_ref().map(|r| r["body"]["status"].clone()),
+        Some(json!("OK")),
+        "{missing:?}"
+    );
+    let malformed = worker.request("read_artifact", json!({ "id": "../x" }), opts(10_000));
+    assert_eq!(
+        malformed
+            .result
+            .as_ref()
+            .map(|r| r["body"]["status"].clone()),
+        Some(json!("INVALID_INPUT")),
+        "{malformed:?}"
+    );
+}
