@@ -42,6 +42,22 @@ pub struct Txn {
     dirty: bool,
 }
 
+/// The directories of the Node gateway's state that the Core takes over. Anything else under the legacy root
+/// (locks, browser profiles, scratch files) is left where it is.
+const LEGACY_ROOTS: [&str; 3] = ["oauth", "registered-sites", "session-state"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AdoptReport {
+    /// Files written into the store.
+    pub copied: usize,
+    /// Files already present with exactly the same bytes.
+    pub identical: usize,
+    /// Top-level names of the legacy root that are not Core state and were not read.
+    pub ignored: Vec<String>,
+    /// The verified backup of the store as it was before, when anything was written.
+    pub backup: Option<PathBuf>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct MigrationReport {
     pub from_format: u32,
@@ -58,26 +74,27 @@ fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)
 }
 
-fn read_tree(root: &Path) -> io::Result<Tree> {
-    fn visit(root: &Path, relative: &Path, tree: &mut Tree) -> io::Result<()> {
-        let path = root.join(relative);
-        let metadata = fs::symlink_metadata(&path)?;
-        let mode = metadata.permissions().mode() & 0o777;
-        let bytes = if metadata.is_dir() {
-            None
-        } else if metadata.is_file() {
-            Some(fs::read(&path)?)
-        } else {
-            return Err(invalid("state contains a non-regular entry"));
-        };
-        tree.insert(relative.to_owned(), Entry { mode, bytes });
-        if metadata.is_dir() {
-            for child in fs::read_dir(path)? {
-                visit(root, &relative.join(child?.file_name()), tree)?;
-            }
+fn visit(root: &Path, relative: &Path, tree: &mut Tree) -> io::Result<()> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)?;
+    let mode = metadata.permissions().mode() & 0o777;
+    let bytes = if metadata.is_dir() {
+        None
+    } else if metadata.is_file() {
+        Some(fs::read(&path)?)
+    } else {
+        return Err(invalid("state contains a non-regular entry"));
+    };
+    tree.insert(relative.to_owned(), Entry { mode, bytes });
+    if metadata.is_dir() {
+        for child in fs::read_dir(path)? {
+            visit(root, &relative.join(child?.file_name()), tree)?;
         }
-        Ok(())
     }
+    Ok(())
+}
+
+fn read_tree(root: &Path) -> io::Result<Tree> {
     let mut tree = Tree::new();
     visit(root, Path::new(""), &mut tree)?;
     if tree
@@ -325,6 +342,95 @@ impl StateStore {
             return Err(invalid("backup must be outside the state root"));
         }
         self.publish(&verified_backup(&backup)?, || Ok(()))
+    }
+
+    /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
+    /// without touching them. The Node writers must be stopped. Files already in the store must be byte-identical;
+    /// a different live file is a conflict and nothing is written, so a Core's own state is never overwritten by an
+    /// older copy. The store is backed up to `backup` first, validated as a whole before it is published and read
+    /// back afterwards.
+    pub fn adopt_legacy(
+        &self,
+        source: impl AsRef<Path>,
+        backup: impl AsRef<Path>,
+    ) -> io::Result<AdoptReport> {
+        let source = source.as_ref();
+        if !fs::symlink_metadata(source)?.is_dir() {
+            return Err(invalid("legacy state root must be a directory"));
+        }
+        let source = source.canonicalize()?;
+        if source.starts_with(&self.root) || self.root.starts_with(&source) {
+            return Err(invalid("legacy state and the store must be separate trees"));
+        }
+        let mut found = Tree::new();
+        for name in LEGACY_ROOTS {
+            match fs::symlink_metadata(source.join(name)) {
+                Ok(_) => visit(&source, Path::new(name), &mut found)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        if !found.values().any(|entry| entry.bytes.is_some()) {
+            return Err(invalid("no legacy state files found"));
+        }
+        let mut ignored = Vec::new();
+        for entry in fs::read_dir(&source)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if !LEGACY_ROOTS.contains(&name.as_str()) {
+                ignored.push(name);
+            }
+        }
+        ignored.sort();
+        let mut txn = self.begin()?;
+        let before = txn.tree.clone();
+        let (mut copied, mut identical) = (0, 0);
+        for (path, entry) in &found {
+            let Some(bytes) = &entry.bytes else { continue };
+            match before.get(path) {
+                Some(Entry {
+                    bytes: Some(live), ..
+                }) if live == bytes => identical += 1,
+                Some(_) => return Err(invalid("live state differs from the legacy file")),
+                None => {
+                    let namespace = path
+                        .parent()
+                        .and_then(Path::to_str)
+                        .ok_or_else(|| invalid("non-UTF-8 state path"))?;
+                    let key = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| invalid("non-UTF-8 state path"))?;
+                    txn.put(namespace, key, bytes.clone())?;
+                    copied += 1;
+                }
+            }
+        }
+        if copied == 0 {
+            return Ok(AdoptReport {
+                copied,
+                identical,
+                ignored,
+                backup: None,
+            });
+        }
+        validate(&txn.tree)?;
+        let backup = backup.as_ref().to_owned();
+        self.backup(&backup, &before)?;
+        txn.commit()?;
+        let after = self.begin()?;
+        for (path, entry) in &found {
+            if let Some(bytes) = &entry.bytes {
+                if after.tree.get(path).and_then(|live| live.bytes.as_ref()) != Some(bytes) {
+                    return Err(invalid("adopted state does not read back"));
+                }
+            }
+        }
+        Ok(AdoptReport {
+            copied,
+            identical,
+            ignored,
+            backup: Some(backup),
+        })
     }
 
     /// Version 1 is the shipped format. Adoption verifies a backup and retains
@@ -673,5 +779,195 @@ mod tests {
             *tag_byte ^= 1;
             assert!(legacy::open_envelope(&key, aad, &corrupt).is_err());
         }
+    }
+
+    const MEMBER: &str = "49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264";
+    const GRANTS: &[u8] = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+    const SITES: &[u8] = include_bytes!(
+        "../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json"
+    );
+    const SAVED: &[u8] = include_bytes!(
+        "../../../contract/state/session-state/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264/synthetic-site.enc"
+    );
+
+    /// A legacy root as the Node gateway leaves it, plus things the Core does not own.
+    fn legacy_root(dir: &Directory) -> PathBuf {
+        let root = dir.0.join("legacy");
+        let files: [(String, Vec<u8>); 5] = [
+            ("oauth/oauth-grants.enc".into(), GRANTS.to_vec()),
+            ("oauth/oauth-grants.key".into(), vec![42; 32]),
+            (format!("registered-sites/{MEMBER}.json"), SITES.to_vec()),
+            (
+                format!("session-state/{MEMBER}/synthetic-site.enc"),
+                SAVED.to_vec(),
+            ),
+            ("session-state/state.key".into(), vec![7; 32]),
+        ];
+        for (name, bytes) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        // Not Core state, so never read: a symlink here would fail a read of it.
+        fs::create_dir_all(root.join("browser-profile")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", root.join("browser-profile/link")).unwrap();
+        fs::write(root.join("notes.txt"), b"operator note").unwrap();
+        root
+    }
+
+    #[test]
+    fn adopting_legacy_state_copies_only_core_state_and_leaves_the_source_alone() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let before = read_tree_ignoring_profile(&source);
+        let store = dir.store();
+        // The Core already holds a file of its own, which stays.
+        let mut txn = store.begin().unwrap();
+        txn.put("registered-sites", "core-only.json", b"[]".to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        let backup = dir.0.join("before-adopt");
+        let report = store.adopt_legacy(&source, &backup).unwrap();
+        assert_eq!(report.copied, 5);
+        assert_eq!(report.identical, 0);
+        assert_eq!(report.ignored, ["browser-profile", "notes.txt"]);
+        assert_eq!(report.backup.as_deref(), Some(backup.as_path()));
+        assert!(read_tree_ignoring_profile(&source) == before);
+        let txn = store.begin().unwrap();
+        assert_eq!(
+            txn.get("oauth", "oauth-grants.key").unwrap(),
+            Some(&[42u8; 32][..])
+        );
+        assert_eq!(txn.get("oauth", "oauth-grants.enc").unwrap(), Some(GRANTS));
+        assert_eq!(
+            txn.get("session-state", "state.key").unwrap(),
+            Some(&[7u8; 32][..])
+        );
+        assert_eq!(
+            txn.get(&format!("session-state/{MEMBER}"), "synthetic-site.enc")
+                .unwrap(),
+            Some(SAVED)
+        );
+        assert_eq!(
+            txn.get("registered-sites", &format!("{MEMBER}.json"))
+                .unwrap(),
+            Some(SITES)
+        );
+        assert!(txn
+            .get("registered-sites", "core-only.json")
+            .unwrap()
+            .is_some());
+        assert!(!txn
+            .tree
+            .keys()
+            .any(|path| path.starts_with("browser-profile")));
+        for (path, entry) in &txn.tree {
+            if entry.bytes.is_some() {
+                assert_eq!(entry.mode, 0o600, "{path:?}");
+            }
+        }
+        drop(txn);
+        // The backup is the store as it was: restoring it removes everything adopted.
+        store.restore_backup(&backup).unwrap();
+        let txn = store.begin().unwrap();
+        assert!(txn.get("oauth", "oauth-grants.key").unwrap().is_none());
+        assert!(txn
+            .get("registered-sites", "core-only.json")
+            .unwrap()
+            .is_some());
+    }
+
+    fn read_tree_ignoring_profile(root: &Path) -> Tree {
+        let mut tree = Tree::new();
+        for name in LEGACY_ROOTS {
+            visit(root, Path::new(name), &mut tree).unwrap();
+        }
+        tree
+    }
+
+    #[test]
+    fn adopting_again_changes_nothing_and_a_different_live_file_is_a_conflict() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        store.adopt_legacy(&source, dir.0.join("first")).unwrap();
+        let again = store.adopt_legacy(&source, dir.0.join("second")).unwrap();
+        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        assert!(!dir.0.join("second").exists());
+        // A Core that has since changed a file is never overwritten by the older legacy copy.
+        let mut txn = store.begin().unwrap();
+        txn.put(
+            "registered-sites",
+            &format!("{MEMBER}.json"),
+            b"[]".to_vec(),
+        )
+        .unwrap();
+        txn.commit().unwrap();
+        let live = read_tree(&store.root).unwrap();
+        let error = store
+            .adopt_legacy(&source, dir.0.join("third"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(read_tree(&store.root).unwrap() == live);
+        assert!(!dir.0.join("third").exists());
+    }
+
+    #[test]
+    fn adopting_refuses_bad_sources_without_writing_anything() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let empty = dir.0.join("empty");
+        fs::create_dir(&empty).unwrap();
+        fs::write(empty.join("notes.txt"), b"x").unwrap();
+        for source in [
+            empty.clone(),
+            dir.0.join("missing"),
+            empty.join("notes.txt"),
+        ] {
+            assert!(store.adopt_legacy(&source, dir.0.join("backup")).is_err());
+        }
+        // The store and the legacy root must be separate trees.
+        assert!(store
+            .adopt_legacy(&store.root, dir.0.join("backup"))
+            .is_err());
+        assert!(store.adopt_legacy(&dir.0, dir.0.join("backup")).is_err());
+        // A symlink inside Core state, an unreadable shape, or a key of the wrong length stops the adoption.
+        let before = read_tree(&store.root).unwrap();
+        for (name, bytes) in [
+            ("registered-sites/bad.json", &b"{}"[..]),
+            ("session-state/state.key", &b"short"[..]),
+            ("session-state/x/y.enc", &b"not an envelope"[..]),
+        ] {
+            let source = legacy_root(&dir);
+            let path = source.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            assert!(
+                store.adopt_legacy(&source, dir.0.join("backup")).is_err(),
+                "{name}"
+            );
+            fs::remove_dir_all(&source).unwrap();
+        }
+        let source = legacy_root(&dir);
+        std::os::unix::fs::symlink("/etc/passwd", source.join("oauth/link")).unwrap();
+        assert!(store.adopt_legacy(&source, dir.0.join("backup")).is_err());
+        assert!(read_tree(&store.root).unwrap() == before);
+        assert!(!dir.0.join("backup").exists());
+    }
+
+    #[test]
+    fn the_store_is_never_its_own_legacy_source_nor_inside_it() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        store.adopt_legacy(&source, dir.0.join("first")).unwrap();
+        // Adopted state looks like legacy state, so the store's own root must be refused as a source.
+        assert!(store
+            .adopt_legacy(&store.root, dir.0.join("second"))
+            .is_err());
+        // And a store placed inside the legacy tree would be read as part of it.
+        let inside = StateStore::open(source.join("metadata")).unwrap();
+        assert!(inside.adopt_legacy(&source, dir.0.join("third")).is_err());
+        assert!(!dir.0.join("second").exists() && !dir.0.join("third").exists());
     }
 }

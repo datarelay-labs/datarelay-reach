@@ -1,6 +1,7 @@
 //! Single-process Reach Core assembly.
 mod artifacts;
 mod config;
+mod migrate;
 mod pages;
 mod publicweb;
 mod runtime;
@@ -18,6 +19,7 @@ use axum::{
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
+pub use migrate::migrate_state;
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     desktop_login::{self, DesktopLogin},

@@ -1,9 +1,42 @@
-use reach_core::{run, Config};
+use reach_core::{migrate_state, run, Config};
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
 
+fn migrate(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    let [config, legacy, backup] = arguments else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core migrate-state CONFIG LEGACY_STATE_DIR NEW_BACKUP_DIR",
+        ));
+    };
+    let config = Config::load(Path::new(config))?;
+    let report = migrate_state(&config, Path::new(legacy), Path::new(backup))?;
+    println!(
+        "Adopted {} files ({} already identical); not Core state and left alone: {}",
+        report.copied,
+        report.identical,
+        if report.ignored.is_empty() {
+            "none".to_owned()
+        } else {
+            report.ignored.join(", ")
+        }
+    );
+    match report.backup {
+        Some(backup) => println!("Backup of the previous state: {}", backup.display()),
+        None => println!("Nothing changed, so no backup was made"),
+    }
+    Ok(())
+}
+
 async fn serve() -> io::Result<()> {
-    let mut arguments = std::env::args_os().skip(1);
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments
+        .first()
+        .is_some_and(|name| name == "migrate-state")
+    {
+        return migrate(&arguments[1..]);
+    }
+    let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
         (Some(path), None) => Config::load(Path::new(&path))?,
         (None, None) => Config::from_environment()?,
@@ -33,8 +66,16 @@ async fn serve() -> io::Result<()> {
 async fn main() -> ExitCode {
     match serve().await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(_) => {
-            eprintln!("Reach Core startup or shutdown failed");
+        Err(error) => {
+            // The migration command is run by the operator and its errors name what to fix; serving stays generic.
+            if std::env::args_os()
+                .nth(1)
+                .is_some_and(|name| name == "migrate-state")
+            {
+                eprintln!("State migration refused: {error}");
+            } else {
+                eprintln!("Reach Core startup or shutdown failed");
+            }
             ExitCode::FAILURE
         }
     }
