@@ -186,10 +186,7 @@ fn the_rust_supervisor_drives_the_real_browser_worker() {
     );
     assert!(open.is_ok(), "open: {open:?}");
     let opened = open.result.expect("open result");
-    let page = opened["pageIds"][0]
-        .as_str()
-        .expect("one page")
-        .to_owned();
+    let page = opened["pageIds"][0].as_str().expect("one page").to_owned();
     assert_eq!(opened["status"], "OK");
     assert!(opened["browserSettings"].is_object());
 
@@ -236,6 +233,9 @@ fn the_rust_supervisor_drives_the_real_browser_worker() {
         "the worker process is reaped"
     );
     let leftover: Vec<String> = profiles().difference(&before).cloned().collect();
-    assert!(leftover.is_empty(), "browser profile left behind: {leftover:?}");
+    assert!(
+        leftover.is_empty(),
+        "browser profile left behind: {leftover:?}"
+    );
     assert_eq!(sup.scheduler().status().0, 0);
 }

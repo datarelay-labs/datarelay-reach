@@ -162,6 +162,60 @@ fn a_parked_destination_decision_round_trips_through_the_node_worker() {
     handle.close(CloseMode::Graceful);
 }
 
+/// Answers per member, so a decision can only ever reflect the member whose worker asked.
+struct PerMember;
+
+impl DecisionPolicy for PerMember {
+    fn destination(&self, _hostname: &str, _port: u16) -> Value {
+        Value::Null
+    }
+
+    fn registered_origin(&self, _origin: &str) -> Value {
+        Value::Null
+    }
+
+    fn destination_for(&self, member: &str, _hostname: &str, _port: u16) -> Value {
+        match member {
+            "m1" => json!(["203.0.113.1"]),
+            "m2" => json!(["203.0.113.2"]),
+            _ => Value::Null,
+        }
+    }
+}
+
+#[test]
+fn a_decision_is_answered_for_the_member_whose_worker_asked() {
+    let launch = need_node!(launch(&[]));
+    let base = supervisor(1);
+    let sup = Supervisor::new(
+        Arc::clone(base.scheduler()),
+        SupervisorConfig {
+            browser: Some(launch),
+            policy: Some(Arc::new(PerMember)),
+            ..SupervisorConfig::default()
+        },
+    );
+    for (member, expected) in [("m1", "203.0.113.1"), ("m2", "203.0.113.2")] {
+        let handle = sup
+            .spawn(WorkerKind::Browser, member, limits())
+            .expect("spawn");
+        let reply = handle.request("decide", json!({}), opts(6000));
+        assert!(reply.is_ok(), "{reply:?}");
+        assert_eq!(
+            reply.result.unwrap()["value"],
+            json!([expected]),
+            "{member}"
+        );
+        handle.close(CloseMode::Graceful);
+    }
+    let unknown = sup
+        .spawn(WorkerKind::Browser, "m3", limits())
+        .expect("spawn");
+    let reply = unknown.request("decide", json!({}), opts(8000));
+    assert_eq!(reply.result.unwrap()["value"], Value::Null);
+    unknown.close(CloseMode::Graceful);
+}
+
 #[test]
 fn without_a_policy_the_node_worker_parks_until_it_denies() {
     let sup = need_node!(node_supervisor(&[], false));

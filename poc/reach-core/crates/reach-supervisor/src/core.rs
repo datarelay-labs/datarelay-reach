@@ -197,6 +197,8 @@ pub struct LinkConfig {
     pub kind: WorkerKind,
     pub capability: String,
     pub generation: u64,
+    /// The member this worker serves; passed to member-bound decisions.
+    pub member: String,
     pub hello_timeout: Duration,
     /// How long after its deadline a request already sent may wait for the worker's
     /// own answer before the worker is declared lost.
@@ -216,6 +218,7 @@ impl LinkConfig {
             kind,
             capability: kind.default_capability().to_owned(),
             generation,
+            member: String::new(),
             hello_timeout: Duration::from_secs(3),
             deadline_grace: Duration::from_secs(1),
             app_limit: DEFAULT_APP_LIMIT,
@@ -1272,12 +1275,13 @@ impl Core {
             st.decisions += 1;
         }
         let core = Arc::clone(self);
+        let member = self.cfg.member.clone();
         thread::spawn(move || {
             let (tx, rx) = mpsc::channel();
             thread::spawn(move || {
                 let value = match ask {
-                    Ask::Destination(host, port) => policy.destination(&host, port),
-                    Ask::Origin(origin) => policy.registered_origin(&origin),
+                    Ask::Destination(host, port) => policy.destination_for(&member, &host, port),
+                    Ask::Origin(origin) => policy.registered_origin_for(&member, &origin),
                 };
                 let _ = tx.send(value);
             });

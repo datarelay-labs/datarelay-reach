@@ -61,6 +61,26 @@ pub trait DecisionPolicy: Send + Sync + 'static {
     fn destination(&self, hostname: &str, port: u16) -> Value;
     /// `null` or the registered site id (1..=128 characters).
     fn registered_origin(&self, origin: &str) -> Value;
+    /// The destination decision for a worker that belongs to `member`. The Core always calls
+    /// this form; the default ignores the member, which is right for a policy that is the same
+    /// for everyone (an address policy).
+    fn destination_for(&self, _member: &str, hostname: &str, port: u16) -> Value {
+        self.destination(hostname, port)
+    }
+    /// The registered-origin decision for a worker that belongs to `member`. A site registry is
+    /// per member, so an implementation that answers from one must override this form: the
+    /// default ignores the member.
+    fn registered_origin_for(&self, _member: &str, origin: &str) -> Value {
+        self.registered_origin(origin)
+    }
+}
+
+/// The value a registered-origin policy returns when its registry cannot answer. It is neither
+/// `null` nor a site id, so the Core leaves the worker parked until the decision deadline denies
+/// it; answering `null` instead would tell the worker "not a registered site" on a lookup that
+/// failed.
+pub fn registry_unavailable() -> Value {
+    Value::Bool(false)
 }
 
 fn numeric_ip(text: &str) -> bool {

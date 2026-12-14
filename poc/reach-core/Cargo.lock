@@ -627,6 +627,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reach-compose"
+version = "0.1.0"
+dependencies = [
+ "reach-netproxy",
+ "reach-scheduler",
+ "reach-supervisor",
+ "serde_json",
+]
+
+[[package]]
 name = "reach-gateway"
 version = "0.1.0"
 dependencies = [

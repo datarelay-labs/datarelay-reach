@@ -294,6 +294,8 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-ART-02 | The vectors stay equal to the Node store. | `node --test contract/gen_artifact_vectors.test.mjs` |
 | CORE-ART-03 | File ids, media types, leaf names, URI components and PNG/source/tile rules follow the Node validators. | unit tests in `text.rs`, `png.rs` |
 | CORE-SUP-CHROMIUM | The Rust supervisor drives the real Browser Worker with Chromium end to end, and a destination the Core refuses is never dialled. | `cargo test -p reach-supervisor --test chromium_worker -- --ignored` on a Chromium/loopback host |
+| CORE-DEC-01 | A parked decision is answered for the member whose worker asked; registered origins come only from that member's registry and a failed lookup is never "not registered". | `reach-supervisor/tests/node_worker.rs` (member decision), `reach-compose` unit tests |
+| CORE-DEC-02 | With real Chromium, destinations follow the netproxy policy, a refused destination is never dialled and a member's registered site is AUTH_REQUIRED for that member only. | `cargo test -p reach-compose --test chromium -- --ignored` on a Chromium/loopback host |
 
 #### MS-3b Gateway browser and metadata contracts
 

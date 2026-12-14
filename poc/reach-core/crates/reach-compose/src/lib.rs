@@ -1,0 +1,10 @@
+//! Composition of the Core crates: the glue that is not part of any one of them.
+//!
+//! Today this is the decision path between the Browser Worker and the policy crates: a worker
+//! parks a destination or registered-origin decision, the supervisor asks its `DecisionPolicy`,
+//! and [`CoreDecisions`] answers from the destination policy of `reach-netproxy` and the
+//! member's own site directory.
+
+mod decisions;
+
+pub use decisions::{CoreDecisions, SiteDirectory, SiteLookup};

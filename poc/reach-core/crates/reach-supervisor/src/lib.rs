@@ -29,8 +29,8 @@ pub use crate::{
     clock::{now_ms, CLOCK_NAME},
     env::{process_environment, worker_environment, ALLOWED as ENVIRONMENT_ALLOW_LIST},
     parked::{
-        decimal, decision_value, DecisionKind, DecisionPolicy, ParkedDecisions, DECISION_LIMIT,
-        MAX_EXPIRY_AHEAD_MS, PARK_MS,
+        decimal, decision_value, registry_unavailable, DecisionKind, DecisionPolicy,
+        ParkedDecisions, DECISION_LIMIT, MAX_EXPIRY_AHEAD_MS, PARK_MS,
     },
     process::{ChildProcess, Launch, VirtualProcess},
     reap::{
@@ -136,8 +136,15 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
         &self.scheduler
     }
 
-    fn link_config(&self, kind: WorkerKind, generation: u64, limits: &WorkerLimits) -> LinkConfig {
+    fn link_config(
+        &self,
+        kind: WorkerKind,
+        member: &str,
+        generation: u64,
+        limits: &WorkerLimits,
+    ) -> LinkConfig {
         let mut cfg = LinkConfig::new(kind, generation);
+        cfg.member = member.to_owned();
         cfg.hello_timeout = limits.hello_timeout;
         cfg.deadline_grace = limits.deadline_grace;
         cfg.app_limit = limits.app_limit;
@@ -175,6 +182,7 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
         };
         self.start(
             kind,
+            member,
             generation,
             limits,
             Box::new(stdout),
@@ -200,13 +208,16 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
             grant.observe_cleanup(Cleanup::ConfirmedGone);
             return Err(SpawnError::GenerationExhausted);
         };
-        self.start(kind, generation, limits, reader, writer, process, grant)
+        self.start(
+            kind, member, generation, limits, reader, writer, process, grant,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
         kind: WorkerKind,
+        member: &str,
         generation: u64,
         limits: WorkerLimits,
         reader: Box<dyn Read + Send>,
@@ -214,7 +225,7 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
         process: Arc<dyn ProcessControl>,
         grant: reach_scheduler::Grant,
     ) -> Result<WorkerHandle, SpawnError> {
-        let cfg = self.link_config(kind, generation, &limits);
+        let cfg = self.link_config(kind, member, generation, &limits);
         let core = Core::start(cfg, reader, writer, process, Some(grant));
         match core.await_ready() {
             Ok(()) => Ok(WorkerHandle { core }),
