@@ -418,10 +418,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(result.data?.dialog)return await authorized()?result:{status:"AUTH_REQUIRED"};
       if(mark!==undefined){
         if(result.status!=="OK")await tracker?.settleNetwork(budget(3000,reservation));
-        const {downloads,failures}=await transfer.settle(mark,budget(3000,reservation));
-        if(failures.length||downloads.length)result={...result,
+        const {downloads,failures,pending}=await transfer.settle(mark,budget(3000,reservation));
+        if(failures.length||downloads.length||pending)result={...result,
           status:result.status==="UPLOAD_FAILED"?result.status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
-            ...(failures.length?{download_failures:failures}:{})}};
+            ...(pending?{downloads_pending:pending}:{}),...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
         let fresh=freshPages();
@@ -445,10 +445,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const publicFacts=publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined;
         if(denial?.data?.credential_isolation&&effectStarted&&result.status==="OK"&&!publicFacts){
           // Only what the call produced outside the page is kept: files it delivered and pages it opened.
-          const {downloads,download_failures,page_ids,opened_pages}=result.data??{};
+          const {downloads,downloads_pending,download_failures,page_ids,opened_pages}=result.data??{};
           // A document that is still being waited for is told apart from a check that could not finish.
           return {status:"OUTCOME_UNVERIFIED",data:{reason:denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",credential_isolation:"unavailable",
-            effect:"dispatched",outcome_facts:{dispatched:true},...(downloads?{downloads}:{}),...(download_failures?{download_failures}:{}),
+            effect:"dispatched",outcome_facts:{dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
             ...(page_ids?{page_ids,opened_pages}:{})}};
         }
         if(denial)return publicFacts?
@@ -1632,8 +1632,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch(error){
       // The browser reports a download on a different channel than the failed navigation, so the announcement can
       // still be on its way: wait for it, so that the download is settled with the call that started it.
-      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message)))
-        await transfer.arrival(fileMark,budget(3000,reservation));
+      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message))&&
+          !await transfer.arrival(fileMark,budget(3000,reservation)))transfer.expect(fileMark);
       if(publicContext){
         const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));
         if(nativeError)return {status:"UPSTREAM_ERROR",reason:nativeError[1]};

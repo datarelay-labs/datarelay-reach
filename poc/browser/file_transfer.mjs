@@ -34,7 +34,7 @@ export function createDownloadResponses(){
 }
 
 export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
- let serial=0, generation=0,poll,arrivals=[];
+ let serial=0, generation=0,poll,arrivals=[],expectations=[];
  const pending=new Map(),completed=new Map();
  // The browser announces a download on its own session, so it can arrive after the navigation that started it has
  // already failed. A caller that knows a download began waits here for the announcement instead of settling on nothing.
@@ -44,6 +44,11 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      waiter.resolve(true);
    }
    arrivals=arrivals.filter(item=>serial<=item.mark);
+ }
+ // The browser said a download is starting, but its announcement did not arrive within the wait. The download exists even
+ // though it cannot be seen yet, and the call that started it must say so.
+ function expect(mark){
+   if(!expectations.includes(mark)&&expectations.length<64)expectations.push(mark);
  }
  function arrival(mark,ms){
    if(serial>mark)return Promise.resolve(true);
@@ -131,11 +136,17 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      finally{clearTimeout(timer);}
    }
    const results=[...completed].filter(([sequence])=>sequence>mark).map(([,result])=>result);
+   // A download that outlasted the wait is neither delivered nor failed: its artifact appears in the store when it
+   // finishes. It is counted, so that the caller never concludes that nothing was downloaded. A download whose result is
+   // already recorded is not also counted as running, and an announcement that came after it was expected is not unseen.
+   const running=[...pending].filter(([sequence])=>sequence>mark&&!completed.has(sequence)).length;
+   const unseen=expectations.filter(expected=>expected>=mark&&serial<=expected).length;
    return {downloads:results.filter(result=>result.status==="OK").map(result=>result.data),
-     failures:results.filter(result=>result.status!=="OK").map(result=>result.status)};
+     failures:results.filter(result=>result.status!=="OK").map(result=>result.status),pending:running+unseen};
  }
  function clear(){
    generation++;
+   expectations=[];
    responses?.clear();
    completed.clear();
    for(const state of pending.values()){
@@ -208,5 +219,5 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      selected?.release?.();
    }
  }
- return {listen,settle,arrival,mark:()=>serial,clear,attach};
+ return {listen,settle,arrival,expect,mark:()=>serial,clear,attach};
 }

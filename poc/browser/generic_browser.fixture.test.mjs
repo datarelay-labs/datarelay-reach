@@ -710,7 +710,16 @@ test("UB10 universal native download variants and upload fidelity on two applica
     assert.equal(app.state.received[0].bytes,zip.bytes);
    }
    const large=await ui.navigate({surface:"page",path:app.cfg.base+"/transfer/large"});
-   const item=large.data.downloads?.[0];
+   let item=large.data.downloads?.[0];
+   if(!item){
+     // A transfer of 51 MiB can outlast the call's wait on a busy machine. The call must then say that a download is
+     // still running (never leave it unmentioned), and the artifact is listed once it has finished.
+     assert.ok(large.data.downloads_pending>=1,"neither a download nor a pending download: "+JSON.stringify(large).slice(0,400));
+     for(const deadline=Date.now()+90000;!item&&Date.now()<deadline;){
+       await new Promise(resolve=>setTimeout(resolve,100));
+       item=(await ui.artifact_list({})).data.artifacts.find(entry=>entry.bytes===51*1024*1024);
+     }
+   }
    assert.equal(item?.bytes,51*1024*1024);
    if(revision==="a"){
      const {handlers}=await createReadMcpServer(binding.proof,{browserUi:ui,
@@ -839,10 +848,16 @@ test("UB10 original image and PDF refs preserve bytes across ten private binding
    ["figure","Single image figure",png,"image/png","/original.png"]
  ];
  async function reference(ui,role,name){
-   const observed=await ui.observe({view:"compact"});
-   assert.equal(observed.status,"OK",JSON.stringify(observed));
-   const item=observed.data.items.find(entry=>entry.role===role&&entry.name===name);
-   assert.ok(item?.ref,name);
+   // The compact view is bounded by a time budget: a machine that is busy sees fewer items in one look and says so
+   // (truncated, reason snapshot_budget). That is the contract, so the test looks again instead of assuming a full view.
+   let observed,item;
+   for(let attempt=0;attempt<60;attempt++){
+     observed=await ui.observe({view:"compact"});
+     assert.equal(observed.status,"OK",JSON.stringify(observed));
+     item=observed.data.items.find(entry=>entry.role===role&&entry.name===name);
+     if(item?.ref||!(observed.data.truncated&&observed.data.reason==="snapshot_budget"))break;
+   }
+   assert.ok(item?.ref,name+" "+JSON.stringify({...observed.data,items:observed.data.items.length,names:observed.data.items.map(entry=>entry.name).slice(0,60)}).slice(0,1500));
    return {revision:observed.data.revision,ref:item.ref,kind:"download"};
  }
  async function retrieve(binding,[role,name,bytes,mime,path],mutate=async()=>{}){

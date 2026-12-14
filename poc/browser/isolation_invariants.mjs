@@ -21,7 +21,7 @@ export function deniedRead(result,label=""){
  return "forbidden";
 }
 
-const dispatchedKeys=new Set(["reason","credential_isolation","effect","outcome_facts","downloads","download_failures","page_ids","opened_pages"]);
+const dispatchedKeys=new Set(["reason","credential_isolation","effect","outcome_facts","downloads","downloads_pending","download_failures","page_ids","opened_pages"]);
 // The action reached the page. It says so (effect dispatched, one fact), never claims a result, never carries page data.
 export function deniedAction(result,label=""){
  const text=JSON.stringify(result);

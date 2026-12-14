@@ -51,7 +51,7 @@ test("a caller that knows a download began waits for its announcement and settle
  assert.equal(await arrived,true);
  assert.equal(announced,true,"the wait ended on the announcement, not before it");
  const settled=await transfer.settle(mark,2000);
- assert.deepEqual(settled,{downloads:[],failures:["FILE_QUOTA"]});
+ assert.deepEqual(settled,{downloads:[],failures:["FILE_QUOTA"],pending:0});
 });
 
 test("waiting for a download announcement is bounded and ignores downloads announced before the mark",async()=>{
@@ -64,4 +64,33 @@ test("waiting for a download announcement is bounded and ignores downloads annou
  assert.equal(await transfer.arrival(mark,60),false);
  assert.ok(performance.now()-started<1000);
  assert.equal(await transfer.arrival(mark-1,60),true,"an earlier announcement already counts for an earlier mark");
+});
+
+test("a download that outlasts the wait is reported as pending, then delivered when it finishes",async()=>{
+ const context=new EventEmitter();
+ let finish;
+ const gate=new Promise(resolve=>{finish=resolve;});
+ const transfer=createBrowserFileTransfer({ingest:async()=>{await gate;return {status:"OK",data:{id:"artifact"}};}},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ context.emit("download",announcedDownload());
+ assert.deepEqual(await transfer.settle(mark,20),{downloads:[],failures:[],pending:1},"unfinished, so neither delivered nor silently absent");
+ finish();
+ assert.deepEqual(await transfer.settle(mark,2000),{downloads:[{id:"artifact"}],failures:[],pending:0});
+ assert.deepEqual(await transfer.settle(mark,0),{downloads:[{id:"artifact"}],failures:[],pending:0},"a finished download is never counted twice");
+});
+
+test("a download the browser announced but whose announcement has not arrived is pending until it does",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"OK",data:{id:"late"}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ assert.equal(await transfer.arrival(mark,20),false);
+ transfer.expect(mark);
+ assert.deepEqual(await transfer.settle(mark,0),{downloads:[],failures:[],pending:1});
+ context.emit("download",announcedDownload());
+ assert.deepEqual(await transfer.settle(mark,2000),{downloads:[{id:"late"}],failures:[],pending:0},"the arrived download replaces the expectation");
+ transfer.expect(transfer.mark());
+ transfer.clear();
+ assert.deepEqual(await transfer.settle(0,0),{downloads:[],failures:[],pending:0},"a cleared session expects nothing");
 });
