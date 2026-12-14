@@ -11,6 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const COOKIE: &str = "__Host-isoc_member";
@@ -67,6 +68,7 @@ pub enum SignIn {
 
 struct State {
     roster: HashMap<String, Member>,
+    order: Vec<String>,
     consoles: HashMap<Hash, Console>,
     unknown: Failures,
     closed: bool,
@@ -80,6 +82,13 @@ struct Member {
 struct Console {
     member: String,
     expires: u64,
+    cancel: CancellationToken,
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -113,11 +122,16 @@ impl MemberAuth {
             config: Arc::new(config),
             state: Arc::new(Mutex::new(State {
                 roster: roster(members)?,
+                order: members.iter().map(|record| record.id.clone()).collect(),
                 consoles: HashMap::new(),
                 unknown: Failures::default(),
                 closed: false,
             })),
         })
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.config.origin
     }
 
     pub fn same_origin(&self, headers: &HeaderMap) -> bool {
@@ -187,20 +201,45 @@ impl MemberAuth {
             Console {
                 member: member.to_owned(),
                 expires: now.saturating_add(self.config.idle_ms),
+                cancel: CancellationToken::new(),
             },
         );
         SignIn::Accepted(cookie(&token, self.config.idle_ms))
     }
 
     pub fn identify(&self, headers: &HeaderMap) -> Option<String> {
-        self.session(headers, false).map(|(member, _)| member)
+        self.session(headers, false).map(|(member, _, _)| member)
     }
 
     pub fn renew(&self, headers: &HeaderMap) -> Option<(String, HeaderValue)> {
         self.session(headers, true)
+            .map(|(member, _, cookie)| (member, cookie))
     }
 
-    fn session(&self, headers: &HeaderMap, renew: bool) -> Option<(String, HeaderValue)> {
+    pub(crate) fn renew_identity(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<((String, String), HeaderValue)> {
+        self.session(headers, true)
+            .map(|(member, fingerprint, cookie)| ((member, fingerprint), cookie))
+    }
+
+    pub(crate) fn cancellation(&self, headers: &HeaderMap) -> Option<CancellationToken> {
+        let key = digest(console_token(headers)?.as_bytes());
+        let now = (self.config.clock)();
+        let state = self.state.lock().unwrap();
+        state
+            .consoles
+            .get(&key)
+            .filter(|session| !state.closed && session.expires > now)
+            .map(|session| session.cancel.clone())
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
+    fn session(&self, headers: &HeaderMap, renew: bool) -> Option<(String, String, HeaderValue)> {
         let token = console_token(headers)?;
         let now = (self.config.clock)();
         let mut state = self.state.lock().unwrap();
@@ -212,7 +251,9 @@ impl MemberAuth {
         if renew {
             session.expires = now.saturating_add(self.config.idle_ms);
         }
-        Some((session.member.clone(), cookie(token, self.config.idle_ms)))
+        let member = session.member.clone();
+        let fingerprint = fingerprint(&state.roster.get(&member)?.invitation);
+        Some((member, fingerprint, cookie(token, self.config.idle_ms)))
     }
 
     /// The caller revokes the returned member's MCP, viewer and workspace state before completing logout.
@@ -248,10 +289,7 @@ impl MemberAuth {
     pub fn member_fingerprint(&self, member: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let invitation = &state.roster.get(member)?.invitation;
-        let mut hash = Sha256::new();
-        hash.update(b"isoc-member-fingerprint-v1\0");
-        hash.update(invitation);
-        Some(format!("{:x}", hash.finalize()))
+        Some(fingerprint(invitation))
     }
 
     pub fn reload(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
@@ -278,18 +316,18 @@ impl MemberAuth {
             }
         }
         let mut removed = state
-            .roster
-            .keys()
+            .order
+            .iter()
             .filter(|id| !next.contains_key(*id))
             .cloned()
             .collect::<Vec<_>>();
-        removed.sort();
         change.removed = removed.len();
         change.ended.append(&mut removed);
         state
             .consoles
             .retain(|_, session| !change.ended.contains(&session.member));
         state.roster = next;
+        state.order = members.iter().map(|record| record.id.clone()).collect();
         Ok(change)
     }
 
@@ -393,4 +431,23 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+pub mod console;
+
+/// Hash a provisioned invitation without retaining the plaintext.
+pub fn hash_invitation(invitation: &str) -> Result<String, &'static str> {
+    if !(32..=256).contains(&invitation.encode_utf16().count())
+        || invitation.chars().any(|c| c.is_ascii_control())
+    {
+        return Err("Trusted member channel configuration required");
+    }
+    Ok(format!("{:x}", Sha256::digest(invitation.as_bytes())))
+}
+
+fn fingerprint(invitation: &Hash) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"isoc-member-fingerprint-v1\0");
+    hash.update(invitation);
+    format!("{:x}", hash.finalize())
 }

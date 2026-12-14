@@ -409,7 +409,7 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs"
+    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs contract/gen_gateway_browser.test.mjs"
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
@@ -420,6 +420,7 @@ scenarios:
       - Viewer status, security headers, assets, frame framing and owner isolation follow the Node channel fixtures
       - MCP admission preserves pending work and acknowledged cancellation, and tool schemas match frozen hashes
       - OAuth callback, PKCE, rotation, replay, revoke, expiry and migrated grant files follow the Node fixtures
+      - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

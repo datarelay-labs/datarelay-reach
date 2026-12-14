@@ -14,12 +14,13 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 getrandom = "=0.4.3"
 serde_json.workspace = true
 reach-lease = { path = "../reach-lease" }
+reach-netproxy = { path = "../reach-netproxy" }
 reach-state.workspace = true
 serde.workspace = true
 sha2.workspace = true
 tokio-util = "=0.7.20"
 tokio = { version = "=1.54.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 url = "=2.5.8"
 
 [dev-dependencies]

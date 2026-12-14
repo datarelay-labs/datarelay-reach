@@ -1,3 +1,4 @@
+mod browser;
 use super::{
     verify_s256, CallbackPolicy, ClientMetadata, Discovery, GrantSnapshot, GrantStore,
     RefreshDigest, SpentDigest, StoredClient, StoredGrant, SCOPE,
@@ -108,6 +109,8 @@ pub struct Enrollment {
     runtime: Arc<dyn EnrollmentRuntime>,
     state: Arc<Mutex<ProviderState>>,
     store: Option<GrantStore>,
+    browser: Option<browser::Browser>,
+    metadata: Option<crate::client_metadata::MetadataResolver>,
 }
 
 #[derive(Default)]
@@ -238,7 +241,35 @@ impl Enrollment {
             runtime,
             state: Arc::new(Mutex::new(state)),
             store,
+            browser: None,
+            metadata: None,
         })
+    }
+
+    /// Enable the trusted browser consent gate in front of authorization.
+    pub fn with_browser_consent(
+        mut self,
+        members: crate::member::console::Console,
+    ) -> Result<Self, &'static str> {
+        if members.auth().origin() != self.config.discovery.issuer {
+            return Err("Invalid trusted consent configuration");
+        }
+        self.browser = Some(browser::Browser::new(members));
+        Ok(self)
+    }
+
+    pub fn close_browser_consent(&self) {
+        if let Some(browser) = &self.browser {
+            browser.close();
+        }
+    }
+
+    pub fn with_client_metadata(
+        mut self,
+        resolver: crate::client_metadata::MetadataResolver,
+    ) -> Self {
+        self.metadata = Some(resolver);
+        self
     }
 
     pub fn router(&self) -> Router {
@@ -307,13 +338,21 @@ impl Enrollment {
         loop {
             tokio::select! {
                 biased;
-                _ = shutdown.cancelled() => break,
+                _ = shutdown.cancelled() => {
+                    if let Some(browser) = &self.browser {
+                        browser.close();
+                    }
+                    break;
+                },
                 _ = ticks.tick() => self.expire().await,
             }
         }
     }
 
     pub async fn expire(&self) {
+        if let Some(browser) = &self.browser {
+            browser.sweep((self.config.clock)());
+        }
         let now = self.now();
         let (codes, expired) = {
             let mut state = self.state.lock().unwrap();
@@ -373,9 +412,20 @@ impl Enrollment {
 
     async fn client(&self, id: &str) -> Option<ClientMetadata> {
         if self.config.discovery.cimd && id.starts_with("https://") {
-            let candidate = self.runtime.client_metadata(id).await?;
-            return (candidate.client_id == id && self.valid_callbacks(&candidate.redirect_uris))
-                .then_some(candidate);
+            let candidate = match &self.metadata {
+                Some(metadata) => metadata.resolve(id).await?,
+                None => self.runtime.client_metadata(id).await?,
+            };
+            let valid = if self.metadata.is_some() {
+                (1..=8).contains(&candidate.redirect_uris.len())
+                    && candidate
+                        .redirect_uris
+                        .iter()
+                        .all(|uri| self.config.callbacks.allowed(uri))
+            } else {
+                self.valid_callbacks(&candidate.redirect_uris)
+            };
+            return (candidate.client_id == id && valid).then_some(candidate);
         }
         let now = self.now();
         let mut state = self.state.lock().unwrap();

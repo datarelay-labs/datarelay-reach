@@ -9,7 +9,7 @@ use axum::{
 
 pub(super) async fn authorize(State(provider): State<Enrollment>, request: Request) -> Response {
     let method = request.method().clone();
-    if !matches!(method, Method::GET | Method::POST) {
+    if provider.browser.is_none() && !matches!(method, Method::GET | Method::POST) {
         return method_not_allowed("GET, POST");
     }
     let rate = provider.charge("authorize", None, 100, TOKEN_WINDOW_MS);
@@ -17,6 +17,9 @@ pub(super) async fn authorize(State(provider): State<Enrollment>, request: Reque
         return rate.apply(json_reply(StatusCode::TOO_MANY_REQUESTS, json!({
             "error":"too_many_requests","error_description":"You have exceeded the rate limit for authorization requests"
         })));
+    }
+    if provider.browser.is_some() {
+        return super::browser::authorize(&provider, request).await;
     }
     let (parts, body) = request.into_parts();
     let fields = if method == Method::GET {
@@ -168,7 +171,11 @@ async fn form(request: Request, limit: usize) -> Result<Fields, OAuthError> {
     form_parts(&parts.headers, body, limit).await
 }
 
-async fn form_parts(headers: &HeaderMap, body: Body, limit: usize) -> Result<Fields, OAuthError> {
+pub(super) async fn form_parts(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+) -> Result<Fields, OAuthError> {
     if !headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

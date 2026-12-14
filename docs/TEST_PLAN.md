@@ -294,6 +294,17 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-ART-02 | The vectors stay equal to the Node store. | `node --test contract/gen_artifact_vectors.test.mjs` |
 | CORE-ART-03 | File ids, media types, leaf names, URI components and PNG/source/tile rules follow the Node validators. | unit tests in `text.rs`, `png.rs` |
 
+#### MS-3b Gateway browser and metadata contracts
+
+| ID | Check | Evidence |
+|---|---|---|
+| CORE-GW-01 | Member invitation lockout, same-origin submissions, cookie renewal and clearing, roster rotation, authenticated pending polling and per-member link isolation. | `reach-gateway/tests/browser_contract.rs`, `gateway_browser.vectors.json` |
+| CORE-GW-02 | Registered-site list, add, batch, rename and remove preserve member ownership. Foreign IDs fail, certificate policy and pins stay out of the response, and roster rotation during a probe prevents publication. | `node_member_channel_and_site_exchanges`, `site_validation_cannot_commit_after_roster_rotation` |
+| CORE-GW-03 | OAuth resume is browser-bound, approval is member-bound and single-use, and continue still requires native authorization. A writer can consume only a matching, approved, live confirmation once. | `node_consent_exchanges_bind_resume_member_and_native_approval`, `node_confirmation_vectors` |
+| CORE-GW-04 | CIMD rejects disallowed or mixed DNS answers, uses the checked numeric address, refuses redirects and invalid documents, and observes cache expiry. | `node_metadata_vectors_and_netproxy_refusals`, `fetch_framing_bounds_headers_and_body` |
+| CORE-GW-05 | Regenerate Member Console, site registry, trusted consent, confirmation and CIMD witnesses from the unchanged Node modules. | `node --test contract/gen_gateway_browser.test.mjs` |
+| CORE-GW-06 | Real loopback Member Console HTTP and Chromium cookie and pending form checks. | `cargo test --locked -p reach-gateway --test browser_contract -- --ignored` on a host with loopback and Playwright Chromium |
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.

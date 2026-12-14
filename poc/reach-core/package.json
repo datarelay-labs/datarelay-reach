@@ -2,6 +2,6 @@
   "name": "reach-core-contract",
   "private": true,
   "scripts": {
-    "test": "node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs"
+    "test": "node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs contract/gen_gateway_browser.test.mjs"
   }
 }

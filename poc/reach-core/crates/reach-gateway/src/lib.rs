@@ -1,7 +1,10 @@
 pub mod catalog;
+pub mod client_metadata;
+pub mod confirmation;
 pub mod mcp;
 pub mod member;
 pub mod oauth;
+pub mod sites;
 pub mod viewer;
 
 use axum::{
