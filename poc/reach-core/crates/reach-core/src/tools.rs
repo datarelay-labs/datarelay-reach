@@ -7,6 +7,7 @@
 //! sign-in route, never a viewer address or an internal ticket.
 use crate::workers::{LiveState, Workers};
 use futures_util::future::BoxFuture;
+use reach_artifact::{ReadOptions, ReadOutcome, Reply, Ticket};
 use reach_gateway::{
     member::console::{SiteActivation, Workspace},
     sites::{Change, Entry, Kind, Registry, Site, Status},
@@ -70,6 +71,42 @@ pub(crate) trait Plane: Send + Sync {
         id: &'a str,
         call: PageCall,
     ) -> BoxFuture<'a, PageOutcome>;
+    /// One operation on the artifact store of the member's open browser for the site; `None` when that site is not open.
+    fn artifact<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        operation: ArtifactOp,
+    ) -> BoxFuture<'a, Option<ArtifactAnswer>>;
+}
+
+/// What a connector can ask of the member's artifact store.
+pub(crate) enum ArtifactOp {
+    List,
+    Read {
+        id: String,
+        options: ReadOptions,
+    },
+    /// The client confirmed receipt of `length` bytes from `start` of a deferred read.
+    Acknowledge {
+        ticket: Ticket,
+        start: i64,
+        length: i64,
+    },
+    /// Take over an artifact the worker holds, as a verified file.
+    Adopt {
+        worker_artifact: String,
+    },
+    /// Stage one chunk of a file the client is uploading.
+    Put {
+        input: Value,
+    },
+}
+
+pub(crate) enum ArtifactAnswer {
+    Reply(Reply),
+    Read(ReadOutcome),
+    Done,
 }
 
 /// One page operation for the worker: the operation, the page it acts on and its input.
@@ -703,13 +740,72 @@ impl Plane for CorePlane {
     ) -> BoxFuture<'a, PageOutcome> {
         Box::pin(self.workers.page_call(member, id, call))
     }
+
+    fn artifact<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        operation: ArtifactOp,
+    ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
+        Box::pin(self.workers.artifact(member, id, operation))
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use reach_artifact::{ArtifactStore, Env, Limits, SharedUsage, Spool, StoreConfig};
+    use sha2::{Digest, Sha256};
+    use std::{
+        collections::HashMap,
+        io::Cursor,
+        sync::{
+            atomic::{AtomicI64, AtomicU64, Ordering},
+            Mutex,
+        },
+    };
     use uuid::Uuid;
+
+    pub(crate) struct TestEnv(AtomicU64, std::sync::Arc<AtomicI64>);
+
+    impl Env for TestEnv {
+        fn now_ms(&self) -> i64 {
+            self.1.load(Ordering::SeqCst)
+        }
+        fn new_id(&self) -> String {
+            format!(
+                "cccccccc-2222-4222-8222-{:012x}",
+                self.0.fetch_add(1, Ordering::SeqCst) + 1
+            )
+        }
+        fn authenticated(&self) -> bool {
+            true
+        }
+    }
+
+    /// A real artifact store over a temporary spool, as the Core's own, for the artifact tools.
+    pub(crate) struct TestStore {
+        pub(crate) store: ArtifactStore<TestEnv>,
+        _directory: tempfile::TempDir,
+    }
+
+    pub(crate) fn hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A PNG the store accepts: signature and header of the stated size, then filler.
+    pub(crate) fn png(width: u32, height: u32, size: usize) -> Vec<u8> {
+        let mut out = vec![7u8; size.max(33)];
+        out[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        out[8..12].copy_from_slice(&13u32.to_be_bytes());
+        out[12..16].copy_from_slice(b"IHDR");
+        out[16..20].copy_from_slice(&width.to_be_bytes());
+        out[20..24].copy_from_slice(&height.to_be_bytes());
+        out
+    }
 
     #[derive(Default)]
     pub(crate) struct World {
@@ -727,12 +823,22 @@ pub(crate) mod tests {
         pub(crate) end_on_call: bool,
     }
 
+    pub(crate) const STORE_ORIGIN: &str = "https://docs.example";
+
     pub(crate) struct Fake {
         pub(crate) world: Mutex<World>,
         pub(crate) activation: Mutex<Option<SiteActivation>>,
         pub(crate) close_clean: bool,
         pub(crate) register_error: Option<Status>,
         pub(crate) forget_clean: bool,
+        /// The member's artifact store, once the test gives the browser one.
+        pub(crate) store: Mutex<Option<TestStore>>,
+        /// What the worker holds: its own description of each artifact and the bytes.
+        pub(crate) worker_files: Mutex<HashMap<String, (Value, Vec<u8>)>>,
+        /// What the store was last asked to do: operation names, in order.
+        pub(crate) store_calls: Mutex<Vec<String>>,
+        /// The store's clock, in milliseconds.
+        pub(crate) clock: std::sync::Arc<AtomicI64>,
     }
 
     impl Fake {
@@ -746,7 +852,79 @@ pub(crate) mod tests {
                 close_clean: true,
                 register_error: None,
                 forget_clean: true,
+                store: Mutex::new(None),
+                worker_files: Mutex::new(HashMap::new()),
+                store_calls: Mutex::new(Vec::new()),
+                clock: std::sync::Arc::new(AtomicI64::new(1_700_000_000_000)),
             }
+        }
+        /// Lets `ms` milliseconds pass for the store.
+        pub(crate) fn advance(&self, ms: i64) {
+            self.clock.fetch_add(ms, Ordering::SeqCst);
+        }
+        /// The browser has an artifact store for the origin of the test site.
+        pub(crate) fn with_store(self) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let shared = std::sync::Arc::new(SharedUsage::default());
+            let store = ArtifactStore::new(
+                TestEnv(AtomicU64::new(0), self.clock.clone()),
+                StoreConfig {
+                    origin: STORE_ORIGIN.to_owned(),
+                    evict_delivered: false,
+                    spool: Some(Spool::new(directory.path().to_owned(), shared.clone())),
+                    limits: Limits::default(),
+                    shared,
+                },
+            );
+            *self.store.lock().unwrap() = Some(TestStore {
+                store,
+                _directory: directory,
+            });
+            self
+        }
+        /// The worker holds a capture under `id`.
+        pub(crate) fn worker_capture(self, id: &str, bytes: Vec<u8>) -> Self {
+            let described = json!({
+                "id": id, "uri": format!("isoc-artifact://capture/{id}"), "mime_type": "image/png",
+                "scope": {"origin": STORE_ORIGIN},
+            });
+            self.worker_files
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), (described, bytes));
+            self
+        }
+        /// The worker holds a downloaded file under `id`.
+        pub(crate) fn worker_download(
+            self,
+            id: &str,
+            name: &str,
+            mime: &str,
+            bytes: Vec<u8>,
+        ) -> Self {
+            let described = json!({
+                "id": id, "uri": format!("isoc-artifact://download/{id}"), "kind": "download",
+                "name": name, "mime_type": mime, "scope": {"origin": STORE_ORIGIN},
+            });
+            self.worker_files
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), (described, bytes));
+            self
+        }
+        /// Puts what the worker holds under `id` into the store, as the Core would on a result; the store's id.
+        pub(crate) fn stored(&self, id: &str) -> String {
+            let (described, bytes) = self.worker_files.lock().unwrap().remove(id).unwrap();
+            let mut guard = self.store.lock().unwrap();
+            let store = &mut guard.as_mut().unwrap().store;
+            let reply = store.adopt(
+                &described,
+                &mut Cursor::new(bytes.clone()),
+                bytes.len() as u64,
+                &hex(&bytes),
+            );
+            assert_eq!(reply.status, "OK", "{reply:?}");
+            reply.data.unwrap()["id"].as_str().unwrap().to_owned()
         }
         pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
@@ -942,6 +1120,58 @@ pub(crate) mod tests {
                 } else {
                     world.outcomes.remove(0)
                 }
+            })
+        }
+        fn artifact<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            operation: ArtifactOp,
+        ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
+            Box::pin(async move {
+                let mut guard = self.store.lock().unwrap();
+                let store = &mut guard.as_mut()?.store;
+                let mut calls = self.store_calls.lock().unwrap();
+                Some(match operation {
+                    ArtifactOp::List => {
+                        calls.push("list".into());
+                        ArtifactAnswer::Reply(store.list())
+                    }
+                    ArtifactOp::Read { id, options } => {
+                        calls.push(format!(
+                            "read {id} {:?} {:?}",
+                            options.offset, options.limit
+                        ));
+                        ArtifactAnswer::Read(store.read(&id, &options))
+                    }
+                    ArtifactOp::Acknowledge {
+                        ticket,
+                        start,
+                        length,
+                    } => {
+                        calls.push(format!("acknowledge {start} {length}"));
+                        store.acknowledge(&ticket, start, length);
+                        ArtifactAnswer::Done
+                    }
+                    ArtifactOp::Adopt { worker_artifact } => {
+                        calls.push(format!("adopt {worker_artifact}"));
+                        let Some((described, bytes)) =
+                            self.worker_files.lock().unwrap().remove(&worker_artifact)
+                        else {
+                            return Some(ArtifactAnswer::Reply(Reply::refused("NOT_OBSERVED")));
+                        };
+                        ArtifactAnswer::Reply(store.adopt(
+                            &described,
+                            &mut Cursor::new(bytes.clone()),
+                            bytes.len() as u64,
+                            &hex(&bytes),
+                        ))
+                    }
+                    ArtifactOp::Put { input } => {
+                        calls.push("put".into());
+                        ArtifactAnswer::Reply(store.put(&input))
+                    }
+                })
             })
         }
     }

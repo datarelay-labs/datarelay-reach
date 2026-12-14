@@ -20,6 +20,7 @@ reach-state = { path = "../reach-state" }
 reach-supervisor = { path = "../reach-supervisor" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.154"
+sha2.workspace = true
 tokio = { version = "=1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 tokio-util = "=0.7.20"
 toml = "=1.1.8"
@@ -27,7 +28,6 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 zeroize = "=1.9.0"
 
 [dev-dependencies]
-sha2.workspace = true
 tempfile = "=3.27.0"
 url = "=2.5.8"
 tower = { version = "=0.5.3", features = ["util"] }

@@ -5,7 +5,7 @@
 //! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
 //! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
 use crate::{
-    pages,
+    artifacts, pages,
     tools::{self, Plane},
 };
 use futures_util::future::BoxFuture;
@@ -175,6 +175,13 @@ impl BindingRuntime for CoreRuntime {
                     tools::site_tool(plane.as_ref(), member, call.name, call.arguments).await
                 {
                     return BindingReply::Status(result);
+                }
+            } else if artifacts::is_artifact_tool(call.name) {
+                if let Some(reply) =
+                    artifacts::artifact_tool(plane.as_ref(), member, call.name, call.arguments)
+                        .await
+                {
+                    return reply;
                 }
             } else if pages::is_page_tool(call.name) {
                 let bounds = pages::Bounds {

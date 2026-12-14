@@ -1,4 +1,5 @@
 //! Single-process Reach Core assembly.
+mod artifacts;
 mod config;
 mod pages;
 mod runtime;
@@ -829,7 +830,12 @@ mod tests {
                 json!({"page_id": "p1"}),
                 "ROUTE_UNAVAILABLE",
             ),
-            ("artifact_list", json!({}), "ROUTE_UNAVAILABLE"),
+            ("file_put", json!({}), "SITE_REQUIRED"),
+            (
+                "artifact_fetch",
+                json!({"id": "dddddddd-2222-4222-8222-000000000001"}),
+                "ARTIFACT_UNAVAILABLE",
+            ),
         ] {
             let reply = tool(name, arguments).0.await;
             assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());

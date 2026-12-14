@@ -1,13 +1,13 @@
 use crate::{
     config::private_dir,
     now,
-    tools::{PageCall, PageOutcome},
+    tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
 use reach_compose::{
-    adopt_artifact, lend_artifacts, return_lent, Adopted, Lending, Lent, SiteDirectory, SiteLookup,
+    adopt_artifact, lend_artifacts, return_lent, Lending, Lent, SiteDirectory, SiteLookup,
 };
 use reach_gateway::{
     member::{
@@ -115,7 +115,8 @@ impl Env for ArtifactSession {
         now() as i64
     }
     fn new_id(&self) -> String {
-        Uuid::new_v4().simple().to_string()
+        // The store's own identity form: lower-case hexadecimal groups of 8-4-4-4-12.
+        Uuid::new_v4().to_string()
     }
     fn authenticated(&self) -> bool {
         self.0.ready.load(Ordering::Acquire) && !self.0.closed.load(Ordering::Acquire)
@@ -783,17 +784,42 @@ impl Workers {
         .unwrap_or(false)
     }
 
-    /// The Core takes over an artifact of the member's open worker: the bytes move as a verified file, never as base64, into
-    /// the lease's own store; the worker's copy is released only after the store holds it. The MCP tools that call this
-    /// arrive with MS-6C. The lease lock is held for the transfer (bounded by the worker's 60 s take deadline): tick,
-    /// close and a second open of the same member wait for it, so a transfer never races a lease that ends.
-    #[allow(dead_code)]
-    pub async fn adopt_artifact(&self, member: &str, worker_artifact: &str) -> Option<Adopted> {
+    /// One operation on the artifact store of the member's open worker for the site. A take-over moves a worker's artifact
+    /// as a verified file, never as base64, into the lease's own store, and the worker's copy is released only after the
+    /// store holds it; the lease lock is held for the transfer (bounded by the worker's 60 s take deadline): tick, close
+    /// and a second open of the same member wait for it, so a transfer never races a lease that ends.
+    pub(crate) async fn artifact(
+        &self,
+        member: &str,
+        site: &str,
+        operation: ArtifactOp,
+    ) -> Option<ArtifactAnswer> {
         let mut live = self.live.lock().await;
-        let entry = live.get_mut(member)?;
-        Some(tokio::task::block_in_place(|| {
-            adopt_artifact(&*entry.worker, &mut entry.artifacts, worker_artifact)
-        }))
+        let entry = live.get_mut(member).filter(|entry| {
+            entry.site.site_id.to_string() == site && !entry.control.closed.load(Ordering::Acquire)
+        })?;
+        entry.control.touch();
+        Some(match operation {
+            ArtifactOp::List => ArtifactAnswer::Reply(entry.artifacts.list()),
+            ArtifactOp::Read { id, options } => {
+                ArtifactAnswer::Read(entry.artifacts.read(&id, &options))
+            }
+            ArtifactOp::Acknowledge {
+                ticket,
+                start,
+                length,
+            } => {
+                entry.artifacts.acknowledge(&ticket, start, length);
+                ArtifactAnswer::Done
+            }
+            ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
+                tokio::task::block_in_place(|| {
+                    adopt_artifact(&*entry.worker, &mut entry.artifacts, &worker_artifact)
+                })
+                .reply,
+            ),
+            ArtifactOp::Put { input } => ArtifactAnswer::Reply(entry.artifacts.put(&input)),
+        })
     }
 
     /// The Core lends files it holds (`ids` in the lease's store) to the member's open worker as verified uploads, without
@@ -996,6 +1022,17 @@ fn persist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_identities_are_in_the_stores_own_form() {
+        // The store refuses to read an identity of another shape, so a Core that issued 32 unbroken digits could take
+        // an artifact over and never serve it.
+        let session = ArtifactSession(Arc::new(Control::new(true)));
+        for _ in 0..8 {
+            let id = session.new_id();
+            assert!(reach_artifact::text::is_file_id(&id), "{id}");
+        }
+    }
     use reach_gateway::member::{hash_invitation, Config, MemberRecord, SignIn};
 
     #[test]
