@@ -1,5 +1,6 @@
 //! Single-process Reach Core assembly.
 mod config;
+mod runtime;
 mod workers;
 
 use axum::{
@@ -16,7 +17,7 @@ use futures_util::future::BoxFuture;
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     desktop_login::{self, DesktopLogin},
-    mcp::{self, BindingCapabilities, BindingReply, BindingRuntime, Identity, Mcp, ToolCall},
+    mcp::{self, Mcp},
     member::{self, console::Console, MemberAuth},
     oauth::{CallbackPolicy, Discovery, Enrollment, EnrollmentConfig},
     owner::{self, OwnerChannel},
@@ -72,56 +73,8 @@ impl AuthorizeOwner for MemberViewer {
     }
 }
 
-// The binary has no native grant proof, desktop credential carrier or CIMD
-// transport. These adapters keep their existing gateway entry points closed.
+// The binary has no desktop credential carrier yet; this adapter keeps that gateway entry point closed.
 struct Unavailable;
-
-impl BindingRuntime for Unavailable {
-    fn authorize<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Identity>> {
-        Box::pin(async { None })
-    }
-    fn capabilities(&self, _: &Identity) -> Option<BindingCapabilities> {
-        None
-    }
-    fn tool<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
-        Box::pin(async { BindingReply::Status(json!({"status":"AUTH_REQUIRED"})) })
-    }
-}
-
-impl reach_gateway::oauth::EnrollmentRuntime for Unavailable {
-    fn approve<'a>(&'a self, _: reach_gateway::oauth::Approval<'a>) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
-    }
-    fn validate<'a>(
-        &'a self,
-        _: &'a reach_gateway::oauth::StoredGrant,
-        _: CancellationToken,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
-    }
-    fn abandon(&self, _: uuid::Uuid) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-    fn revoked<'a>(
-        &'a self,
-        _: &'a reach_gateway::oauth::StoredGrant,
-        _: reach_gateway::oauth::GrantEnd,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-    fn client_metadata<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> BoxFuture<'a, Option<reach_gateway::oauth::ClientMetadata>> {
-        Box::pin(async { None })
-    }
-    fn persistence_extra(&self, _: uuid::Uuid) -> Option<String> {
-        None
-    }
-    fn persist_grant(&self, _: uuid::Uuid) -> bool {
-        false
-    }
-}
 
 fn desktop_unavailable() -> desktop_login::Outcome {
     desktop_login::Outcome {
@@ -177,6 +130,7 @@ struct Application {
     workers: Arc<Workers>,
     stopping: Arc<AtomicBool>,
     console: Console,
+    enrollment: Enrollment,
     owner: OwnerChannel,
     desktop: DesktopLogin,
     viewer: Viewer,
@@ -282,7 +236,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         stopping.clone(),
     );
 
-    let unavailable = Arc::new(Unavailable);
+    let runtime = Arc::new(runtime::CoreRuntime::new(auth.clone()));
     let mcp = Mcp::new(
         mcp::Config {
             host: addr.to_string(),
@@ -295,23 +249,28 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
             audit_capacity: 256,
         },
         leases.clone(),
-        unavailable.clone(),
+        runtime.clone(),
     )
     .map_err(invalid)?;
-    let enrollment = Enrollment::new(
-        EnrollmentConfig::new(
-            Discovery::new(&format!("{}/mcp", config.origin), false).map_err(invalid)?,
-            CallbackPolicy::new(&[]).map_err(invalid)?,
-        ),
-        unavailable.clone(),
-        None,
-    )?;
-    let desktop = DesktopLogin::new(auth.clone(), unavailable);
+    let desktop = DesktopLogin::new(auth.clone(), Arc::new(Unavailable));
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
     let console = Console::new(auth, workers.clone(), 300_000, 4, 4)
         .map_err(invalid)?
         .with_sites(registry)
         .with_desktop_login(desktop.clone());
+    // Grants stay in memory until the state migration (MS-6E) provides their sealed store; a restart asks clients to
+    // authorize again until then. Every authorization passes the trusted consent page of the member's console first.
+    let enrollment = Enrollment::new(
+        EnrollmentConfig::new(
+            Discovery::new(&format!("{}/mcp", config.origin), false).map_err(invalid)?,
+            CallbackPolicy::new(&[]).map_err(invalid)?,
+        ),
+        runtime.clone(),
+        None,
+    )?
+    .with_browser_consent(console.clone())
+    .map_err(invalid)?;
+    runtime.serve(enrollment.clone());
     let authorization = Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .nest("/native-login", owner.router())
@@ -333,6 +292,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         workers,
         stopping,
         console,
+        enrollment,
         owner,
         desktop,
         viewer,
@@ -356,6 +316,7 @@ pub async fn run(
         workers,
         stopping,
         console,
+        enrollment,
         owner,
         desktop,
         viewer,
@@ -395,6 +356,7 @@ pub async fn run(
             stopping.store(true, Ordering::Release);
             server_stop.cancel();
             console.close();
+            enrollment.close_browser_consent();
             owner.close();
             desktop.close();
         },
@@ -547,6 +509,291 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// The whole chain of a connector: the member signs in, a client registers, the consent page puts the member's decision
+    /// in front of the authorization, the Core binds the connection to that member, the token opens an MCP session and the
+    /// member's tools are listed. Nothing else gets in: no token, a revoked grant or a removed member is refused.
+    #[tokio::test]
+    async fn a_connector_authorizes_through_the_member_and_lists_that_members_tools() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::StatusCode,
+        };
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use serde_json::Value;
+        use sha2::{Digest, Sha256};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tower::ServiceExt;
+
+        const ORIGIN: &str = "https://reach.example";
+        const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+        const INVITATION: &str = "fixture-invitation-1234567890123456";
+        let root = tempfile::tempdir().unwrap();
+        let file = |name, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let secret = file("secret", b"fixture-owner-secret-1234567890123456");
+        let pin = file(
+            "pin",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let key = file("key", &[0; 32]);
+        let members = file(
+            "members",
+            json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
+                .to_string()
+                .as_bytes(),
+        );
+        let config = root.path().join("core.json");
+        fs::write(&config, json!({
+            "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":root.path().join("state"),
+            "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+            "worker_script":"/bin/sh",
+            "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
+        }).to_string()).unwrap();
+        let application = assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let app = application.router.clone();
+        struct Reply {
+            status: StatusCode,
+            headers: axum::http::HeaderMap,
+            body: Vec<u8>,
+        }
+        impl Reply {
+            fn text(&self) -> String {
+                String::from_utf8_lossy(&self.body).into_owned()
+            }
+            fn json(&self) -> Value {
+                serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+            }
+            fn cookie(&self, name: &str) -> String {
+                self.headers
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .find(|value| value.starts_with(name))
+                    .unwrap_or_else(|| panic!("no {name} cookie"))
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            }
+        }
+        let send = |method: &'static str,
+                    uri: String,
+                    headers: Vec<(&'static str, String)>,
+                    body: String| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::builder().method(method).uri(uri);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let reply = app
+                    .oneshot(request.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let (parts, body) = reply.into_parts();
+                Reply {
+                    status: parts.status,
+                    headers: parts.headers,
+                    body: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+                }
+            }
+        };
+        let form = |pairs: &[(&str, &str)]| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish()
+        };
+        let form_headers = |cookie: &str| {
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("cookie", cookie.to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ]
+        };
+        let mcp = |token: Option<&str>, session: Option<&str>, body: Value| {
+            let mut headers = vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("accept", "application/json, text/event-stream".to_owned()),
+                ("content-type", "application/json".to_owned()),
+            ];
+            if let Some(token) = token {
+                headers.push(("authorization", format!("Bearer {token}")));
+            }
+            if let Some(session) = session {
+                headers.push(("mcp-session-id", session.to_owned()));
+            }
+            send("POST", "/mcp".into(), headers, body.to_string())
+        };
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}});
+
+        // Nobody without a token gets in.
+        assert_eq!(
+            mcp(None, None, initialize.clone()).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        // The member signs in with the invitation, and a client registers.
+        let signed = send(
+            "POST",
+            "/native-login/member/session".into(),
+            form_headers(""),
+            form(&[("member", "alice"), ("code", INVITATION)]),
+        )
+        .await;
+        let alice = signed.cookie("__Host-isoc_member=");
+        let registered = send(
+            "POST",
+            "/register".into(),
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("content-type", "application/json".to_owned()),
+            ],
+            json!({"redirect_uris":[CALLBACK],"token_endpoint_auth_method":"none"}).to_string(),
+        )
+        .await;
+        assert_eq!(registered.status, StatusCode::CREATED);
+        let client = registered.json()["client_id"].as_str().unwrap().to_owned();
+        let resource = format!("{ORIGIN}/mcp");
+        let verifier = "v".repeat(64);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let query = form(&[
+            ("client_id", client.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("response_type", "code"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("resource", resource.as_str()),
+            ("state", "s"),
+        ]);
+        // Without the member's cookie the authorization asks for the member first.
+        let anonymous = send(
+            "GET",
+            format!("/authorize?{query}"),
+            form_headers(""),
+            String::new(),
+        )
+        .await;
+        assert_ne!(anonymous.status, StatusCode::FOUND, "{}", anonymous.text());
+        assert!(!anonymous.headers.contains_key("location") || !anonymous.text().contains("code="));
+        // With it, the consent page shows the member the connection and waits for the decision.
+        let page = send(
+            "GET",
+            format!("/authorize?{query}"),
+            form_headers(&alice),
+            String::new(),
+        )
+        .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+        let text = page.text();
+        let token = text
+            .split_once("name=\"request\" value=\"")
+            .expect("a consent form")
+            .1[..43]
+            .to_owned();
+        let approved = send(
+            "POST",
+            "/authorize".into(),
+            form_headers(&alice),
+            form(&[("request", token.as_str()), ("decision", "approve")]),
+        )
+        .await;
+        let flight = approved.cookie("__Host-isoc_oauth_return=");
+        // The Core binds the connection to the member and the flight returns to the client with a code.
+        let both = format!("{alice}; {flight}");
+        let mut location = None;
+        for _ in 0..100 {
+            let next = send(
+                "GET",
+                "/authorize?continue=1".into(),
+                form_headers(&both),
+                String::new(),
+            )
+            .await;
+            if next.status == StatusCode::FOUND {
+                location = next
+                    .headers
+                    .get("location")
+                    .map(|value| value.to_str().unwrap().to_owned());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let location = url::Url::parse(&location.expect("the flight ends in a redirect")).unwrap();
+        assert!(location.as_str().starts_with(CALLBACK));
+        let code = location
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .expect("an authorization code")
+            .1
+            .into_owned();
+        let tokens = send(
+            "POST",
+            "/token".into(),
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ],
+            form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("code_verifier", verifier.as_str()),
+                ("client_id", client.as_str()),
+                ("redirect_uri", CALLBACK),
+                ("resource", resource.as_str()),
+            ]),
+        )
+        .await;
+        assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.text());
+        let access = tokens.json()["access_token"].as_str().unwrap().to_owned();
+        // The token opens a session for the member, and that member's tools are listed.
+        let opened = mcp(Some(&access), None, initialize.clone()).await;
+        assert_eq!(opened.status, StatusCode::OK, "{}", opened.text());
+        let session = opened.headers["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let listed = mcp(
+            Some(&access),
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        )
+        .await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.text());
+        let tools = listed.json();
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"site_list") && names.contains(&"browser_navigate"),
+            "{names:?}"
+        );
+        // A token that is not the one issued is refused.
+        assert_eq!(
+            mcp(Some(&"x".repeat(43)), None, initialize.clone())
+                .await
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]

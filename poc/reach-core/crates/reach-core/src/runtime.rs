@@ -1,0 +1,290 @@
+//! The Core's own runtime behind the gateway: which member a connection belongs to, and what a member's tool call reaches.
+//!
+//! A connection is bound to the member who approved it. The approval proof is the member's console cookie on the request
+//! that resumes the authorization (the trusted consent page has already put the member's decision in front of that
+//! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
+//! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
+use futures_util::future::BoxFuture;
+use reach_gateway::{
+    mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
+    member::MemberAuth,
+    oauth::{Approval, ClientMetadata, Enrollment, EnrollmentRuntime, GrantEnd, StoredGrant},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// The profile a signed-in member's tools are listed under until the public context and native catalogs are bound.
+const PROFILE: &str = "registered_workspace";
+
+pub(crate) struct CoreRuntime {
+    auth: MemberAuth,
+    /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
+    approved: Mutex<HashMap<Uuid, String>>,
+    enrollment: OnceLock<Enrollment>,
+}
+
+fn record(member: &str, fingerprint: &str) -> String {
+    json!({"member": member, "fingerprint": fingerprint}).to_string()
+}
+
+fn parse(extra: &str) -> Option<(String, String)> {
+    let value: Value = serde_json::from_str(extra).ok()?;
+    let object = value.as_object().filter(|object| object.len() == 2)?;
+    Some((
+        object.get("member")?.as_str()?.to_owned(),
+        object.get("fingerprint")?.as_str()?.to_owned(),
+    ))
+}
+
+impl CoreRuntime {
+    pub(crate) fn new(auth: MemberAuth) -> Self {
+        CoreRuntime {
+            auth,
+            approved: Mutex::new(HashMap::new()),
+            enrollment: OnceLock::new(),
+        }
+    }
+
+    /// The enrollment whose tokens this runtime authorizes (it is built with this runtime, so it is set afterwards).
+    pub(crate) fn serve(&self, enrollment: Enrollment) {
+        let _ = self.enrollment.set(enrollment);
+    }
+
+    /// The member a record names, while that member and invitation still exist.
+    fn member_of(&self, extra: &str) -> Option<String> {
+        let (member, fingerprint) = parse(extra)?;
+        (self.auth.member_fingerprint(&member).as_deref() == Some(fingerprint.as_str()))
+            .then_some(member)
+    }
+}
+
+impl EnrollmentRuntime for CoreRuntime {
+    fn approve<'a>(&'a self, request: Approval<'a>) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(member) = self.auth.identify(&request.request.headers) else {
+                return false;
+            };
+            if self.auth.member_fingerprint(&member).is_none() {
+                return false;
+            }
+            self.approved
+                .lock()
+                .unwrap()
+                .insert(request.connection, member);
+            true
+        })
+    }
+
+    fn validate<'a>(
+        &'a self,
+        grant: &'a StoredGrant,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            !cancellation.is_cancelled()
+                && grant
+                    .extra
+                    .as_deref()
+                    .is_some_and(|extra| self.member_of(extra).is_some())
+        })
+    }
+
+    fn abandon(&self, connection: Uuid) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.approved.lock().unwrap().remove(&connection);
+        })
+    }
+
+    fn revoked<'a>(&'a self, grant: &'a StoredGrant, _: GrantEnd) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Ok(connection) = grant.id.parse::<Uuid>() {
+                self.approved.lock().unwrap().remove(&connection);
+            }
+        })
+    }
+
+    fn client_metadata<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<ClientMetadata>> {
+        // Clients register dynamically; the CIMD fetch needs the trusted outbound transport (MS-6C).
+        Box::pin(async { None })
+    }
+
+    fn persistence_extra(&self, connection: Uuid) -> Option<String> {
+        let member = self.approved.lock().unwrap().get(&connection)?.clone();
+        Some(record(&member, &self.auth.member_fingerprint(&member)?))
+    }
+
+    fn persist_grant(&self, connection: Uuid) -> bool {
+        self.approved.lock().unwrap().contains_key(&connection)
+    }
+}
+
+impl BindingRuntime for CoreRuntime {
+    fn authorize<'a>(&'a self, bearer: &'a str) -> BoxFuture<'a, Option<Identity>> {
+        Box::pin(async move {
+            let (connection, extra) = self.enrollment.get()?.authorize_grant(bearer)?;
+            let member = self.member_of(&extra?)?;
+            Some(Identity { member, connection })
+        })
+    }
+
+    fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities> {
+        self.auth
+            .member_fingerprint(&identity.member)
+            .map(|_| BindingCapabilities {
+                profile: PROFILE,
+                file_staging: false,
+            })
+    }
+
+    fn tool<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+        // Tools reach the member's worker as MS-6C binds them; until then no call is served and none acts.
+        Box::pin(async { BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"})) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use reach_gateway::member::{self, hash_invitation, MemberRecord, SignIn};
+
+    const ORIGIN: &str = "https://reach.example";
+    const INVITATION: &str = "correct horse battery staple invitation";
+
+    fn auth(invitation: &str) -> MemberAuth {
+        MemberAuth::new(
+            member::Config::new(ORIGIN.to_owned()),
+            &[MemberRecord {
+                id: "alice".to_owned(),
+                code_hash: hash_invitation(invitation).unwrap(),
+            }],
+        )
+        .unwrap()
+    }
+
+    fn headers_with_cookie(auth: &MemberAuth) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        let SignIn::Accepted(cookie) = auth.sign_in(&headers, "alice", INVITATION) else {
+            panic!("sign-in refused");
+        };
+        let pair = cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&pair).unwrap());
+        headers
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_bound_to_the_member_who_approved_it_and_ends_with_the_member() {
+        let auth = auth(INVITATION);
+        let runtime = CoreRuntime::new(auth.clone());
+        let connection = Uuid::new_v4();
+        // No console cookie: no member, nothing approved, nothing recorded.
+        assert!(runtime.persistence_extra(connection).is_none());
+        assert!(!runtime.persist_grant(connection));
+        let headers = headers_with_cookie(&auth);
+        let (mut parts, _) = axum::http::Request::new(()).into_parts();
+        parts.headers = headers;
+        let approved = runtime
+            .approve(Approval {
+                request: &parts,
+                request_id: Uuid::new_v4(),
+                connection,
+                client: "client",
+                redirect: "https://client.invalid/callback",
+                resource: "https://reach.example/mcp",
+                scope: "mcp:tools",
+                cancellation: CancellationToken::new(),
+            })
+            .await;
+        assert!(approved);
+        assert!(runtime.persist_grant(connection));
+        let extra = runtime.persistence_extra(connection).expect("a record");
+        let grant = StoredGrant {
+            id: connection.to_string(),
+            client: "client".to_owned(),
+            expires: u64::MAX,
+            hard: u64::MAX,
+            extra: Some(extra.clone()),
+        };
+        assert!(runtime.validate(&grant, CancellationToken::new()).await);
+        assert!(
+            !runtime
+                .validate(&grant, {
+                    let cancelled = CancellationToken::new();
+                    cancelled.cancel();
+                    cancelled
+                })
+                .await
+        );
+        // A restarted Core (no memory of approvals) honours the grant's own record.
+        let restarted = CoreRuntime::new(auth.clone());
+        assert!(restarted.validate(&grant, CancellationToken::new()).await);
+        // A grant without a record, with a foreign record, or whose invitation was rotated is refused.
+        let mut without = grant.clone();
+        without.extra = None;
+        assert!(!runtime.validate(&without, CancellationToken::new()).await);
+        let mut foreign = grant.clone();
+        foreign.extra = Some(record("mallory", "00"));
+        assert!(!runtime.validate(&foreign, CancellationToken::new()).await);
+        let mut loose = grant.clone();
+        loose.extra =
+            Some(json!({"member": "alice", "fingerprint": "x", "admin": true}).to_string());
+        assert!(!runtime.validate(&loose, CancellationToken::new()).await);
+        let rotated = CoreRuntime::new(self::auth("another invitation entirely different"));
+        assert!(!rotated.validate(&grant, CancellationToken::new()).await);
+        // Revocation and abandonment forget the approval.
+        runtime.revoked(&grant, GrantEnd::Terminal).await;
+        assert!(runtime.persistence_extra(connection).is_none());
+        runtime.abandon(connection).await;
+    }
+
+    #[tokio::test]
+    async fn without_a_signed_in_member_nothing_is_approved() {
+        let auth = auth(INVITATION);
+        let runtime = CoreRuntime::new(auth);
+        let (parts, _) = axum::http::Request::new(()).into_parts();
+        let connection = Uuid::new_v4();
+        let approved = runtime
+            .approve(Approval {
+                request: &parts,
+                request_id: Uuid::new_v4(),
+                connection,
+                client: "client",
+                redirect: "https://client.invalid/callback",
+                resource: "https://reach.example/mcp",
+                scope: "mcp:tools",
+                cancellation: CancellationToken::new(),
+            })
+            .await;
+        assert!(!approved);
+        assert!(!runtime.persist_grant(connection));
+        // And with no enrollment served, no bearer is authorized.
+        assert!(runtime.authorize("anything").await.is_none());
+    }
+
+    #[test]
+    fn capabilities_exist_only_for_current_members() {
+        let runtime = CoreRuntime::new(auth(INVITATION));
+        let known = Identity {
+            member: "alice".to_owned(),
+            connection: Uuid::new_v4().to_string(),
+        };
+        assert_eq!(runtime.capabilities(&known).unwrap().profile, PROFILE);
+        let stranger = Identity {
+            member: "mallory".to_owned(),
+            connection: known.connection.clone(),
+        };
+        assert!(runtime.capabilities(&stranger).is_none());
+    }
+}

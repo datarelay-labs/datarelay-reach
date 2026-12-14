@@ -710,6 +710,7 @@ name = "reach-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "futures-util",
  "libc",
  "reach-artifact",
@@ -722,11 +723,13 @@ dependencies = [
  "reach-supervisor",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-util",
  "toml",
  "tower",
+ "url",
  "uuid",
  "zeroize",
 ]

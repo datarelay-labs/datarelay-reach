@@ -284,6 +284,13 @@ impl Enrollment {
     }
 
     pub fn authorize_token(&self, token: &str) -> Option<String> {
+        self.authorize_grant(token)
+            .map(|(connection, _)| connection)
+    }
+
+    /// The connection a live access token belongs to, with the runtime's own record of it (`persistence_extra`, which
+    /// survives a restart with the grant).
+    pub fn authorize_grant(&self, token: &str) -> Option<(String, Option<String>)> {
         if !opaque(token) {
             return None;
         }
@@ -291,7 +298,8 @@ impl Enrollment {
         let access = state.access.get(&digest(token))?;
         let grant = state.grants.get(&access.owner)?;
         let now = self.now();
-        (access.expires > now && grant.record.expires > now).then(|| access.owner.clone())
+        (access.expires > now && grant.record.expires > now)
+            .then(|| (access.owner.clone(), grant.record.extra.clone()))
     }
 
     pub async fn revoke_connection(&self, connection: &str, reason: GrantEnd) {
