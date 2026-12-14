@@ -1997,3 +1997,21 @@ test("a navigation that fails without a download does not wait for a download an
  assert.equal(result.status,"UPSTREAM_ERROR");
  assert.ok(performance.now()-started<1500,"an ordinary failure is not delayed by the download wait");
 });
+
+test("a public navigation reads the proxy's verdict only after the questions in flight are answered",async()=>{
+ const origin="https://fixture.invalid";
+ let verdict;
+ const page={url:()=>origin+"/start",locator:()=>({count:async()=>0}),goto:async()=>{
+   // The browser fails the tunnel at once; the proxy's answer to "was it refused?" is still on its way.
+   setTimeout(()=>{verdict={status:"FORBIDDEN",reason:"destination_not_permitted"};},40);
+   throw Error("page.goto: net::ERR_TUNNEL_CONNECTION_FAILED");
+ }};
+ let settles=0;
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{publicContext:true,effectGate:createEffectGate(),
+   publicNavigation:()=>{const outcome=verdict;verdict=undefined;return outcome;},
+   settleDenials:async()=>{settles++;await new Promise(resolve=>setTimeout(resolve,120));}});
+ const result=await ui.navigate({surface:"page",url:origin+"/start"});
+ assert.equal(result.status,"FORBIDDEN",JSON.stringify(result));
+ assert.equal(result.reason,"destination_not_permitted");
+ assert.ok(settles>=1);
+});

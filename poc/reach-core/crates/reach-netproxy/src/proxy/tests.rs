@@ -430,3 +430,120 @@ fn a_registered_site_does_not_relay_plain_http() {
     .unwrap();
     assert_eq!(status_of(&mut stream), "403");
 }
+
+/// The worker's own question to the proxy ("was this authority just refused?"), sent over loopback with the
+/// proxy credentials. Returns the status and the answer header.
+fn denied_query(proxy: &Proxy, authority: &str, auth: Option<&str>) -> (String, Option<String>) {
+    let mut stream = TcpStream::connect(proxy.address()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let credentials = auth.map_or(String::new(), |value| {
+        format!("Proxy-Authorization: {value}\r\n")
+    });
+    write!(
+        stream,
+        "GET /isoc/denied/{authority} HTTP/1.1\r\nHost: proxy\r\n{credentials}\r\n"
+    )
+    .unwrap();
+    let mut text = String::new();
+    let _ = stream.read_to_string(&mut text);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("")
+        .to_owned();
+    let answer = text.lines().find_map(|line| {
+        line.to_ascii_lowercase()
+            .strip_prefix("x-isoc-denied:")
+            .map(|value| value.trim().to_owned())
+    });
+    (status, answer)
+}
+
+#[test]
+fn the_worker_can_ask_the_proxy_whether_an_authority_was_just_refused() {
+    let upstream = echo();
+    let proxy = public(names(&[("fine.test", "127.0.0.1")]));
+    let auth = authorization(&proxy);
+    let denied = format!("denied.test:{}", upstream.port);
+    let (_, status) = connect(&proxy, &denied, Some(&auth));
+    assert_eq!(status, "403");
+    assert_eq!(
+        denied_query(&proxy, &denied, Some(&auth)),
+        ("200".to_owned(), Some("1".to_owned()))
+    );
+    // Trailing dot and bracketed forms are the same authority as the browser's.
+    assert_eq!(
+        denied_query(
+            &proxy,
+            &format!("denied.test.:{}", upstream.port),
+            Some(&auth)
+        )
+        .1,
+        Some("1".to_owned())
+    );
+    assert_eq!(
+        denied_query(
+            &proxy,
+            &format!("other.test:{}", upstream.port),
+            Some(&auth)
+        )
+        .1,
+        Some("0".to_owned())
+    );
+    // Malformed questions are "not denied", never an error that could look like a verdict.
+    for question in [
+        "nothing",
+        "denied.test:0",
+        "denied.test:99999",
+        ":80",
+        "a%20b:80",
+    ] {
+        assert_eq!(
+            denied_query(&proxy, question, Some(&auth)).1,
+            Some("0".to_owned()),
+            "{question}"
+        );
+    }
+}
+
+#[test]
+fn the_denial_question_needs_the_proxy_credentials_and_is_not_a_relay() {
+    let upstream = echo();
+    let proxy = public(names(&[]));
+    let auth = authorization(&proxy);
+    let denied = format!("denied.test:{}", upstream.port);
+    let _ = connect(&proxy, &denied, Some(&auth));
+    let (status, answer) = denied_query(&proxy, &denied, None);
+    assert_eq!(status, "407");
+    assert_eq!(answer, None, "an unauthenticated caller learns nothing");
+    let (status, answer) = denied_query(&proxy, &denied, Some("Basic wrong"));
+    assert_eq!(status, "407");
+    assert_eq!(answer, None);
+}
+
+#[test]
+fn a_registered_site_proxy_answers_the_denial_question_too() {
+    let upstream = echo();
+    let proxy = site(upstream.port, peer(SPKI, 0), names(&[]));
+    let auth = authorization(&proxy);
+    assert_eq!(
+        denied_query(&proxy, "elsewhere.test:443", Some(&auth)).1,
+        Some("0".to_owned())
+    );
+}
+
+#[test]
+fn every_connection_the_proxy_accepts_is_counted() {
+    let upstream = echo();
+    let proxy = public(names(&[("fine.test", "127.0.0.1")]));
+    assert_eq!(proxy.accepted_connections(), 0);
+    let auth = authorization(&proxy);
+    let (_, status) = connect(&proxy, &format!("fine.test:{}", upstream.port), Some(&auth));
+    assert_eq!(status, "200");
+    let (_, refused) = connect(&proxy, "fine.test:1", None);
+    assert_eq!(refused, "407");
+    assert_eq!(proxy.accepted_connections(), 2);
+}

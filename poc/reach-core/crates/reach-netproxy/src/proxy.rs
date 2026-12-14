@@ -109,6 +109,7 @@ struct Shared {
     sockets: Mutex<HashMap<u64, TcpStream>>,
     next: AtomicUsize,
     live: AtomicUsize,
+    accepted: AtomicUsize,
     closed: AtomicBool,
 }
 
@@ -196,6 +197,7 @@ impl Proxy {
             sockets: Mutex::new(HashMap::new()),
             next: AtomicUsize::new(0),
             live: AtomicUsize::new(0),
+            accepted: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
         });
         let loop_shared = Arc::clone(&shared);
@@ -220,14 +222,12 @@ impl Proxy {
 
     /// Whether a recent admission of this authority was refused (public context only).
     pub fn destination_denied(&self, hostname: &str, port: u16) -> bool {
-        let host = hostname.trim_matches(['[', ']']).trim_end_matches('.');
-        self.shared
-            .entries
-            .lock()
-            .unwrap()
-            .get(&format!("{host}:{port}"))
-            .and_then(|entry| entry.denied_at)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        recently_denied(&self.shared, hostname, port)
+    }
+
+    /// Connections ever accepted: the proof that a browser's traffic really went through this proxy.
+    pub fn accepted_connections(&self) -> usize {
+        self.shared.accepted.load(Ordering::SeqCst)
     }
 
     /// Open sockets and in-flight work, for tests and telemetry.
@@ -256,6 +256,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     while !shared.closed.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
+                shared.accepted.fetch_add(1, Ordering::SeqCst);
                 if shared.live.load(Ordering::SeqCst) >= MAX_SOCKETS {
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;
@@ -302,6 +303,42 @@ impl Drop for Tracked {
     fn drop(&mut self) {
         self.shared.sockets.lock().unwrap().remove(&self.id);
         self.shared.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn recently_denied(shared: &Shared, hostname: &str, port: u16) -> bool {
+    let host = hostname.trim_matches(['[', ']']).trim_end_matches('.');
+    shared
+        .entries
+        .lock()
+        .unwrap()
+        .get(&format!("{host}:{port}"))
+        .and_then(|entry| entry.denied_at)
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+}
+
+/// The path of the worker's own question to its proxy: `GET /isoc/denied/<host>:<port>`. It is answered
+/// only to a caller that holds the proxy credentials, so a page can learn nothing from it.
+const DENIED_QUESTION: &str = "/isoc/denied/";
+
+/// `1` when the authority was refused in the last five seconds, otherwise `0`. A question that is not a
+/// well-formed authority is "not denied": it can never read as a verdict about a real destination.
+fn denied_answer(shared: &Shared, authority: &str) -> &'static str {
+    let denied = authority
+        .rsplit_once(':')
+        .and_then(|(host, port)| {
+            let valid_host = !host.is_empty()
+                && host.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+                });
+            let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+            valid_host.then(|| recently_denied(shared, host, port))
+        })
+        .unwrap_or(false);
+    if denied {
+        "X-Isoc-Denied: 1\r\n"
+    } else {
+        "X-Isoc-Denied: 0\r\n"
     }
 }
 
@@ -401,6 +438,13 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, _tracked: Tracked) {
             "Proxy-Authenticate: Basic realm=\"ISOC\"\r\n",
         );
         return;
+    }
+    if head.method == "GET" {
+        if let Some(authority) = head.target.strip_prefix(DENIED_QUESTION) {
+            let answer = denied_answer(&shared, authority);
+            reply(&mut client, "200 OK", answer);
+            return;
+        }
     }
     if head.method != "CONNECT" {
         // Plain HTTP is relayed only for a public page; a registered site's origin is HTTPS.

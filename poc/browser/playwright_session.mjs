@@ -121,7 +121,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
   }
 }
 
-export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
@@ -435,7 +435,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     const verify=tabs?async()=>({authenticated:phase==="AI"&&
       (candidate.isClosed()||publicContext||onApprovedSite(candidate))}):verifyAI;
     const {clearClientState,...browser}=createBrowserNavigation(candidate,origin,verify,
-     {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,browserSettings,registeredSite,publicContext,registeredOrigin,checkRegisteredOrigin,publicNavigation:()=>publicNavigation(candidate),effectGate,requestFailures,onDiagnostic,siteMatcher,
+     {dialogs:createDialogControl(candidate,{holdBeforeUnload:()=>phase==="AI"}),captureAllowed,artifacts,transfer,browserSettings,registeredSite,publicContext,registeredOrigin,checkRegisteredOrigin,publicNavigation:()=>publicNavigation(candidate),settleDenials,effectGate,requestFailures,onDiagnostic,siteMatcher,
      navigationRecoverable:()=>navigationRecoverable(candidate),
      downloadBrowserOriginal:spool&&context?downloadBrowserOriginal:null,
      openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===pageId):null});

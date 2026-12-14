@@ -231,7 +231,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         store.clone(),
         Arc::new(build_policy()?),
         Arc::new(resolver()),
-        prober,
+        prober.clone(),
     );
     let viewer = Viewer::new(
         config.origin.clone(),
@@ -261,6 +261,13 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     );
     let workers = Workers::new(
         Settings {
+            // The proxy of every worker asks the same address policy a worker's parked decisions ask.
+            destinations: Arc::new(CoreDecisions::new(
+                build_policy()?,
+                resolver(),
+                Arc::new(Directory(registry.clone(), auth.clone())),
+            )),
+            probe: prober,
             supervisor: Arc::new(supervisor),
             leases: leases.clone(),
             registry: registry.clone(),

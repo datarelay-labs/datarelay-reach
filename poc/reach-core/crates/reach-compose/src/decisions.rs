@@ -1,7 +1,8 @@
 use reach_netproxy::policy::{DpPolicy, Resolver};
+use reach_netproxy::proxy::Destinations;
 use reach_supervisor::{registry_unavailable, DecisionPolicy};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 /// The outcome of looking an origin up in one member's site registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,28 @@ impl<R: Resolver + Send + Sync + 'static> CoreDecisions<R> {
             Ok(addresses) => json!(addresses),
             Err(_) => Value::Null,
         }
+    }
+}
+
+/// The Core's own proxy asks the same address policy a worker's parked decision asks: one decision, two ways in. A
+/// refusal of any kind (or an answer that is not numeric) is `None`: nothing is dialled.
+impl<R: Resolver + Send + Sync + 'static> Destinations for CoreDecisions<R> {
+    fn public(&self, hostname: &str, _port: u16) -> Option<Vec<IpAddr>> {
+        let Value::Array(list) = self.addresses(hostname) else {
+            return None;
+        };
+        let addresses = list
+            .iter()
+            .map(|address| address.as_str()?.parse().ok())
+            .collect::<Option<Vec<IpAddr>>>()?;
+        (!addresses.is_empty()).then_some(addresses)
+    }
+
+    fn site(&self, hostname: &str) -> Option<IpAddr> {
+        self.site_destination_for("", hostname)
+            .as_str()?
+            .parse()
+            .ok()
     }
 }
 
@@ -157,6 +180,35 @@ mod tests {
         assert_eq!(
             core.destination("93.184.216.34", 443),
             json!(["93.184.216.34"])
+        );
+    }
+
+    #[test]
+    fn the_cores_proxy_gets_the_same_decisions_as_a_parked_worker() {
+        let core = decisions(&[]);
+        assert_eq!(
+            Destinations::public(&core, "public.test", 443),
+            Some(vec!["93.184.216.34".parse().unwrap()])
+        );
+        for host in [
+            "internal.test",
+            "metadata.test",
+            "mixed.test",
+            "loop.test",
+            "unknown.test",
+        ] {
+            assert_eq!(Destinations::public(&core, host, 443), None, "{host}");
+            assert_eq!(core.destination(host, 443), Value::Null, "{host}");
+        }
+        assert_eq!(
+            Destinations::site(&core, "public.test"),
+            Some("93.184.216.34".parse().unwrap())
+        );
+        assert_eq!(Destinations::site(&core, "unknown.test"), None);
+        let open = decisions(&["127.0.0.1/32"]);
+        assert_eq!(
+            Destinations::public(&open, "loop.test", 443),
+            Some(vec!["127.0.0.1".parse().unwrap()])
         );
     }
 

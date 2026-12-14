@@ -160,7 +160,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
   return {url:url.href,kind};
 }
 
-export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,publicNavigation=()=>null,deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
+export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,publicNavigation=()=>null,settleDenials=async()=>{},deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
@@ -377,6 +377,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(current&&site===false&&checkRegisteredOrigin&&!allowNavigationRecovery)
           return {status:"FORBIDDEN",reason:"destination_not_permitted"};
         if(site&&!allowNavigationRecovery)return {status:"AUTH_REQUIRED",registered_site_id:site};
+        await settleDenials();
         publicNavigation();
       }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
@@ -399,6 +400,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }else result=await (reservation?action():measurePhase("browser_dispatch",action));
       if(page.isClosed?.())return await onClosed();
       if(publicContext){
+        await settleDenials();
         const outcome=publicNavigation();
         if(outcome)return outcome;
         if(checkRegisteredOrigin&&!allowNavigationRecovery){
@@ -1582,6 +1584,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       tracker?.dispatched(mark);
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){
+        await settleDenials();
         const denied=publicNavigation();
         if(denied)return {...denied,...failureFacts};
         const landed=publicWebUrl(page.url()),site=landed&&(checkRegisteredOrigin?

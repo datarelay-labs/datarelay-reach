@@ -13,6 +13,13 @@ const defaultResolve=createDpTargetPolicy().resolveDestination;
 const MAX_AUTHORITIES=64;
 const MAX_SOCKETS=256;
 
+// The browser's side of a destination-bound proxy, the same whether the proxy runs in this process or in the Core.
+export function browserProxyArgs(target,nativeCertificateException){
+ return Object.freeze(["--proxy-bypass-list=<-loopback>",
+   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+   ...(target?.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[]),acceptCHFrameSwitch]);
+}
+
 export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCertificateException=true,resolveDestination=defaultResolve,resolveDial,publicContext=false,onDiagnostic}){
  const target=publicContext?null:settings(origin,pin);
  const app=target&&new URL(target.origin),appPort=app&&Number(app.port||443);
@@ -280,9 +287,7 @@ export async function openNativeTunnelProxy({origin,pin,connectAddress,nativeCer
  const relayOrigin="http://127.0.0.1:"+server.address().port;
  return Object.freeze({
    proxy:Object.freeze({server:relayOrigin,username,password}),
-   args:Object.freeze(["--proxy-bypass-list=<-loopback>",
-     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-     ...(target?.pin&&nativeCertificateException?["--ignore-certificate-errors-spki-list="+target.pin]:[]),acceptCHFrameSwitch]),
+   args:browserProxyArgs(target,nativeCertificateException),
    ...(publicContext?{
      challengeCredentials(challenge){
        if(challenge.source==="Proxy"&&challenge.realm==="ISOC"&&typeof challenge.origin==="string"){

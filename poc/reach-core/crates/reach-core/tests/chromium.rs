@@ -7,6 +7,10 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -78,6 +82,55 @@ fn status(response: &str, expected: &str) {
     );
 }
 
+/// The TCP ports `pid` listens on (sockets it holds, in the LISTEN state).
+fn listening_ports(pid: u32) -> Vec<u16> {
+    let held: std::collections::HashSet<String> = fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| fs::read_link(entry.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_string_lossy().into_owned();
+            target
+                .strip_prefix("socket:[")
+                .and_then(|inode| inode.strip_suffix(']'))
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut ports: Vec<u16> = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|table| fs::read_to_string(table).ok())
+        .flat_map(|text| text.lines().skip(1).map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|row| {
+            let fields: Vec<&str> = row.split_whitespace().collect();
+            (fields.get(3) == Some(&"0A") && held.contains(*fields.get(9)?))
+                .then(|| u16::from_str_radix(fields[1].rsplit(':').next()?, 16).ok())
+                .flatten()
+        })
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// Every `--proxy-server=http://127.0.0.1:<port>` some process on this host was started with.
+fn browser_proxy_ports() -> Vec<u16> {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| fs::read(entry.path().join("cmdline")).ok())
+        .flat_map(|bytes| {
+            bytes
+                .split(|byte| *byte == 0)
+                .filter_map(|arg| std::str::from_utf8(arg).ok())
+                .filter_map(|arg| arg.strip_prefix("--proxy-server=http://127.0.0.1:"))
+                .filter_map(|port| port.parse().ok())
+                .collect::<Vec<u16>>()
+        })
+        .collect()
+}
+
 fn line(process: &mut Process) -> String {
     let mut line = String::new();
     BufReader::new(process.0.stdout.take().unwrap())
@@ -100,7 +153,21 @@ fn binary_serves_health_refuses_owner_and_opens_and_closes_a_worker() {
             .spawn()
             .unwrap(),
     );
-    let site: Value = serde_json::from_str(&line(&mut site)).expect("HTTPS fixture did not start");
+    let documents = Arc::new(AtomicUsize::new(0));
+    let site: Value = {
+        let mut reader = BufReader::new(site.0.stdout.take().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let count = documents.clone();
+        std::thread::spawn(move || {
+            let mut next = String::new();
+            while reader.read_line(&mut next).is_ok_and(|read| read > 0) {
+                count.fetch_add(1, Ordering::SeqCst);
+                next.clear();
+            }
+        });
+        serde_json::from_str(&first).expect("HTTPS fixture did not start")
+    };
     let port = site["port"].as_u64().unwrap();
     let fixture_origin = format!("https://127.0.0.1:{port}");
     let dir = tempfile::tempdir().unwrap();
@@ -193,6 +260,33 @@ fn binary_serves_health_refuses_owner_and_opens_and_closes_a_worker() {
         .strip_prefix(ORIGIN)
         .unwrap();
     status(&send(address, "GET", view, cookie, ""), "200");
+
+    // The site's browser reaches the network only through a proxy the Core itself runs for it.
+    let listening = listening_ports(core.0.id());
+    let proxies: Vec<u16> = listening
+        .iter()
+        .copied()
+        .filter(|port| *port != address.port())
+        .collect();
+    assert_eq!(
+        proxies.len(),
+        1,
+        "the Core listens on its own address and one proxy: {listening:?}"
+    );
+    assert!(
+        browser_proxy_ports().contains(&proxies[0]),
+        "Chromium was started with the Core's proxy {} (found {:?})",
+        proxies[0],
+        browser_proxy_ports()
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while documents.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the pinned site was never reached through the proxy"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let close = send(
         address,
         "POST",
@@ -202,6 +296,15 @@ fn binary_serves_health_refuses_owner_and_opens_and_closes_a_worker() {
     );
     status(&close, "303");
     status(&send(address, "GET", view, cookie, ""), "404");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listening_ports(core.0.id()) != vec![address.port()] {
+        assert!(
+            Instant::now() < deadline,
+            "the proxy ends with its worker: {:?}",
+            listening_ports(core.0.id())
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     assert!(terminate(&mut core.0));
     let deadline = Instant::now() + Duration::from_secs(20);

@@ -3,6 +3,7 @@ import {isIP} from "node:net";
 import {basename,join} from "node:path";
 import {Kind,MAX_PAYLOAD,RequestTracker,negotiate} from "../worker-protocol/codec.mjs";
 import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime_cleanup.mjs";
+import {parseProxyArguments} from "../browser/external_proxy.mjs";
 import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {serveViewerDriver} from "../browser/viewer_socket.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
@@ -135,6 +136,8 @@ async function operation(name,args,signal){
  if(name==="open"){
    if(opening||retired)return {status:"BROWSER_UNAVAILABLE"};
    if(args.kind==="registered"&&!registeredArguments(args))return {status:"INVALID_INPUT"};
+   const externalProxy=parseProxyArguments(args.proxy);
+   if(externalProxy===false)return {status:"INVALID_INPUT"};
    opening=(async()=>{
      await ensureDirectory();
      const {openBrowserBinding}=await import("../browser/browser_binding.mjs");
@@ -142,7 +145,7 @@ async function operation(name,args,signal){
        registered=true;
        let restoreState;
        if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
-       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,
+       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,...(externalProxy?{externalProxy}:{}),
          origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
          headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
          loginTtlMs:args.loginTtlMs,sessionTtlMs:args.sessionTtlMs,idleTtlMs:null,signal,allowRequest:()=>true,
@@ -161,7 +164,7 @@ async function operation(name,args,signal){
        });
        return;
      }
-     binding=await openBrowserBinding({publicContext:true,generic:true,workerOwned:true,
+     binding=await openBrowserBinding({publicContext:true,generic:true,workerOwned:true,...(externalProxy?{externalProxy}:{}),
        headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
        loginTtlMs:30000,sessionTtlMs:null,signal,allowRequest:()=>true,
        resolveDial:(hostname,port)=>decisions.park("destination",{hostname,port},decisionContext()),

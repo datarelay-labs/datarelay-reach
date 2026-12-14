@@ -7,6 +7,7 @@ import {chromium} from "playwright";
 import {mkdtemp,rm,statfs} from "node:fs/promises";
 import {join} from "node:path";
 import {openNativeTunnelProxy} from "./native_tunnel_proxy.mjs";
+import {openExternalProxy} from "./external_proxy.mjs";
 import {observeNativeBrowser,observeNativeDownloadHeaders} from "./native_browser_events.mjs";
 import {openPinnedBrowserProxy} from "./pinned_browser_proxy.mjs";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
@@ -19,7 +20,7 @@ import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
 import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,workerOwned=false,onWorkerPages,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
   restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
  // A worker owns a public context, or one registered site that signs in through the generic Universal Browser.
@@ -135,7 +136,9 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  try{
    requireActive();
    if(universal)spool=await createFileSpool(workerOwned?process.env.TMPDIR:undefined);
-   proxy=universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,publicContext,onDiagnostic:noteRequest}):
+   if(externalProxy&&!(universal&&workerOwned))throw Error("Trusted Playwright allocator configuration required");
+   proxy=externalProxy?openExternalProxy({...externalProxy,origin:target.origin,pin,nativeCertificateException,publicContext}):
+     universal?await openNativeTunnelProxy({origin:target.origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,publicContext,onDiagnostic:noteRequest}):
      await openPinnedBrowserProxy({origin:target.origin,pin,connectAddress,onDiagnostic:noteRequest,requestMode:()=>mode,onRequestFailure:noteFailure,onLoginResourceError:markLoginFailure,labelPath,diagnosticLabels,
      allowRequest:request=>{
        if(mode==="AI")return gate.allow(request);
@@ -201,8 +204,14 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      });
      context.on("requestfailed",request=>{
        const url=publicWebUrl(request.url());
-       if(url&&proxy.destinationDenied(url)&&request.failure()?.errorText==="net::ERR_TUNNEL_CONNECTION_FAILED")
-         record(request,{status:"FORBIDDEN",reason:"destination_not_permitted"});
+       if(!url||request.failure()?.errorText!=="net::ERR_TUNNEL_CONNECTION_FAILED")return;
+       const denied=proxy.destinationDenied(url);
+       if(denied===true)record(request,{status:"FORBIDDEN",reason:"destination_not_permitted"});
+       // The Core's proxy answers a question on its own connection: the answer is recorded before a caller that
+       // awaits `settleDenials` reads the navigation outcome, so no result is decided on a verdict still on its way.
+       else if(denied&&typeof denied.then==="function")void denied.then(value=>{
+         if(value===true)record(request,{status:"FORBIDDEN",reason:"destination_not_permitted"});
+       });
      });
      context.on("response",response=>{
        if(response.status()===403&&response.headers()["x-isoc-destination-denied"]==="1")
@@ -243,7 +252,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      await installPublicAdmission(page);
    }
    binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,checkRegisteredOrigin,workerOwned,
-     publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
+     publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},
+     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),

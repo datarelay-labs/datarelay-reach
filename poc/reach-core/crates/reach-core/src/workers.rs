@@ -13,6 +13,7 @@ use reach_gateway::{
     viewer::{DriverCall, Frame, LeaseOptions, SocketDriver, Viewer, ViewerDriver, ViewerStream},
 };
 use reach_lease::{Lease, LeaseManager};
+use reach_netproxy::proxy::{Context, Destinations, PeerProbe, Proxy, ProxyConfig};
 use reach_scheduler::LinuxUsageReader;
 use reach_state::{legacy, StateStore};
 use reach_supervisor::{
@@ -60,6 +61,9 @@ fn site_lookup(records: Result<Vec<Site>, &'static str>, origin: &str) -> SiteLo
 }
 
 pub(crate) struct Settings {
+    /// What the Core's per-worker proxy asks for an address, and how it reads a peer's certificate.
+    pub destinations: Arc<dyn Destinations>,
+    pub probe: Arc<dyn PeerProbe>,
     pub supervisor: Arc<Supervisor<LinuxUsageReader>>,
     pub leases: Arc<LeaseManager>,
     pub registry: Registry,
@@ -82,6 +86,8 @@ pub(crate) struct Workers {
 struct Live {
     lease: Lease,
     site: Site,
+    /// The worker's proxy. The Core owns it for exactly as long as the worker: it is closed with the worker.
+    proxy: Arc<Proxy>,
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
     artifacts: ArtifactStore<ArtifactSession>,
@@ -351,6 +357,32 @@ impl Workers {
         let saved = restore(&settings.store, &settings.state_key, &lease.member, &site)
             .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
+        // The browser reaches the network only through this proxy: it decides every address, pins the site's
+        // certificate and relays every byte. It exists before the worker and ends with it.
+        let connect_address = target
+            .connect_address
+            .parse()
+            .map_err(|_| SiteActivation::SiteUnavailable)?;
+        let proxy = Arc::new(
+            Proxy::open(ProxyConfig {
+                context: Context::Site {
+                    origin: target.origin.clone(),
+                    pin: target.pin.clone(),
+                    connect_address: Some(connect_address),
+                    native_certificate_exception: target.source
+                        == reach_netproxy::policy::Source::Operator,
+                },
+                destinations: settings.destinations.clone(),
+                probe: settings.probe.clone(),
+                diagnostics: None,
+                now_ms: wall_clock_ms,
+            })
+            .map_err(|_| SiteActivation::SiteUnavailable)?,
+        );
+        let proxy_arguments = {
+            let (username, password) = proxy.credentials();
+            json!({ "port": proxy.address().port(), "username": username, "password": password })
+        };
         let (worker, ready) = tokio::task::spawn_blocking(move || {
             let worker = supervisor.spawn(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
@@ -363,7 +395,8 @@ impl Workers {
                 "kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
-                "headless":headless, "loginTtlMs":300_000, "sessionTtlMs":86_400_000, "idleTtlMs":null
+                "headless":headless, "loginTtlMs":300_000, "sessionTtlMs":86_400_000, "idleTtlMs":null,
+                "proxy":proxy_arguments
             });
             if let Some(saved) = saved {
                 let allocated = request(&worker, "allocate", json!({}), 10_000);
@@ -426,6 +459,7 @@ impl Workers {
         Ok(Live {
             lease,
             site,
+            proxy,
             worker,
             control,
             artifacts,
@@ -559,6 +593,7 @@ impl Workers {
             // Dispose has acknowledged the explicit preserve verdict. Finish the
             // supervisor's process/profile cleanup without issuing a second snapshot.
             let clean = entry.worker.close(CloseMode::Immediate);
+            entry.proxy.close();
             entry.artifacts.close();
             let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
             let released = clean
@@ -692,6 +727,12 @@ impl site_ticket::Workspace for Workers {
     ) -> BoxFuture<'a, site_ticket::Begun> {
         Box::pin(async { site_ticket::Begun::Consumed })
     }
+}
+
+fn wall_clock_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 fn state_path(member: &str, site: &Site) -> String {

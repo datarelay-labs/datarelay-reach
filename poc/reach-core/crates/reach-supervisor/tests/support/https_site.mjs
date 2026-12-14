@@ -4,7 +4,11 @@ import https from "node:https";
 import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
 
 const {key,cert,pin}=await createRelayCertificate();
+// A test that read only the first line has closed its end of this pipe; later hit lines must not take the fixture down.
+process.stdout.on("error",()=>{});
 const server=https.createServer({key,cert},(request,response)=>{
+  // One line per document served, so a test can tell that the browser really reached this site.
+  if(request.url==="/")process.stdout.write(JSON.stringify({hit:request.url})+"\n");
   const member=/(?:^|; )session=abc123(?:;|$)/.test(request.headers.cookie??"");
   response.setHeader("Content-Type","text/html");
   response.setHeader("Set-Cookie","session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600");
