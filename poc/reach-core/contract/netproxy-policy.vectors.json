@@ -1,0 +1,7450 @@
+{
+  "configs": {
+    "restricted": {
+      "allowCidrs": [
+        "10.20.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "64:ff9b:1::/48"
+      ],
+      "allowHosts": [
+        "dp.example.com",
+        "*.corp.example",
+        "10.20.1.5",
+        "127.0.0.1",
+        "pub.example",
+        "v6.example",
+        "xlat.example",
+        "rebound.example",
+        "alias.example",
+        "nx.example",
+        "private.example",
+        "loop.example"
+      ],
+      "approvedPins": {
+        "dp.example.com:443": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+        "10.20.1.5:8443": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+      },
+      "genericTargets": [
+        {
+          "origin": "https://gen.corp.example",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4="
+        },
+        {
+          "origin": "https://nopin.corp.example"
+        }
+      ]
+    },
+    "open": {
+      "allowCidrs": [
+        "10.20.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "64:ff9b:1::/48"
+      ],
+      "allowHosts": null,
+      "approvedPins": {
+        "dp.example.com:443": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+        "10.20.1.5:8443": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+      },
+      "genericTargets": [
+        {
+          "origin": "https://gen.corp.example",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4="
+        },
+        {
+          "origin": "https://nopin.corp.example"
+        }
+      ]
+    },
+    "conflict": {
+      "allowCidrs": [
+        "10.20.0.0/16",
+        "127.0.0.0/8",
+        "fc00::/7",
+        "64:ff9b:1::/48"
+      ],
+      "allowHosts": [
+        "dp.example.com",
+        "*.corp.example",
+        "10.20.1.5",
+        "127.0.0.1",
+        "pub.example",
+        "v6.example",
+        "xlat.example",
+        "rebound.example",
+        "alias.example",
+        "nx.example",
+        "private.example",
+        "loop.example"
+      ],
+      "approvedPins": {
+        "dp.example.com:443": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+        "10.20.1.5:8443": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+        "gen.corp.example:443": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+        "nopin.corp.example:443": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+      },
+      "genericTargets": [
+        {
+          "origin": "https://gen.corp.example",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4="
+        },
+        {
+          "origin": "https://nopin.corp.example"
+        }
+      ]
+    }
+  },
+  "dns": {
+    "dp.example.com": [
+      "93.184.216.34"
+    ],
+    "pub.example": [
+      "93.184.216.34",
+      "2606:2800:220:1:248:1893:25c8:1946"
+    ],
+    "v6.example": [
+      "::ffff:93.184.216.34"
+    ],
+    "xlat.example": [
+      "64:ff9b::7f00:1"
+    ],
+    "xlat2.example": [
+      "64:ff9b::5db8:d822"
+    ],
+    "local-xlat.example": [
+      "64:ff9b:1::1"
+    ],
+    "rebound.example": [
+      "93.184.216.34",
+      "10.99.0.1"
+    ],
+    "alias.example": [
+      "::ffff:7f00:1"
+    ],
+    "meta.example": [
+      "169.254.169.254"
+    ],
+    "ali.example": [
+      "100.100.100.200"
+    ],
+    "private.example": [
+      "10.20.1.5"
+    ],
+    "private-denied.example": [
+      "10.30.0.1"
+    ],
+    "loop.example": [
+      "127.0.0.1"
+    ],
+    "empty.example": [],
+    "gen.corp.example": [
+      "93.184.216.34"
+    ],
+    "nopin.corp.example": [
+      "93.184.216.34"
+    ],
+    "untrusted.corp.example": [
+      "93.184.216.34"
+    ],
+    "x.corp.example": [
+      "93.184.216.35"
+    ],
+    "multi-v6.example": [
+      "2001:db8::1"
+    ],
+    "nx.example": "FAIL"
+  },
+  "probes": {
+    "93.184.216.34|dp.example.com|443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4="
+    },
+    "93.184.216.34|pub.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "93.184.216.34|v6.example|443": {
+      "authorized": true,
+      "hostnameOk": false,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "93.184.216.34|gen.corp.example|443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4="
+    },
+    "93.184.216.34|nopin.corp.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "93.184.216.34|untrusted.corp.example|443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    },
+    "93.184.216.35|x.corp.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "10.20.1.5|10.20.1.5|8443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "10.20.1.5|10.20.1.5|443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "10.20.1.5|private.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "127.0.0.1|127.0.0.1|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "127.0.0.1|loop.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "::1|::1|443": {
+      "authorized": false,
+      "hostnameOk": false,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "127.0.0.1|alias.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE="
+    },
+    "93.184.216.34|bad-pin.example|443": {
+      "authorized": true,
+      "hostnameOk": true,
+      "pin": "not a pin"
+    },
+    "93.184.216.34|timeout.example|443": "FAIL"
+  },
+  "validate": [
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "DP.EXAMPLE.COM",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com.",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com/?a=1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://dp.example.com/#f",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://user@dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "http://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com:0",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com:65536",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com:99999",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "v6.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "xlat.example",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "xlat2.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "local-xlat.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "alias.example",
+      "expect": {
+        "ok": {
+          "origin": "https://alias.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "ali.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "private.example",
+      "expect": {
+        "ok": {
+          "origin": "https://private.example",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "private-denied.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "loop.example",
+      "expect": {
+        "ok": {
+          "origin": "https://loop.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "empty.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "nx.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "::1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "169.254.169.254",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "0.0.0.0",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "224.0.0.1",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "100.100.100.200",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "[fe80::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "[fd00:ec2::254]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "[::ffff:127.0.0.1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "93.184.216.34",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "unknown.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "https://[::1]/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "-bad.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "a..b.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com\n",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "dp.example.com ",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "dp",
+      "input": "multi-v6.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://gen.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "https://gen.corp.example/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "nopin.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "https://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "generic",
+      "input": "x.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://gen.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://DP.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://dp.example.com\\x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "mode": "site",
+      "input": "https://timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "DP.EXAMPLE.COM",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com.",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com/?a=1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://dp.example.com/#f",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://user@dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "http://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com:0",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com:65536",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com:99999",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "v6.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "xlat.example",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "xlat2.example",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "local-xlat.example",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "alias.example",
+      "expect": {
+        "ok": {
+          "origin": "https://alias.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "ali.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "private.example",
+      "expect": {
+        "ok": {
+          "origin": "https://private.example",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "private-denied.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "loop.example",
+      "expect": {
+        "ok": {
+          "origin": "https://loop.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "empty.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "nx.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "::1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "169.254.169.254",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "0.0.0.0",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "224.0.0.1",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "100.100.100.200",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "[fe80::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "[fd00:ec2::254]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "[::ffff:127.0.0.1]",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "93.184.216.34",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "unknown.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "https://[::1]/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "-bad.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "a..b.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com\n",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "dp.example.com ",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "dp",
+      "input": "multi-v6.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://gen.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "https://gen.corp.example/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "nopin.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "https://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "generic",
+      "input": "x.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://gen.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://DP.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://dp.example.com\\x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "mode": "site",
+      "input": "https://timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com:443",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "DP.EXAMPLE.COM",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com.",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com/?a=1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://dp.example.com/#f",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://user@dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "http://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com:0",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com:65536",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com:99999",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "v6.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "xlat.example",
+      "expect": {
+        "err": "DP_TLS_UNREACHABLE"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "xlat2.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "local-xlat.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "alias.example",
+      "expect": {
+        "ok": {
+          "origin": "https://alias.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "ali.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "private.example",
+      "expect": {
+        "ok": {
+          "origin": "https://private.example",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "private-denied.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "loop.example",
+      "expect": {
+        "ok": {
+          "origin": "https://loop.example",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "empty.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "nx.example",
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "::1",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "169.254.169.254",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "0.0.0.0",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "224.0.0.1",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "100.100.100.200",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "[fe80::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "[fd00:ec2::254]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "[::ffff:127.0.0.1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "93.184.216.34",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "unknown.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "https://[::1]/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "-bad.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "a..b.example",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com\n",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "dp.example.com ",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "dp",
+      "input": "multi-v6.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "gen.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://gen.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "https://gen.corp.example/",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "nopin.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "https://dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "generic",
+      "input": "x.corp.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://dp.example.com",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://dp.example.com/",
+      "expect": {
+        "ok": {
+          "origin": "https://dp.example.com",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://dp.example.com:443",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://dp.example.com/x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "dp.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://pub.example",
+      "expect": {
+        "ok": {
+          "origin": "https://pub.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://gen.corp.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://nopin.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://nopin.corp.example",
+          "connectAddress": "93.184.216.34",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://untrusted.corp.example",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://x.corp.example",
+      "expect": {
+        "ok": {
+          "origin": "https://x.corp.example",
+          "connectAddress": "93.184.216.35",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://10.20.1.5:8443",
+      "expect": {
+        "ok": {
+          "origin": "https://10.20.1.5:8443",
+          "connectAddress": "10.20.1.5",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "operator"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://10.20.1.5",
+      "expect": {
+        "err": "DP_TLS_UNTRUSTED"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://127.0.0.1",
+      "expect": {
+        "ok": {
+          "origin": "https://127.0.0.1",
+          "connectAddress": "127.0.0.1",
+          "pin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+          "source": "ca"
+        }
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://[::1]",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://DP.example.com",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://dp.example.com\\x",
+      "expect": {
+        "err": "DP_ADDRESS_INVALID"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://rebound.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://meta.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://bad-pin.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "mode": "site",
+      "input": "https://timeout.example",
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    }
+  ],
+  "resolve": [
+    {
+      "config": "restricted",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "restricted",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "open",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "private.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "open",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "open",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "open",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "open",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "open",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.20.1.5",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.20.1.5",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.30.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "10.30.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "169.254.169.254",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "169.254.169.254",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fe80::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fe80::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "0.0.0.0",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "0.0.0.0",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.64.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.64.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.100.100.200",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "100.100.100.200",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "192.168.1.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "192.168.1.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.16.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.16.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.32.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "172.32.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "172.32.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "172.32.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "198.51.100.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "198.51.100.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "203.0.113.9",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "203.0.113.9",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "2001:db8::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "2001:db8::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fc00::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fc00::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fc00::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fc00::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fd12::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "fd12::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "fd12::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "fd12::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "ff02::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "ff02::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:127.0.0.1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "::ffff:93.184.216.34",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::7f00:1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::5db8:d822",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b:1::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b:1::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::1",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "64:ff9b::1",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "pub.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "pub.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34",
+          "2606:2800:220:1:248:1893:25c8:1946"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "v6.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "v6.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::7f00:1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::7f00:1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat2.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b::5db8:d822"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "xlat2.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b::5db8:d822"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "local-xlat.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "64:ff9b:1::1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "local-xlat.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "64:ff9b:1::1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "rebound.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "rebound.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "alias.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "alias.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "meta.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "meta.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "10.20.1.5"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "10.20.1.5"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private-denied.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "private-denied.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_FORBIDDEN"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "loop.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "127.0.0.1"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "loop.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "empty.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "empty.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "nx.example",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "nx.example",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "err": "DP_ADDRESS_UNRESOLVED"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "dp.example.com",
+      "publicContext": false,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": false,
+      "expect": {
+        "ok": "93.184.216.34"
+      }
+    },
+    {
+      "config": "conflict",
+      "host": "dp.example.com",
+      "publicContext": true,
+      "all": true,
+      "expect": {
+        "ok": [
+          "93.184.216.34"
+        ]
+      }
+    }
+  ]
+}

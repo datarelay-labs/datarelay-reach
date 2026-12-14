@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor"]
+members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy"]
 resolver = "2"
 
 [workspace.package]

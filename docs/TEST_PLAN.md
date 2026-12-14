@@ -286,6 +286,10 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-SUP-07 | Two-phase close runs `snapshot`, `dispose`, GOODBYE; an unresponsive worker is killed within a bounded time; dropping a handle kills the worker; the scheduler grant is released only when the worker is gone and its profile deleted. | `link.rs`, `node_worker.rs` |
 | CORE-SUP-08 | The worker starts with the five-name environment allow-list only; the whole process group dies with the worker. | `env.rs` tests, `node_worker.rs` |
 | CORE-SUP-09 | Reaping kills the browser sessions of a dead worker, never a reused PID, and a profile directory is removed only for a dead owner with the worker marker (never a link, foreign UID, unmarked or young directory). | `reap.rs` tests |
+| CORE-NET-01 | Destination policy decides exactly like `mcp/dp_target.mjs` for DP, generic and site modes under restricted, open and conflicting-pin configurations (forbidden, non-public, operator ranges, translation prefixes, rebinding, unresolved, TLS untrusted/unreachable). | `crates/reach-netproxy/tests/vectors.rs` over `contract/netproxy-policy.vectors.json` |
+| CORE-NET-02 | The certificate verifier decision, request-origin check and constructor refusals equal `cert-verify/verifier.mjs` (pin mismatch, validity window, error-code allow-list, missing or oversized certificate). | `tests/vectors.rs` over `contract/netproxy-verifier.vectors.json` |
+| CORE-NET-03 | The vectors stay equal to the Node implementations. | `node --test contract/gen_netproxy_vectors.test.mjs` |
+| CORE-NET-04 | Address, URL, IP and pin readers refuse every spelling that a URL parser would normalize. | unit tests in `address.rs`, `url.rs`, `ip.rs`, `pin.rs` |
 
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:

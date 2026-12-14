@@ -308,6 +308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "reach-netproxy"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "reach-scheduler"
 version = "0.1.0"
 dependencies = [
