@@ -472,7 +472,7 @@ fn upload_lists<'a>(operation: &str, input: &'a mut Map<String, Value>) -> Vec<&
                 .iter_mut()
                 .filter_map(|step| {
                     let step = step.as_object_mut()?;
-                    if false {
+                    if step.get("op").and_then(Value::as_str) != Some("act_ref") {
                         return None;
                     }
                     list(step.get_mut("args")?.as_object_mut()?)
