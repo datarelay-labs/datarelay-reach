@@ -1,0 +1,753 @@
+//! A desktop through the public MCP tools.
+//!
+//! The tool catalogue is a preserved contract, and it does not forbid a desktop: a client that names a desktop as the
+//! `site_id` of a tool it already has drives the desktop with it. No tool is added and no schema changes. A tool call
+//! that names no `site_id`, or a `site_id` that is not one of the member's desktops, is not routed here (a desktop is
+//! never chosen implicitly, so an input never reaches Windows by accident).
+//!
+//! | tool                                     | on a desktop                                                    |
+//! |------------------------------------------|-----------------------------------------------------------------|
+//! | `browser_capture` (`viewport`)           | a frame as an artifact (`resolution` resizes first)             |
+//! | `browser_observe`, `browser_snapshot`    | size, controller, a revision, and the one surface to act on     |
+//! | `browser_act_point`                      | pointer input (click, hover, double and context click, drag)    |
+//! | `browser_act_ref` (`type`, `press`)      | text and key input on the surface                               |
+//! | `browser_scroll`                         | wheel input at the middle of the desktop                        |
+//! | `artifact_list`, `_fetch`, `_view`       | the frames the session kept                                     |
+//! | `auth_status`, `authenticate`, `site_login`, `site_close`, `logout` | state, the Native Login link, close          |
+//!
+//! Everything else a browser can do has no meaning for a desktop and answers `ROUTE_UNAVAILABLE`. Control moves between
+//! the AI and the person (`site_request_control`) only together with the native viewer, so until then it answers
+//! `VIEWER_UNAVAILABLE`.
+//!
+//! A revision is what the AI saw: the latest frame, the size of the desktop and who controlled it. It stays good for
+//! ten minutes, for the last eight observations, until the desktop changes size, or until control has moved.
+use super::control::{Actor, Controller, Input, Rejection};
+use super::drive::{CaptureRequest, Captured, Delivery};
+use super::frame::Frame;
+use super::*;
+use crate::{
+    artifacts,
+    pages::annotate,
+    tools::{select, ArtifactAnswer, ArtifactOp, ArtifactSource, Plane},
+};
+use reach_gateway::mcp::BindingReply;
+use serde_json::Map;
+use std::collections::VecDeque;
+
+/// How many observations a session remembers.
+const MAX_REVISIONS: usize = 8;
+/// How long an observation stays good.
+const REVISION_TTL_MS: u64 = 10 * 60 * 1000;
+/// The wheel units one scrolled pixel is worth (one notch is 120 units, a notch is about a hundred pixels).
+const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
+const MAX_WHEEL_STEP: i64 = 255;
+
+/// The tools that may name a desktop, and what each does is above. The tools that answer `ROUTE_UNAVAILABLE` are listed
+/// so that a desktop named in them is not looked up as a browser site.
+const ROUTED: [&str; 24] = [
+    "browser_capture",
+    "browser_observe",
+    "browser_snapshot",
+    "browser_act_point",
+    "browser_act_ref",
+    "browser_scroll",
+    "artifact_list",
+    "artifact_fetch",
+    "artifact_view",
+    "auth_status",
+    "authenticate",
+    "site_login",
+    "site_close",
+    "logout",
+    "site_request_control",
+    "browser_navigate",
+    "browser_ready",
+    "browser_inspect_ref",
+    "browser_dialog",
+    "browser_preview",
+    "browser_batch",
+    "file_put",
+    "site_update",
+    "site_remove",
+];
+
+struct Token {
+    id: String,
+    width: u32,
+    height: u32,
+    epoch: u64,
+    at: u64,
+}
+
+/// What the AI has seen of one desktop session.
+#[derive(Default)]
+pub(super) struct Observed {
+    surface: Option<String>,
+    latest: Option<(u32, u32)>,
+    tokens: VecDeque<Token>,
+}
+
+impl Observed {
+    fn record(&mut self, width: u32, height: u32) {
+        self.latest = Some((width, height));
+    }
+
+    fn surface(&mut self) -> String {
+        self.surface
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .clone()
+    }
+
+    /// A revision of what was seen last, under the controller's epoch.
+    fn issue(&mut self, epoch: u64, now: u64) -> Option<String> {
+        let (width, height) = self.latest?;
+        let id = uuid::Uuid::new_v4().to_string();
+        self.tokens.push_back(Token {
+            id: id.clone(),
+            width,
+            height,
+            epoch,
+            at: now,
+        });
+        while self.tokens.len() > MAX_REVISIONS {
+            self.tokens.pop_front();
+        }
+        Some(id)
+    }
+
+    /// Whether `revision` still describes the desktop: one this session issued, not too old, for the size the desktop
+    /// has now and the epoch it is in now.
+    fn check(
+        &mut self,
+        revision: &str,
+        now: u64,
+        size: (u32, u32),
+        epoch: u64,
+    ) -> Result<(), &'static str> {
+        let Some(position) = self.tokens.iter().position(|token| token.id == revision) else {
+            return Err("NOT_OBSERVED");
+        };
+        let token = &self.tokens[position];
+        if now.saturating_sub(token.at) > REVISION_TTL_MS
+            || (token.width, token.height) != size
+            || token.epoch != epoch
+        {
+            self.tokens.remove(position);
+            return Err("REVISION_CHANGED");
+        }
+        Ok(())
+    }
+}
+
+fn status(code: &str) -> BindingReply {
+    BindingReply::Status(json!({ "status": code }))
+}
+
+/// A code the desktop session may give, as the one the tool catalogue knows.
+fn public(code: &str) -> &'static str {
+    match code {
+        "NOT_READY" => "NOT_READY",
+        "BAD_FRAME" => "BAD_FRAME",
+        "BAD_CONTROL" => "BAD_CONTROL",
+        "CANCELLED" => "CANCELLED",
+        "CONNECT_TIMEOUT" => "CONNECT_TIMEOUT",
+        "DISCONNECTED_BY_SERVER" => "DISCONNECTED_BY_SERVER",
+        "RETRY_LATER" => "RETRY_LATER",
+        "SESSION_BUSY" => "SESSION_BUSY",
+        "ARTIFACT_LIMIT" => "ARTIFACT_LIMIT",
+        "AUTH_REQUIRED" => "AUTH_REQUIRED",
+        "SESSION_LIMIT" => "SESSION_LIMIT",
+        _ => "TARGET_UNAVAILABLE",
+    }
+}
+
+/// The artifacts of one desktop session, as the artifact tools read them.
+struct SessionArtifacts<'a> {
+    manager: &'a Arc<Manager>,
+    row: &'a Arc<Row>,
+}
+
+impl ArtifactSource for SessionArtifacts<'_> {
+    fn artifact_op<'a>(
+        &'a self,
+        member: &'a str,
+        _site: &'a str,
+        operation: ArtifactOp,
+    ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
+        Box::pin(async move { self.manager.artifact(member, self.row, operation) })
+    }
+}
+
+impl Manager {
+    fn entry(&self, member: &str, row: &Arc<Row>) -> Option<Arc<Entry>> {
+        if !self.targets.allows(member, row) {
+            return None;
+        }
+        self.lock()
+            .sessions
+            .get(&(member.to_owned(), row.id.clone()))
+            .cloned()
+    }
+
+    /// One operation on the frames the session kept; `None` while it kept none.
+    pub(crate) fn artifact(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        operation: ArtifactOp,
+    ) -> Option<ArtifactAnswer> {
+        let entry = self.entry(member, row)?;
+        let mut guard = entry.store.lock().unwrap();
+        let store = guard.as_mut()?;
+        match operation {
+            ArtifactOp::List => Some(ArtifactAnswer::Reply(store.list())),
+            ArtifactOp::Read { id, options } => {
+                Some(ArtifactAnswer::Read(store.read(&id, &options)))
+            }
+            ArtifactOp::Acknowledge {
+                ticket,
+                start,
+                length,
+            } => {
+                store.acknowledge(&ticket, start, length);
+                Some(ArtifactAnswer::Done)
+            }
+            // Files go into a desktop only with the file transfer of the native viewer.
+            _ => None,
+        }
+    }
+
+    /// Remembers a frame the AI is about to be told of, and hands out a revision for it.
+    fn observed(&self, member: &str, row: &Arc<Row>, frame: Option<&Frame>) -> Option<String> {
+        let entry = self.entry(member, row)?;
+        let now = (self.clock)();
+        let epoch = entry.session().gate.controller()?.epoch;
+        let known = {
+            let session = entry.session();
+            session.gate.is_ready().then(|| session.gate.size())
+        };
+        let mut observed = entry.observed.lock().unwrap();
+        if let Some(frame) = frame {
+            observed.record(frame.width, frame.height);
+        } else if let (None, Some((width, height))) = (observed.latest, known) {
+            observed.record(width, height);
+        }
+        observed.issue(epoch, now)
+    }
+
+    fn surface(&self, member: &str, row: &Arc<Row>) -> Option<String> {
+        Some(self.entry(member, row)?.observed.lock().unwrap().surface())
+    }
+
+    /// Whether `revision` is still what the desktop looks like to the AI.
+    fn revision_holds(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        revision: &str,
+    ) -> Result<(), &'static str> {
+        let Some(entry) = self.entry(member, row) else {
+            return Err("NOT_READY");
+        };
+        let now = (self.clock)();
+        let (size, epoch) = {
+            let session = entry.session();
+            let epoch = session.gate.controller().ok_or("NOT_READY")?.epoch;
+            (session.gate.size(), epoch)
+        };
+        let result = entry
+            .observed
+            .lock()
+            .unwrap()
+            .check(revision, now, size, epoch);
+        result
+    }
+
+    fn size(&self, member: &str, row: &Arc<Row>) -> Option<(u32, u32)> {
+        let entry = self.entry(member, row)?;
+        let session = entry.session();
+        session.gate.is_ready().then(|| session.gate.size())
+    }
+}
+
+fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<(), &'static str> {
+    match outcome {
+        Delivery::Delivered => Ok(()),
+        Delivery::Unknown => Err("OUTCOME_UNKNOWN"),
+        Delivery::Rejected(Rejection::NotReady) => Err("NOT_READY"),
+        Delivery::Rejected(Rejection::NotController) => match controller_now {
+            Some(controller) if controller.owner == Actor::Human => Err("HUMAN_CONTROL"),
+            _ => Err("CONTROL_UNAVAILABLE"),
+        },
+        Delivery::Rejected(Rejection::OutOfBounds | Rejection::Unsupported) => Err("INVALID_INPUT"),
+    }
+}
+
+fn pointer(action: &str, x: u64, y: u64, button: Option<&str>) -> Option<Input> {
+    let mut input = json!({"type": "input_pointer", "action": action, "x": x, "y": y});
+    if let Some(button) = button {
+        input["button"] = json!(button);
+    }
+    Input::from_json(&input)
+}
+
+fn coordinate(value: Option<&Value>) -> Option<u64> {
+    value?.as_u64()
+}
+
+/// The keys of `map` are all among `allowed`.
+fn only(map: &Map<String, Value>, allowed: &[&str]) -> bool {
+    map.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+impl Desktop {
+    /// Serves a tool for the member's desktop it names, or `None` when it names none (the tool is then the browser's).
+    pub(crate) async fn route(
+        &self,
+        member: &str,
+        name: &str,
+        arguments: &Value,
+        plane: Option<&dyn Plane>,
+    ) -> Option<BindingReply> {
+        if !ROUTED.contains(&name) {
+            return None;
+        }
+        let map = arguments.as_object()?;
+        let selector = map.get("site_id")?.as_str()?;
+        let row = self.targets.resolve(member, selector)?;
+        // A name that is a desktop and also a browser site would send an input to the wrong one.
+        if let Some(plane) = plane {
+            if plane
+                .sites(member)
+                .is_ok_and(|sites| select(&sites, Some(selector)).is_ok())
+            {
+                return Some(status("AMBIGUOUS_SITE"));
+            }
+        }
+        let rest: Map<String, Value> = map
+            .iter()
+            .filter(|(key, _)| key.as_str() != "site_id")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        Some(match name {
+            "browser_capture" => self.capture_tool(member, &row, &rest).await,
+            "browser_observe" | "browser_snapshot" => {
+                self.observe_tool(member, &row, name, &rest).await
+            }
+            "browser_act_point" => self.point_tool(member, &row, &rest).await,
+            "browser_act_ref" => self.ref_tool(member, &row, &rest).await,
+            "browser_scroll" => self.scroll_tool(member, &row, &rest).await,
+            "artifact_list" | "artifact_fetch" | "artifact_view" => {
+                let source = SessionArtifacts {
+                    manager: &self.manager,
+                    row: &row,
+                };
+                artifacts::serve(&source, member, Some(row.id.clone()), name, rest).await
+            }
+            "auth_status" => self.status_tool(member, &row, &rest),
+            "authenticate" | "site_login" => self.login_tool(member, &row, &rest).await,
+            "site_close" | "logout" => {
+                if !rest.is_empty() {
+                    return Some(status("INVALID_INPUT"));
+                }
+                self.login.clear(member, Some(&row.id));
+                let result = self.manager.close(member, &row).await;
+                BindingReply::Status(json!({"status": result, "site_id": row.id}))
+            }
+            "site_request_control" => status("VIEWER_UNAVAILABLE"),
+            _ => status("ROUTE_UNAVAILABLE"),
+        })
+    }
+
+    /// The controller of an active desktop, or the status that says why there is none.
+    fn active(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
+        match self.manager.state(member, row).0 {
+            "active" => self
+                .manager
+                .controller(member, row)
+                .ok_or_else(|| status("NOT_READY")),
+            "connecting" | "authenticating" => Err(status("NOT_READY")),
+            _ => Err(status("AUTH_REQUIRED")),
+        }
+    }
+
+    /// The controller of an active desktop when it is the AI's turn to act.
+    fn ai_turn(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
+        let controller = self.active(member, row)?;
+        if controller.owner == Actor::Human {
+            return Err(status("HUMAN_CONTROL"));
+        }
+        Ok(controller)
+    }
+
+    fn status_tool(&self, member: &str, row: &Arc<Row>, rest: &Map<String, Value>) -> BindingReply {
+        if !rest.is_empty() {
+            return status("INVALID_INPUT");
+        }
+        match self.active(member, row) {
+            Ok(controller) => BindingReply::Status(json!({
+                "status": "OK", "site_id": row.id, "kind": "desktop", "auth_state": "ready",
+                "control": controller.owner.name(),
+            })),
+            Err(refused) => refused,
+        }
+    }
+
+    async fn login_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        if !only(rest, &["signed_out", "force"]) || rest.values().any(|value| !value.is_boolean()) {
+            return status("INVALID_INPUT");
+        }
+        let again = rest.values().any(|value| value == &Value::Bool(true));
+        if again {
+            self.login.clear(member, Some(&row.id));
+            self.manager.close(member, row).await;
+        }
+        let answer = self
+            .tool(member, "desktop_login", &json!({"target": row.id}))
+            .await;
+        if answer["status"] == "ACTIVE" {
+            return BindingReply::Status(json!({
+                "status": "OK", "site_id": row.id, "kind": "desktop", "auth_state": "ready",
+            }));
+        }
+        let mut answer = answer;
+        answer["site_id"] = json!(row.id);
+        BindingReply::Status(answer)
+    }
+
+    /// Takes a frame, keeps it as an artifact and says what the AI saw.
+    async fn frame(&self, member: &str, row: &Arc<Row>) -> Result<(Value, String), BindingReply> {
+        match self
+            .manager
+            .capture(member, row, CaptureRequest::default())
+            .await
+        {
+            Captured::Stored {
+                frame,
+                stored,
+                delivery,
+            } => {
+                if stored.status != "OK" {
+                    return Err(status(public(stored.status)));
+                }
+                let Some(revision) = self.manager.observed(member, row, Some(&*frame)) else {
+                    return Err(status("NOT_READY"));
+                };
+                let mut data = stored.data.unwrap_or(Value::Null);
+                if let Some(fields) = data.as_object_mut() {
+                    fields.insert("kind".into(), json!("desktop"));
+                    fields.insert("delivery".into(), json!(delivery));
+                    fields.insert("desktop_width".into(), json!(frame.width));
+                    fields.insert("desktop_height".into(), json!(frame.height));
+                }
+                Ok((data, revision))
+            }
+            Captured::NotModified => Err(status("BAD_FRAME")),
+            Captured::Failed(code) => Err(status(public(code))),
+        }
+    }
+
+    async fn capture_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        if !only(rest, &["kind", "resolution"]) || rest.get("kind") != Some(&json!("viewport")) {
+            return status("INVALID_INPUT");
+        }
+        let size = match rest.get("resolution").map(Value::as_str) {
+            None => None,
+            Some(Some("fhd")) => Some((1920, 1080)),
+            Some(Some("qhd")) => Some((2560, 1440)),
+            Some(Some("uhd")) => Some((3840, 2160)),
+            Some(_) => return status("INVALID_INPUT"),
+        };
+        let controller = match self.active(member, row) {
+            Ok(controller) => controller,
+            Err(refused) => return refused,
+        };
+        if let Some((width, height)) = size {
+            // The desktop's size is the AI's to change, not while the person drives it.
+            if controller.owner == Actor::Human {
+                return status("HUMAN_CONTROL");
+            }
+            if let Err(code) = self.manager.resize(member, row, width, height).await {
+                return status(public(code));
+            }
+        }
+        match self.frame(member, row).await {
+            Ok((data, revision)) => BindingReply::Status(annotate(
+                json!({"status": "OK", "revision": revision,
+                       "control": controller.owner.name(), "data": data}),
+                &row.id,
+                None,
+            )),
+            Err(refused) => refused,
+        }
+    }
+
+    async fn observe_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        name: &str,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        let valid = if name == "browser_snapshot" {
+            rest.is_empty()
+        } else {
+            only(rest, &["view"])
+                && matches!(
+                    rest.get("view").and_then(Value::as_str),
+                    Some("compact" | "interactive" | "overview")
+                )
+        };
+        if !valid {
+            return status("INVALID_INPUT");
+        }
+        let controller = match self.active(member, row) {
+            Ok(controller) => controller,
+            Err(refused) => return refused,
+        };
+        // The first look at a desktop is a frame: nothing can be done on a desktop whose size is not known.
+        if self.manager.size(member, row).is_none() {
+            if let Err(refused) = self.frame(member, row).await {
+                return refused;
+            }
+        }
+        let Some(revision) = self.manager.observed(member, row, None) else {
+            return status("NOT_READY");
+        };
+        let (Some((width, height)), Some(surface)) = (
+            self.manager.size(member, row),
+            self.manager.surface(member, row),
+        ) else {
+            return status("NOT_READY");
+        };
+        BindingReply::Status(json!({
+            "status": "OK", "site_id": row.id, "kind": "desktop", "revision": revision,
+            "control": controller.owner.name(), "width": width, "height": height,
+            "alias": row.alias,
+            "controls": [{
+                "ref": surface, "role": "desktop", "name": row.alias,
+                "actions": ["click", "dblclick", "contextclick", "hover", "drag", "type", "press", "scroll"],
+            }],
+            "next": "browser_capture",
+        }))
+    }
+
+    /// Sends the inputs one after another, and stops at the first one the desktop did not take.
+    async fn send(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        controller: Controller,
+        inputs: Vec<Input>,
+    ) -> BindingReply {
+        let mut held = false;
+        let mut last_up = None;
+        for input in inputs {
+            if let Input::Pointer {
+                action,
+                x,
+                y,
+                button,
+                ..
+            } = &input
+            {
+                match *action {
+                    "down" => {
+                        held = true;
+                        last_up = button.map(|button| (button, *x, *y));
+                    }
+                    "up" => held = false,
+                    _ => (),
+                }
+            }
+            let outcome = self
+                .manager
+                .input(member, row, Actor::Ai, controller.epoch, input)
+                .await;
+            if let Err(code) = delivered(outcome, self.manager.controller(member, row)) {
+                if held {
+                    // A button that went down must not stay down.
+                    if let Some((button, x, y)) = last_up {
+                        if let Some(release) = pointer("up", x, y, Some(button)) {
+                            self.manager
+                                .input(member, row, Actor::Ai, controller.epoch, release)
+                                .await;
+                        }
+                    }
+                }
+                return status(code);
+            }
+        }
+        BindingReply::Status(json!({
+            "status": "OK", "site_id": row.id, "kind": "desktop", "outcome": "DELIVERED",
+        }))
+    }
+
+    async fn point_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        let (Some(revision), Some(x), Some(y), Some(kind)) = (
+            rest.get("revision").and_then(Value::as_str),
+            coordinate(rest.get("x")),
+            coordinate(rest.get("y")),
+            rest.get("kind").and_then(Value::as_str),
+        ) else {
+            return status("INVALID_INPUT");
+        };
+        let target = match (kind, rest.get("to")) {
+            ("drag", Some(to)) => to
+                .as_object()
+                .filter(|to| to.len() == 2)
+                .and_then(|to| Some((coordinate(to.get("x"))?, coordinate(to.get("y"))?))),
+            ("drag", None) => None,
+            (_, None) => Some((0, 0)),
+            (_, Some(_)) => None,
+        };
+        let Some((to_x, to_y)) = target else {
+            return status("INVALID_INPUT");
+        };
+        if !only(rest, &["revision", "x", "y", "kind", "to"]) {
+            return status("INVALID_INPUT");
+        }
+        let inputs = match kind {
+            "hover" => vec![pointer("move", x, y, None)],
+            "click" => vec![pointer("click", x, y, Some("left"))],
+            "dblclick" => vec![pointer("double_click", x, y, Some("left"))],
+            "contextclick" => vec![pointer("click", x, y, Some("right"))],
+            "drag" => vec![
+                pointer("move", x, y, None),
+                pointer("down", x, y, Some("left")),
+                pointer("move", to_x, to_y, None),
+                pointer("up", to_x, to_y, Some("left")),
+            ],
+            _ => return status("INVALID_INPUT"),
+        };
+        let Some(inputs) = inputs.into_iter().collect::<Option<Vec<_>>>() else {
+            return status("INVALID_INPUT");
+        };
+        let controller = match self.ai_turn(member, row) {
+            Ok(controller) => controller,
+            Err(refused) => return refused,
+        };
+        if let Err(code) = self.manager.revision_holds(member, row, revision) {
+            return status(code);
+        }
+        self.send(member, row, controller, inputs).await
+    }
+
+    async fn ref_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        if !only(
+            rest,
+            &["revision", "ref", "kind", "text", "key", "modifiers"],
+        ) {
+            return status("INVALID_INPUT");
+        }
+        let (Some(revision), Some(surface), Some(kind)) = (
+            rest.get("revision").and_then(Value::as_str),
+            rest.get("ref").and_then(Value::as_str),
+            rest.get("kind").and_then(Value::as_str),
+        ) else {
+            return status("INVALID_INPUT");
+        };
+        let input = match kind {
+            "type" if !rest.contains_key("key") && !rest.contains_key("modifiers") => rest
+                .get("text")
+                .and_then(|text| Input::from_json(&json!({"type": "input_text", "text": text}))),
+            "press" if !rest.contains_key("text") => {
+                let mut modifiers: Vec<String> = match rest.get("modifiers") {
+                    None => Vec::new(),
+                    Some(Value::Array(items)) => {
+                        let names: Option<Vec<String>> = items
+                            .iter()
+                            .map(|item| item.as_str().map(str::to_owned))
+                            .collect();
+                        match names {
+                            Some(names) => names,
+                            None => return status("INVALID_INPUT"),
+                        }
+                    }
+                    Some(_) => return status("INVALID_INPUT"),
+                };
+                modifiers.sort();
+                rest.get("key").and_then(|key| {
+                    Input::from_json(&json!({"type": "input_key", "action": "press",
+                                             "key": key, "modifiers": modifiers}))
+                })
+            }
+            _ => None,
+        };
+        let Some(input) = input else {
+            return status("INVALID_INPUT");
+        };
+        let controller = match self.ai_turn(member, row) {
+            Ok(controller) => controller,
+            Err(refused) => return refused,
+        };
+        if let Err(code) = self.manager.revision_holds(member, row, revision) {
+            return status(code);
+        }
+        if self.manager.surface(member, row).as_deref() != Some(surface) {
+            return status("STALE_REFERENCE");
+        }
+        self.send(member, row, controller, vec![input]).await
+    }
+
+    async fn scroll_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        let pixels = rest
+            .get("pixels")
+            .and_then(Value::as_i64)
+            .filter(|pixels| *pixels != 0 && (-2000..=2000).contains(pixels));
+        let (true, Some(pixels)) = (only(rest, &["pixels"]), pixels) else {
+            return status("INVALID_INPUT");
+        };
+        let controller = match self.ai_turn(member, row) {
+            Ok(controller) => controller,
+            Err(refused) => return refused,
+        };
+        let Some((width, height)) = self.manager.size(member, row) else {
+            return status("NOT_OBSERVED");
+        };
+        // Scrolling down turns the wheel towards the user, which is the negative direction.
+        let mut remaining = -pixels * WHEEL_UNITS_PER_100_PIXELS / 100;
+        let mut inputs = Vec::new();
+        while remaining != 0 {
+            let step = remaining.clamp(-MAX_WHEEL_STEP, MAX_WHEEL_STEP);
+            let input = Input::from_json(&json!({
+                "type": "input_pointer", "action": "wheel",
+                "x": u64::from(width / 2), "y": u64::from(height / 2), "delta": step,
+            }));
+            let Some(input) = input else {
+                return status("INVALID_INPUT");
+            };
+            inputs.push(input);
+            remaining -= step;
+        }
+        if inputs.is_empty() {
+            return status("INVALID_INPUT");
+        }
+        self.send(member, row, controller, inputs).await
+    }
+}

@@ -8,7 +8,8 @@
 use crate::{
     pages::{annotate, ready_site},
     tools::{
-        alias_length, invalid, select, status, ArtifactAnswer, ArtifactOp, Plane, ALIAS_LIMIT,
+        alias_length, invalid, select, status, ArtifactAnswer, ArtifactOp, ArtifactSource, Plane,
+        ALIAS_LIMIT,
     },
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -109,8 +110,8 @@ struct Request {
 
 /// Reads one artifact (or one chunk of it) from the member's store and checks what came back against what the store says
 /// about it. `Err` is the tool's own answer.
-async fn read(
-    plane: &dyn Plane,
+async fn read<S: ArtifactSource + ?Sized>(
+    source: &S,
     member: &str,
     site: &str,
     id: &str,
@@ -131,8 +132,8 @@ async fn read(
         limit: Some(read_size),
         defer_delivery: true,
     };
-    let outcome = match plane
-        .artifact(
+    let outcome = match source
+        .artifact_op(
             member,
             site,
             ArtifactOp::Read {
@@ -238,8 +239,8 @@ async fn read(
     });
     let delivered = body.len() as i64;
     if let Some(ticket) = ticket.filter(|_| !request.preview || !descriptor.spooled) {
-        plane
-            .artifact(
+        source
+            .artifact_op(
                 member,
                 site,
                 ArtifactOp::Acknowledge {
@@ -439,12 +440,26 @@ pub(crate) async fn artifact_tool(
         Ok(site) => site,
         Err(refusal) => return reply(refusal),
     };
+    Some(serve(plane, member, site, name, input).await)
+}
+
+/// The artifact tools over one artifact source (a browser lease, or a desktop session): `site` is the source's own name for
+/// the place the artifacts are in, `None` when nothing is open there. `input` is the tool's arguments without `site_id`.
+pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
+    source: &S,
+    member: &str,
+    site: Option<String>,
+    name: &str,
+    input: Map<String, Value>,
+) -> BindingReply {
+    let reply = BindingReply::Status;
+    let list = name == "artifact_list";
     if list {
         if !input.is_empty() {
             return reply(invalid());
         }
         let answer = match &site {
-            Some(site) => plane.artifact(member, site, ArtifactOp::List).await,
+            Some(site) => source.artifact_op(member, site, ArtifactOp::List).await,
             None => None,
         };
         return reply(match (site, answer) {
@@ -491,30 +506,30 @@ pub(crate) async fn artifact_tool(
         offset,
         limit,
     };
-    let read = match read(plane, member, &site, id, &request).await {
+    let read = match read(source, member, &site, id, &request).await {
         Ok(read) => read,
         Err(answer) => return reply(answer),
     };
     if view {
         let mut facts = read.summary.clone();
         facts.insert("status".into(), json!("OK"));
-        return Some(BindingReply::Result(json!({
+        return BindingReply::Result(json!({
             "isError": false,
             "content": [
                 {"type": "image", "data": read.resource["blob"], "mimeType": read.resource["mimeType"]},
                 {"type": "text", "text": Value::Object(facts).to_string()},
             ],
-        })));
+        }));
     }
     let info = delivery(id, &read, limit.unwrap_or(FILE_CHUNK));
-    Some(BindingReply::Result(json!({
+    BindingReply::Result(json!({
         "isError": false,
         "content": [
             {"type": "resource", "resource": read.resource},
             {"type": "text", "text": info.to_string()},
         ],
         "structuredContent": info,
-    })))
+    }))
 }
 
 #[cfg(test)]

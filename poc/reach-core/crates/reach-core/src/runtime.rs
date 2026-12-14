@@ -191,6 +191,20 @@ impl BindingRuntime for CoreRuntime {
                     );
                 }
             }
+            // A tool that names one of the member's desktops drives that desktop; no other tool is a desktop's.
+            if let Some(desktop) = &self.desktop {
+                if let Some(reply) = desktop
+                    .route(
+                        &call.identity.member,
+                        call.name,
+                        &call.arguments,
+                        self.plane.as_deref(),
+                    )
+                    .await
+                {
+                    return reply;
+                }
+            }
             // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
             // them, and until then they are served by nothing and act on nothing.
             let Some(plane) = &self.plane else {
@@ -492,6 +506,62 @@ mod tests {
         // A member who is no longer on the roster gets nothing.
         assert_eq!(
             call("mallory", "desktop_list", json!({})).await,
+            json!({"status": "AUTH_REQUIRED"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_browser_tool_that_names_a_members_desktop_drives_it_and_no_other_tool_does() {
+        let runtime = with_desktops();
+        let call = |member: &'static str, name: &'static str, arguments: Value| {
+            let runtime = &runtime;
+            async move {
+                let who = identity(member);
+                let reply = runtime
+                    .tool(ToolCall {
+                        identity: &who,
+                        session: "session",
+                        name,
+                        arguments,
+                        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+                        cancellation: CancellationToken::new(),
+                    })
+                    .await;
+                match reply {
+                    BindingReply::Status(value) | BindingReply::Result(value) => value,
+                }
+            }
+        };
+        // The desktop is named, so the desktop answers: it is not signed in.
+        assert_eq!(
+            call(
+                "alice",
+                "browser_capture",
+                json!({"site_id": "Jump", "kind": "viewport"})
+            )
+            .await,
+            json!({"status": "AUTH_REQUIRED"})
+        );
+        // Without a name, with another name, or for another member's desktop it is the browser's tool.
+        for (member, arguments) in [
+            ("alice", json!({"kind": "viewport"})),
+            ("alice", json!({"site_id": "Docs", "kind": "viewport"})),
+            ("bob", json!({"site_id": "Jump", "kind": "viewport"})),
+        ] {
+            assert_eq!(
+                call(member, "browser_capture", arguments).await,
+                json!({"status": "ROUTE_UNAVAILABLE"}),
+                "{member}"
+            );
+        }
+        // A member who is no longer on the roster is refused before any tool is looked at.
+        assert_eq!(
+            call(
+                "mallory",
+                "browser_capture",
+                json!({"site_id": "Jump", "kind": "viewport"})
+            )
+            .await,
             json!({"status": "AUTH_REQUIRED"})
         );
     }

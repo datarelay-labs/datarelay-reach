@@ -88,6 +88,28 @@ pub(crate) trait Plane: Send + Sync {
     ) -> BoxFuture<'a, Option<ArtifactAnswer>>;
 }
 
+/// Where the artifact tools read from: the artifact store of one place (a member's open browser, or a desktop session).
+pub(crate) trait ArtifactSource: Send + Sync {
+    /// One operation on the store of `site`; `None` when nothing is open there.
+    fn artifact_op<'a>(
+        &'a self,
+        member: &'a str,
+        site: &'a str,
+        operation: ArtifactOp,
+    ) -> BoxFuture<'a, Option<ArtifactAnswer>>;
+}
+
+impl<T: Plane + ?Sized> ArtifactSource for T {
+    fn artifact_op<'a>(
+        &'a self,
+        member: &'a str,
+        site: &'a str,
+        operation: ArtifactOp,
+    ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
+        Plane::artifact(self, member, site, operation)
+    }
+}
+
 /// What a connector can ask of the member's artifact store.
 pub(crate) enum ArtifactOp {
     List,

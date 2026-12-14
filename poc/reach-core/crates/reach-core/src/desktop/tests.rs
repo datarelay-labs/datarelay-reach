@@ -2126,3 +2126,835 @@ fn the_real_worker_starts_answers_hello_refuses_a_swapped_binary_and_retires_cle
     assert!(live.retire(true), "the worker must be confirmed gone");
     assert!(!dir.exists(), "its directory must be removed");
 }
+
+// ---- the public tools on a desktop -------------------------------------------------------------------
+
+use crate::tools::Plane;
+use reach_gateway::mcp::BindingReply;
+
+/// What a tool says when it names the desktop; `None` when the tool is not a desktop's.
+async fn routed(h: &Harness, member: &str, name: &str, arguments: Value) -> Option<Value> {
+    h.desktop
+        .route(member, name, &arguments, None)
+        .await
+        .map(|reply| match reply {
+            BindingReply::Status(body) | BindingReply::Result(body) => body,
+        })
+}
+
+async fn drive(h: &Harness, name: &str, arguments: Value) -> Value {
+    routed(h, "rick", name, arguments)
+        .await
+        .expect("a desktop's tool")
+}
+
+/// An active desktop that the AI has looked at once: the alias to name it by and the revision it saw.
+async fn observed_desktop(h: &Harness) -> (Arc<Row>, String, String) {
+    let row = active(h, "Jump").await;
+    let seen = drive(
+        h,
+        "browser_observe",
+        json!({"site_id": "Jump", "view": "compact"}),
+    )
+    .await;
+    assert_eq!(seen["status"], "OK", "{seen}");
+    let revision = seen["revision"].as_str().unwrap().to_owned();
+    let surface = seen["controls"][0]["ref"].as_str().unwrap().to_owned();
+    (row, revision, surface)
+}
+
+fn controller_of(owner: &str, epoch: u64) -> Value {
+    json!({"owner": owner, "epoch": epoch})
+}
+
+#[tokio::test]
+async fn a_tool_names_a_desktop_only_by_an_explicit_site_id_of_the_members_own() {
+    let h = harness(4, 2);
+    let shut = json!({"site_id": "Jump", "kind": "viewport"});
+    assert!(
+        routed(&h, "rick", "browser_capture", json!({"kind": "viewport"}))
+            .await
+            .is_none()
+    );
+    assert!(routed(
+        &h,
+        "rick",
+        "browser_capture",
+        json!({"site_id": "Docs", "kind": "viewport"})
+    )
+    .await
+    .is_none());
+    assert!(routed(&h, "rick", "browser_capture", json!([1]))
+        .await
+        .is_none());
+    assert!(routed(&h, "rick", "browser_capture", json!({"site_id": 5}))
+        .await
+        .is_none());
+    // Not a tool a desktop has, and not another member's desktop.
+    assert!(routed(&h, "rick", "site_list", json!({"site_id": "Jump"}))
+        .await
+        .is_none());
+    assert!(routed(&h, "tester2", "browser_capture", shut.clone())
+        .await
+        .is_none());
+    assert!(routed(&h, "rick", "browser_capture", shut).await.is_some());
+    // The ID names it as well as the alias does.
+    let id = h.row("rick", "Jump").id.clone();
+    assert_eq!(
+        drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": id, "kind": "viewport"})
+        )
+        .await["status"],
+        "AUTH_REQUIRED"
+    );
+}
+
+#[tokio::test]
+async fn a_name_that_is_a_desktop_and_a_browser_site_is_ambiguous_and_reaches_neither() {
+    use crate::tools::tests::{site, Fake};
+    use reach_gateway::sites::Kind;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let probe = h.fake.probe(0);
+    let browser = Fake::new(vec![site(
+        "Jump",
+        "https://jump.example",
+        Kind::Generic,
+        None,
+    )]);
+    let plane: &dyn Plane = &browser;
+    let reply = h
+        .desktop
+        .route(
+            "rick",
+            "browser_scroll",
+            &json!({"site_id": "jump", "pixels": 100}),
+            Some(plane),
+        )
+        .await
+        .expect("answered");
+    let BindingReply::Status(body) = reply else {
+        panic!("a status");
+    };
+    assert_eq!(body, json!({"status": "AMBIGUOUS_SITE"}));
+    assert!(requests_of(&probe, "input_pointer").is_empty());
+    // A browser that has no such site leaves the desktop alone.
+    let other = Fake::new(vec![site(
+        "Docs",
+        "https://docs.example",
+        Kind::Generic,
+        None,
+    )]);
+    let plane: &dyn Plane = &other;
+    let reply = h
+        .desktop
+        .route(
+            "rick",
+            "browser_scroll",
+            &json!({"site_id": "jump", "pixels": 100}),
+            Some(plane),
+        )
+        .await
+        .expect("answered");
+    let BindingReply::Status(body) = reply else {
+        panic!("a status");
+    };
+    assert_eq!(body["status"], "OK");
+}
+
+#[tokio::test]
+async fn a_desktop_that_is_not_signed_in_asks_for_sign_in_and_nothing_reaches_a_worker() {
+    let h = harness(4, 2);
+    let revision = uuid::Uuid::new_v4().to_string();
+    for (name, arguments) in [
+        (
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        ),
+        (
+            "browser_observe",
+            json!({"site_id": "Jump", "view": "compact"}),
+        ),
+        ("browser_snapshot", json!({"site_id": "Jump"})),
+        ("browser_scroll", json!({"site_id": "Jump", "pixels": 10})),
+        ("auth_status", json!({"site_id": "Jump"})),
+        (
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click"}),
+        ),
+    ] {
+        assert_eq!(
+            drive(&h, name, arguments).await["status"],
+            "AUTH_REQUIRED",
+            "{name}"
+        );
+    }
+    // A sign-in is asked for with the tools the browser has, and it is the Native Login link.
+    let login = drive(&h, "authenticate", json!({"site_id": "Jump"})).await;
+    assert_eq!(login["status"], "AUTH_REQUIRED");
+    assert!(login["login_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://reach.example/native-login/desktop/"));
+    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+}
+
+#[tokio::test]
+async fn the_ai_observes_a_desktop_and_points_at_it_under_the_controllers_epoch() {
+    let h = harness(4, 2);
+    let (row, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    // The first look at a desktop is a frame.
+    assert_eq!(requests_of(&probe, "capture").len(), 1);
+    let seen = drive(
+        &h,
+        "browser_observe",
+        json!({"site_id": "Jump", "view": "interactive"}),
+    )
+    .await;
+    assert_eq!(seen["width"], 1920);
+    assert_eq!(seen["height"], 1080);
+    assert_eq!(seen["control"], "ai");
+    assert_eq!(seen["controls"][0]["role"], "desktop");
+    assert_eq!(
+        requests_of(&probe, "capture").len(),
+        1,
+        "a known size needs no new frame"
+    );
+    let who = controller_of("ai", 0);
+    for (kind, action, button) in [
+        ("click", "click", Some("left")),
+        ("dblclick", "double_click", Some("left")),
+        ("contextclick", "click", Some("right")),
+        ("hover", "move", None),
+    ] {
+        let sent = requests_of(&probe, "input_pointer").len();
+        let done = drive(
+            &h,
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 100, "y": 200, "kind": kind}),
+        )
+        .await;
+        assert_eq!(done["status"], "OK", "{kind}: {done}");
+        assert_eq!(done["outcome"], "DELIVERED");
+        let requests = requests_of(&probe, "input_pointer");
+        let mut expected = json!({"action": action, "x": 100, "y": 200, "controller": who});
+        if let Some(button) = button {
+            expected["button"] = json!(button);
+        }
+        assert_eq!(requests[sent..], [expected], "{kind}");
+    }
+    let sent = requests_of(&probe, "input_pointer").len();
+    let done = drive(
+        &h,
+        "browser_act_point",
+        json!({"site_id": "Jump", "revision": revision, "x": 10, "y": 20, "kind": "drag",
+               "to": {"x": 300, "y": 400}}),
+    )
+    .await;
+    assert_eq!(done["status"], "OK", "{done}");
+    let drag: Vec<(Value, Value)> = requests_of(&probe, "input_pointer")[sent..]
+        .iter()
+        .map(|args| (args["action"].clone(), json!([args["x"], args["y"]])))
+        .collect();
+    assert_eq!(
+        drag,
+        [
+            (json!("move"), json!([10, 20])),
+            (json!("down"), json!([10, 20])),
+            (json!("move"), json!([300, 400])),
+            (json!("up"), json!([300, 400])),
+        ]
+    );
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    let _ = row;
+}
+
+#[tokio::test]
+async fn a_revision_the_session_did_not_issue_and_a_point_outside_the_desktop_never_reach_the_worker(
+) {
+    let h = harness(4, 2);
+    let (_, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let point = |revision: &str, x: Value, y: Value, kind: &str| json!({"site_id": "Jump", "revision": revision, "x": x, "y": y, "kind": kind});
+    let strange = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            point(&strange, json!(5), json!(5), "click")
+        )
+        .await["status"],
+        "NOT_OBSERVED"
+    );
+    for (x, y) in [(json!(1920), json!(0)), (json!(0), json!(1080))] {
+        assert_eq!(
+            drive(&h, "browser_act_point", point(&revision, x, y, "click")).await["status"],
+            "INVALID_INPUT"
+        );
+    }
+    for (x, y) in [
+        (json!(-1), json!(0)),
+        (json!(1.5), json!(0)),
+        (json!("1"), json!(0)),
+    ] {
+        assert_eq!(
+            drive(&h, "browser_act_point", point(&revision, x, y, "click")).await["status"],
+            "INVALID_INPUT"
+        );
+    }
+    // A drag needs where to, the others do not take it, and nothing else is a field.
+    let mut bad = point(&revision, json!(1), json!(1), "drag");
+    assert_eq!(
+        drive(&h, "browser_act_point", bad.clone()).await["status"],
+        "INVALID_INPUT"
+    );
+    bad = point(&revision, json!(1), json!(1), "click");
+    bad["to"] = json!({"x": 1, "y": 1});
+    assert_eq!(
+        drive(&h, "browser_act_point", bad).await["status"],
+        "INVALID_INPUT"
+    );
+    let mut bad = point(&revision, json!(1), json!(1), "click");
+    bad["expect"] = json!({"witnesses": [{"role": "button", "name": "OK"}]});
+    assert_eq!(
+        drive(&h, "browser_act_point", bad).await["status"],
+        "INVALID_INPUT"
+    );
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            point(&revision, json!(1), json!(1), "teleport")
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
+    assert!(requests_of(&probe, "input_pointer").is_empty());
+    // An observation does not outlive ten minutes.
+    advance(10 * 60 * 1000 + 1);
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            point(&revision, json!(5), json!(5), "click")
+        )
+        .await["status"],
+        "REVISION_CHANGED"
+    );
+    assert!(requests_of(&probe, "input_pointer").is_empty());
+}
+
+#[tokio::test]
+async fn text_and_keys_go_to_the_surface_the_ai_observed() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let act = |extra: Value| {
+        let mut body = json!({"site_id": "Jump", "revision": revision, "ref": surface});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_ref",
+            act(json!({"kind": "type", "text": "dir c:\\"}))
+        )
+        .await["status"],
+        "OK"
+    );
+    assert_eq!(
+        requests_of(&probe, "input_text"),
+        [json!({"text": "dir c:\\", "controller": controller_of("ai", 0)})]
+    );
+    // Modifiers are put in the one order the worker accepts.
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_ref",
+            act(json!({"kind": "press", "key": "KeyA", "modifiers": ["Shift", "Control"]}))
+        )
+        .await["status"],
+        "OK"
+    );
+    assert_eq!(
+        requests_of(&probe, "input_key"),
+        [
+            json!({"action": "press", "key": "KeyA", "modifiers": ["Control", "Shift"],
+                "controller": controller_of("ai", 0)})
+        ]
+    );
+    let sent = probe.operations().len();
+    for bad in [
+        act(json!({"kind": "click"})),
+        act(json!({"kind": "type"})),
+        act(json!({"kind": "type", "text": "a", "key": "KeyA"})),
+        act(json!({"kind": "press", "key": "Hyper"})),
+        act(json!({"kind": "press", "key": "KeyA", "modifiers": ["Shift", "Shift"]})),
+        act(json!({"kind": "press", "key": "KeyA", "modifiers": [1]})),
+        act(json!({"kind": "press", "key": "KeyA", "text": "a"})),
+        act(json!({"kind": "fill", "text": "a"})),
+    ] {
+        assert_eq!(
+            drive(&h, "browser_act_ref", bad.clone()).await["status"],
+            "INVALID_INPUT",
+            "{bad}"
+        );
+    }
+    // A reference that is not this desktop's surface is stale.
+    let mut other = act(json!({"kind": "type", "text": "a"}));
+    other["ref"] = json!(uuid::Uuid::new_v4().to_string());
+    assert_eq!(
+        drive(&h, "browser_act_ref", other).await["status"],
+        "STALE_REFERENCE"
+    );
+    assert_eq!(probe.operations().len(), sent);
+}
+
+#[tokio::test]
+async fn scrolling_turns_the_wheel_at_the_middle_in_steps_the_worker_accepts() {
+    let h = harness(4, 2);
+    let _ = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 300})
+        )
+        .await["status"],
+        "OK"
+    );
+    let deltas: Vec<i64> = requests_of(&probe, "input_pointer")
+        .iter()
+        .map(|args| args["delta"].as_i64().unwrap())
+        .collect();
+    // Down is toward the user: negative wheel units, 360 of them for 300 pixels.
+    assert_eq!(deltas, [-255, -105]);
+    assert!(requests_of(&probe, "input_pointer")
+        .iter()
+        .all(|args| args["action"] == "wheel" && args["x"] == 960 && args["y"] == 540));
+    let before = requests_of(&probe, "input_pointer").len();
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": -2000})
+        )
+        .await["status"],
+        "OK"
+    );
+    let up: i64 = requests_of(&probe, "input_pointer")[before..]
+        .iter()
+        .map(|args| args["delta"].as_i64().unwrap())
+        .sum();
+    assert_eq!(up, 2400);
+    for bad in [json!(0), json!(2001), json!(-2001), json!("5"), json!(1.5)] {
+        assert_eq!(
+            drive(
+                &h,
+                "browser_scroll",
+                json!({"site_id": "Jump", "pixels": bad})
+            )
+            .await["status"],
+            "INVALID_INPUT"
+        );
+    }
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 5, "page_id": "x"})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
+}
+
+#[tokio::test]
+async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    assert_eq!(capture["control"], "ai");
+    let data = &capture["data"];
+    assert_eq!(data["kind"], "desktop");
+    assert_eq!(data["mime_type"], "image/png");
+    assert_eq!(data["width"], 1920);
+    let id = data["id"].as_str().unwrap().to_owned();
+    assert!(data["uri"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("isoc-artifact://capture/{}/", row.id)));
+    assert_eq!(capture["site_id"], json!(row.id));
+    // The revision it gives is one an action accepts.
+    let revision = capture["revision"].as_str().unwrap();
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "hover"})
+        )
+        .await["status"],
+        "OK"
+    );
+    let listed = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    assert_eq!(listed["status"], "OK", "{listed}");
+    assert_eq!(listed["data"]["artifacts"].as_array().unwrap().len(), 1);
+    let fetched = routed(
+        &h,
+        "rick",
+        "artifact_fetch",
+        json!({"site_id": "Jump", "id": id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["status"], "OK");
+    assert_eq!(fetched["structuredContent"]["mime_type"], "image/png");
+    let viewed = routed(
+        &h,
+        "rick",
+        "artifact_view",
+        json!({"site_id": "Jump", "id": id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(viewed["content"][0]["type"], "image");
+    // A desktop's frames are that desktop's: the same ID asked of another site reads nothing.
+    assert_eq!(
+        routed(
+            &h,
+            "rick",
+            "artifact_fetch",
+            json!({"site_id": "Lab", "id": id})
+        )
+        .await
+        .unwrap()["status"],
+        "ARTIFACT_UNAVAILABLE"
+    );
+    // Only a viewport, only what the tool's schema allows.
+    for bad in [
+        json!({"site_id": "Jump", "kind": "full_page"}),
+        json!({"site_id": "Jump", "kind": "region", "rect": {"x": 0, "y": 0, "width": 5, "height": 5}}),
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "8k"}),
+        json!({"site_id": "Jump", "kind": "viewport", "page_id": "x"}),
+        json!({"site_id": "Jump"}),
+    ] {
+        assert_eq!(
+            drive(&h, "browser_capture", bad.clone()).await["status"],
+            "INVALID_INPUT",
+            "{bad}"
+        );
+    }
+    assert_eq!(requests_of(&probe, "capture").len(), 1);
+    assert_eq!(requests_of(&probe, "resize").len(), 0);
+}
+
+#[tokio::test]
+async fn a_resolution_resizes_the_desktop_before_the_frame_is_taken() {
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    assert_eq!(
+        requests_of(&probe, "resize"),
+        [json!({"width": 2560, "height": 1440})]
+    );
+    let ops = probe.operations();
+    let resize = ops.iter().position(|op| op == "resize").unwrap();
+    let frame = ops.iter().position(|op| op == "capture").unwrap();
+    assert!(resize < frame);
+    // Twice within a second is refused by the desktop's own spacing.
+    let again = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "uhd"}),
+    )
+    .await;
+    assert_eq!(again["status"], "RETRY_LATER");
+    assert_eq!(requests_of(&probe, "resize").len(), 1);
+}
+
+#[tokio::test]
+async fn while_the_person_has_control_the_ai_may_look_but_not_act_and_old_revisions_are_stale_after_it(
+) {
+    let h = harness(4, 2);
+    let (row, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Human).await,
+        Ok(Controller {
+            owner: Actor::Human,
+            epoch: 1
+        })
+    );
+    let sent = requests_of(&probe, "input_pointer").len() + requests_of(&probe, "input_text").len();
+    for (name, arguments) in [
+        (
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click"}),
+        ),
+        (
+            "browser_act_ref",
+            json!({"site_id": "Jump", "revision": revision, "ref": surface, "kind": "type", "text": "x"}),
+        ),
+        ("browser_scroll", json!({"site_id": "Jump", "pixels": 50})),
+        (
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport", "resolution": "fhd"}),
+        ),
+    ] {
+        assert_eq!(
+            drive(&h, name, arguments).await["status"],
+            "HUMAN_CONTROL",
+            "{name}"
+        );
+    }
+    assert_eq!(
+        requests_of(&probe, "input_pointer").len() + requests_of(&probe, "input_text").len(),
+        sent
+    );
+    assert!(requests_of(&probe, "resize").is_empty());
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK");
+    assert_eq!(capture["control"], "human");
+    assert_eq!(
+        drive(&h, "auth_status", json!({"site_id": "Jump"})).await["control"],
+        "human"
+    );
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["control"], "human");
+    // Control comes back at the next epoch: what the AI saw before is not what it sees now.
+    assert_eq!(
+        h.manager.transfer("rick", &row, Actor::Ai).await,
+        Ok(Controller {
+            owner: Actor::Ai,
+            epoch: 2
+        })
+    );
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click"})
+        )
+        .await["status"],
+        "REVISION_CHANGED"
+    );
+    let fresh = drive(
+        &h,
+        "browser_observe",
+        json!({"site_id": "Jump", "view": "compact"}),
+    )
+    .await;
+    assert_eq!(fresh["control"], "ai");
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": fresh["revision"], "x": 1, "y": 1, "kind": "click"})
+        )
+        .await["status"],
+        "OK"
+    );
+    assert_eq!(
+        requests_of(&probe, "input_pointer").last().unwrap()["controller"],
+        controller_of("ai", 2)
+    );
+}
+
+#[tokio::test]
+async fn an_input_the_worker_may_not_have_taken_is_reported_unknown_and_a_held_button_is_released()
+{
+    let h = harness(4, 2);
+    // The third pointer input of a drag (the move to the destination) is not answered with a delivery.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    h.fake.script(
+        Script::standard().handling(move |probe, operation, args, id| {
+            if operation == "input_pointer" && counted.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Some(Answer::bare("UNKNOWN"));
+            }
+            well_behaved(probe, operation, args, id)
+        }),
+    );
+    let (_, revision, _) = observed_desktop(&h).await;
+    let done = drive(
+        &h,
+        "browser_act_point",
+        json!({"site_id": "Jump", "revision": revision, "x": 10, "y": 20, "kind": "drag",
+               "to": {"x": 30, "y": 40}}),
+    )
+    .await;
+    assert_eq!(done["status"], "OUTCOME_UNKNOWN");
+    let actions: Vec<Value> = requests_of(&h.fake.probe(0), "input_pointer")
+        .iter()
+        .map(|args| args["action"].clone())
+        .collect();
+    // move, down, the move that was not answered, and the release of the button that went down.
+    assert_eq!(
+        actions,
+        [json!("move"), json!("down"), json!("move"), json!("up")]
+    );
+}
+
+#[tokio::test]
+async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_waits_for_the_viewer() {
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    for name in [
+        "browser_navigate",
+        "browser_ready",
+        "browser_inspect_ref",
+        "browser_dialog",
+        "browser_preview",
+        "browser_batch",
+        "file_put",
+        "site_update",
+        "site_remove",
+    ] {
+        assert_eq!(
+            drive(&h, name, json!({"site_id": "Jump"})).await,
+            json!({"status": "ROUTE_UNAVAILABLE"}),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        drive(&h, "site_request_control", json!({"site_id": "Jump"})).await,
+        json!({"status": "VIEWER_UNAVAILABLE"})
+    );
+    // A view the desktop cannot give is refused, not approximated.
+    for view in ["text", "content", "rows", "region", "target"] {
+        assert_eq!(
+            drive(
+                &h,
+                "browser_observe",
+                json!({"site_id": "Jump", "view": view})
+            )
+            .await["status"],
+            "INVALID_INPUT"
+        );
+    }
+    assert_eq!(
+        drive(
+            &h,
+            "browser_observe",
+            json!({"site_id": "Jump", "view": "compact", "since": "x"})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
+}
+
+#[tokio::test]
+async fn status_sign_in_and_close_work_on_a_desktop_as_they_do_on_a_site() {
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    let ready = drive(&h, "auth_status", json!({"site_id": "Jump"})).await;
+    assert_eq!(ready["status"], "OK");
+    assert_eq!(ready["auth_state"], "ready");
+    assert_eq!(ready["control"], "ai");
+    // Already signed in: no new link, no new session.
+    let again = drive(&h, "site_login", json!({"site_id": "Jump"})).await;
+    assert_eq!(again["status"], "OK");
+    assert_eq!(again["auth_state"], "ready");
+    assert!(again.get("login_url").is_none());
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    assert_eq!(
+        drive(&h, "auth_status", json!({"site_id": "Jump", "x": 1})).await["status"],
+        "INVALID_INPUT"
+    );
+    let closed = drive(&h, "site_close", json!({"site_id": "Jump"})).await;
+    assert_eq!(closed["status"], "OK");
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    assert_eq!(
+        drive(&h, "auth_status", json!({"site_id": "Jump"})).await["status"],
+        "AUTH_REQUIRED"
+    );
+    // A forced sign-in ends a session that is up and asks for the Native Login again.
+    let _ = active(&h, "Lab").await;
+    let forced = drive(&h, "site_login", json!({"site_id": "Lab", "force": true})).await;
+    assert_eq!(forced["status"], "AUTH_REQUIRED", "{forced}");
+    assert!(forced["login_url"].is_string());
+    assert_eq!(
+        drive(&h, "logout", json!({"site_id": "Lab"})).await["status"],
+        "OK"
+    );
+}
+
+#[tokio::test]
+async fn the_statuses_a_desktop_gives_are_the_catalogues_own() {
+    // Every status below must be one a client already knows how to read.
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../../contract/gateway_catalog.json")).unwrap();
+    let known = |status: &str| matches!(status, "OK") || catalog["statuses"].get(status).is_some();
+    let h = harness(4, 2);
+    let revision = uuid::Uuid::new_v4().to_string();
+    let mut seen = Vec::new();
+    for (name, arguments) in [
+        (
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        ),
+        (
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "tile"}),
+        ),
+        ("browser_scroll", json!({"site_id": "Jump", "pixels": 0})),
+        (
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click"}),
+        ),
+        ("site_request_control", json!({"site_id": "Jump"})),
+        ("browser_navigate", json!({"site_id": "Jump"})),
+        (
+            "artifact_fetch",
+            json!({"site_id": "Jump", "id": "nothing"}),
+        ),
+    ] {
+        seen.push((name, drive(&h, name, arguments).await));
+    }
+    let _ = active(&h, "Jump").await;
+    for (name, arguments) in [
+        (
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click"}),
+        ),
+        (
+            "browser_observe",
+            json!({"site_id": "Jump", "view": "text"}),
+        ),
+        ("auth_status", json!({"site_id": "Jump"})),
+    ] {
+        seen.push((name, drive(&h, name, arguments).await));
+    }
+    for (name, body) in seen {
+        let status = body["status"].as_str().unwrap_or("");
+        assert!(known(status), "{name} gave {status}: {body}");
+    }
+}

@@ -646,6 +646,8 @@ struct Entry {
     order: Mutex<()>,
     /// Captured frames, kept as artifacts for as long as the session lives.
     store: Mutex<Option<ArtifactStore<SessionEnv>>>,
+    /// What the AI has seen of the desktop through the MCP tools (revisions and the surface it acts on).
+    observed: Mutex<mcp::Observed>,
 }
 
 impl Entry {
@@ -654,6 +656,7 @@ impl Entry {
             notify: Notify::new(),
             order: Mutex::new(()),
             store: Mutex::new(None),
+            observed: Mutex::new(mcp::Observed::default()),
             state: Mutex::new(Session {
                 state: "connecting",
                 last_result,
@@ -1418,8 +1421,12 @@ impl Desktop {
                 .iter()
                 .map(|row| {
                     let (state, last_result) = self.manager.state(member, row);
+                    let control = self
+                        .manager
+                        .controller(member, row)
+                        .map_or("none", |controller| controller.owner.name());
                     json!({"target_id": row.id, "alias": row.alias, "state": state,
-                           "last_result": last_result, "control": "none"})
+                           "last_result": last_result, "control": control})
                 })
                 .collect();
             return json!({"status": "OK", "desktops": rows});
@@ -1458,13 +1465,14 @@ impl Desktop {
 }
 
 mod budget;
-/// Input, hand-over, capture and resize, and the vocabularies they use, are what the native viewer API (M-NATIVE) calls;
-/// until it exists the tests are their only caller.
+/// What the AI may do on a desktop is the public tool catalogue's own tools, routed by `mcp`; the native viewer API
+/// (M-NATIVE) will call the rest (the person's input and the hand-over back), which is why some of it is unused until then.
 #[allow(dead_code)]
 mod control;
 #[allow(dead_code)]
 mod drive;
 #[allow(dead_code)]
 mod frame;
+mod mcp;
 #[cfg(test)]
 mod tests;
