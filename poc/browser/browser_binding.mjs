@@ -22,7 +22,8 @@ import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,workerOwned=false,onWorkerPages,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
   restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
- if(workerOwned&&!publicContext)throw Error("Invalid browser allocation");
+ // A worker owns a public context, or one registered site that signs in through the generic Universal Browser.
+ if(workerOwned&&!publicContext&&!(registeredSite&&generic))throw Error("Invalid browser allocation");
  const target=publicContext?{origin:null}:settings(origin,pin);
  if((publicContext?(!generic||restoreState!==undefined||beforeIdleClose!==undefined||registeredSite):(!target.pin||typeof attachHuman!=="function"))||typeof allowRequest!=="function"||typeof headless!=="boolean"||
     typeof onClosed!=="function"||
@@ -34,10 +35,11 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  const memory="/dev/shm";
  if((await statfs(memory)).type!==0x01021994)throw Error("Playwright requires tmpfs");
  if(signal?.aborted)throw Error("Playwright allocation cancelled");
- // A crashed or killed earlier Gateway cannot remove its authenticated profile; do it now.
- await sweepStaleBrowserProfiles({root:memory});
- const profile=publicContext?null:await mkdtemp(join(memory,"isoc-playwright-"));
- try{if(profile)await markBrowserProfile(profile);}catch(error){
+ // A crashed or killed earlier Gateway cannot remove its authenticated profile; do it now. A worker's profile lives inside
+ // the worker's own marked directory, which its supervisor reaps, so a worker neither sweeps nor marks.
+ if(!workerOwned)await sweepStaleBrowserProfiles({root:memory});
+ const profile=publicContext?null:await mkdtemp(join(workerOwned?process.env.TMPDIR:memory,"isoc-playwright-"));
+ try{if(profile&&!workerOwned)await markBrowserProfile(profile);}catch(error){
    await rm(profile,{recursive:true,force:true});
    throw error;
  }

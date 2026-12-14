@@ -166,6 +166,55 @@ pub fn publish_result(
     Ok(response)
 }
 
+/// A random lower-case version-4 UUID, the form of a spool file name.
+pub fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let h = hex(&bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    ))
+}
+
+/// Core side of the other direction: stage `value` (a saved browser state) as a spool file in
+/// the worker's directory and return the handle the worker reads once. The worker verifies the
+/// generation, length and digest exactly as the Core does for a result, and deletes the file.
+pub fn stage_state(
+    directory: &Path,
+    value: &Value,
+    generation: u64,
+    id: &str,
+) -> io::Result<Value> {
+    if !lower_uuid(id) || !value.is_object() {
+        return Err(io::Error::other("Invalid staged state"));
+    }
+    let bytes = serde_json::to_vec(value)?;
+    if bytes.len() as u64 > MAX_RESULT_BYTES {
+        return Err(io::Error::other("State exceeds spool capacity"));
+    }
+    let handle = serde_json::json!({
+        "id": id,
+        "sha256": digest_hex(&bytes),
+        "byteLength": bytes.len().to_string(),
+        "mediaType": MEDIA_TYPE,
+        "ownerGeneration": generation.to_string(),
+    });
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join(id))?;
+    io::Write::write_all(&mut file, &bytes)?;
+    Ok(handle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

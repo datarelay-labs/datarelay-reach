@@ -294,6 +294,18 @@ impl WorkerHandle {
             .ok_or(SpoolError::InvalidHandle)
     }
 
+    /// Stage a saved browser state for the worker's next `open` (its `restore` argument) and
+    /// return the handle. The worker's directory must already exist (`allocate`) and be
+    /// verified; the worker reads the file once and deletes it.
+    pub fn stage_state(&self, state: &Value) -> Result<Value, SpoolError> {
+        let directory = self
+            .core
+            .verified_profile()
+            .ok_or(SpoolError::InvalidHandle)?;
+        let id = spool::random_id().map_err(SpoolError::Io)?;
+        spool::stage_state(&directory, state, self.generation(), &id).map_err(SpoolError::Io)
+    }
+
     /// The worker's tmpfs profile directory once reported and verified.
     pub fn verified_profile(&self) -> Option<PathBuf> {
         self.core.verified_profile()

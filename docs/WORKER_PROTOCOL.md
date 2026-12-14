@@ -84,6 +84,22 @@ The `public-browser` capability uses `open`, `navigate`, `observe` and `close` R
 
 The worker sends `decision_required` EVENTs containing `kind`, `target`, `correlation` and `expires`. A destination target contains hostname and port. A registered-origin target contains an origin. Core evaluates its current policy and sends a `decision` REQUEST with the correlation and the policy value before expiry. The EVENT envelope has ID zero and the REQUEST has its own monotonic envelope ID. The worker binds the correlation to the parked check and generation, consumes it once, and denies on expiry, cancellation or stream loss. Destination values are validated numeric addresses or denial. Registry values are a current registration ID or a successful lookup with no registration. An unavailable registry decision fails closed.
 
+### Registered site in a Browser Worker (A1-2c)
+
+A worker that serves one registered site uses the same wire and these additional operations and events. They change no authentication, authorization or credential-isolation policy; each keeps today's check and moves where it runs.
+
+| Name | Direction | Meaning |
+|---|---|---|
+| `allocate` REQUEST | Core to worker | Creates the worker's private directory and reports it by the existing `profile` EVENT, so the Core can stage a saved state before `open`. `open` creates it when `allocate` was not sent. |
+| `open` REQUEST with `kind:"registered"` | Core to worker | Arguments `origin`, `pin`, optional `connectAddress`, `nativeCertificateException`, `headless`, `locale`, `timezoneId`, `loginTtlMs`, `sessionTtlMs` (or null) and optional `restore` (a result-spool handle for a state the Core staged: generation-bound, digest-checked, read once and deleted). The reply carries `viewer.socket` (a file name inside the worker's directory, an owner-only Unix socket serving the viewer driver), `pageIds` (empty until the AI has the browser) and `restore:{outcome,reason?}` when a state was given. A restored session needs no sign-in and the AI already has the page. The worker owns no idle timer; the Core does. |
+| `site_destination` decision | worker to Core, then `decision` REQUEST | The address for a resource of the site's page. The target is a hostname; the value is a numeric address or null. A page of a registered site never reaches an address the Core did not decide. |
+| `hand_back_requested` EVENT | worker to Core | The person asked to return control. The worker waits up to 120 s for the Core's verdict and gives the AI nothing meanwhile. |
+| `return_control` REQUEST | Core to worker | After verifying the session, the Core asks the worker to do the return (readiness proof included). Refused unless a hand-back is waiting. |
+| `hand_back_verdict` REQUEST | Core to worker | `granted:true` or `false` for the waiting hand-back. A refusal answers the person's request with 409 and leaves the AI without a page. |
+| `pages` REQUEST | Core to worker | The page IDs the AI may use now. |
+| `close` `phase:"snapshot"` | Core to worker | For a registered site returns `state` (cookies and localStorage scoped to the site, null when not capturable), `storage` usage counts and `sessionExpiresAt` (a number or null). A large state travels by the result spool. |
+| `close` `phase:"dispose"` with `preserve` | Core to worker | `preserve:true` keeps the site's sign-in (a shared session); `false` signs out through the tunnel before disposal. |
+
 ## RDP worker mapping
 
 Core sends HELLO on the private Unix stream with `workerKind:"rdp"`, `versions:[1]`, `capabilities:["rdp-control"]`, `clock:"monotonic-ms"`, `credit` and `maxPayload`. HELLO_ACK carries these negotiated fields as specified above, using `accepted` and `version`, plus `buildSha256` for the running executable. Core checks that digest against the configured pin, which it also checks before spawning. Credit applies to control v1 traffic. Core assigns the stream generation, increasing it with each replacement, and supplies the request ID and monotonic deadline. A reply echoes the request ID. Events use ID zero.

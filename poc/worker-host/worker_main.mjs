@@ -1,7 +1,10 @@
 import {mkdir,mkdtemp,statfs,writeFile} from "node:fs/promises";
+import {isIP} from "node:net";
 import {basename,join} from "node:path";
 import {Kind,MAX_PAYLOAD,RequestTracker,negotiate} from "../worker-protocol/codec.mjs";
 import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime_cleanup.mjs";
+import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
+import {serveViewerDriver} from "../browser/viewer_socket.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {workerStdio} from "./stdio.mjs";
@@ -14,6 +17,53 @@ const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point"
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
 let retired=false;
+// One registered site per worker (A1-2c). The Core owns the idle timer and the hand-back decision; the worker owns the browser.
+let registered=false,allocating=null,handBack=null,bindingReturn=null,preserveFlag=false,restoreResult=null,workerGeneration=0n;
+const handBackLimitMs=120000;
+const text=(value,limit)=>typeof value==="string"&&value.length>0&&value.length<=limit;
+const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+function registeredArguments(args){
+ const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId}=args;
+ return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
+   typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
+   (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
+}
+// The person's "return control" reaches the worker as a driver call. The Core must verify the session first, so the worker
+// announces it and waits for a verdict; the Core then asks for the actual return (return_control) and delivers the verdict.
+function requestHandBack(candidate){
+ if(handBack||retired)return Promise.resolve(false);
+ return new Promise(resolve=>{
+   const entry={running:false,candidate};
+   const settle=value=>{
+     clearTimeout(timer);
+     if(handBack===entry)handBack=null;
+     resolve(value===true);
+   };
+   const timer=setTimeout(()=>settle(false),handBackLimitMs);
+   timer.unref?.();
+   entry.settle=settle;
+   handBack=entry;
+   try{emit("hand_back_requested",{});}catch{settle(false);}
+ });
+}
+// The worker's private directory (marked, tmpfs, home and temporary files inside). Created once, by allocate or by the first open.
+async function ensureDirectory(){
+ allocating??=(async()=>{
+   if((await statfs("/dev/shm")).type!==0x01021994)throw Error("Browser tmpfs unavailable");
+   directory=await mkdtemp("/dev/shm/isoc-playwright-");
+   await markBrowserProfile(directory);
+   await writeFile(join(directory,workerProfileMarker),"\n",{flag:"wx",mode:0o600});
+   const home=join(directory,"home");
+   await mkdir(home,{mode:0o700});
+   process.env.HOME=home;
+   process.env.XDG_CONFIG_HOME=home;
+   process.env.XDG_CACHE_HOME=home;
+   process.env.TMPDIR=directory;
+   process.chdir(directory);
+   emit("profile",{name:basename(directory)});
+ })();
+ await allocating;
+}
 
 function emit(event,data){
  return wire.send(Kind.EVENT,{event,data});
@@ -62,22 +112,41 @@ function decisionContext(){
 }
 
 async function operation(name,args,signal){
+ if(name==="allocate"){
+   // The Core stages a saved state into the directory before a registered open; the directory must exist first.
+   if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};
+   await ensureDirectory();
+   return {status:"OK"};
+ }
  if(name==="open"){
    if(opening||retired)return {status:"BROWSER_UNAVAILABLE"};
+   if(args.kind==="registered"&&!registeredArguments(args))return {status:"INVALID_INPUT"};
    opening=(async()=>{
-     if((await statfs("/dev/shm")).type!==0x01021994)throw Error("Browser tmpfs unavailable");
-     directory=await mkdtemp("/dev/shm/isoc-playwright-");
-     await markBrowserProfile(directory);
-     await writeFile(join(directory,workerProfileMarker),"\n",{flag:"wx",mode:0o600});
-     const home=join(directory,"home");
-     await mkdir(home,{mode:0o700});
-     process.env.HOME=home;
-     process.env.XDG_CONFIG_HOME=home;
-     process.env.XDG_CACHE_HOME=home;
-     process.env.TMPDIR=directory;
-     process.chdir(directory);
-     emit("profile",{name:basename(directory)});
+     await ensureDirectory();
      const {openBrowserBinding}=await import("../browser/browser_binding.mjs");
+     if(args.kind==="registered"){
+       registered=true;
+       let restoreState;
+       if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
+       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,
+         origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
+         headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
+         loginTtlMs:args.loginTtlMs,sessionTtlMs:args.sessionTtlMs,idleTtlMs:null,signal,allowRequest:()=>true,
+         resolveDestination:hostname=>decisions.park("site_destination",{hostname},decisionContext()),
+         ...(restoreState===undefined?{}:{restoreState,onRestoreResult:result=>{restoreResult=result;}}),
+         preserveOnDispose:()=>preserveFlag,
+         attachHuman:async({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl})=>{
+           bindingReturn=returnControl;
+           const host=createViewerDriverHost();
+           const served=await serveViewerDriver({path:join(directory,"viewer.sock"),
+             attachDriver:({onEnded})=>host.attach({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl:requestHandBack,onEnded})});
+           return Object.freeze({signal:lease,revoke:()=>served.driver.end(),close:()=>served.close()});
+         },
+         onDiagnostic:()=>diagnostic(),
+         onClosed:reason=>{if(!retired){retired=true;decisions.close();emit("binding_ended",typeof reason==="string"?{reason}:{});}}
+       });
+       return;
+     }
      binding=await openBrowserBinding({publicContext:true,generic:true,workerOwned:true,
        headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
        loginTtlMs:30000,sessionTtlMs:null,signal,allowRequest:()=>true,
@@ -91,14 +160,43 @@ async function operation(name,args,signal){
      });
    })();
    await opening;
-   return {status:"OK",browserSettings:binding.browserSettings,pageIds:binding.listPages().map(({id})=>id)};
+   return {status:"OK",browserSettings:binding.browserSettings,pageIds:binding.listPages().map(({id})=>id),
+     ...(registered?{viewer:{socket:"viewer.sock"},...(restoreResult?{restore:restoreResult}:{})}:{})};
+ }
+ if(name==="return_control"){
+   // The Core verified the session and now asks the worker to do the return itself.
+   const entry=handBack;
+   if(!registered||!binding||retired||!entry||entry.running||typeof bindingReturn!=="function")return {status:"INVALID_STATE"};
+   entry.running=true;
+   let returned=false;
+   try{returned=await bindingReturn(entry.candidate)===true;}catch{returned=false;}
+   return {status:"OK",returned};
+ }
+ if(name==="hand_back_verdict"){
+   const entry=handBack;
+   if(!registered||!entry||typeof args.granted!=="boolean")return {status:"INVALID_STATE"};
+   entry.settle(args.granted);
+   return {status:"OK"};
+ }
+ if(name==="pages"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   return {status:"OK",pageIds:binding.listPages().map(({id})=>id)};
  }
  if(name==="close"){
    if(args.phase==="snapshot"){
-     // Every public allocation is fresh and has no restorable state.
+     // A public allocation is fresh and has no restorable state. A registered one reports what the Core may save.
+     if(!registered)return {status:"OK"};
+     if(!binding||retired)return {status:"OK",state:null};
+     const state=await binding.captureState();
+     const storage=state?await binding.storageUsage().catch(()=>null):null;
+     const expires=binding.sessionExpiresAt();
+     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null};
+   }
+   if(args.phase==="dispose"){
+     if(registered&&typeof args.preserve==="boolean")preserveFlag=args.preserve;
+     await dispose();
      return {status:"OK"};
    }
-   if(args.phase==="dispose"){await dispose();return {status:"OK"};}
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
  if(!binding||retired)return {status:"AUTH_REQUIRED"};
@@ -146,6 +244,7 @@ function receive(frame,release){
    wire.send(Kind.HELLO_ACK,{...version,accepted,workerKind:"browser",
      capabilities:payload.capabilities.includes(capability)?[capability]:[],credit,maxPayload:MAX_PAYLOAD,clock});
    if(!accepted){wire.send(Kind.GOODBYE);wire.stop();return;}
+   workerGeneration=generation;
    tracker=new RequestTracker(generation);
    decisions=parkedDecisions({emit:data=>emit("decision_required",data),generation});
    return;

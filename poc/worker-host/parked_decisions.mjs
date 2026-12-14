@@ -2,6 +2,8 @@ import {isIP} from "node:net";
 import {decimal,now} from "./channel.mjs";
 
 export function decisionValue(kind,value){
+ // A registered site's own resources are dialled by one address, so its decision is null or one numeric IP.
+ if(kind==="site_destination")return value===null||typeof value==="string"&&isIP(value)!==0;
  if(kind==="registered_origin")return value===null||typeof value==="string"&&value.length>0&&value.length<=128;
  if(kind!=="destination")return false;
  return value===null||typeof value==="string"&&isIP(value)!==0||

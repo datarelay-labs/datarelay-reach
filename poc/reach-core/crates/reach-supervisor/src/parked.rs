@@ -27,6 +27,8 @@ pub const MAX_EXPIRY_AHEAD_MS: u64 = 4100;
 pub enum DecisionKind {
     Destination,
     RegisteredOrigin,
+    /// The address a registered site's own resources are dialled at: `null` or one numeric IP.
+    SiteDestination,
 }
 
 impl DecisionKind {
@@ -34,6 +36,7 @@ impl DecisionKind {
         match self {
             Self::Destination => "destination",
             Self::RegisteredOrigin => "registered_origin",
+            Self::SiteDestination => "site_destination",
         }
     }
 
@@ -41,6 +44,7 @@ impl DecisionKind {
         match name {
             "destination" => Some(Self::Destination),
             "registered_origin" => Some(Self::RegisteredOrigin),
+            "site_destination" => Some(Self::SiteDestination),
             _ => None,
         }
     }
@@ -48,7 +52,7 @@ impl DecisionKind {
     /// The value a parked operation receives when nothing was decided.
     pub fn deny(self) -> Value {
         match self {
-            Self::Destination => Value::Null,
+            Self::Destination | Self::SiteDestination => Value::Null,
             Self::RegisteredOrigin => Value::Bool(false),
         }
     }
@@ -73,6 +77,11 @@ pub trait DecisionPolicy: Send + Sync + 'static {
     fn registered_origin_for(&self, _member: &str, origin: &str) -> Value {
         self.registered_origin(origin)
     }
+    /// The address for a resource of a registered site's page (`null` or one numeric IP). The default
+    /// refuses: a policy that does not know registered sites must never dial for one.
+    fn site_destination_for(&self, _member: &str, _hostname: &str) -> Value {
+        Value::Null
+    }
 }
 
 /// The value a registered-origin policy returns when its registry cannot answer. It is neither
@@ -95,6 +104,11 @@ pub fn decision_value(kind: DecisionKind, value: &Value) -> bool {
         DecisionKind::RegisteredOrigin => match value {
             Value::Null => true,
             Value::String(site) => !site.is_empty() && site.chars().count() <= 128,
+            _ => false,
+        },
+        DecisionKind::SiteDestination => match value {
+            Value::Null => true,
+            Value::String(ip) => numeric_ip(ip),
             _ => false,
         },
         DecisionKind::Destination => match value {
@@ -472,5 +486,38 @@ mod tests {
         *CLOCK.lock().unwrap() = 5000;
         assert!(!parked.decide(7, &event["correlation"], &json!("203.0.113.7")));
         assert_eq!(waiting.join().unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn a_site_destination_is_null_or_one_numeric_address() {
+        use DecisionKind::SiteDestination;
+        assert_eq!(
+            DecisionKind::parse("site_destination"),
+            Some(SiteDestination)
+        );
+        assert_eq!(SiteDestination.name(), "site_destination");
+        assert_eq!(SiteDestination.deny(), Value::Null);
+        assert!(decision_value(SiteDestination, &json!(null)));
+        assert!(decision_value(SiteDestination, &json!("203.0.113.7")));
+        assert!(decision_value(SiteDestination, &json!("2001:db8::1")));
+        // A list, a hostname, a scoped address or a boolean is not an answer for one dial.
+        assert!(!decision_value(SiteDestination, &json!(["203.0.113.7"])));
+        assert!(!decision_value(SiteDestination, &json!("example.test")));
+        assert!(!decision_value(SiteDestination, &json!("fe80::1%eth0")));
+        assert!(!decision_value(SiteDestination, &json!(true)));
+    }
+
+    #[test]
+    fn a_policy_that_does_not_know_registered_sites_refuses_their_resources() {
+        struct Plain;
+        impl DecisionPolicy for Plain {
+            fn destination(&self, _hostname: &str, _port: u16) -> Value {
+                json!("203.0.113.7")
+            }
+            fn registered_origin(&self, _origin: &str) -> Value {
+                Value::Null
+            }
+        }
+        assert_eq!(Plain.site_destination_for("alice", "cdn.test"), Value::Null);
     }
 }

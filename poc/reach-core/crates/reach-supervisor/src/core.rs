@@ -1187,6 +1187,11 @@ impl Core {
                 st.profile = Some(directory);
             }
             "decision_required" => self.on_decision(data),
+            // The person asked to return control: the Core verifies the session, then answers.
+            "hand_back_requested" => self.push_event(Event {
+                name: name.to_owned(),
+                data: json!({}),
+            }),
             "binding_ended" | "pages" => self.push_event(Event {
                 name: name.to_owned(),
                 data: data.clone(),
@@ -1242,6 +1247,7 @@ impl Core {
         enum Ask {
             Destination(String, u16),
             Origin(String),
+            Site(String),
         }
         let ask = match kind {
             DecisionKind::Destination => {
@@ -1256,6 +1262,10 @@ impl Core {
                     _ => return,
                 }
             }
+            DecisionKind::SiteDestination => match target.get("hostname").and_then(Value::as_str) {
+                Some(host) if !host.is_empty() && host.len() <= 253 => Ask::Site(host.to_owned()),
+                _ => return,
+            },
             DecisionKind::RegisteredOrigin => match target.get("origin").and_then(Value::as_str) {
                 Some(origin) if origin.len() <= 2048 => Ask::Origin(origin.to_owned()),
                 _ => return,
@@ -1282,6 +1292,7 @@ impl Core {
                 let value = match ask {
                     Ask::Destination(host, port) => policy.destination_for(&member, &host, port),
                     Ask::Origin(origin) => policy.registered_origin_for(&member, &origin),
+                    Ask::Site(host) => policy.site_destination_for(&member, &host),
                 };
                 let _ = tx.send(value);
             });
