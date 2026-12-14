@@ -42,6 +42,36 @@ pub struct Config {
     /// The RDP worker runtime. Required when the roster defines desktop targets.
     #[serde(default)]
     pub(crate) rdp: Option<DesktopRuntime>,
+    /// How long saved sign-ins stay usable and how often an open session is saved while it runs.
+    #[serde(default)]
+    pub(crate) session_state: SessionState,
+}
+
+/// The Node gateway's `sessionState.maxAgeMs` / `periodicMs`.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionState {
+    #[serde(default = "session_max_age_ms")]
+    pub max_age_ms: u64,
+    #[serde(default = "session_periodic_ms")]
+    pub periodic_ms: u64,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            max_age_ms: session_max_age_ms(),
+            periodic_ms: session_periodic_ms(),
+        }
+    }
+}
+
+fn session_max_age_ms() -> u64 {
+    86_400_000
+}
+
+fn session_periodic_ms() -> u64 {
+    60_000
 }
 
 /// Where the pinned IronRDP worker lives and how many sessions it may serve (the Node `rdp` runtime block).
@@ -201,7 +231,7 @@ impl Config {
                 .map_err(|_| invalid("invalid environment configuration"))?;
             let value = match key {
                 "NETWORK" | "OWNER" | "MAX_WORKERS" | "IDLE_MS" | "HEADED" | "RDP"
-                | "REDIRECTS" => serde_json::from_str(&value)
+                | "REDIRECTS" | "SESSION_STATE" => serde_json::from_str(&value)
                     .map_err(|_| invalid("invalid environment configuration"))?,
                 _ => serde_json::Value::String(value),
             };
@@ -241,6 +271,11 @@ impl Config {
             .all(|path| path.is_file())
         {
             return Err(invalid("Core executable or worker script unavailable"));
+        }
+        if !(1..=2_147_483_647).contains(&self.session_state.max_age_ms)
+            || !(1..=2_147_483_647).contains(&self.session_state.periodic_ms)
+        {
+            return Err(invalid("invalid session state settings"));
         }
         if let Some(rdp) = &self.rdp {
             let limit = 1..=2_147_483_647;
@@ -585,6 +620,38 @@ mod tests {
             .unwrap()
             .redirects
             .is_empty());
+    }
+
+    #[test]
+    fn saved_sign_in_settings_default_to_the_node_values_and_are_bounded() {
+        let config: Config = serde_json::from_value(base()).unwrap();
+        assert_eq!(
+            (
+                config.session_state.max_age_ms,
+                config.session_state.periodic_ms
+            ),
+            (86_400_000, 60_000)
+        );
+        let with = |state: serde_json::Value| {
+            let mut value = base();
+            value["session_state"] = state;
+            serde_json::from_value::<Config>(value)
+                .map_err(|_| invalid("unreadable"))?
+                .validate()
+        };
+        let config = with(json!({"max_age_ms": 3_600_000})).unwrap();
+        assert_eq!(config.session_state.periodic_ms, 60_000);
+        assert!(with(json!({"max_age_ms": 1, "periodic_ms": 2_147_483_647u64})).is_ok());
+        for bad in [
+            json!({"max_age_ms": 0}),
+            json!({"periodic_ms": 0}),
+            json!({"max_age_ms": 2_147_483_648u64}),
+            json!({"periodic_ms": 2_147_483_648u64}),
+            json!({"max_age_ms": -1}),
+            json!({"extra": 1}),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     fn runtime(mutate: impl FnOnce(&mut serde_json::Value)) -> io::Result<Config> {

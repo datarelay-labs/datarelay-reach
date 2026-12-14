@@ -137,6 +137,8 @@ static CLOCK: AtomicU64 = AtomicU64::new(1_700_000_000_000);
 #[derive(Default)]
 struct OAuthRuntime {
     approve: AtomicBool,
+    /// When set, the runtime no longer accepts any grant (its member left, or its invitation changed).
+    reject: AtomicBool,
     revoked: Mutex<Vec<GrantEnd>>,
 }
 
@@ -155,7 +157,9 @@ impl EnrollmentRuntime for OAuthRuntime {
         _grant: &'a StoredGrant,
         cancellation: CancellationToken,
     ) -> BoxFuture<'a, bool> {
-        Box::pin(async move { !cancellation.is_cancelled() })
+        Box::pin(
+            async move { !self.reject.load(Ordering::Relaxed) && !cancellation.is_cancelled() },
+        )
     }
 
     fn abandon(&self, _connection: Uuid) -> BoxFuture<'_, ()> {
@@ -424,4 +428,57 @@ fn the_grant_key_is_created_once_and_never_replaced_or_invented_for_existing_gra
     });
     std::fs::remove_dir_all(&directory).unwrap();
     result.unwrap();
+}
+
+#[tokio::test]
+async fn stale_grants_are_ended_in_the_sealed_file_and_valid_ones_stay() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_flow.json")).unwrap();
+    let mut config = EnrollmentConfig::new(
+        Discovery::new(fixture["resource"].as_str().unwrap(), false).unwrap(),
+        CallbackPolicy::new(&["https://synthetic.invalid/callback".to_owned()]).unwrap(),
+    );
+    // The saved grants were made at another time: the clock is set to just before the earliest of their ends, so
+    // they are restored as live grants.
+    static SWEEP_CLOCK: AtomicU64 = AtomicU64::new(0);
+    config.clock = || SWEEP_CLOCK.load(Ordering::Relaxed);
+    let tree = GrantTree(std::env::temp_dir().join(format!("reach-sweep-{}", Uuid::new_v4())));
+    std::fs::create_dir(&tree.0).unwrap();
+    let state = StateStore::open(tree.0.join("state")).unwrap();
+    let mut txn = state.begin().unwrap();
+    txn.put("oauth", "oauth-grants.key", vec![42; 32]).unwrap();
+    txn.put(
+        "oauth",
+        "oauth-grants.enc",
+        include_bytes!("../../../contract/state/oauth/oauth-grants.enc").to_vec(),
+    )
+    .unwrap();
+    txn.commit().unwrap();
+    let store = GrantStore::new(state, "oauth".to_owned());
+    let saved = store.load().unwrap().unwrap();
+    let held = saved.grants.len();
+    assert!(held > 0);
+    let earliest = saved
+        .grants
+        .iter()
+        .flat_map(|grant| [grant.expires, grant.hard])
+        .chain(saved.refresh.iter().map(|token| token.expires))
+        .min()
+        .unwrap();
+    SWEEP_CLOCK.store((earliest - 10) * 1000, Ordering::Relaxed);
+    let runtime = Arc::new(OAuthRuntime::default());
+    let provider = Enrollment::new(config, runtime.clone(), Some(store.clone())).unwrap();
+    // Every grant is still accepted: nothing is ended and nothing is written.
+    assert_eq!(provider.sweep_stale().await, 0);
+    assert_eq!(store.load().unwrap().unwrap().grants.len(), held);
+    assert!(runtime.revoked.lock().unwrap().is_empty());
+    // The member left the roster: each grant is ended, reported once, and removed from the file.
+    runtime.reject.store(true, Ordering::Relaxed);
+    assert_eq!(provider.sweep_stale().await, held);
+    assert_eq!(
+        *runtime.revoked.lock().unwrap(),
+        vec![GrantEnd::Terminal; held]
+    );
+    assert!(store.load().unwrap().unwrap().grants.is_empty());
+    assert_eq!(provider.sweep_stale().await, 0);
 }

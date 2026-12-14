@@ -338,6 +338,28 @@ impl Enrollment {
         }
     }
 
+    /// Ends every grant the runtime no longer accepts (its member left the roster or its invitation changed). Such a
+    /// grant is already unusable; this removes it from the sealed file instead of leaving it to the first use. Returns
+    /// how many were ended.
+    pub async fn sweep_stale(&self) -> usize {
+        let records: Vec<StoredGrant> = {
+            let state = self.state.lock().unwrap();
+            state
+                .grants
+                .values()
+                .map(|grant| grant.record.clone())
+                .collect()
+        };
+        let mut ended = 0;
+        for record in records {
+            if !self.proof(&record, &CancellationToken::new()).await {
+                self.revoke_connection(&record.id, GrantEnd::Terminal).await;
+                ended += 1;
+            }
+        }
+        ended
+    }
+
     /// Run the same one-second idle sweep as the Node enrollment provider.
     pub async fn run_expiry(&self, shutdown: CancellationToken) {
         let interval = Duration::from_secs(1);

@@ -21,6 +21,17 @@ pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Resul
     StateStore::open(&metadata)?.adopt_legacy(legacy, backup)
 }
 
+/// Puts the Core's state back to a backup made by `migrate_state` (or `StateStore::snapshot_backup`). The Core must be
+/// stopped: its instance lock is taken here, so a running Core makes this fail instead of changing the files under it.
+/// The state as it was is not kept, so take a backup first when it matters.
+pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    StateStore::open(&metadata)?.restore_backup(backup)
+}
+
 fn check_session_key(sessions: &Path, configured: &[u8]) -> io::Result<()> {
     match fs::read(sessions.join("state.key")) {
         Ok(key) => {
@@ -162,16 +173,28 @@ mod tests {
             fs::read(metadata.join("session-state/state.key")).unwrap(),
             vec![7; 32]
         );
-        // The Core assembles on the adopted state and restores the OAuth grants from it.
+        // The same command again changes nothing, and does not need a new backup.
+        let again = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        // The Core assembles on the adopted state and restores the OAuth grants from it. Its start sweeps saved
+        // sign-ins nobody can use any more: this one belongs to a member who is not on the roster.
         if let Err(error) = crate::assemble(
             Config::load(&fixture.path).unwrap(),
             "127.0.0.1:4000".parse().unwrap(),
         ) {
             panic!("assemble refused the adopted state: {error}");
         }
-        // The same command again changes nothing, and does not need a new backup.
-        let again = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
-        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        assert!(!metadata
+            .join(format!("session-state/{MEMBER}/synthetic-site.enc"))
+            .exists());
+        assert_eq!(
+            fs::read(metadata.join("session-state/state.key")).unwrap(),
+            vec![7; 32]
+        );
+        assert_eq!(
+            fs::read(metadata.join("oauth/oauth-grants.enc")).unwrap(),
+            GRANTS
+        );
     }
 
     #[test]
@@ -197,5 +220,33 @@ mod tests {
         assert!(!adopted(&fixture) && !backup.exists());
         drop(running);
         assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_ok());
+    }
+
+    #[test]
+    fn a_backup_puts_the_previous_state_back_and_a_running_core_blocks_it() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let backup = fixture.root.path().join("backup");
+        migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        let metadata = fixture.root.path().join("state/metadata");
+        let grants = metadata.join("oauth/oauth-grants.enc");
+        // A second backup of the adopted state, then the live state drifts away from it.
+        let adopted = fixture.root.path().join("adopted");
+        StateStore::open(&metadata)
+            .unwrap()
+            .snapshot_backup(&adopted)
+            .unwrap();
+        fs::write(&grants, b"changed after the switch").unwrap();
+        // A running Core is not changed under its feet.
+        private_dir(&fixture.config.state_dir).unwrap();
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(restore_state(&fixture.config, &adopted).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), b"changed after the switch");
+        drop(running);
+        restore_state(&fixture.config, &adopted).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+        // A backup that does not exist is refused and changes nothing.
+        let missing = fixture.root.path().join("missing");
+        assert!(restore_state(&fixture.config, &missing).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
     }
 }

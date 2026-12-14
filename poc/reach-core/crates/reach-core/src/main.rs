@@ -1,4 +1,4 @@
-use reach_core::{migrate_state, run, Config};
+use reach_core::{migrate_state, restore_state, run, Config};
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -28,6 +28,18 @@ fn migrate(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn restore(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    let [config, backup] = arguments else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core restore-state CONFIG BACKUP_DIR",
+        ));
+    };
+    restore_state(&Config::load(Path::new(config))?, Path::new(backup))?;
+    println!("State restored from {}", Path::new(backup).display());
+    Ok(())
+}
+
 async fn serve() -> io::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments
@@ -35,6 +47,12 @@ async fn serve() -> io::Result<()> {
         .is_some_and(|name| name == "migrate-state")
     {
         return migrate(&arguments[1..]);
+    }
+    if arguments
+        .first()
+        .is_some_and(|name| name == "restore-state")
+    {
+        return restore(&arguments[1..]);
     }
     let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
@@ -70,9 +88,9 @@ async fn main() -> ExitCode {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
             if std::env::args_os()
                 .nth(1)
-                .is_some_and(|name| name == "migrate-state")
+                .is_some_and(|name| name == "migrate-state" || name == "restore-state")
             {
-                eprintln!("State migration refused: {error}");
+                eprintln!("State command refused: {error}");
             } else {
                 eprintln!("Reach Core startup or shutdown failed");
             }

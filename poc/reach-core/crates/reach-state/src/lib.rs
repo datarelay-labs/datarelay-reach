@@ -484,6 +484,21 @@ impl Txn {
         }
     }
 
+    /// The keys of the files under `namespace`, nested ones written with `/`, in order.
+    pub fn keys(&self, namespace: &str) -> io::Result<Vec<String>> {
+        let root = relative(namespace, "-")?
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| invalid("invalid state path"))?;
+        Ok(self
+            .tree
+            .iter()
+            .filter(|(path, entry)| entry.bytes.is_some() && path.starts_with(&root))
+            .filter_map(|(path, _)| path.strip_prefix(&root).ok())
+            .map(|key| key.to_string_lossy().into_owned())
+            .collect())
+    }
+
     pub fn put(&mut self, namespace: &str, key: &str, bytes: Vec<u8>) -> io::Result<()> {
         let path = relative(namespace, key)?;
         if self
@@ -651,6 +666,36 @@ mod tests {
             .is_err());
         assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
         assert_eq!(fs::read(store.root.join("two.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn keys_lists_the_files_of_one_namespace_in_order() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        for (namespace, key) in [
+            ("a", "z.json"),
+            ("a", "m/n.json"),
+            ("a", "b.json"),
+            ("ab", "other.json"),
+            ("b", "x.json"),
+            ("", "root.json"),
+        ] {
+            txn.put(namespace, key, b"1".to_vec()).unwrap();
+        }
+        // A pending change is visible, and a deleted file is not listed.
+        txn.delete("a", "b.json").unwrap();
+        assert_eq!(txn.keys("a").unwrap(), ["m/n.json", "z.json"]);
+        assert_eq!(txn.keys("ab").unwrap(), ["other.json"]);
+        assert_eq!(txn.keys("b").unwrap(), ["x.json"]);
+        assert!(txn.keys("missing").unwrap().is_empty());
+        assert!(txn.keys("..").is_err());
+        assert!(txn.keys("a//b").is_err());
+        txn.commit().unwrap();
+        // After the commit the same listing comes from disk.
+        let txn = store.begin().unwrap();
+        assert_eq!(txn.keys("a").unwrap(), ["m/n.json", "z.json"]);
+        assert_eq!(txn.keys("").unwrap().len(), 5);
     }
 
     #[test]

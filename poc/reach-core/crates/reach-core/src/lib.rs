@@ -20,7 +20,7 @@ use axum::{
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
-pub use migrate::migrate_state;
+pub use migrate::{migrate_state, restore_state};
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     desktop_login::{self, DesktopLogin},
@@ -247,6 +247,13 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
             ..SupervisorConfig::default()
         },
     );
+    // Saved sign-ins of members who left and of sites that are gone can never be used again.
+    let member_ids: Vec<String> = roster
+        .members
+        .iter()
+        .map(|member| member.id.clone())
+        .collect();
+    let _ = workers::sweep_saved_sign_ins(&store, &registry, &member_ids);
     let workers = Workers::new(
         Settings {
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.
@@ -266,6 +273,8 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
             artifact_root,
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
+            session_max_age_ms: config.session_state.max_age_ms,
+            session_periodic_ms: config.session_state.periodic_ms,
         },
         stopping.clone(),
     );
@@ -446,7 +455,13 @@ pub async fn run(
             }
         })
     };
+    // Grants of members who are no longer on the roster are removed from the sealed file now, not at their first use.
+    let swept = enrollment.sweep_stale().await;
+    if swept > 0 {
+        println!("{}", json!({"event":"stale_grants_removed","count":swept}));
+    }
     let reloads = {
+        let enrollment = enrollment.clone();
         let workers = workers.clone();
         let logins = desktop.clone();
         let stop = server_stop.clone();
@@ -460,6 +475,12 @@ pub async fn run(
                 }
                 match reload_roster(&members_file, &auth, &desktop_roster) {
                     Ok(done) => {
+                        if !done.ended.is_empty() {
+                            let enrollment = enrollment.clone();
+                            tokio::spawn(async move {
+                                enrollment.sweep_stale().await;
+                            });
+                        }
                         for member in &done.ended {
                             let member = member.clone();
                             let workers = workers.clone();

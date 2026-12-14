@@ -79,6 +79,10 @@ pub(crate) struct Settings {
     pub artifact_root: PathBuf,
     pub idle: Duration,
     pub headless: bool,
+    /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
+    pub session_max_age_ms: u64,
+    /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
+    pub session_periodic_ms: u64,
 }
 
 pub(crate) struct Workers {
@@ -132,6 +136,10 @@ struct Control {
     closed: AtomicBool,
     last_activity: Mutex<Instant>,
     return_attempt: Mutex<Option<HeaderMap>>,
+    /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
+    save_lock: Mutex<()>,
+    last_save: Mutex<Instant>,
+    saving: AtomicBool,
 }
 
 impl Control {
@@ -142,6 +150,9 @@ impl Control {
             closed: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             return_attempt: Mutex::new(None),
+            save_lock: Mutex::new(()),
+            last_save: Mutex::new(Instant::now()),
+            saving: AtomicBool::new(false),
         }
     }
 
@@ -403,8 +414,14 @@ impl Workers {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
         let member = lease.member.clone();
-        let saved = restore(&settings.store, &settings.state_key, &lease.member, &site)
-            .map_err(|_| SiteActivation::OutcomeUnknown)?;
+        let saved = restore(
+            &settings.store,
+            &settings.state_key,
+            &lease.member,
+            &site,
+            settings.session_max_age_ms,
+        )
+        .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
@@ -522,6 +539,8 @@ impl Workers {
         let registry = self.settings.registry.clone();
         let leases = self.settings.leases.clone();
         let stopping = self.stopping.clone();
+        let store = self.settings.store.clone();
+        let key = self.settings.state_key.clone();
         tokio::task::spawn_blocking(move || {
             while worker.ended().is_none() && !control.closed.load(Ordering::Acquire) {
                 let Some(event) = worker.next_event(Duration::from_millis(200)) else {
@@ -569,6 +588,11 @@ impl Workers {
                                 control.restored.store(false, Ordering::Release);
                                 control.ready.store(true, Ordering::Release);
                                 control.touch();
+                                // The sign-in is saved as soon as it is handed back, so a crash before the first
+                                // periodic save does not lose it.
+                                let _saving = control.save_lock.lock().unwrap();
+                                let _ = save_state(&store, &key, &registry, &worker, &lease, &site);
+                                *control.last_save.lock().unwrap() = Instant::now();
                             }
                             HandBack::Retire => control.closed.store(true, Ordering::Release),
                             HandBack::Refused => (),
@@ -733,6 +757,39 @@ impl Workers {
                 let _ = self.close(entry, true).await;
             }
         }
+        let periodic = Duration::from_millis(self.settings.session_periodic_ms);
+        for entry in live.values() {
+            if entry.control.ready.load(Ordering::Acquire)
+                && !entry.control.closed.load(Ordering::Acquire)
+                && entry.control.last_save.lock().unwrap().elapsed() >= periodic
+            {
+                self.save_in_background(entry);
+            }
+        }
+    }
+
+    /// Saves the session's state without holding up the caller. One save runs at a time per session, and none starts
+    /// once the session is closing: the final save at close is the last word.
+    fn save_in_background(&self, entry: &Live) {
+        if entry.control.saving.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let store = self.settings.store.clone();
+        let key = self.settings.state_key.clone();
+        let registry = self.settings.registry.clone();
+        let (worker, control) = (entry.worker.clone(), entry.control.clone());
+        let (lease, site) = (entry.lease.clone(), entry.site.clone());
+        tokio::task::spawn_blocking(move || {
+            {
+                let _saving = control.save_lock.lock().unwrap();
+                if control.ready.load(Ordering::Acquire) && !control.closed.load(Ordering::Acquire)
+                {
+                    let _ = save_state(&store, &key, &registry, &worker, &lease, &site);
+                }
+            }
+            *control.last_save.lock().unwrap() = Instant::now();
+            control.saving.store(false, Ordering::Release);
+        });
     }
 
     async fn close(&self, mut entry: Live, save: bool) -> bool {
@@ -744,24 +801,15 @@ impl Workers {
         tokio::task::spawn_blocking(move || {
             let eligible = save && entry.control.ready.load(Ordering::Acquire);
             let saved = if eligible {
-                let snapshot = request(&entry.worker, "close", json!({"phase":"snapshot"}), 10_000);
-                let capture = || {
-                    if !snapshot.is_ok() {
-                        return Err(io::Error::other("browser snapshot unavailable"));
-                    }
-                    let result = entry
-                        .worker
-                        .read_result(&snapshot)
-                        .map_err(|_| io::Error::other("browser snapshot unavailable"))?;
-                    let registered = registry
-                        .list(&entry.lease.member)
-                        .map_err(io::Error::other)?;
-                    if !registered.contains(&entry.site) {
-                        return Ok(false);
-                    }
-                    persist(&store, &key, &entry.lease.member, &entry.site, result)
-                };
-                capture()
+                let _saving = entry.control.save_lock.lock().unwrap();
+                save_state(
+                    &store,
+                    &key,
+                    &registry,
+                    &entry.worker,
+                    &entry.lease,
+                    &entry.site,
+                )
             } else {
                 Ok(false)
             };
@@ -981,19 +1029,160 @@ fn valid_expiry(state: &Value) -> bool {
         })
 }
 
+/// How long a saved sign-in is kept when the application told us when its own session ends (the Node
+/// `maxUpstreamRetentionMs`).
+const MAX_UPSTREAM_RETENTION_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
+
+/// Reads a saved record the way the Node store does: it is usable only while the application's own session is open
+/// (`upstreamExpiresAt`, `nativeExpiresAt`), while it is younger than the age limit (or, when the application gave an
+/// end, 48 hours), and while it still holds a cookie or an origin after the expired cookies are dropped. Returns the
+/// state to restore, or `None` when the person has to sign in again.
+fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
+    let now = now_ms as f64;
+    let saved_at = record["savedAt"].as_f64().filter(|at| at.is_finite())?;
+    let mut state = record["state"].as_object()?.clone();
+    let upstream = state
+        .get("upstreamExpiresAt")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite());
+    if upstream.is_some_and(|end| now >= end) {
+        return None;
+    }
+    let limit = if upstream.is_some() {
+        MAX_UPSTREAM_RETENTION_MS
+    } else {
+        max_age_ms as f64
+    };
+    if now - saved_at >= limit {
+        return None;
+    }
+    if state
+        .get("nativeExpiresAt")
+        .and_then(Value::as_f64)
+        .is_some_and(|end| end.is_finite() && end <= now)
+    {
+        return None;
+    }
+    // Cookies the application gave a lifetime that ran out while the state was stored are dropped; session cookies
+    // (`expires` of -1 or none) stay.
+    let cookies: Vec<Value> = state
+        .get("cookies")
+        .and_then(Value::as_array)
+        .map(|cookies| {
+            cookies
+                .iter()
+                .filter(|cookie| {
+                    cookie.is_object()
+                        && match cookie.get("expires") {
+                            None => true,
+                            Some(expires) => expires
+                                .as_f64()
+                                .is_some_and(|at| at == -1.0 || at * 1000.0 > now),
+                        }
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let origins = state
+        .get("origins")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if cookies.is_empty() && origins.is_empty() {
+        return None;
+    }
+    state.insert("cookies".to_owned(), Value::Array(cookies));
+    state.insert("origins".to_owned(), Value::Array(origins));
+    Some(Value::Object(state))
+}
+
 fn restore(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
     site: &Site,
+    max_age_ms: u64,
 ) -> io::Result<Option<Value>> {
-    let tx = store.begin()?;
-    let Some(bytes) = tx.get("session-state", &state_path(member, site))? else {
+    let mut tx = store.begin()?;
+    let path = state_path(member, site);
+    let Some(bytes) = tx.get("session-state", &path)? else {
         return Ok(None);
     };
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
-    let mut record = legacy::open_envelope(key, &aad, bytes)?;
-    Ok(valid_expiry(&record["state"]).then(|| record["state"].take()))
+    let record = legacy::open_envelope(key, &aad, bytes)?;
+    let state = judge(&record, now(), max_age_ms);
+    if state.is_none() {
+        // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
+        tx.delete("session-state", &path)?;
+        tx.commit()?;
+    }
+    Ok(state)
+}
+
+/// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
+/// is nothing to save (no state yet, or the site is no longer registered).
+fn save_state(
+    store: &StateStore,
+    key: &[u8; 32],
+    registry: &Registry,
+    worker: &WorkerHandle,
+    lease: &Lease,
+    site: &Site,
+) -> io::Result<bool> {
+    let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
+    if !snapshot.is_ok() {
+        return Err(io::Error::other("browser snapshot unavailable"));
+    }
+    let result = worker
+        .read_result(&snapshot)
+        .map_err(|_| io::Error::other("browser snapshot unavailable"))?;
+    let registered = registry.list(&lease.member).map_err(io::Error::other)?;
+    if !registered.contains(site) {
+        return Ok(false);
+    }
+    persist(store, key, &lease.member, site, result)
+}
+
+/// Removes saved sign-ins that nothing can use any more: those of members who left the roster and those of sites
+/// that are no longer registered (the Node startup sweep). Returns how many were removed. When any member's site
+/// list cannot be read nothing is removed.
+pub(crate) fn sweep_saved_sign_ins(
+    store: &StateStore,
+    registry: &Registry,
+    members: &[String],
+) -> io::Result<usize> {
+    let mut wanted = std::collections::HashSet::new();
+    for member in members {
+        for site in registry.list(member).map_err(io::Error::other)? {
+            wanted.insert(format!(
+                "{}/{}.enc",
+                legacy::member_hash(member),
+                site.site_id
+            ));
+        }
+    }
+    prune_saved_sign_ins(store, &wanted)
+}
+
+/// Deletes every saved sign-in whose key is not in `wanted` (the session key itself stays).
+fn prune_saved_sign_ins(
+    store: &StateStore,
+    wanted: &std::collections::HashSet<String>,
+) -> io::Result<usize> {
+    let mut tx = store.begin()?;
+    let stale: Vec<String> = tx
+        .keys("session-state")?
+        .into_iter()
+        .filter(|key| key != "state.key" && !wanted.contains(key))
+        .collect();
+    for key in &stale {
+        tx.delete("session-state", key)?;
+    }
+    if !stale.is_empty() {
+        tx.commit()?;
+    }
+    Ok(stale.len())
 }
 
 fn persist(
@@ -1128,15 +1317,187 @@ mod tests {
                 .any(|bytes| bytes == b"synthetic-test-marker"));
         }
         assert_eq!(
-            restore(&store, &key, "alice", &site).unwrap().unwrap()["cookies"],
+            restore(&store, &key, "alice", &site, 86_400_000)
+                .unwrap()
+                .unwrap()["cookies"],
             snapshot["state"]["cookies"]
         );
-        assert!(restore(&store, &key, "bob", &site).unwrap().is_none());
+        assert!(restore(&store, &key, "bob", &site, 86_400_000)
+            .unwrap()
+            .is_none());
         let other_origin = Site {
             origin: "https://other.example".into(),
             ..site
         };
-        assert!(restore(&store, &key, "alice", &other_origin).is_err());
+        assert!(restore(&store, &key, "alice", &other_origin, 86_400_000).is_err());
+    }
+
+    const HOUR: u64 = 3_600_000;
+
+    fn record(saved_ago: u64, state: Value) -> (u64, Value) {
+        let now = 10 * 24 * HOUR;
+        (now, json!({"savedAt": now - saved_ago, "state": state}))
+    }
+
+    fn live_cookie() -> Value {
+        json!({"name":"s","value":"v"})
+    }
+
+    #[test]
+    fn a_saved_sign_in_is_usable_only_while_the_application_and_the_age_limit_allow() {
+        let day = 24 * HOUR;
+        let usable = |ago: u64, state: Value, max_age: u64| {
+            let (now, saved) = record(ago, state);
+            judge(&saved, now, max_age)
+        };
+        let plain = json!({"cookies":[live_cookie()],"origins":[]});
+        assert!(usable(HOUR, plain.clone(), day).is_some());
+        // The age limit: strictly younger passes, equal or older does not.
+        assert!(usable(day - 1, plain.clone(), day).is_some());
+        assert!(usable(day, plain.clone(), day).is_none());
+        // The limit does not apply when the application gave its own end: 48 hours instead.
+        let (now, _) = record(0, Value::Null);
+        let with_end =
+            json!({"cookies":[live_cookie()],"origins":[],"upstreamExpiresAt":now + HOUR});
+        assert!(usable(30 * HOUR, with_end.clone(), day).is_some());
+        assert!(usable(48 * HOUR, with_end.clone(), day).is_none());
+        // The application's end, native end: reaching it ends the sign-in, a later one does not.
+        let ended = json!({"cookies":[live_cookie()],"origins":[],"upstreamExpiresAt":now});
+        assert!(usable(HOUR, ended, day).is_none());
+        for (end, ok) in [(now - 1, false), (now, false), (now + 1, true)] {
+            let state = json!({"cookies":[live_cookie()],"origins":[],"nativeExpiresAt":end});
+            assert_eq!(usable(HOUR, state, day).is_some(), ok, "native end {end}");
+        }
+        let null_end = json!({"cookies":[live_cookie()],"origins":[],"nativeExpiresAt":null,"upstreamExpiresAt":null});
+        assert!(usable(HOUR, null_end, day).is_some());
+        // A record without a time or state is unusable; so is a state of the wrong shape.
+        assert!(judge(&json!({"state":plain}), now, day).is_none());
+        assert!(judge(&json!({"savedAt":now,"state":[1]}), now, day).is_none());
+        assert!(judge(&json!({"savedAt":now}), now, day).is_none());
+        // A record saved in the future (clock set back) is not too old.
+        assert!(judge(&json!({"savedAt":now + HOUR,"state":plain}), now, day).is_some());
+    }
+
+    #[test]
+    fn expired_cookies_are_dropped_and_a_state_with_nothing_left_is_unusable() {
+        let (now, _) = record(0, Value::Null);
+        let seconds = now / 1000;
+        let state = json!({
+            "cookies":[
+                {"name":"session","expires":-1},
+                {"name":"none"},
+                {"name":"future","expires":seconds + 10},
+                {"name":"past","expires":seconds - 10},
+                {"name":"edge","expires":seconds},
+                {"name":"null","expires":null},
+                {"name":"text","expires":"later"},
+                "not an object"
+            ],
+            "origins":[],
+            "keep":"other fields stay"
+        });
+        let saved = json!({"savedAt":now - HOUR,"state":state});
+        let restored = judge(&saved, now, 24 * HOUR).unwrap();
+        let names: Vec<_> = restored["cookies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cookie| cookie["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["session", "none", "future"]);
+        assert_eq!(restored["keep"], "other fields stay");
+        // Only expired cookies and no origin: nothing to restore. An origin alone is enough.
+        let spent = json!({"savedAt":now,"state":{"cookies":[{"name":"past","expires":seconds - 10}],"origins":[]}});
+        assert!(judge(&spent, now, 24 * HOUR).is_none());
+        let origin_only =
+            json!({"savedAt":now,"state":{"origins":[{"origin":"https://site.example"}]}});
+        let restored = judge(&origin_only, now, 24 * HOUR).unwrap();
+        assert_eq!(restored["cookies"], json!([]));
+    }
+
+    fn fixture_site() -> Site {
+        Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_expired_saved_sign_in_is_removed_when_it_is_found_and_a_current_one_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [93; 32];
+        let snapshot =
+            json!({"state":{"cookies":[live_cookie()],"origins":[]},"sessionExpiresAt":null});
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        // Younger than the limit: restored and kept. Older: not restored, and gone from the store afterwards.
+        assert!(restore(&store, &key, "alice", &site, 60_000)
+            .unwrap()
+            .is_some());
+        assert!(store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .is_some());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
+        assert!(store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .is_none());
+        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
+    }
+
+    #[test]
+    fn saved_sign_ins_nobody_can_use_are_pruned_and_the_session_key_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let key = [93; 32];
+        let mut tx = store.begin().unwrap();
+        tx.put("session-state", "state.key", key.to_vec()).unwrap();
+        tx.put("oauth", "oauth-grants.key", vec![2; 32]).unwrap();
+        tx.commit().unwrap();
+        let snapshot =
+            json!({"state":{"cookies":[live_cookie()],"origins":[]},"sessionExpiresAt":null});
+        let kept = (fixture_site(), fixture_site());
+        let gone = (fixture_site(), fixture_site());
+        for (member, site) in [
+            ("alice", &kept.0),
+            ("bob", &kept.1),
+            ("alice", &gone.0),
+            ("carol", &gone.1),
+        ] {
+            assert!(persist(&store, &key, member, site, snapshot.clone()).unwrap());
+        }
+        let wanted: std::collections::HashSet<String> =
+            [state_path("alice", &kept.0), state_path("bob", &kept.1)].into();
+        assert_eq!(prune_saved_sign_ins(&store, &wanted).unwrap(), 2);
+        let tx = store.begin().unwrap();
+        let mut left = tx.keys("session-state").unwrap();
+        let mut expected: Vec<String> = wanted.iter().cloned().collect();
+        expected.push("state.key".to_owned());
+        left.sort();
+        expected.sort();
+        assert_eq!(left, expected);
+        assert_eq!(tx.keys("oauth").unwrap(), ["oauth-grants.key"]);
+        drop(tx);
+        // Nothing stale: nothing is written.
+        assert_eq!(prune_saved_sign_ins(&store, &wanted).unwrap(), 0);
+        assert!(restore(&store, &key, "alice", &kept.0, 86_400_000)
+            .unwrap()
+            .is_some());
+        assert!(restore(&store, &key, "alice", &gone.0, 86_400_000)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
