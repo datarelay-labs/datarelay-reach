@@ -290,6 +290,9 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-NET-02 | The certificate verifier decision, request-origin check and constructor refusals equal `cert-verify/verifier.mjs` (pin mismatch, validity window, error-code allow-list, missing or oversized certificate). | `tests/vectors.rs` over `contract/netproxy-verifier.vectors.json` |
 | CORE-NET-03 | The vectors stay equal to the Node implementations. | `node --test contract/gen_netproxy_vectors.test.mjs` |
 | CORE-NET-04 | Address, URL, IP and pin readers refuse every spelling that a URL parser would normalize. | unit tests in `address.rs`, `url.rs`, `ip.rs`, `pin.rs` |
+| CORE-ART-01 | The artifact store answers every operation of the recorded scenarios exactly like `browser/session_artifacts.mjs`: upload lifecycle and refusals, quotas and reclaim order, ranged delivery and redelivery window, lifetime, session loss, captures and their memory limits, original and browser downloads, attachments and relay quota. | `crates/reach-artifact/tests/vectors.rs` over `contract/artifact.vectors.json` |
+| CORE-ART-02 | The vectors stay equal to the Node store. | `node --test contract/gen_artifact_vectors.test.mjs` |
+| CORE-ART-03 | File ids, media types, leaf names, URI components and PNG/source/tile rules follow the Node validators. | unit tests in `text.rs`, `png.rs` |
 
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:

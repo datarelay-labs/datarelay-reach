@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway"]
+members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact"]
 resolver = "2"
 
 [workspace.package]
@@ -18,3 +18,10 @@ sha2 = "=0.10.9"
 libc = "=0.2.191"
 uuid = { version = "=1.29.3", features = ["v4"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+
+# The artifact replay hashes tens of MiB; keep the digest and encoder fast in debug builds.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.base64]
+opt-level = 3

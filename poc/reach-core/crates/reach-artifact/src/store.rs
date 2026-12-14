@@ -1,0 +1,1529 @@
+//! A private, per-binding artifact store: captures held in memory, files held
+//! in a tmpfs spool, quotas, expiry, delivery bookkeeping and attachments.
+//! Port of `browser/session_artifacts.mjs`; artifact bytes never leave through
+//! a public path without the binding being re-verified (`Env::authenticated`).
+//!
+//! The store is single-threaded by construction (`&mut self`); a caller that
+//! shares it wraps it in a mutex. Time is read from `Env::now_ms`, and expiry
+//! of idle entries happens lazily or in `tick`, which the owner calls
+//! periodically (the Node store used one timer per entry).
+
+use std::collections::HashMap;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::png;
+use crate::text::{decode_uri_component, download_mime, is_file_id, is_mime_value, iso, safe_leaf};
+
+pub const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_STORED_CAPTURE_BYTES: u64 = 24 * 1024 * 1024;
+pub const MAX_CAPTURE_ITEMS: usize = 8;
+const MAX_EXPIRED_RECORDS: usize = 64;
+pub const FILE_CHUNK: u64 = 512 * 1024;
+const ATTACH_FROM_PATH_BYTES: u64 = 45 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub file: u64,
+    pub binding: u64,
+    pub global: u64,
+    pub items: u64,
+    pub ttl: i64,
+    pub max_lifetime: i64,
+    pub relay: u64,
+    /// How long a fully delivered file stays readable for a client retry.
+    pub redelivery: i64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        const MIB: u64 = 1024 * 1024;
+        Limits {
+            file: 64 * MIB,
+            binding: 128 * MIB,
+            global: 1024 * MIB,
+            items: 16,
+            ttl: 3_600_000,
+            max_lifetime: 3_600_000,
+            relay: 512 * MIB,
+            redelivery: 600_000,
+        }
+    }
+}
+
+pub trait Env {
+    fn now_ms(&self) -> i64;
+    fn new_id(&self) -> String;
+    /// Whether the binding is still authenticated. Called before every read, list and write.
+    fn authenticated(&self) -> bool;
+}
+
+/// Byte counters shared by every store in the process (`globalFileBytes`, `attachmentBytes`).
+#[derive(Default)]
+pub struct SharedUsage {
+    global_file_bytes: AtomicU64,
+    attachment_bytes: AtomicU64,
+    /// Browser downloads that are still in a download directory, across every spool.
+    temporary: Mutex<HashMap<PathBuf, u64>>,
+}
+
+impl SharedUsage {
+    fn add(counter: &AtomicU64, bytes: u64) {
+        counter.fetch_add(bytes, Ordering::SeqCst);
+    }
+
+    fn sub(counter: &AtomicU64, bytes: u64) {
+        let mut current = counter.load(Ordering::SeqCst);
+        while let Err(seen) = counter.compare_exchange(
+            current,
+            current.saturating_sub(bytes),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            current = seen;
+        }
+    }
+}
+
+/// The tmpfs directory that holds file artifacts. Browser downloads still in
+/// its download directory count against the quotas until they are ingested.
+pub struct Spool {
+    pub directory: PathBuf,
+    shared: Arc<SharedUsage>,
+}
+
+impl Spool {
+    pub fn new(directory: PathBuf, shared: Arc<SharedUsage>) -> Spool {
+        Spool { directory, shared }
+    }
+
+    pub fn set_temporary(&self, path: PathBuf, size: u64) {
+        if let Ok(mut temporary) = self.shared.temporary.lock() {
+            temporary.insert(path, size);
+        }
+    }
+
+    fn forget_temporary(&self, path: &Path) {
+        if let Ok(mut temporary) = self.shared.temporary.lock() {
+            temporary.remove(path);
+        }
+    }
+
+    /// `(this spool, all spools)` temporary bytes, leaving out `except`.
+    fn usage(&self, except: Option<&Path>) -> (u64, u64) {
+        let Ok(temporary) = self.shared.temporary.lock() else {
+            return (u64::MAX / 4, u64::MAX / 4);
+        };
+        let (mut binding, mut global) = (0, 0);
+        for (path, size) in temporary
+            .iter()
+            .filter(|(path, _)| Some(path.as_path()) != except)
+        {
+            global += size;
+            if path.starts_with(&self.directory) {
+                binding += size;
+            }
+        }
+        (binding, global)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub status: &'static str,
+    pub data: Option<Value>,
+}
+
+impl Reply {
+    fn status(status: &'static str) -> Reply {
+        Reply { status, data: None }
+    }
+
+    fn ok(data: Value) -> Reply {
+        Reply {
+            status: "OK",
+            data: Some(data),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    id: String,
+    serial: u64,
+}
+
+#[derive(Debug)]
+pub enum ReadOutcome {
+    Status(&'static str),
+    Expired(Value),
+    Data {
+        metadata: Value,
+        bytes: Vec<u8>,
+        range_start: Option<u64>,
+        ticket: Option<Ticket>,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReadOptions {
+    pub offset: Option<i64>,
+    pub limit: Option<u64>,
+    pub defer_delivery: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Capture {
+    pub bytes: Vec<u8>,
+    pub expected: Option<(u32, u32)>,
+    pub tile: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OriginalDownload {
+    pub url: String,
+    pub kind: String,
+    pub mime_type: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug)]
+pub enum Payload {
+    Path(PathBuf),
+    Buffer {
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug)]
+pub struct AttachedFile {
+    pub payload: Payload,
+    pub metadata: Value,
+}
+
+#[derive(Debug)]
+pub enum AttachOutcome {
+    Status(&'static str),
+    Files {
+        files: Vec<AttachedFile>,
+        release: u64,
+    },
+}
+
+struct Release {
+    ids: Vec<String>,
+    from_paths: bool,
+    size: u64,
+}
+
+#[derive(Clone)]
+struct Disk {
+    directory: PathBuf,
+    path: PathBuf,
+    reserved: u64,
+}
+
+struct Entry {
+    id: String,
+    serial: u64,
+    kind: &'static str,
+    data: Option<Vec<u8>>,
+    path: Option<PathBuf>,
+    directory: Option<PathBuf>,
+    leaf: String,
+    reserved: u64,
+    created: i64,
+    last_access: u64,
+    delivered: bool,
+    delivered_at: i64,
+    redeliver_until: Option<i64>,
+    ranges: Vec<(u64, u64)>,
+    expires_at: i64,
+    metadata: Option<Map<String, Value>>,
+    uses: u32,
+    attachment: Option<Disk>,
+    size: u64,
+    hash: Sha256,
+    upload: Option<(String, String)>,
+}
+
+impl Entry {
+    fn on_disk(&self) -> bool {
+        self.path.is_some()
+    }
+
+    fn bytes(&self) -> u64 {
+        self.metadata
+            .as_ref()
+            .and_then(|meta| meta.get("bytes"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    }
+}
+
+fn refresh(entry: &mut Entry, limits: &Limits, now: i64) {
+    let expires = (entry.created + limits.max_lifetime)
+        .min(now + limits.ttl)
+        .min(entry.redeliver_until.unwrap_or(i64::MAX));
+    if entry.expires_at == expires {
+        return;
+    }
+    entry.expires_at = expires;
+    if let Some(meta) = entry.metadata.as_mut() {
+        meta.insert("expires_at".into(), Value::String(iso(expires)));
+    }
+}
+
+fn retain_delivered(entry: &mut Entry, limits: &Limits, now: i64) {
+    entry.delivered = true;
+    entry.ranges.clear();
+    entry.delivered_at = now;
+    entry.redeliver_until = Some(now + limits.redelivery);
+    refresh(entry, limits, now);
+}
+
+/// Merge a delivered range. Receiving the final chunk alone does not make a capture eligible for eviction.
+fn record_delivery(entry: &mut Entry, limits: &Limits, start: i64, length: i64, now: i64) {
+    let size = entry.bytes() as i64;
+    if entry.on_disk() && size == 0 && start == 0 && length == 0 {
+        if !entry.delivered {
+            retain_delivered(entry, limits, now);
+        }
+        return;
+    }
+    let (mut start, mut end) = (start, start.saturating_add(length));
+    if entry.delivered || start < 0 || length < 1 || end > size {
+        return;
+    }
+    let mut kept: Vec<(u64, u64)> = Vec::new();
+    for &(from, to) in &entry.ranges {
+        if (to as i64) < start || (from as i64) > end {
+            kept.push((from, to));
+        } else {
+            start = start.min(from as i64);
+            end = end.max(to as i64);
+        }
+    }
+    entry.delivered = start == 0 && end == size;
+    entry.ranges = if entry.delivered {
+        Vec::new()
+    } else {
+        kept.push((start as u64, end as u64));
+        kept.sort_unstable_by_key(|range| range.0);
+        kept
+    };
+    if entry.on_disk() && entry.delivered {
+        retain_delivered(entry, limits, now);
+    }
+}
+
+fn read_range(path: &Path, buffer: &mut [u8], start: u64) -> std::io::Result<()> {
+    File::open(path)?.read_exact_at(buffer, start)
+}
+
+fn private_directory(path: &Path) -> std::io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)
+}
+
+fn storage_error(error: &std::io::Error, fallback: &'static str) -> &'static str {
+    if error.raw_os_error() == Some(28) {
+        "FILE_QUOTA"
+    } else {
+        fallback
+    }
+}
+
+pub struct ArtifactStore<E: Env> {
+    env: E,
+    origin: String,
+    evict_delivered: bool,
+    spool: Option<Spool>,
+    limits: Limits,
+    shared: Arc<SharedUsage>,
+    entries: Vec<Entry>,
+    orphans: Vec<Entry>,
+    expired: Vec<(String, Value)>,
+    releases: HashMap<u64, Release>,
+    next_release: u64,
+    access_order: u64,
+    next_serial: u64,
+    closed: bool,
+    total: u64,
+    file_bytes: u64,
+    file_items: u64,
+}
+
+pub struct StoreConfig {
+    pub origin: String,
+    pub evict_delivered: bool,
+    pub spool: Option<Spool>,
+    pub limits: Limits,
+    pub shared: Arc<SharedUsage>,
+}
+
+impl<E: Env> ArtifactStore<E> {
+    pub fn new(env: E, config: StoreConfig) -> ArtifactStore<E> {
+        ArtifactStore {
+            env,
+            origin: config.origin,
+            evict_delivered: config.evict_delivered,
+            spool: config.spool,
+            limits: config.limits,
+            shared: config.shared,
+            entries: Vec::new(),
+            orphans: Vec::new(),
+            expired: Vec::new(),
+            releases: HashMap::new(),
+            next_release: 1,
+            access_order: 0,
+            next_serial: 0,
+            closed: false,
+            total: 0,
+            file_bytes: 0,
+            file_items: 0,
+        }
+    }
+
+    pub fn spool(&self) -> Option<&Spool> {
+        self.spool.as_ref()
+    }
+
+    pub fn file_usage(&self) -> (u64, u64) {
+        (
+            self.file_bytes,
+            self.shared.global_file_bytes.load(Ordering::SeqCst),
+        )
+    }
+
+    fn now(&self) -> i64 {
+        self.env.now_ms()
+    }
+
+    fn authorized(&self) -> bool {
+        !self.closed && self.env.authenticated()
+    }
+
+    fn position(&self, id: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.id == id)
+    }
+
+    // ---- removal ------------------------------------------------------------------------------
+
+    fn remove(&mut self, id: &str, expired_at: Option<i64>) {
+        let Some(at) = self.position(id) else { return };
+        let mut entry = self.entries.remove(at);
+        if let Some(data) = entry.data.as_mut() {
+            self.total -= data.len() as u64;
+            data.fill(0);
+        }
+        if let (Some(at), Some(meta)) = (expired_at, entry.metadata.as_ref()) {
+            let _ = meta;
+            let record = json!({"kind": entry.kind, "expired_at": iso(at)});
+            if let Some(slot) = self
+                .expired
+                .iter_mut()
+                .find(|(known, _)| known == &entry.id)
+            {
+                slot.1 = record;
+            } else {
+                self.expired.push((entry.id.clone(), record));
+                if self.expired.len() > MAX_EXPIRED_RECORDS {
+                    self.expired.remove(0);
+                }
+            }
+        }
+        if entry.uses == 0 {
+            self.remove_file(&entry);
+        } else {
+            self.orphans.push(entry);
+        }
+    }
+
+    fn remove_file(&mut self, entry: &Entry) {
+        if entry.on_disk() {
+            if let Some(directory) = &entry.directory {
+                self.drop_disk(directory, entry.reserved, true);
+            }
+        } else if let Some(disk) = &entry.attachment {
+            self.drop_disk(&disk.directory, disk.reserved, false);
+        }
+    }
+
+    fn drop_disk(&mut self, directory: &Path, reserved: u64, item: bool) {
+        let _ = fs::remove_dir_all(directory);
+        SharedUsage::sub(&self.shared.global_file_bytes, reserved);
+        self.file_bytes = self.file_bytes.saturating_sub(reserved);
+        if item {
+            self.file_items = self.file_items.saturating_sub(1);
+        }
+    }
+
+    /// Removes every entry whose lifetime has ended (the Node store's per-entry timers).
+    pub fn tick(&mut self) {
+        let now = self.now();
+        let mut due: Vec<(i64, u64, String)> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.expires_at <= now)
+            .map(|entry| (entry.expires_at, entry.serial, entry.id.clone()))
+            .collect();
+        due.sort();
+        for (expires_at, _, id) in due {
+            self.remove(&id, Some(expires_at));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.expired.clear();
+        let ids: Vec<String> = self.entries.iter().map(|entry| entry.id.clone()).collect();
+        for id in ids {
+            self.remove(&id, None);
+        }
+    }
+
+    pub fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.clear();
+    }
+
+    // ---- quota --------------------------------------------------------------------------------
+
+    /// Gives back delivered files, oldest first, only when that frees enough: a refusal keeps every retry intact.
+    fn reclaim_delivered(
+        &mut self,
+        enough: &dyn Fn(&Self) -> bool,
+        would_fit: &dyn Fn(&Self, u64, u64) -> bool,
+    ) -> bool {
+        let mut delivered: Vec<(i64, String, u64)> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.on_disk() && entry.delivered && entry.metadata.is_some() && entry.uses == 0
+            })
+            .map(|entry| (entry.delivered_at, entry.id.clone(), entry.reserved))
+            .collect();
+        delivered.sort_by_key(|item| item.0);
+        let freeable: u64 = delivered.iter().map(|item| item.2).sum();
+        if !would_fit(self, freeable, delivered.len() as u64) {
+            return false;
+        }
+        for (_, id, _) in delivered {
+            if enough(self) {
+                return true;
+            }
+            let now = self.now();
+            self.remove(&id, Some(now));
+        }
+        enough(self)
+    }
+
+    /// Reserves `bytes` for a file whose current reservation is `reserved`; the caller records the reservation.
+    fn reserve(&mut self, reserved: u64, bytes: u64, path: Option<&Path>) -> &'static str {
+        if bytes + reserved > self.limits.file {
+            return "FILE_TOO_LARGE";
+        }
+        let (temp_binding, temp_global) = self
+            .spool
+            .as_ref()
+            .map_or((0, 0), |spool| spool.usage(path));
+        let (binding, global) = (self.limits.binding, self.limits.global);
+        let fits = move |store: &Self| {
+            store.file_bytes + temp_binding + bytes <= binding
+                && store.shared.global_file_bytes.load(Ordering::SeqCst) + temp_global + bytes
+                    <= global
+        };
+        if !fits(self)
+            && !self.reclaim_delivered(&fits, &move |store, freed, _| {
+                store.file_bytes.saturating_sub(freed) + temp_binding + bytes <= binding
+                    && store
+                        .shared
+                        .global_file_bytes
+                        .load(Ordering::SeqCst)
+                        .saturating_sub(freed)
+                        + temp_global
+                        + bytes
+                        <= global
+            })
+        {
+            return "FILE_QUOTA";
+        }
+        self.file_bytes += bytes;
+        SharedUsage::add(&self.shared.global_file_bytes, bytes);
+        "OK"
+    }
+
+    fn reserve_memory(&mut self, count: usize, bytes: u64) -> Option<Vec<String>> {
+        let now = self.now();
+        let stale: Vec<(String, i64)> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.data.is_some() && entry.expires_at <= now)
+            .map(|entry| (entry.id.clone(), entry.expires_at))
+            .collect();
+        for (id, expires_at) in stale {
+            self.remove(&id, Some(expires_at));
+        }
+        let mut memory: Vec<(u64, &Entry)> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.data.is_some())
+            .map(|entry| (entry.last_access, entry))
+            .collect();
+        memory.sort_by_key(|item| item.0);
+        let mut remaining = self.total;
+        let mut evictions: Vec<String> = Vec::new();
+        for (_, entry) in &memory {
+            if memory.len() - evictions.len() + count <= MAX_CAPTURE_ITEMS
+                && remaining + bytes <= MAX_STORED_CAPTURE_BYTES
+            {
+                break;
+            }
+            if !entry.delivered {
+                continue;
+            }
+            evictions.push(entry.id.clone());
+            remaining -= entry.data.as_ref().map_or(0, |data| data.len() as u64);
+        }
+        if memory.len() - evictions.len() + count > MAX_CAPTURE_ITEMS
+            || remaining + bytes > MAX_STORED_CAPTURE_BYTES
+        {
+            return None;
+        }
+        for id in &evictions {
+            self.remove(id, Some(now));
+        }
+        Some(evictions)
+    }
+
+    // ---- creation -----------------------------------------------------------------------------
+
+    fn bump_serial(&mut self) -> u64 {
+        self.next_serial += 1;
+        self.next_serial
+    }
+
+    fn create_entry(&mut self, id: String, name: &str) -> Result<usize, Reply> {
+        let items = self.limits.items;
+        if self.file_items >= items
+            && !self.reclaim_delivered(
+                &move |store| store.file_items < items,
+                &move |store, _, count| store.file_items.saturating_sub(count) < items,
+            )
+        {
+            return Err(Reply::status("ARTIFACT_LIMIT"));
+        }
+        let Some(spool) = self.spool.as_ref() else {
+            return Err(Reply::status("AUTH_REQUIRED"));
+        };
+        let leaf = safe_leaf(name);
+        let directory = spool.directory.join(&id);
+        let path = directory.join(&leaf);
+        private_directory(&directory)
+            .map_err(|error| Reply::status(storage_error(&error, "UPLOAD_FAILED")))?;
+        let now = self.now();
+        let serial = self.bump_serial();
+        let mut entry = Entry {
+            id,
+            serial,
+            kind: "",
+            data: None,
+            path: Some(path),
+            directory: Some(directory),
+            leaf,
+            reserved: 0,
+            created: now,
+            last_access: 0,
+            delivered: false,
+            delivered_at: 0,
+            redeliver_until: None,
+            ranges: Vec::new(),
+            expires_at: i64::MIN,
+            metadata: None,
+            uses: 0,
+            attachment: None,
+            size: 0,
+            hash: Sha256::new(),
+            upload: None,
+        };
+        self.file_items += 1;
+        refresh(&mut entry, &self.limits, now);
+        self.entries.push(entry);
+        Ok(self.entries.len() - 1)
+    }
+
+    fn append(&mut self, id: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let at = self
+            .position(id)
+            .ok_or_else(|| std::io::Error::other("entry is gone"))?;
+        let entry = &mut self.entries[at];
+        let path = entry
+            .path
+            .clone()
+            .ok_or_else(|| std::io::Error::other("not a file"))?;
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(bytes)?;
+        entry.size += bytes.len() as u64;
+        entry.hash.update(bytes);
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        id: &str,
+        kind: &'static str,
+        name: &str,
+        mime: Map<String, Value>,
+        sha256: String,
+        scope: Value,
+    ) -> Reply {
+        let Some(at) = self.position(id) else {
+            return Reply::status("DOWNLOAD_FAILED");
+        };
+        let entry = &mut self.entries[at];
+        entry.kind = kind;
+        let mut meta = Map::new();
+        meta.insert("id".into(), json!(entry.id));
+        meta.insert(
+            "uri".into(),
+            json!(format!("isoc-artifact://{kind}/{}", entry.id)),
+        );
+        meta.insert("kind".into(), json!(kind));
+        meta.insert("name".into(), json!(name));
+        if entry.leaf != name {
+            meta.insert("name_adjusted".into(), json!(true));
+        }
+        let captured_at = mime
+            .get("captured_at")
+            .cloned()
+            .unwrap_or_else(|| json!(iso(entry.created)));
+        for (key, value) in mime {
+            meta.insert(key, value);
+        }
+        meta.insert("bytes".into(), json!(entry.size));
+        meta.insert("sha256".into(), json!(sha256));
+        meta.insert("scope".into(), scope);
+        meta.insert("captured_at".into(), captured_at);
+        meta.insert("expires_at".into(), json!(iso(entry.expires_at)));
+        entry.metadata = Some(meta.clone());
+        Reply::ok(Value::Object(meta))
+    }
+
+    fn scope(&self, surface: Option<&str>) -> Value {
+        match surface {
+            Some(surface) => json!({"origin": self.origin, "surface": surface}),
+            None => json!({"origin": self.origin}),
+        }
+    }
+
+    // ---- memory captures ----------------------------------------------------------------------
+
+    fn save_memory(
+        &mut self,
+        bytes: &[u8],
+        kind: &'static str,
+        fields: Map<String, Value>,
+    ) -> Value {
+        let id = self.env.new_id();
+        let now = self.now();
+        let mut meta = Map::new();
+        meta.insert("id".into(), json!(id));
+        meta.insert("uri".into(), json!(format!("isoc-artifact://{kind}/{id}")));
+        let captured = fields.get("captured_at").cloned();
+        for (key, value) in fields {
+            meta.insert(key, value);
+        }
+        meta.insert("bytes".into(), json!(bytes.len()));
+        meta.insert("sha256".into(), json!(hex(&Sha256::digest(bytes))));
+        meta.insert(
+            "captured_at".into(),
+            captured.unwrap_or_else(|| json!(iso(now))),
+        );
+        self.access_order += 1;
+        let serial = self.bump_serial();
+        let mut entry = Entry {
+            id,
+            serial,
+            kind,
+            data: Some(bytes.to_vec()),
+            path: None,
+            directory: None,
+            leaf: String::new(),
+            reserved: 0,
+            created: now,
+            last_access: self.access_order,
+            delivered: false,
+            delivered_at: 0,
+            redeliver_until: None,
+            ranges: Vec::new(),
+            expires_at: i64::MIN,
+            metadata: Some(meta),
+            uses: 0,
+            attachment: None,
+            size: bytes.len() as u64,
+            hash: Sha256::new(),
+            upload: None,
+        };
+        refresh(&mut entry, &self.limits, now);
+        self.total += bytes.len() as u64;
+        let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
+        self.entries.push(entry);
+        metadata
+    }
+
+    pub fn store_captures(
+        &mut self,
+        captures: &[Capture],
+        surface: &str,
+        render: Option<&Value>,
+        source: Option<&Value>,
+        browser_settings: Option<&Value>,
+    ) -> Reply {
+        if self.closed {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        if captures.len() > MAX_CAPTURE_ITEMS {
+            return Reply::status("ARTIFACT_LIMIT");
+        }
+        if captures.is_empty() || surface.is_empty() {
+            return Reply::status("INVALID_CAPTURE");
+        }
+        let safe_render = match render.filter(|value| !value.is_null()) {
+            Some(value) => match png::project_render(value) {
+                Some(projected) => Some(projected),
+                None => return Reply::status("INVALID_CAPTURE"),
+            },
+            None => None,
+        };
+        let Some(safe_source) = png::project_source(source) else {
+            return Reply::status("INVALID_CAPTURE");
+        };
+        let scope = json!({"origin": self.origin, "surface": surface});
+        let mut extra = safe_source;
+        if let Some(Value::Object(settings)) = browser_settings {
+            extra.extend(settings.clone());
+        }
+        let mut all_fields = Vec::new();
+        for capture in captures {
+            match png::capture_fields(capture, &scope, safe_render.as_ref(), &extra) {
+                Some(fields) => all_fields.push(fields),
+                None => return Reply::status("INVALID_CAPTURE"),
+            }
+        }
+        let bytes: u64 = captures
+            .iter()
+            .map(|capture| capture.bytes.len() as u64)
+            .sum();
+        let Some(evicted) = self.reserve_memory(captures.len(), bytes) else {
+            return Reply::status("ARTIFACT_LIMIT");
+        };
+        let stored: Vec<Value> = captures
+            .iter()
+            .zip(all_fields)
+            .map(|(capture, fields)| self.save_memory(&capture.bytes, "capture", fields))
+            .collect();
+        let mut data = if stored.len() == 1 {
+            stored.into_iter().next().unwrap_or(Value::Null)
+        } else {
+            let mut map = Map::new();
+            map.insert("render".into(), safe_render.unwrap_or(Value::Null));
+            if let Some(Value::Object(settings)) = browser_settings {
+                map.extend(settings.clone());
+            }
+            map.insert("tiles".into(), Value::Array(stored));
+            Value::Object(map)
+        };
+        if !evicted.is_empty() {
+            if let Value::Object(map) = &mut data {
+                map.insert("evicted_artifact_ids".into(), json!(evicted));
+            }
+        }
+        Reply::ok(data)
+    }
+
+    // ---- original downloads and uploads -------------------------------------------------------
+
+    pub fn store_original_download(
+        &mut self,
+        chunks: &[Vec<u8>],
+        contract: &OriginalDownload,
+        surface: &str,
+    ) -> Reply {
+        if self.closed {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let limit = if contract.kind == "image" {
+            (MAX_CAPTURE_BYTES as u64).min(self.limits.file)
+        } else {
+            self.limits.file
+        };
+        if self.spool.is_none()
+            || contract.bytes > limit
+            || !is_mime_value(&contract.mime_type)
+            || !["image", "link"].contains(&contract.kind.as_str())
+            || surface.is_empty()
+        {
+            return Reply::status("INVALID_DOWNLOAD");
+        }
+        let Ok(destination) = url::Url::parse(&contract.url) else {
+            return Reply::status("INVALID_DOWNLOAD");
+        };
+        let source = format!(
+            "{}{}",
+            destination.origin().ascii_serialization(),
+            destination.path()
+        );
+        let leaf = destination.path().rsplit('/').next().unwrap_or("");
+        let name = safe_leaf(&decode_uri_component(leaf).unwrap_or_else(|| leaf.to_string()));
+        let mut fields = Map::new();
+        fields.insert("mime_type".into(), json!(contract.mime_type));
+        fields.insert("mime_source".into(), json!("response"));
+        fields.insert("source".into(), json!(source));
+        fields.insert("source_kind".into(), json!(contract.kind));
+        fields.insert("complete".into(), json!(true));
+        let scope = self.scope(Some(surface));
+        self.store_original_file(
+            chunks,
+            &name,
+            contract.bytes,
+            &contract.sha256,
+            fields,
+            scope,
+        )
+    }
+
+    fn store_original_file(
+        &mut self,
+        chunks: &[Vec<u8>],
+        name: &str,
+        bytes: u64,
+        sha256: &str,
+        fields: Map<String, Value>,
+        scope: Value,
+    ) -> Reply {
+        let id = self.env.new_id();
+        let result = (|| -> Result<Reply, &'static str> {
+            if let Err(reply) = self.create_entry(id.clone(), name) {
+                return Ok(reply);
+            }
+            let status = self.reserve(0, bytes, None);
+            if status != "OK" {
+                return Ok(Reply::status(status));
+            }
+            self.set_reserved(&id, bytes);
+            if chunks.is_empty() {
+                self.append(&id, &[])
+                    .map_err(|e| storage_error(&e, "DOWNLOAD_FAILED"))?;
+            }
+            for chunk in chunks {
+                let size = self.position(&id).map_or(0, |at| self.entries[at].size);
+                if size + chunk.len() as u64 > bytes {
+                    return Ok(Reply::status("DOWNLOAD_FAILED"));
+                }
+                self.append(&id, chunk)
+                    .map_err(|e| storage_error(&e, "DOWNLOAD_FAILED"))?;
+            }
+            let Some(at) = self.position(&id) else {
+                return Ok(Reply::status("DOWNLOAD_FAILED"));
+            };
+            if self.entries[at].size != bytes {
+                return Ok(Reply::status("DOWNLOAD_FAILED"));
+            }
+            let digest = hex(&self.entries[at].hash.clone().finalize());
+            if digest != sha256 {
+                return Ok(Reply::status("FILE_HASH_MISMATCH"));
+            }
+            Ok(self.commit(&id, "download", name, fields, digest, scope))
+        })();
+        let reply = result.unwrap_or_else(Reply::status);
+        self.discard_unfinished(&id);
+        reply
+    }
+
+    fn set_reserved(&mut self, id: &str, bytes: u64) {
+        if let Some(at) = self.position(id) {
+            self.entries[at].reserved += bytes;
+        }
+    }
+
+    /// An entry that never reached `commit` is removed (the Node `finally` blocks).
+    fn discard_unfinished(&mut self, id: &str) {
+        if self
+            .position(id)
+            .is_some_and(|at| self.entries[at].metadata.is_none())
+        {
+            self.remove(id, None);
+        }
+    }
+
+    pub fn put(&mut self, input: &Value) -> Reply {
+        if self.spool.is_none() || !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let empty = Map::new();
+        let object = input.as_object().unwrap_or(&empty);
+        let upload_id = object
+            .get("upload_id")
+            .and_then(Value::as_str)
+            .filter(|id| is_file_id(id));
+        let Some(upload_id) = upload_id else {
+            return Reply::status("INVALID_INPUT");
+        };
+        let staged = self
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.upload.as_ref().is_some_and(|(id, _)| id == upload_id)
+                    && entry.metadata.is_none()
+            })
+            .map(|entry| entry.id.clone());
+        let reject = |store: &mut Self, status: &'static str| {
+            if let Some(id) = &staged {
+                store.remove(id, None);
+            }
+            Reply::status(status)
+        };
+        const FIELDS: [&str; 7] = [
+            "upload_id",
+            "name",
+            "mime_type",
+            "total_bytes",
+            "sha256",
+            "offset",
+            "data_base64",
+        ];
+        if !input.is_object()
+            || object.len() != FIELDS.len()
+            || FIELDS.iter().any(|key| !object.contains_key(*key))
+        {
+            return reject(self, "INVALID_INPUT");
+        }
+        let name = object["name"].as_str();
+        let mime = object["mime_type"].as_str();
+        let total = safe_integer(&object["total_bytes"]).filter(|total| *total >= 0);
+        let sha = object["sha256"].as_str();
+        let data = object["data_base64"].as_str();
+        let valid = name.is_some_and(|name| {
+            !name.is_empty()
+                && name.encode_utf16().count() <= 1024
+                && !name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+        }) && mime.is_some_and(is_mime_value)
+            && total.is_some()
+            && sha.is_some_and(|sha| {
+                sha.len() == 64
+                    && sha
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            && data.is_some();
+        let (Some(name), Some(mime), Some(total), Some(sha), Some(data), true) =
+            (name, mime, total, sha, data, valid)
+        else {
+            return reject(self, "INVALID_INPUT");
+        };
+        let total = total as u64;
+        if total > self.limits.file || data.len() as u64 > FILE_CHUNK.div_ceil(3) * 4 {
+            return reject(self, "FILE_TOO_LARGE");
+        }
+        let size = staged
+            .as_ref()
+            .and_then(|id| self.position(id))
+            .map_or(0, |at| self.entries[at].size);
+        if safe_integer(&object["offset"]) != Some(size as i64) {
+            return reject(self, "INVALID_OFFSET");
+        }
+        let decoded = STANDARD.decode(data).ok();
+        let lenient = data
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+            .count()
+            * 3
+            / 4;
+        let length = decoded.as_ref().map_or(lenient, Vec::len) as u64;
+        if length > FILE_CHUNK || size + length > total {
+            return reject(self, "FILE_TOO_LARGE");
+        }
+        let bytes = match decoded {
+            Some(bytes) if STANDARD.encode(&bytes) == data && (!bytes.is_empty() || total == 0) => {
+                bytes
+            }
+            _ => return reject(self, "INVALID_INPUT"),
+        };
+        let description = (name.to_string(), mime.to_string(), total, sha.to_string());
+        if let Some(at) = staged.as_ref().and_then(|id| self.position(id)) {
+            if self.entries[at].upload.as_ref().map(|(_, known)| known)
+                != Some(&format!("{description:?}"))
+            {
+                return reject(self, "INVALID_INPUT");
+            }
+        }
+        let id = match staged {
+            Some(id) => id,
+            None => {
+                let id = self.env.new_id();
+                if let Err(reply) = self.create_entry(id.clone(), name) {
+                    return reply;
+                }
+                let status = self.reserve(0, total, None);
+                if status != "OK" {
+                    self.remove(&id, None);
+                    return Reply::status(status);
+                }
+                if let Some(at) = self.position(&id) {
+                    self.entries[at].reserved += total;
+                    self.entries[at].upload =
+                        Some((upload_id.to_string(), format!("{description:?}")));
+                }
+                id
+            }
+        };
+        if let Err(error) = self.append(&id, &bytes) {
+            self.remove(&id, None);
+            return Reply::status(storage_error(&error, "UPLOAD_FAILED"));
+        }
+        let Some(at) = self.position(&id) else {
+            return Reply::status("UPLOAD_FAILED");
+        };
+        if self.entries[at].size < total {
+            return Reply::ok(
+                json!({"upload_id": upload_id, "next_offset": self.entries[at].size, "complete": false}),
+            );
+        }
+        let digest = hex(&self.entries[at].hash.clone().finalize());
+        if digest != sha {
+            self.remove(&id, None);
+            return Reply::status("FILE_HASH_MISMATCH");
+        }
+        let mut mime_fields = Map::new();
+        mime_fields.insert("mime_type".into(), json!(mime));
+        mime_fields.insert("mime_source".into(), json!("client"));
+        let scope = self.scope(None);
+        self.commit(&id, "upload", name, mime_fields, digest, scope)
+    }
+
+    /// Takes a finished browser download from `path` (inside the spool's download directory) into the store.
+    pub fn ingest(&mut self, path: &Path, name: &str, response_mime: Option<&str>) -> Reply {
+        if self.spool.is_none() || !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let id = self.env.new_id();
+        let reply = self.ingest_into(&id, path, name, response_mime);
+        self.discard_unfinished(&id);
+        reply
+    }
+
+    fn ingest_into(
+        &mut self,
+        id: &str,
+        path: &Path,
+        name: &str,
+        response_mime: Option<&str>,
+    ) -> Reply {
+        if let Err(reply) = self.create_entry(id.to_string(), name) {
+            return reply;
+        }
+        let Ok(info) = fs::metadata(path) else {
+            return Reply::status("DOWNLOAD_FAILED");
+        };
+        let size = info.len();
+        let status = self.reserve(0, size, Some(path));
+        if status != "OK" {
+            return Reply::status(status);
+        }
+        self.set_reserved(id, size);
+        if let Some(spool) = self.spool.as_ref() {
+            spool.forget_temporary(path);
+        }
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) => return Reply::status(storage_error(&error, "DOWNLOAD_FAILED")),
+        };
+        let mut hasher = Sha256::new();
+        let mut counted = 0u64;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = match file.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) => return Reply::status(storage_error(&error, "DOWNLOAD_FAILED")),
+            };
+            if read == 0 {
+                break;
+            }
+            counted += read as u64;
+            if counted > size {
+                return Reply::status("DOWNLOAD_FAILED");
+            }
+            hasher.update(&buffer[..read]);
+        }
+        if counted != size {
+            return Reply::status("DOWNLOAD_FAILED");
+        }
+        if !self.authorized() || self.position(id).is_none() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let Some(at) = self.position(id) else {
+            return Reply::status("AUTH_REQUIRED");
+        };
+        let Some(destination) = self.entries[at].path.clone() else {
+            return Reply::status("DOWNLOAD_FAILED");
+        };
+        if let Err(error) = fs::rename(path, destination) {
+            return Reply::status(storage_error(&error, "DOWNLOAD_FAILED"));
+        }
+        self.entries[at].size = counted;
+        let (mime_type, mime_source) = download_mime(name, response_mime);
+        let mut mime = Map::new();
+        mime.insert("mime_type".into(), json!(mime_type));
+        mime.insert("mime_source".into(), json!(mime_source));
+        let scope = self.scope(None);
+        self.commit(id, "download", name, mime, hex(&hasher.finalize()), scope)
+    }
+
+    // ---- reading ------------------------------------------------------------------------------
+
+    pub fn read(&mut self, id: &str, options: &ReadOptions) -> ReadOutcome {
+        if !is_file_id(id) {
+            return ReadOutcome::Status("INVALID_INPUT");
+        }
+        if self.closed || !self.env.authenticated() {
+            return ReadOutcome::Status("AUTH_REQUIRED");
+        }
+        let now = self.now();
+        let mut at = self.position(id);
+        if let Some(index) = at {
+            if self.entries[index].expires_at <= now {
+                let expires_at = self.entries[index].expires_at;
+                self.remove(id, Some(expires_at));
+                at = None;
+            }
+        }
+        let Some(index) = at else {
+            return match self.expired.iter().find(|(known, _)| known == id) {
+                Some((_, record)) => {
+                    let mut record = record.clone();
+                    let message = if record["kind"] == "capture" {
+                        "Capture it again."
+                    } else {
+                        "Create or download the file again."
+                    };
+                    record["message"] = json!(message);
+                    record["status"] = json!("ARTIFACT_EXPIRED");
+                    ReadOutcome::Expired(record)
+                }
+                None => ReadOutcome::Status("NOT_OBSERVED"),
+            };
+        };
+        if self.entries[index].metadata.is_none() {
+            return ReadOutcome::Status("NOT_OBSERVED");
+        }
+        let limit = options.limit.unwrap_or(FILE_CHUNK);
+        let evict_delivered = self.evict_delivered;
+        let limits = self.limits.clone();
+        let entry = &mut self.entries[index];
+        let ticket = Ticket {
+            id: entry.id.clone(),
+            serial: entry.serial,
+        };
+        if let Some(path) = entry.path.clone() {
+            let start = options.offset.unwrap_or(0);
+            let size = entry.bytes();
+            if start < 0 || (start as u64 >= size && start != 0) {
+                return ReadOutcome::Status("INVALID_OFFSET");
+            }
+            if options.offset.is_none() && size > limit {
+                return ReadOutcome::Status("ARTIFACT_READ_BUSY");
+            }
+            let mut bytes = vec![0u8; limit.min(size - start as u64) as usize];
+            if read_range(&path, &mut bytes, start as u64).is_err() {
+                return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
+            }
+            refresh(entry, &limits, now);
+            let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
+            let delivered = (start, bytes.len() as i64);
+            let ticket = if options.defer_delivery {
+                Some(ticket)
+            } else {
+                record_delivery(entry, &limits, delivered.0, delivered.1, now);
+                None
+            };
+            return ReadOutcome::Data {
+                metadata,
+                bytes,
+                range_start: Some(start as u64),
+                ticket,
+            };
+        }
+        let length = entry.data.as_ref().map_or(0, Vec::len) as i64;
+        if options
+            .offset
+            .is_none_or(|offset| offset >= 0 && offset < length)
+        {
+            self.access_order += 1;
+            entry.last_access = self.access_order;
+            refresh(entry, &limits, now);
+        }
+        let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
+        let bytes = entry.data.clone().unwrap_or_default();
+        let mut ticket_out = None;
+        if evict_delivered {
+            if options.defer_delivery {
+                ticket_out = Some(ticket);
+            } else {
+                record_delivery(entry, &limits, 0, length, now);
+            }
+        }
+        ReadOutcome::Data {
+            metadata,
+            bytes,
+            range_start: None,
+            ticket: ticket_out,
+        }
+    }
+
+    /// The client confirmed receipt of `length` bytes from `start` of a deferred read.
+    pub fn acknowledge(&mut self, ticket: &Ticket, start: i64, length: i64) {
+        let now = self.now();
+        let limits = self.limits.clone();
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == ticket.id && entry.serial == ticket.serial)
+        {
+            record_delivery(entry, &limits, start, length, now);
+        }
+    }
+
+    pub fn list(&mut self) -> Reply {
+        if !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let now = self.now();
+        let artifacts: Vec<Value> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.metadata.is_some() && entry.expires_at > now)
+            .filter_map(|entry| entry.metadata.clone().map(Value::Object))
+            .collect();
+        Reply::ok(json!({"artifacts": artifacts}))
+    }
+
+    // ---- attachments --------------------------------------------------------------------------
+
+    fn capture_path(&mut self, id: &str) -> Result<PathBuf, &'static str> {
+        let at = self.position(id).ok_or("NOT_OBSERVED")?;
+        if let Some(disk) = &self.entries[at].attachment {
+            return Ok(disk.path.clone());
+        }
+        let bytes = self.entries[at].bytes();
+        let directory = self
+            .spool
+            .as_ref()
+            .ok_or("UPLOAD_TARGET_UNSUPPORTED")?
+            .directory
+            .join(id);
+        let path = directory.join(format!("{id}.png"));
+        let status = self.reserve(0, bytes, None);
+        if status != "OK" {
+            return Err(status);
+        }
+        let disk = Disk {
+            directory: directory.clone(),
+            path: path.clone(),
+            reserved: bytes,
+        };
+        let at = self.position(id).ok_or("NOT_OBSERVED")?;
+        self.entries[at].attachment = Some(disk);
+        let written = private_directory(&directory).and_then(|()| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            file.write_all(self.entries[at].data.as_deref().unwrap_or_default())
+        });
+        if let Err(error) = written {
+            if let Some(disk) = self.entries[at].attachment.take() {
+                self.drop_disk(&disk.directory, disk.reserved, false);
+            }
+            return Err(storage_error(&error, "UPLOAD_FAILED"));
+        }
+        Ok(path)
+    }
+
+    pub fn attachments(&mut self, ids: &[String]) -> AttachOutcome {
+        if !self.authorized() {
+            return AttachOutcome::Status("AUTH_REQUIRED");
+        }
+        let now = self.now();
+        let mut selected = Vec::new();
+        for id in ids {
+            match self.position(id) {
+                Some(at)
+                    if self.entries[at].metadata.is_some() && self.entries[at].expires_at > now =>
+                {
+                    selected.push(id.clone())
+                }
+                _ => return AttachOutcome::Status("NOT_OBSERVED"),
+            }
+        }
+        let size: u64 = selected
+            .iter()
+            .filter_map(|id| self.position(id))
+            .map(|at| self.entries[at].bytes())
+            .sum();
+        if size > self.limits.binding {
+            return AttachOutcome::Status("FILE_QUOTA");
+        }
+        let from_paths = size >= ATTACH_FROM_PATH_BYTES;
+        if from_paths && self.spool.is_none() {
+            return AttachOutcome::Status("UPLOAD_TARGET_UNSUPPORTED");
+        }
+        if !from_paths
+            && self.shared.attachment_bytes.load(Ordering::SeqCst) + size > self.limits.relay
+        {
+            return AttachOutcome::Status("FILE_QUOTA");
+        }
+        if from_paths {
+            for id in &selected {
+                if let Some(at) = self.position(id) {
+                    self.entries[at].uses += 1;
+                }
+            }
+        } else {
+            SharedUsage::add(&self.shared.attachment_bytes, size);
+        }
+        let release = self.next_release;
+        self.next_release += 1;
+        self.releases.insert(
+            release,
+            Release {
+                ids: selected.clone(),
+                from_paths,
+                size,
+            },
+        );
+        let mut files = Vec::new();
+        for id in &selected {
+            match self.attach_one(id, from_paths) {
+                Ok(file) => files.push(file),
+                Err(status) => {
+                    self.release(release);
+                    return AttachOutcome::Status(status);
+                }
+            }
+        }
+        AttachOutcome::Files { files, release }
+    }
+
+    fn attach_one(&mut self, id: &str, from_paths: bool) -> Result<AttachedFile, &'static str> {
+        let at = self.position(id).ok_or("UPLOAD_FAILED")?;
+        let meta = self.entries[at].metadata.clone().unwrap_or_default();
+        let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_string);
+        let name = text("name").unwrap_or_else(|| format!("{id}.png"));
+        let bytes = meta.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+        let mut metadata = Map::new();
+        metadata.insert("id".into(), json!(id));
+        metadata.insert("name".into(), json!(name));
+        metadata.insert("bytes".into(), json!(bytes));
+        metadata.insert(
+            "sha256".into(),
+            meta.get("sha256").cloned().unwrap_or(Value::Null),
+        );
+        metadata.insert(
+            "mime_type".into(),
+            meta.get("mime_type").cloned().unwrap_or(Value::Null),
+        );
+        metadata.insert(
+            "mime_source".into(),
+            json!(if from_paths {
+                "browser_path_inference"
+            } else {
+                "artifact"
+            }),
+        );
+        let entry_leaf = self.entries[at].leaf.clone();
+        let entry_path = self.entries[at].path.clone();
+        if from_paths && !entry_leaf.is_empty() && name != entry_leaf {
+            metadata.insert("attached_name".into(), json!(entry_leaf));
+        }
+        let metadata = Value::Object(metadata);
+        if from_paths {
+            let path = match entry_path {
+                Some(path) => path,
+                None => self.capture_path(id)?,
+            };
+            return Ok(AttachedFile {
+                payload: Payload::Path(path),
+                metadata,
+            });
+        }
+        let mut buffer = vec![0u8; bytes as usize];
+        match (&self.entries[at].path, &self.entries[at].data) {
+            (Some(path), _) => read_range(path, &mut buffer, 0).map_err(|_| "UPLOAD_FAILED")?,
+            (None, Some(data)) => buffer.copy_from_slice(data),
+            _ => return Err("UPLOAD_FAILED"),
+        }
+        Ok(AttachedFile {
+            payload: Payload::Buffer {
+                name,
+                mime_type: text("mime_type").unwrap_or_default(),
+                bytes: buffer,
+            },
+            metadata,
+        })
+    }
+
+    /// Gives back what an attachment held. Calling it again is harmless.
+    pub fn release(&mut self, release: u64) {
+        let Some(held) = self.releases.remove(&release) else {
+            return;
+        };
+        if !held.from_paths {
+            SharedUsage::sub(&self.shared.attachment_bytes, held.size);
+            return;
+        }
+        for id in held.ids {
+            if let Some(at) = self.position(&id) {
+                self.entries[at].uses = self.entries[at].uses.saturating_sub(1);
+            } else if let Some(at) = self.orphans.iter().position(|entry| entry.id == id) {
+                self.orphans[at].uses = self.orphans[at].uses.saturating_sub(1);
+                if self.orphans[at].uses == 0 {
+                    let entry = self.orphans.remove(at);
+                    self.remove_file(&entry);
+                }
+            }
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn safe_integer(value: &Value) -> Option<i64> {
+    let number = value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|f| f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_991.0)
+            .map(|f| f as i64)
+    })?;
+    (number.abs() <= 9_007_199_254_740_991).then_some(number)
+}
