@@ -1,4 +1,4 @@
-import {mkdir,mkdtemp,statfs,writeFile} from "node:fs/promises";
+import {mkdir,mkdtemp,statfs,unlink,writeFile} from "node:fs/promises";
 import {isIP} from "node:net";
 import {basename,join} from "node:path";
 import {Kind,MAX_PAYLOAD,RequestTracker,negotiate} from "../worker-protocol/codec.mjs";
@@ -9,7 +9,7 @@ import {serveViewerDriver} from "../browser/viewer_socket.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {workerStdio} from "./stdio.mjs";
-import {publishExport,publishResult,readResult} from "./result_spool.mjs";
+import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
 
 const {input,output}=workerStdio();
 // Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
@@ -233,6 +233,19 @@ async function operation(name,args,signal){
      const handle=await publishExport(directory,{bytes,path,sha256:metadata.sha256,byteLength:metadata.bytes},workerGeneration);
      return {body:jsonSafe({status:"OK",data:{metadata,export:handle}})};
    }catch{return {body:{status:"ARTIFACT_UNAVAILABLE"}};}
+ }
+ if(registered&&name==="artifact_import"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {description,import:handle}=args;
+   let path;
+   try{path=await takeImport(directory,handle,workerGeneration);}catch{return {body:{status:"INVALID_INPUT"}};}
+   // The description and the handle state the same file; the store checks the bytes against both while it takes the file.
+   if(!object(description)||description.sha256!==handle.sha256||String(description.bytes)!==handle.byteLength){
+     await unlink(path).catch(()=>{});
+     return {body:{status:"INVALID_INPUT"}};
+   }
+   const imported=await binding.importArtifact(path,description);
+   return {body:jsonSafe({status:imported.status,...(imported.status==="OK"?{data:{metadata:imported.data}}:{})})};
  }
  if(registered&&name==="artifact_drop"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};

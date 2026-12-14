@@ -8,5 +8,8 @@
 mod artifacts;
 mod decisions;
 
-pub use artifacts::{adopt_artifact, Adopted, ArtifactSource};
+pub use artifacts::{
+    adopt_artifact, lend_artifacts, return_lent, Adopted, ArtifactSink, ArtifactSource, Lending,
+    Lent,
+};
 pub use decisions::{CoreDecisions, SiteDirectory, SiteLookup};

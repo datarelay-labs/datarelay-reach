@@ -690,3 +690,97 @@ fn the_core_takes_over_a_registered_workers_capture_without_encoding_and_the_wor
     let _ = std::fs::remove_dir_all(&spool);
     assert!(worker.close(CloseMode::Graceful));
 }
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn the_core_lends_a_file_to_a_registered_worker_which_holds_it_as_a_verified_upload() {
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let sup = worker_supervisor(Arc::clone(&policy));
+    let worker = spawn(&sup);
+    assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+    let directory = worker.verified_profile().expect("directory");
+    let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+    assert!(open.is_ok(), "open: {open:?}");
+    hand_back(&worker, &directory.join("viewer.sock"));
+    let before: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+
+    // A file bigger than one chunk, lent from a reader: the worker's own record names a new upload with the same bytes.
+    let bytes: Vec<u8> = (0..900_000u32).map(|n| (n % 241) as u8).collect();
+    let sha = reach_supervisor::digest_hex(&bytes);
+    let record = worker
+        .put_artifact(
+            "evidence.bin",
+            "application/x-evidence",
+            &mut bytes.as_slice(),
+            bytes.len() as u64,
+            &sha,
+            opts(60_000),
+        )
+        .expect("lent");
+    let id = record["id"].as_str().expect("an upload id").to_owned();
+    assert_eq!(record["kind"], "upload", "{record}");
+    assert_eq!(record["name"], "evidence.bin");
+    assert_eq!(record["sha256"].as_str(), Some(sha.as_str()));
+    assert_eq!(record["bytes"].as_u64(), Some(bytes.len() as u64));
+    // The worker reads it back as the same upload.
+    let read = worker.request(
+        "read_artifact",
+        json!({ "id": id, "offset": 0 }),
+        opts(30_000),
+    );
+    let body = worker.read_result(&read).expect("read");
+    assert_eq!(body["body"]["status"], "OK", "{body}");
+    assert_eq!(body["body"]["data"]["range_start"], 0);
+    assert_eq!(
+        body["body"]["data"]["metadata"]["sha256"].as_str(),
+        Some(sha.as_str())
+    );
+    // The staged file was consumed: nothing but what was there before stays in the worker's directory.
+    let after: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        before, after,
+        "no staged file stays in the worker's directory"
+    );
+
+    // A file that is not what it is described as never reaches the worker and leaves nothing.
+    let wrong = worker
+        .put_artifact(
+            "evidence.bin",
+            "application/x-evidence",
+            &mut bytes.as_slice(),
+            bytes.len() as u64,
+            &reach_supervisor::digest_hex(b"other"),
+            opts(60_000),
+        )
+        .err();
+    assert_eq!(wrong.as_deref(), Some("UPLOAD_FAILED"));
+    assert_eq!(
+        std::fs::read_dir(&directory).unwrap().count(),
+        before.len(),
+        "a refused import leaves no file"
+    );
+
+    // The worker lets the upload go when told to.
+    worker.drop_artifact(&id, opts(10_000)).expect("dropped");
+    let gone = worker.request("read_artifact", json!({ "id": id }), opts(30_000));
+    assert_ne!(
+        worker.read_result(&gone).expect("read")["body"]["status"],
+        "OK"
+    );
+    assert_eq!(
+        worker.drop_artifact(&id, opts(10_000)).err().as_deref(),
+        Some("NOT_OBSERVED")
+    );
+    assert!(worker.close(CloseMode::Graceful));
+}

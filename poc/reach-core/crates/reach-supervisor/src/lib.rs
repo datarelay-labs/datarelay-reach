@@ -39,7 +39,7 @@ pub use crate::{
         ProcessRow, ReapError, ReapOps, Sweep, OWNER_MARKER, WORKER_MARKER,
     },
     spool::{
-        digest_hex, open_export, publish_result, read_result, Export, SpoolError,
+        digest_hex, open_export, publish_result, read_result, stage_import, Export, SpoolError,
         EXPORT_MEDIA_TYPE, MAX_EXPORT_BYTES, MAX_RESULT_BYTES,
     },
 };
@@ -333,6 +333,50 @@ impl WorkerHandle {
             return Err("ARTIFACT_UNAVAILABLE".to_owned());
         }
         Ok(Taken { metadata, export })
+    }
+
+    /// Lend a registered worker a file the Core holds (`artifact_import`): `source` yields exactly `size` bytes whose digest is
+    /// `sha256`; `description` is the worker's own record of it (`name`, `mime_type`). The bytes are copied and verified into
+    /// the worker's directory, the worker checks them again while it takes the file over and answers with the artifact it
+    /// created. The staged file is removed whatever the outcome. Errors are the worker's own status (`AUTH_REQUIRED`,
+    /// `FILE_HASH_MISMATCH`, `INVALID_INPUT`, ...) or `UPLOAD_FAILED` when the file could not be staged.
+    pub fn put_artifact(
+        &self,
+        name: &str,
+        mime_type: &str,
+        source: &mut dyn std::io::Read,
+        size: u64,
+        sha256: &str,
+        options: RequestOptions,
+    ) -> Result<Value, String> {
+        let directory = self
+            .core
+            .verified_profile()
+            .ok_or_else(|| "UPLOAD_FAILED".to_owned())?;
+        let id = spool::random_id().map_err(|_| "UPLOAD_FAILED".to_owned())?;
+        let handle = spool::stage_import(&directory, source, size, sha256, self.generation(), &id)
+            .map_err(|_| "UPLOAD_FAILED".to_owned())?;
+        let reply = self.request(
+            "artifact_import",
+            serde_json::json!({
+                "description": {"name": name, "mime_type": mime_type, "bytes": size, "sha256": sha256},
+                "import": handle,
+            }),
+            options,
+        );
+        // The worker consumes the file on every answer it gives; a request that never reached it leaves the file here.
+        let _ = std::fs::remove_file(directory.join(&id));
+        if !reply.is_ok() {
+            return Err(reply.status);
+        }
+        let result = self
+            .read_result(&reply)
+            .map_err(|_| "UPLOAD_FAILED".to_owned())?;
+        let body = &result["body"];
+        if body["status"] != "OK" {
+            return Err(body["status"].as_str().unwrap_or("FAILED").to_owned());
+        }
+        Ok(body["data"]["metadata"].clone())
     }
 
     /// Tell a registered worker that the Core now holds the artifact, so the worker releases its copy (`artifact_drop`).

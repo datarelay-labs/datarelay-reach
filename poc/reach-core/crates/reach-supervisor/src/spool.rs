@@ -287,6 +287,66 @@ pub fn stage_state(
     Ok(handle)
 }
 
+/// Core side of lending a file to a worker: copy `source` (exactly `size` bytes whose digest is `sha256`, at most
+/// `MAX_EXPORT_BYTES`) into the worker's directory as a new private file named `id`, and return the handle the worker checks
+/// and consumes. The copy is verified while it is written; a source that is short, long or different leaves no file.
+pub fn stage_import(
+    directory: &Path,
+    source: &mut dyn Read,
+    size: u64,
+    sha256: &str,
+    generation: u64,
+    id: &str,
+) -> io::Result<Value> {
+    if !lower_uuid(id) || size > MAX_EXPORT_BYTES || sha256.len() != 64 || !is_lower_hex(sha256) {
+        return Err(io::Error::other("Invalid staged import"));
+    }
+    let path = directory.join(id);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    let copied = (|| -> io::Result<()> {
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            if total > size {
+                return Err(io::Error::other("Import is longer than described"));
+            }
+            hasher.update(&buffer[..read]);
+            io::Write::write_all(&mut file, &buffer[..read])?;
+        }
+        if total != size || hex(&hasher.finalize()) != sha256 {
+            return Err(io::Error::other("Import is not what it was described as"));
+        }
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = copied {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(serde_json::json!({
+        "id": id,
+        "sha256": sha256,
+        "byteLength": size.to_string(),
+        "mediaType": EXPORT_MEDIA_TYPE,
+        "ownerGeneration": generation.to_string(),
+    }))
+}
+
+fn is_lower_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,5 +558,121 @@ mod tests {
         assert!(open_export(&d, &handle, 5).is_err());
         assert!(d.join("target").exists(), "the link target is untouched");
         fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    const ID: &str = "5a1f0c52-8b1e-4f7d-bb3a-2d9c4e6f7a10";
+
+    fn directory(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("reach-import-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_lent_file_is_copied_verified_and_named_by_a_handle() {
+        let d = directory("ok");
+        let bytes: Vec<u8> = (0..700_000u32).map(|n| (n % 251) as u8).collect();
+        let sha = digest_hex(&bytes);
+        let handle =
+            stage_import(&d, &mut bytes.as_slice(), bytes.len() as u64, &sha, 9, ID).unwrap();
+        assert_eq!(
+            handle,
+            json!({"id": ID, "sha256": sha, "byteLength": bytes.len().to_string(),
+                   "mediaType": EXPORT_MEDIA_TYPE, "ownerGeneration": "9"})
+        );
+        assert_eq!(fs::read(d.join(ID)).unwrap(), bytes);
+        assert_eq!(
+            fs::metadata(d.join(ID)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // A name that is already taken is never overwritten.
+        assert!(stage_import(&d, &mut bytes.as_slice(), bytes.len() as u64, &sha, 9, ID).is_err());
+        assert_eq!(fs::read(d.join(ID)).unwrap(), bytes);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_source_that_is_not_what_it_was_described_as_leaves_no_file() {
+        let d = directory("bad");
+        let bytes = b"described bytes".to_vec();
+        let sha = digest_hex(&bytes);
+        let size = bytes.len() as u64;
+        let mut other = bytes.clone();
+        other[0] ^= 1;
+        let mut longer = bytes.clone();
+        longer.push(b'x');
+        struct Breaks(usize);
+        impl Read for Breaks {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::other("source failed"));
+                }
+                self.0 -= 1;
+                buffer[0] = b'd';
+                Ok(1)
+            }
+        }
+        type Case = (&'static str, Box<dyn Read>, u64, String, &'static str);
+        let cases: Vec<Case> = vec![
+            (
+                "different",
+                Box::new(std::io::Cursor::new(other)),
+                size,
+                sha.clone(),
+                ID,
+            ),
+            (
+                "longer",
+                Box::new(std::io::Cursor::new(longer)),
+                size,
+                sha.clone(),
+                ID,
+            ),
+            (
+                "shorter",
+                Box::new(std::io::Cursor::new(bytes[..5].to_vec())),
+                size,
+                sha.clone(),
+                ID,
+            ),
+            ("failing", Box::new(Breaks(3)), size, sha.clone(), ID),
+            (
+                "size",
+                Box::new(std::io::Cursor::new(bytes.clone())),
+                MAX_EXPORT_BYTES + 1,
+                sha.clone(),
+                ID,
+            ),
+            (
+                "digest",
+                Box::new(std::io::Cursor::new(bytes.clone())),
+                size,
+                "ABC".into(),
+                ID,
+            ),
+            (
+                "id",
+                Box::new(std::io::Cursor::new(bytes.clone())),
+                size,
+                sha.clone(),
+                "../escape",
+            ),
+        ];
+        for (name, mut source, size, sha, id) in cases {
+            assert!(
+                stage_import(&d, &mut *source, size, &sha, 1, id).is_err(),
+                "{name}"
+            );
+            assert_eq!(fs::read_dir(&d).unwrap().count(), 0, "{name} left a file");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 }

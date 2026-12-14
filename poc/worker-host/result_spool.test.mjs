@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {existsSync,readdirSync,mkdtempSync,rmSync,statSync,writeFileSync,readFileSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {maxExportBytes,publishExport} from "./result_spool.mjs";
+import {maxExportBytes,publishExport,takeImport} from "./result_spool.mjs";
 
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const workspace=()=>mkdtempSync(join(tmpdir(),"export-spool-"));
@@ -82,4 +82,40 @@ test("a spool path that is a link is not followed into an export", async()=>{
     rmSync(directory,{recursive:true,force:true});
     rmSync(outside,{recursive:true,force:true});
   }
+});
+
+test("a file the Core lends is accepted only as the handle describes it, and a described file that is not right is removed",async()=>{
+  const directory=workspace();
+  try{
+    const bytes=Buffer.from("lent by the Core");
+    const stage=(content=bytes)=>{
+      const id=randomUUID();
+      writeFileSync(join(directory,id),content,{mode:0o600});
+      return {id,sha256:sha(bytes),byteLength:String(bytes.length),mediaType:"application/octet-stream",ownerGeneration:"4"};
+    };
+    // The path the store takes over is the staged file itself, in the worker's directory.
+    const good=stage();
+    assert.equal(await takeImport(directory,good,4n),join(directory,good.id));
+    assert.deepEqual(readFileSync(join(directory,good.id)),bytes);
+    // A handle that names a file but is wrong in any field removes that file; nothing else is touched.
+    const wrong=[
+      {...stage(),ownerGeneration:"5"},{...stage(),mediaType:"application/json"},{...stage(),byteLength:"1"},
+      {...stage(),byteLength:"-1"},{...stage(),byteLength:String(maxExportBytes+1)},{...stage(),sha256:"ABC"},
+      stage(Buffer.from("different length bytes")),
+    ];
+    for(const handle of wrong){
+      await assert.rejects(takeImport(directory,handle,4n),undefined,JSON.stringify(handle));
+      assert.equal(existsSync(join(directory,handle.id)),false,"the described file is removed");
+    }
+    // A handle that does not parse names nothing: no path is built from it.
+    for(const handle of [null,{},{id:"../escape"},{id:7},"text"])await assert.rejects(takeImport(directory,handle,4n));
+    // Links and directories are not files the worker accepts.
+    const linked=stage(),target=join(directory,"target");
+    writeFileSync(target,bytes);
+    rmSync(join(directory,linked.id));
+    symlinkSync(target,join(directory,linked.id));
+    await assert.rejects(takeImport(directory,linked,4n));
+    assert.deepEqual(readdirSync(directory).filter(name=>name!==good.id&&name!=="target"),[]);
+    assert.equal(existsSync(target),true,"the link target is not removed");
+  }finally{rmSync(directory,{recursive:true,force:true});}
 });

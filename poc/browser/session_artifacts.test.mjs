@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
-import {existsSync} from "node:fs";
+import {createHash,randomUUID} from "node:crypto";
+import {existsSync,readdirSync,writeFileSync} from "node:fs";
 import {mkdtemp,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
@@ -227,4 +227,66 @@ test("an artifact can be exported for the Core without delivery bookkeeping and 
  assert.deepEqual((await artifacts.list()).data.artifacts,[]);
  assert.deepEqual(await artifacts.exportEntry(file.id),{status:"NOT_OBSERVED"});
  assert.equal(existsSync(exportedFile.data.path),false);
+});
+
+test("a file the Core lends is imported as a verified upload the browser can attach, and a bad one leaves nothing",async t=>{
+ const spool=await mkdtemp(join(tmpdir(),"isoc-import-artifact-")),staging=await mkdtemp(join(tmpdir(),"isoc-import-staging-"));
+ t.after(()=>Promise.all([rm(spool,{recursive:true,force:true}),rm(staging,{recursive:true,force:true})]));
+ let authenticated=true;
+ const artifacts=createSessionArtifacts({origin,spool:{directory:spool,usage:()=>({binding:0,global:0}),reserveTemporary:()=>()=>{}},verify:async()=>({authenticated})});
+ t.after(()=>artifacts.close());
+ const bytes=Buffer.from("bytes the Core holds ".repeat(500)),digest=value=>createHash("sha256").update(value).digest("hex");
+ const description={name:"report.pdf",mime_type:"application/pdf",bytes:bytes.length,sha256:digest(bytes)};
+ const stage=(content=bytes)=>{
+   const path=join(staging,randomUUID());
+   writeFileSync(path,content,{mode:0o600});
+   return path;
+ };
+ const entries=()=>readdirSync(spool).sort();
+ // The import is an upload of its own, with an identity the worker issues, and the staged file is consumed.
+ const first=stage();
+ const imported=await artifacts.importEntry(first,description);
+ assert.equal(imported.status,"OK",JSON.stringify(imported));
+ assert.equal(imported.data.kind,"upload");
+ assert.equal(imported.data.uri,"isoc-artifact://upload/"+imported.data.id);
+ assert.deepEqual({name:imported.data.name,mime_type:imported.data.mime_type,bytes:imported.data.bytes,sha256:imported.data.sha256,
+   mime_source:imported.data.mime_source,scope:imported.data.scope},
+   {...description,mime_source:"client",scope:{origin}});
+ assert.equal(existsSync(first),false,"the staged file is consumed");
+ assert.deepEqual(entries(),[imported.data.id]);
+ assert.deepEqual((await artifacts.read(imported.data.id,{offset:0,deferDelivery:true})).data.bytes,bytes);
+ const attachment=await artifacts.attachments([imported.data.id]);
+ assert.equal(attachment.status,"OK");
+ attachment.release();
+ assert.equal(artifacts.fileUsage().binding,bytes.length,"it counts toward the file quota");
+ // A file that is not what its description says, or a description that is not valid, is refused and leaves nothing behind.
+ const refused=[
+   [stage(Buffer.concat([bytes.subarray(0,bytes.length-1),Buffer.from("x")])),description,"FILE_HASH_MISMATCH"],
+   [stage(Buffer.concat([bytes,Buffer.from("x")])),description,"DOWNLOAD_FAILED"],
+   [stage(),{...description,sha256:digest("other")},"FILE_HASH_MISMATCH"],
+   [stage(),{...description,bytes:bytes.length+1},"DOWNLOAD_FAILED"],
+   [stage(),{...description,name:"bad\nname"},"INVALID_INPUT"],
+   [stage(),{...description,name:""},"INVALID_INPUT"],
+   [stage(),{...description,mime_type:"not a mime"},"INVALID_INPUT"],
+   [stage(),{...description,sha256:"ABC"},"INVALID_INPUT"],
+   [stage(),{...description,bytes:-1},"INVALID_INPUT"],
+   [stage(),{...description,extra:true},"INVALID_INPUT"],
+ ];
+ for(const [path,wrong,status] of refused){
+   assert.deepEqual(await artifacts.importEntry(path,wrong),{status},status+" "+JSON.stringify(wrong));
+   assert.equal(existsSync(path),false,"a refused import still consumes its staged file");
+ }
+ assert.deepEqual(entries(),[imported.data.id],"nothing but the first import is in the spool");
+ assert.equal((await artifacts.list()).data.artifacts.length,1);
+ assert.equal(artifacts.fileUsage().binding,bytes.length);
+ // A session that is no longer the AI's imports nothing.
+ authenticated=false;
+ const late=stage();
+ assert.deepEqual(await artifacts.importEntry(late,description),{status:"AUTH_REQUIRED"});
+ assert.equal(existsSync(late),false);
+ authenticated=true;
+ // The Core gives the copy back when the action is over.
+ assert.deepEqual(await artifacts.dropEntry(imported.data.id),{status:"OK"});
+ assert.deepEqual(entries(),[]);
+ assert.equal(artifacts.fileUsage().binding,0);
 });

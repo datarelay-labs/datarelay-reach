@@ -2,7 +2,9 @@ use crate::{config::private_dir, now};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
-use reach_compose::{adopt_artifact, Adopted, SiteDirectory, SiteLookup};
+use reach_compose::{
+    adopt_artifact, lend_artifacts, return_lent, Adopted, Lending, Lent, SiteDirectory, SiteLookup,
+};
 use reach_gateway::{
     member::{
         console::{SiteActivation, Workspace},
@@ -620,6 +622,28 @@ impl Workers {
         let entry = live.get_mut(member)?;
         Some(tokio::task::block_in_place(|| {
             adopt_artifact(&*entry.worker, &mut entry.artifacts, worker_artifact)
+        }))
+    }
+
+    /// The Core lends files it holds (`ids` in the lease's store) to the member's open worker as verified uploads, without
+    /// base64; the answer names the worker's own upload records, or why nothing was lent (all or nothing). The lease lock is
+    /// held for the transfer, as for [`Workers::adopt_artifact`]. The MCP tools that call this arrive with MS-6C.
+    #[allow(dead_code)]
+    pub async fn lend_artifacts(&self, member: &str, ids: &[String]) -> Option<Lending> {
+        let mut live = self.live.lock().await;
+        let entry = live.get_mut(member)?;
+        Some(tokio::task::block_in_place(|| {
+            lend_artifacts(&*entry.worker, &mut entry.artifacts, ids)
+        }))
+    }
+
+    /// Lets go of what [`Workers::lend_artifacts`] lent once the browser is done with it.
+    #[allow(dead_code)]
+    pub async fn return_lent(&self, member: &str, lent: &Lent) -> Option<usize> {
+        let live = self.live.lock().await;
+        let entry = live.get(member)?;
+        Some(tokio::task::block_in_place(|| {
+            return_lent(&*entry.worker, lent)
         }))
     }
 

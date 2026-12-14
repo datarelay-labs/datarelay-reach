@@ -72,3 +72,26 @@ export async function publishExport(directory,{bytes,path,sha256,byteLength},gen
  }
  return {id,sha256,byteLength:String(byteLength),mediaType:fileMediaType,ownerGeneration:String(generation)};
 }
+
+// A file the Core lends to the worker: the Core writes it into the worker's private directory and names it by a handle.
+// The worker checks the handle and the file's kind, owner and length, and hands the path to the artifact store, which
+// verifies the digest while it takes the file over. A handle that parsed but whose file is not what it states removes the
+// file; a handle that did not parse names nothing.
+export async function takeImport(directory,handle,generation){
+ const parsed=object(handle)&&typeof handle.id==="string"&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(handle.id);
+ if(!directory||!parsed)throw Error("Invalid import handle");
+ const path=join(directory,handle.id);
+ try{
+   if(handle.ownerGeneration!==String(generation)||handle.mediaType!==fileMediaType||!decimal(handle.byteLength)||BigInt(handle.byteLength)>BigInt(maxExportBytes)||
+      typeof handle.sha256!=="string"||!/^([0-9a-f]{64})$/u.test(handle.sha256))throw Error("Invalid import handle");
+   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   try{
+     const stat=await file.stat();
+     if(!stat.isFile()||stat.uid!==process.getuid()||stat.size!==Number(handle.byteLength))throw Error("Invalid import file");
+   }finally{await file.close();}
+   return path;
+ }catch(error){
+   await unlink(path).catch(()=>{});
+   throw error;
+ }
+}

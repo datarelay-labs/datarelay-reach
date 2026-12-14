@@ -1,7 +1,7 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
 import {createHash,randomUUID} from "node:crypto";
-import {createReadStream, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync} from "node:fs";
+import {copyFileSync, createReadStream, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync} from "node:fs";
 import {join} from "node:path";
 import {downloadMime,fileChunk,fileId,fileLimits,mimeValue,safeLeaf} from "./file_spool.mjs";
 
@@ -382,6 +382,24 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     if(!entry||!entry.metadata||entry.expiresAt<=Date.now())return {status:"NOT_OBSERVED"};
     return {status:"OK",data:{metadata:entry.metadata,...(entry.path?{path:entry.path}:{bytes:Buffer.from(entry.data)})}};
   }
+  // For the Core, which lends a file to the browser: the file it staged becomes an upload of this store, so that the browser
+  // can attach it by an identity this store issued. Whatever the outcome, the staged file is consumed.
+  function importDescription(value){
+    const fields=["name","mime_type","bytes","sha256"];
+    return value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype&&
+      Object.keys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key))&&
+      typeof value.name==="string"&&value.name.length>0&&value.name.length<=1024&&!/[\x00-\x1f\x7f]/u.test(value.name)&&
+      mimeValue(value.mime_type)&&Number.isSafeInteger(value.bytes)&&value.bytes>=0&&
+      typeof value.sha256==="string"&&/^[a-f0-9]{64}$/u.test(value.sha256);
+  }
+  async function importEntry(path,description){
+    try{
+      if(!importDescription(description))return {status:"INVALID_INPUT"};
+      return await ingest(path,description.name,undefined,description);
+    }finally{
+      try{unlinkSync(path);}catch{}
+    }
+  }
   async function dropEntry(id){
     if(!fileId(id))return {status:"INVALID_INPUT"};
     const expected=generation;
@@ -432,7 +450,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       return commit(entry,"upload",name,{mime_type,mime_source:"client"},digest);
     }catch(error){return reject(error?.code==="ENOSPC"?"FILE_QUOTA":"UPLOAD_FAILED");}
   }
-  async function ingest(path,name,responseMime){
+  async function ingest(path,name,responseMime,imported){
     let entry,releaseTemporary;
     const expected=generation;
     try{
@@ -441,6 +459,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       if(!created.entry)return created;
       entry=created.entry;
       const size=statSync(path).size;
+      if(imported&&imported.bytes!==size)return {status:"DOWNLOAD_FAILED"};
       const status=reserve(entry,size,path);
       if(status!=="OK")return {status};
       releaseTemporary=spool.reserveTemporary(path);
@@ -452,8 +471,17 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       }
       if(entry.size!==size)return {status:"DOWNLOAD_FAILED"};
       if(!await authorized(expected)||expected!==generation||entries.get(entry.id)!==entry)return {status:"AUTH_REQUIRED"};
-      renameSync(path,entry.path);
-      return commit(entry,"download",name,downloadMime(name,responseMime),entry.hash.digest("hex"));
+      const digest=entry.hash.digest("hex");
+      if(imported&&digest!==imported.sha256)return {status:"FILE_HASH_MISMATCH"};
+      try{renameSync(path,entry.path);}
+      catch(error){
+        // A file staged on another filesystem is copied; the staged copy is removed by the caller.
+        if(error?.code!=="EXDEV")throw error;
+        copyFileSync(path,entry.path);
+        unlinkSync(path);
+      }
+      return imported?commit(entry,"upload",name,{mime_type:imported.mime_type,mime_source:"client"},digest)
+        :commit(entry,"download",name,downloadMime(name,responseMime),digest);
     }catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
     finally{
       if(entry&&!entry.metadata)remove(entry.id);
@@ -536,5 +564,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,exportEntry,dropEntry,list,put,ingest,attachments,clear,close,fileUsage});
+  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,exportEntry,importEntry,dropEntry,list,put,ingest,attachments,clear,close,fileUsage});
 }

@@ -79,14 +79,15 @@ test("CANCEL before a request and after its committed reply has no wire effect",
  assert.deepEqual(terminals,[[1n,{status:"OK",result:{status:"ROUTE_UNAVAILABLE"}}]]);
 });
 
-test("a public worker has no artifacts to hand over: export and drop are not routed",async t=>{
+test("a public worker has no artifacts to hand over or take: export, import and drop are not routed",async t=>{
  const worker=fileURLToPath(new URL("./worker_main.mjs",import.meta.url));
  const child=spawn(process.execPath,[worker],{stdio:["pipe","pipe","ignore"]});
  t.after(()=>{if(child.exitCode===null)child.kill("SIGKILL");});
  const exit=once(child,"close");
  const hello=Promise.withResolvers(),replies=Promise.withResolvers();
  const decoder=new FrameDecoder(),terminals=new Map(),operations=[["artifact_export",{id:"00000000-0000-4000-8000-000000000000"}],
-   ["artifact_drop",{id:"00000000-0000-4000-8000-000000000000"}],["artifact_export",{id:7}],["artifact_drop",{}]];
+   ["artifact_drop",{id:"00000000-0000-4000-8000-000000000000"}],["artifact_export",{id:7}],["artifact_drop",{}],
+   ["artifact_import",{description:{},import:{}}]];
  child.stdout.on("data",bytes=>decoder.feed(bytes,frame=>{
    if(frame.kind===Kind.HELLO_ACK)hello.resolve(frame.payload);
    if(frame.kind===Kind.RESPONSE){

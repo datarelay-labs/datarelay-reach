@@ -642,7 +642,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(idleTtlMs===null)deadline(sessionTtlMs??Infinity);
     else touch();
   }else if(!publicContext)deadline(loginTtlMs);
-  return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),dropArtifact:artifacts.dropEntry,humanReady,
+  return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
